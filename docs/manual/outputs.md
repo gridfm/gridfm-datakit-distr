@@ -288,17 +288,17 @@ The network admittance matrix of a state, `Y_state`, at node level (node indices
 | `profile_time_s` | int64, nullable | time of the load profile drawn, seconds since the start of the source's profile (no source is dated); null for synthetic profiles or one time per customer |
 | `pv_time_utc_s` | int64, nullable | with `scenarios.pv_profile.provider: pvgis`, the hour of the network's PVGIS series drawn for the PV units (with `orientation`, the same hour of every class's series): Unix time (seconds since 1970-01-01 00:00 UTC) of the start of the hour the record stands for ([Scenarios](scenarios.md#pv-output)); null with `synthetic_clear_sky` (no date), in a variant without PV units, or when the scenario failed before its draws |
 | `profile_source` | string | provider name |
-| `der_penetration` | float32/64 | share of customers with PV in the variant |
-| `source_v_pu` | float32/64, nullable | sampled source voltage: positive-sequence magnitude of the source's ideal voltage, pu of its base (§4 `variants/source`); null when the scenario failed before its draws |
-| `source_u2` | float32/64, nullable | negative-sequence ratio of the source's ideal voltage, the magnitude of its negative sequence over that of its positive sequence (behind the source impedance, not at the source bus), drawn from `scenarios.source_unbalance` ([Scenarios](scenarios.md#source-voltage)); 0 with a balanced source (the default); null when the scenario failed before its draws |
-| `source_u2_angle_rad` | float32/64, nullable | angle of that negative sequence relative to the positive one (rad, in [0, 2π)); null with the default balanced source (none drawn) or when the scenario failed before its draws |
+| `der_penetration` | float32 | share of customers with PV in the variant |
+| `source_v_pu` | float32, nullable | sampled source voltage: positive-sequence magnitude of the source's ideal voltage, pu of its base (§4 `variants/source`); null when the scenario failed before its draws |
+| `source_u2` | float32, nullable | negative-sequence ratio of the source's ideal voltage, the magnitude of its negative sequence over that of its positive sequence (behind the source impedance, not at the source bus), drawn from `scenarios.source_unbalance` ([Scenarios](scenarios.md#source-voltage)); 0 with a balanced source (the default); null when the scenario failed before its draws |
+| `source_u2_angle_rad` | float32, nullable | angle of that negative sequence relative to the positive one (rad, in [0, 2π)); null with the default balanced source (none drawn) or when the scenario failed before its draws |
 | `pf_status` | string | `converged`, `off_setpoint` (converged, but a load or generator did not deliver its setpoint), `not_converged`, `error` |
 | `pf_message` | string, nullable | exception type and message when `pf_status = error`; with `not_converged`, when the load-ramp fallback was tried, how far it got; with `der.pv.trip`, when a pass after a trip ended without a label, how many PV units had tripped |
 | `n_off_setpoint` | int32 | loads and generators whose delivered power differs from the setpoint by more than 1e-6 relative |
 | `n_pv_tripped` | int32, nullable | with `der.pv.trip`, the PV units tripped in the label (`scenarios/der.tripped`), 0 in a variant without PV; null without `der.pv.trip` or when the scenario failed before its draws |
 | `pf_iterations` | int16 | |
-| `residual_rel` | float32/64, nullable | power-balance residual of the stored solution, on the sampled scenarios only |
-| `t_solve_s`, `t_extract_s` | float32/64 | |
+| `residual_rel` | float32, nullable | power-balance residual of the stored solution, on the sampled scenarios only |
+| `t_solve_s`, `t_extract_s` | float32 | |
 | `generator_version`, `schema_version` | string | |
 | `engine_versions` | string (JSON) | OpenDSS engine; CasADi (with its bundled Ipopt) with OPF labels |
 | `config_hash` | string | |
@@ -329,7 +329,7 @@ voltages (the extraction's own formula; the tutorial shows it). Flows are derive
 |---|---|---|
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | load element |
-| `p_w`, `q_var` | float32/64 | setpoint at nominal voltage |
+| `p_w`, `q_var` | float32 | setpoint at nominal voltage |
 | `zip` | string (JSON), nullable | always null: every load is constant power |
 
 Connection (bus, phases, wye/delta) is static: the element's terminals and their nodes'
@@ -352,9 +352,9 @@ tables determine the voltages.
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | DER element (OpenDSS `Generator` in v1) |
 | `der_type` | string | `pv`, `bess` (storage, `Generator.bess_<load>`), `dg` (dispatchable generator, `Generator.dg_<load>`), `ev`, `hp` (EV and HP are modelled as loads in v1; kept for future use) |
-| `p_w`, `q_var` | float32/64 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0; DG: `scenarios.dg_profile.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0) |
-| `p_avail_w` | float32/64 | available active power (PV: kWp × the provider's output per kWp × the unit's availability, the output per kWp being the clear-sky shape × cloud factor with `synthetic_clear_sky` or the PVGIS power of 1 kWp in the hour `scenario_meta.pv_time_utc_s` with `pvgis`, from the series of the unit's orientation class with `orientation`, [Scenarios](scenarios.md#pv-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators)) |
-| `s_rated_va` | float32/64 | inverter rating (storage: its power rating, from the SMART-DS table on the customer's PV peak power unless `der.storage.kw` overrides it, [Variants](variants.md#storage); DG: its capacity `P^max`; the OPF's box bound of both `p` and `q`, not a circle, is `p_avail_w`) |
+| `p_w`, `q_var` | float32 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0; DG: `scenarios.dg_profile.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0) |
+| `p_avail_w` | float32 | available active power (PV: kWp × the provider's output per kWp × the unit's availability, the output per kWp being the clear-sky shape × cloud factor with `synthetic_clear_sky` or the PVGIS power of 1 kWp in the hour `scenario_meta.pv_time_utc_s` with `pvgis`, from the series of the unit's orientation class with `orientation`, [Scenarios](scenarios.md#pv-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators)) |
+| `s_rated_va` | float32 | inverter rating (storage: its power rating, from the SMART-DS table on the customer's PV peak power unless `der.storage.kw` overrides it, [Variants](variants.md#storage); DG: its capacity `P^max`; the OPF's box bound of both `p` and `q`, not a circle, is `p_avail_w`) |
 | `tripped` | bool, nullable | with `der.pv.trip`, a PV unit that tripped on over- or under-voltage: `p_w` and `q_var` are 0 in the label, `p_avail_w` what it had available ([Scenarios](scenarios.md#pv-voltage-trip)); null for storage and DG and without `der.pv.trip` |
 
 A scenario's rows list its variant's PV units, then its storage units, then its dispatchable generators, each in name order.
@@ -439,8 +439,8 @@ One row per scenario of the dataset.
 | `objective` | float64, nullable | `Σ c2 p² + c1 p` over the source, the PV units and the dispatchable generators at the returned point (W with `economic`); null without a solve |
 | `source_p_w` | float64, nullable | the active power the source delivers at the returned point (W), the `p` of its cost: with `opf_der` it reproduces `objective`; null without a solve |
 | `iterations` | int32, nullable | Ipopt iterations |
-| `t_solve_s` | float32/64, nullable | wall time of the Ipopt solve (s) |
-| `curtailment_w` | float32/64, nullable | `Σ (p_pf - p_opf)` over the PV units (W), against the power-flow dispatch (`scenarios/der.p_w`); round-off of the order of 1e-3 W either side |
+| `t_solve_s` | float32, nullable | wall time of the Ipopt solve (s) |
+| `curtailment_w` | float32, nullable | `Σ (p_pf - p_opf)` over the PV units (W), against the power-flow dispatch (`scenarios/der.p_w`); round-off of the order of 1e-3 W either side |
 | `verified` | bool, nullable | the dispatch passes the OpenDSS verification; null unless `Solve_Succeeded` |
 | `verify_reason` | string, nullable | the failed checks: power flow not converged, set points, voltages, voltage bounds |
 | `verify_max_dv_pu` | float64, nullable | largest `\|V_opendss - V_opf\|` per unit of the node's line-to-neutral base (in a `ground_by_convention` zone, of the voltages relative to the zone's first node); verified only up to 1e-6 |
@@ -458,8 +458,8 @@ The dispatch of every PV unit, then of every dispatchable generator, for the sce
 |---|---|---|
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | the PV or dispatchable generator |
-| `p_w`, `q_var` | float32/64 | active and reactive power injected (W, var) |
-| `q_max_var` | float32/64 | the largest \|q\| the unit could dispatch (var): `der.pv.reactive_fraction` of its rating, 0 when its available power is below `der.pv.reactive_threshold` of its rating; a dispatchable generator: its available capacity `p_avail_w` of `scenarios/der` (`0 ≤ q ≤ a · P^max`), 0 when out of service |
+| `p_w`, `q_var` | float32 | active and reactive power injected (W, var) |
+| `q_max_var` | float32 | the largest \|q\| the unit could dispatch (var): `der.pv.reactive_fraction` of its rating, 0 when its available power is below `der.pv.reactive_threshold` of its rating; a dispatchable generator: its available capacity `p_avail_w` of `scenarios/der` (`0 ≤ q ≤ a · P^max`), 0 when out of service |
 | `c1`, `c2` | float64 | the unit's cost coefficients (per W, per W²) |
 
 ### `opf/opf_node_results`
