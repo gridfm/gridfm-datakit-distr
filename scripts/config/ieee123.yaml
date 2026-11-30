@@ -4,7 +4,8 @@ dataset_name: ieee123_pf
 networks:
   include: [ieee123]
   voltage_limits:
-    preset: ansi_a           # 0.95 to 1.05 pu
+    vmin_pu: 0.95            # ANSI C84.1 Range A
+    vmax_pu: 1.05
 variants:
   n_variants: 4
   admittance:

@@ -5,7 +5,6 @@ networks:
   include: ["csiro_enwl/n01_f1", "csiro_enwl/n01_f2", "ieee13"]   # ids or glob patterns
   neutral_representation: explicit
   voltage_limits:
-    preset: null
     vmin_pu: 0.94
     vmax_pu: 1.10
 normalisation:

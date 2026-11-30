@@ -10,7 +10,7 @@ networks:
     - csiro_enwl/n17_f7
     - csiro_enwl/n21_f3
   # UK ESQCR, 230 V -6 %/+10 %: 216.2 to 253.0 V phase-to-neutral on the feeders' nominal 230 V
-  voltage_limits: {preset: uk_esqcr}
+  voltage_limits: {vmin_pu: 0.94, vmax_pu: 1.10}
 variants:
   n_variants: 2
   # unperturbed, as before perturbations entered the defaults

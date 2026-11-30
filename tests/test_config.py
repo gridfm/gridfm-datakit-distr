@@ -142,14 +142,15 @@ def test_the_source_unbalance_is_a_fraction() -> None:
             validate_config(with_("scenarios.source_unbalance", bad))
 
 
-def test_voltage_limit_preset() -> None:
-    limits = validate_config(with_("networks.voltage_limits", {"preset": "ansi_a"}))
-    assert (limits.networks.voltage_limits.vmin_pu, limits.networks.voltage_limits.vmax_pu) == (
-        0.95,
-        1.05,
+def test_voltage_limit_defaults() -> None:
+    """The defaults are UK ESQCR's; other limits are given as numbers, no named preset."""
+    limits = validate_config(MINIMAL).networks.voltage_limits
+    assert (limits.vmin_pu, limits.vmax_pu) == (0.94, 1.10)
+    one_issue(
+        with_("networks.voltage_limits", {"preset": "ansi_a"}),
+        "networks.voltage_limits.preset",
+        "Extra inputs are not permitted",
     )
-    same = with_("networks.voltage_limits", {"preset": "uk_esqcr", "vmin_pu": 0.94})
-    assert validate_config(same).networks.voltage_limits.vmax_pu == 1.10
 
 
 # ------------------------------------------------------------------- structure errors
@@ -314,11 +315,6 @@ def test_voltage_limits() -> None:
         "networks.voltage_limits",
         "vmin_pu must be below vmax_pu, got 1.05 and 0.95",
     )
-    one_issue(
-        with_("networks.voltage_limits", {"preset": "ansi_a", "vmin_pu": 0.9}),
-        "networks.voltage_limits",
-        "preset 'ansi_a' sets vmin_pu 0.95 and vmax_pu 1.05; got vmin_pu 0.9",
-    )
 
 
 def test_a_drawn_pv_reactive_power_needs_unit_power_factor() -> None:
@@ -362,6 +358,7 @@ def test_a_stored_config_drops_the_keys_removed_since() -> None:
     old["normalisation"]["loads"]["model"] = "as_is"
     assert stored_config(old) == validate_config(MINIMAL)
     old["normalisation"]["loads"]["model"] = "constant_power"
+    old["networks"]["voltage_limits"]["preset"] = "uk_esqcr"
     assert stored_config(old) == validate_config(MINIMAL)
 
 

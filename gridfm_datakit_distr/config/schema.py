@@ -46,12 +46,6 @@ MAX_SCENARIOS_PER_VARIANT = MAX_SCENARIO_INDEX + 1
 MAX_TOLERANCE = 1e-8
 """The setpoint check needs ``Tolerance`` ≤ its relative tolerance (1e-6) / 100."""
 
-VOLTAGE_PRESETS: dict[str, tuple[float, float]] = {
-    "uk_esqcr": (0.94, 1.10),
-    "ansi_a": (0.95, 1.05),
-}
-"""Voltage limits (pu): UK ESQCR 2002, 230 V +10 %/-6 % (216.2 to 253.0 V) at LV supply
-terminals; ANSI C84.1 Range A service voltage, +/-5 %."""
 PVGIS_YEARS = (2005, 2023)
 """Years PVGIS 5.3 serves (SARAH3 and ERA5; the API refuses others)."""
 
@@ -148,15 +142,10 @@ class VoltageLimits(_Config):
     """Voltage limits, per unit of each bus's nominal line-to-neutral voltage
     (`variants/nodes.kv_nominal_ln`: the base unless the catalog declares a nominal, e.g. 230 V on
     the 416 V CSIRO feeders). They do not change the power-flow labels: they bound the OPF, count
-    the violations in `stats` and set `min_vm_pu`, `max_vm_pu` of `export-posseq`. The defaults
-    are the `uk_esqcr` values."""
+    the violations in `stats` and set `min_vm_pu`, `max_vm_pu` of `export-posseq`. The defaults,
+    0.94 to 1.10 pu, are UK ESQCR 2002 (230 V +10 %/-6 %: 216.2 to 253.0 V at LV supply
+    terminals); ANSI C84.1 Range A service voltage is 0.95 to 1.05 pu."""
 
-    preset: Literal["uk_esqcr", "ansi_a"] | None = Field(
-        default=None,
-        description="`uk_esqcr`: 0.94 to 1.10 pu (UK ESQCR, 230 V +10 %/-6 %); `ansi_a`: "
-        "0.95 to 1.05 pu (ANSI C84.1 Range A). Sets `vmin_pu` and `vmax_pu`: giving either "
-        "with another value is an error. null: `vmin_pu` and `vmax_pu` as given.",
-    )
     vmin_pu: float = Field(
         default=0.94,
         gt=0,
@@ -165,20 +154,6 @@ class VoltageLimits(_Config):
     vmax_pu: float = Field(
         default=1.10, gt=0, description="Upper limit (pu of the nominal voltage)."
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _apply_preset(cls, data: Any) -> Any:
-        if not isinstance(data, dict) or data.get("preset") not in VOLTAGE_PRESETS:
-            return data
-        preset = data["preset"]
-        vmin, vmax = VOLTAGE_PRESETS[preset]
-        given = {k: data[k] for k in ("vmin_pu", "vmax_pu") if k in data}
-        differ = {k: v for k, v in given.items() if v != {"vmin_pu": vmin, "vmax_pu": vmax}[k]}
-        if differ:
-            got = ", ".join(f"{k} {v}" for k, v in differ.items())
-            raise ValueError(f"preset {preset!r} sets vmin_pu {vmin} and vmax_pu {vmax}; got {got}")
-        return {**data, "vmin_pu": vmin, "vmax_pu": vmax}
 
     @model_validator(mode="after")
     def _ordered(self) -> VoltageLimits:

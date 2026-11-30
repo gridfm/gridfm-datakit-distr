@@ -109,12 +109,12 @@ Which catalog networks enter the dataset and which model of each is loaded
 Voltage limits, per unit of each bus's nominal line-to-neutral voltage
 (`variants/nodes.kv_nominal_ln`: the base unless the catalog declares a nominal, e.g. 230 V on
 the 416 V CSIRO feeders). They do not change the power-flow labels: they bound the OPF, count
-the violations in `stats` and set `min_vm_pu`, `max_vm_pu` of `export-posseq`. The defaults
-are the `uk_esqcr` values.
+the violations in `stats` and set `min_vm_pu`, `max_vm_pu` of `export-posseq`. The defaults,
+0.94 to 1.10 pu, are UK ESQCR 2002 (230 V +10 %/-6 %: 216.2 to 253.0 V at LV supply
+terminals); ANSI C84.1 Range A service voltage is 0.95 to 1.05 pu.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `networks.voltage_limits.preset` | one of `uk_esqcr`, `ansi_a` or null | null | `uk_esqcr`: 0.94 to 1.10 pu (UK ESQCR, 230 V +10 %/-6 %); `ansi_a`: 0.95 to 1.05 pu (ANSI C84.1 Range A). Sets `vmin_pu` and `vmax_pu`: giving either with another value is an error. null: `vmin_pu` and `vmax_pu` as given. |
 | `networks.voltage_limits.vmin_pu` | number > 0 | `0.94` | Lower limit (pu of the nominal voltage); must be below `vmax_pu`. |
 | `networks.voltage_limits.vmax_pu` | number > 0 | `1.1` | Upper limit (pu of the nominal voltage). |
 

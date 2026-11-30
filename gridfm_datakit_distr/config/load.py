@@ -91,14 +91,16 @@ def validate_config(
 
 def stored_config(data: Mapping[str, Any]) -> GenerationConfig:
     """The resolved config of a dataset's manifest, without what was removed since it was
-    written: the keys ``labels.pf``, ``labels.element_currents``, ``settings.float_precision`` and
-    ``normalisation.loads.model`` (every load is constant power). None changes how the stored data
-    is read (a reader takes each column's type from its file)."""
+    written: the keys ``labels.pf``, ``labels.element_currents``, ``settings.float_precision``,
+    ``normalisation.loads.model`` (every load is constant power) and
+    ``networks.voltage_limits.preset`` (the manifest holds the limits it set). None changes how
+    the stored data is read (a reader takes each column's type from its file)."""
     data = copy.deepcopy(dict(data))
     data.get("labels", {}).pop("pf", None)
     data.get("labels", {}).pop("element_currents", None)
     data.get("settings", {}).pop("float_precision", None)
     data.get("normalisation", {}).get("loads", {}).pop("model", None)
+    data.get("networks", {}).get("voltage_limits", {}).pop("preset", None)
     return GenerationConfig.model_validate(data)
 
 

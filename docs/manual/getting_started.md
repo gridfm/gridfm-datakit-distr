@@ -307,8 +307,8 @@ scenario ([OPF labels](opf.md) has the problem, its scope and the statuses):
   and the node voltages it gives.
 - **Objective** (default preset `economic`): draw the least active power from the source, which is
   the largest use of the PV power net of losses.
-- **Constraints:** every phase-to-neutral voltage within the config's limits (here `uk_esqcr`: 216.2
-  to 253.0 V on this 230 V feeder) and every transformer within its rating.
+- **Constraints:** every phase-to-neutral voltage within the config's limits (here 0.94 to 1.10 pu,
+  UK ESQCR: 216.2 to 253.0 V on this 230 V feeder) and every transformer within its rating.
 - **Class:** `A` when the power flow, which dispatches every PV unit at its available power,
   already respects the limits; `B` when it does not and the OPF has to correct the dispatch.
 - **Verification:** each dispatch is set on the PV units in OpenDSS and the power flow solved
