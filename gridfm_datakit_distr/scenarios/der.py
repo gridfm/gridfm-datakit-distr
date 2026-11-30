@@ -58,8 +58,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import PV, DGProfile, PVProfile, StorageProfile
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import unit_branches
-from gridfm_datakit_distr.model.units import SQRT3
+from gridfm_datakit_distr.model.ground import pair_base_v, unit_branches
 from gridfm_datakit_distr.scenarios.pvgis import PVSeries, draw_record
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.variants.perturbation import Perturbation
@@ -250,18 +249,6 @@ def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int
         ring = list(zip(phases, phases[1:] + phases[:1], strict=True))
         branches += ring if len(phases) > 2 else ring[:1]
     return branches
-
-
-def pair_base_v(model: ElectricalModel, p: int, q: int) -> float:
-    """Nominal voltage (V) of a pair: the phase node's nominal line-to-neutral voltage to a
-    neutral or ground; between two phases √3 times it, across the two halves of a split-phase
-    service (s1, s2) 2 times it."""
-    ln = model.nodes[p].nominal_v_ln
-    if q == GROUND or model.nodes[q].conductor == "n":
-        return ln
-    if {model.nodes[p].conductor, model.nodes[q].conductor} == {"s1", "s2"}:
-        return 2.0 * ln
-    return SQRT3 * ln
 
 
 class VoltageTrip:

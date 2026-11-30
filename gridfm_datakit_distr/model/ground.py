@@ -131,14 +131,21 @@ def is_grounding_reactor(element: Element, model: ElectricalModel) -> bool:
     return bool(first) and not rest and all(model.nodes[k].conductor == "n" for k in first)
 
 
+def pair_base_v(model: ElectricalModel, p: int, q: int) -> float:
+    """Nominal voltage (V) of a pair: the phase node's nominal line-to-neutral voltage to a
+    neutral or ground; between two phases √3 times it, across the two halves of a split-phase
+    service (s1, s2) 2 times it."""
+    ln = model.nodes[p].nominal_v_ln
+    if q == GROUND or model.nodes[q].conductor == "n":
+        return ln
+    if {model.nodes[p].conductor, model.nodes[q].conductor} == {"s1", "s2"}:
+        return 2.0 * ln
+    return float(np.sqrt(3.0)) * ln
+
+
 def pair_nominal_v(model: ElectricalModel, pairs: NDArray[np.int64]) -> NDArray[np.float64]:
-    """Nominal voltage (V) of each pair: the phase node's nominal line-to-neutral voltage, times
-    √3 between two phases."""
-    ln = np.array([model.nodes[int(i)].nominal_v_ln for i in pairs[:, 0]], dtype=np.float64)
-    two_phases = np.array(
-        [j != GROUND and model.nodes[int(j)].conductor != "n" for j in pairs[:, 1]], dtype=bool
-    )
-    return np.where(two_phases, np.sqrt(3.0) * ln, ln)
+    """:func:`pair_base_v` of each row of ``pairs``."""
+    return np.array([pair_base_v(model, int(p), int(q)) for p, q in pairs], dtype=np.float64)
 
 
 def phase_neutral_pairs(
