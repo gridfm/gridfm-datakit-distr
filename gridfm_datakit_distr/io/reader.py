@@ -25,6 +25,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.extract.source import scenario_e
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import unit_branches
@@ -41,6 +42,10 @@ from gridfm_datakit_distr.model.io_parquet import (
 VARIANT_TABLES = (NODES, ELEMENTS, TERMINALS, YPRIM)
 """The tables of a variant's model (Yprims of the tap-independent elements)."""
 UNIT_CLASSES = ("load", "generator")
+MAX_CACHED_VARIANTS = 8
+"""Variants a reader keeps (the most recently read); network states: ``MAX_CACHED_STATES``."""
+MAX_CACHED_STATES = 64
+OPF_TABLES = ("opf/opf_meta", "opf/opf_der", "opf/opf_node_results")
 META_COLUMNS = (
     "scenario_id", "variant_id", "state_id", "pf_status", "source_v_pu", "source_u2",
     "source_u2_angle_rad",
@@ -175,7 +180,9 @@ def _read(path: Path, filters: Any = None, columns: list[str] | None = None) -> 
 
 
 class DatasetReader:
-    """Read a generated dataset; variants and states are cached."""
+    """Read a generated dataset. Each read opens the parts its keys name; the most recent
+    variants and network states are cached (:data:`MAX_CACHED_VARIANTS`,
+    :data:`MAX_CACHED_STATES`)."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -183,13 +190,18 @@ class DatasetReader:
             root / "scenarios" / "scenario_meta",
             columns=[*META_COLUMNS],
         )
+        self.chunk_size = int(Manifest.load(root).config["settings"]["chunk_size"])
         self._variants: dict[str, VariantData] = {}
         self._states: dict[str, sp.csr_matrix] = {}
 
     def variant(self, variant_id: str) -> VariantData:
-        if variant_id not in self._variants:
-            self._variants[variant_id] = self._variant(variant_id)
-        return self._variants[variant_id]
+        found = self._variants.pop(variant_id, None)
+        if found is None:
+            found = self._variant(variant_id)
+            while len(self._variants) >= MAX_CACHED_VARIANTS:
+                self._variants.pop(next(iter(self._variants)))  # the least recently read
+        self._variants[variant_id] = found
+        return found
 
     def _variant(self, variant_id: str) -> VariantData:
         where = [("variant_id", "=", variant_id)]
@@ -198,8 +210,8 @@ class DatasetReader:
         key = part_key(i, k)
         model = VariantTables(self.root, key, variant_id).model()
         y_base = pq.read_table(self.root / "variants" / "ybus" / f"part-{key}.parquet")
-        source = _read(self.root / "variants" / "source", where).sort_by("position")
-        y_rows = _read(self.root / "variants" / "source_yprim", where)
+        source = _part(self.root, "variants/source", key, where).sort_by("position")
+        y_rows = _part(self.root, "variants/source_yprim", key, where)
         position = {p: k for k, p in enumerate(source.column("position").to_pylist())}
         n = len(position)
         y_s = np.zeros((n, n), dtype=np.complex128)
@@ -224,35 +236,59 @@ class DatasetReader:
         )
 
     def _state(self, state_id: str, variant: VariantData) -> sp.csr_matrix:
-        if state_id not in self._states:
+        found = self._states.pop(state_id, None)
+        if found is None:
             t = read_states(self.root, "states/ybus", [("state_id", "=", state_id)])
             if t is None:
                 raise FileNotFoundError(self.root / "states" / "ybus")
-            self._states[state_id] = with_changes(variant.y_base, t)
-        return self._states[state_id]
+            found = with_changes(variant.y_base, t)
+            while len(self._states) >= MAX_CACHED_STATES:
+                self._states.pop(next(iter(self._states)))
+        self._states[state_id] = found
+        return found
+
+    def _rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
+        """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
+        them (``part_key`` of each id's network, variant and chunk)."""
+        by_key: dict[str, list[int]] = {}
+        for sid in ids:
+            i, k, s = split_scenario_id(int(sid))
+            by_key.setdefault(part_key(i, k, s // self.chunk_size), []).append(int(sid))
+        pieces = []
+        for key, mine in by_key.items():
+            path = self.root / table / f"part-{key}.parquet"
+            if path.exists():  # a chunk without rows of this table writes none
+                pieces.append(pq.read_table(path, filters=[("scenario_id", "in", mine)],
+                                            columns=columns))  # fmt: skip
+        if pieces:
+            return pa.concat_tables(pieces)
+        empty = schema.SCENARIO_TABLES[table].empty_table()
+        return empty if columns is None else empty.select(columns)
+
+    def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
+        """The OPF tables of scenarios ``ids`` (a dataset with ``labels.opf.enabled``):
+        ``opf/opf_meta`` for each, ``opf/opf_der`` and ``opf/opf_node_results`` for the solved
+        ones."""
+        return {name: self._rows(name, ids) for name in OPF_TABLES}
 
     def scenarios(self, ids: Sequence[int]) -> Iterator[ScenarioData]:
         """The scenarios ``ids`` (in that order)."""
-        where = [("scenario_id", "in", [int(i) for i in ids])]
         meta = {r["scenario_id"]: r for r in self.meta.filter(_mask(self.meta, ids)).to_pylist()}
         drawn: dict[int, dict[int, complex]] = {}
-        for name, sign in (("loads", 1.0), ("der", -1.0)):
-            t = _read(
-                self.root / "scenarios" / name,
-                where,
-                ["scenario_id", "element_idx", "p_w", "q_var"],
-            )
+        for name, sign in (("scenarios/loads", 1.0), ("scenarios/der", -1.0)):
+            t = self._rows(name, ids, ["scenario_id", "element_idx", "p_w", "q_var"])
             for r in t.to_pylist():
                 s = sign * complex(r["p_w"], r["q_var"])
                 drawn.setdefault(r["scenario_id"], {})[r["element_idx"]] = s
-        nodes = _read(self.root / "scenarios" / "node_results", where).sort_by(
+        nodes = self._rows("scenarios/node_results", ids).sort_by(
             [("scenario_id", "ascending"), ("node_idx", "ascending")]
         )
-        stored: dict[int, NDArray[np.complex128]] = {}
         sids = nodes.column("scenario_id").to_numpy()
         v_all = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
-        for sid in np.unique(sids):
-            stored[int(sid)] = v_all[sids == sid]
+        found, starts = np.unique(sids, return_index=True)  # sorted: one block per scenario
+        stored = {
+            int(sid): block for sid, block in zip(found, np.split(v_all, starts[1:]), strict=True)
+        }
         for sid in ids:
             m = meta[int(sid)]
             variant = self.variant(m["variant_id"])
@@ -269,6 +305,11 @@ class DatasetReader:
                 s_drawn=drawn.get(int(sid), {}),
                 v=stored.get(int(sid)),
             )
+
+
+def _part(root: Path, table: str, key: str, filters: Any) -> pa.Table:
+    """A variant-level table's part ``key`` (written by its variant's first chunk)."""
+    return pq.read_table(root / table / f"part-{key}.parquet", filters=filters)
 
 
 def _mask(table: pa.Table, ids: Sequence[int]) -> pa.Array[Any]:
