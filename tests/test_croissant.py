@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.io import schema
@@ -53,6 +55,18 @@ def test_record_sets_follow_the_schema(dataset: Path) -> None:
     assert "passports-files" in files
     assert all(doc[k] == PLACEHOLDER for k in RAI_PLACEHOLDERS)
     assert doc["rai:dataCollectionType"] == "Simulation"
+
+
+def test_record_sets_describe_the_stored_columns(dataset: Path, tmp_path: Path) -> None:
+    """A dataset of an earlier schema, without a column added since: it is not declared."""
+    old = tmp_path / "old"
+    shutil.copytree(dataset, old)
+    for part in (old / "scenarios" / "scenario_meta").glob("*.parquet"):
+        pq.write_table(pq.read_table(part).drop_columns(["n_pv_tripped"]), part)
+    sets = {r["name"]: r for r in croissant(old)["recordSet"]}
+    names = [f["name"] for f in sets["scenarios/scenario_meta"]["field"]]
+    assert "n_pv_tripped" not in names
+    assert names == [n for n in schema.SCENARIO_META.names if n != "n_pv_tripped"]
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")  # rdflib, inside mlcroissant

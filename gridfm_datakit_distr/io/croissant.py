@@ -2,7 +2,8 @@
 
 ``croissant.json`` describes the dataset in MLCommons Croissant 1.0 (JSON-LD): one file set per
 partitioned table (``<table>/*.parquet``), one file object with its SHA-256 per single-file table,
-one record set per table with the fields of its schema (``io/schema.py``), the passports as a
+one record set per table with the columns its files store (``io/schema.py`` for this schema
+version; an earlier dataset lacks the columns added since), the passports as a
 JSON file set, licences and citations from the passports, and the
 Responsible-AI fields: those this generator knows (how the data were made), the others as
 placeholders for the publisher. Nothing in it depends on the date or the machine, so it is the
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
@@ -119,7 +121,7 @@ def croissant(root: Path) -> dict[str, Any]:
     ]
     distribution: list[dict[str, Any]] = []
     record_sets: list[dict[str, Any]] = []
-    for name, table_schema in {**schema.SCENARIO_TABLES, **schema.TABLES}.items():
+    for name in {**schema.SCENARIO_TABLES, **schema.TABLES}:
         single, parts = root / f"{name}.parquet", root / name
         file_id = f"{name}-files"
         if single.is_file():
@@ -129,12 +131,14 @@ def croissant(root: Path) -> dict[str, Any]:
                 "sha256": _sha256(single),
             })  # fmt: skip
             reference = {"fileObject": {"@id": file_id}}
+            stored = pq.read_schema(single)
         elif parts.is_dir() and any(parts.glob("*.parquet")):
             distribution.append({
                 "@type": "cr:FileSet", "@id": file_id, "name": file_id,
                 "encodingFormat": PARQUET, "includes": f"{name}/*.parquet",
             })  # fmt: skip
             reference = {"fileSet": {"@id": file_id}}
+            stored = pq.read_schema(min(parts.glob("*.parquet")))
         else:
             continue
         record_sets.append(
@@ -151,7 +155,7 @@ def croissant(root: Path) -> dict[str, Any]:
                         "dataType": _data_type(f.type),
                         "source": {**reference, "extract": {"column": f.name}},
                     }
-                    for f in table_schema
+                    for f in stored  # the columns on disk: a dataset of an earlier schema
                 ],
             }
         )
