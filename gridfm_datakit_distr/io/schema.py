@@ -6,7 +6,7 @@ schema gets a new ``SCHEMA_VERSION`` and a migration note.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 import pyarrow as pa
 
@@ -184,160 +184,133 @@ CATALOG_NETWORKS = pa.schema(
 
 # ---------------------------------------------------------------- scenario level (outputs.md §6)
 
-Precision = Literal["mixed", "full"]
+# float32 for currents, powers and setpoints; float64 for voltages, admittances and costs.
 
+SCENARIO_META = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("network_id", pa.string()),
+        _required("variant_id", pa.string()),
+        _nullable("state_id", pa.string()),
+        _nullable("origin", pa.string()),
+        _required("seed", pa.uint64()),
+        _nullable("profile_time_s", pa.int64()),
+        _nullable("pv_time_utc_s", pa.int64()),
+        _required("profile_source", pa.string()),
+        _required("der_penetration", pa.float32()),
+        _nullable("source_v_pu", pa.float32()),
+        _nullable("source_u2", pa.float32()),
+        _nullable("source_u2_angle_rad", pa.float32()),
+        _required("pf_status", pa.string()),
+        _nullable("pf_message", pa.string()),
+        _required("n_off_setpoint", pa.int32()),
+        _nullable("n_pv_tripped", pa.int32()),
+        _required("pf_iterations", pa.int16()),
+        _nullable("residual_rel", pa.float32()),
+        _required("t_solve_s", pa.float32()),
+        _required("t_extract_s", pa.float32()),
+        _required("generator_version", pa.string()),
+        _required("schema_version", pa.string()),
+        _required("engine_versions", pa.string()),
+        _required("config_hash", pa.string()),
+    ]
+)
 
-def _real(precision: Precision) -> pa.DataType:
-    """float32 with ``mixed`` precision (currents, powers, setpoints), else float64."""
-    return pa.float32() if precision == "mixed" else pa.float64()
+NODE_RESULTS = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("node_idx", pa.int32()),
+        _required("v_re", pa.float64()),
+        _required("v_im", pa.float64()),
+    ]
+)
+"""Node voltages; float64. Injections are ``Y_state V``."""
 
+ELEMENT_RESULTS = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("element_idx", pa.int32()),
+        _required("terminal", pa.int8()),
+        _required("position", pa.int8()),
+        _required("i_re", pa.float32()),
+        _required("i_im", pa.float32()),
+    ]
+)
 
-def scenario_meta(precision: Precision) -> pa.Schema:
-    real = _real(precision)
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("network_id", pa.string()),
-            _required("variant_id", pa.string()),
-            _nullable("state_id", pa.string()),
-            _nullable("origin", pa.string()),
-            _required("seed", pa.uint64()),
-            _nullable("profile_time_s", pa.int64()),
-            _nullable("pv_time_utc_s", pa.int64()),
-            _required("profile_source", pa.string()),
-            _required("der_penetration", real),
-            _nullable("source_v_pu", real),
-            _nullable("source_u2", real),
-            _nullable("source_u2_angle_rad", real),
-            _required("pf_status", pa.string()),
-            _nullable("pf_message", pa.string()),
-            _required("n_off_setpoint", pa.int32()),
-            _nullable("n_pv_tripped", pa.int32()),
-            _required("pf_iterations", pa.int16()),
-            _nullable("residual_rel", real),
-            _required("t_solve_s", real),
-            _required("t_extract_s", real),
-            _required("generator_version", pa.string()),
-            _required("schema_version", pa.string()),
-            _required("engine_versions", pa.string()),
-            _required("config_hash", pa.string()),
-        ]
-    )
+LOADS = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("element_idx", pa.int32()),
+        _required("p_w", pa.float32()),
+        _required("q_var", pa.float32()),
+        _nullable("zip", pa.string()),
+    ]
+)
 
+DER = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("element_idx", pa.int32()),
+        _required("der_type", pa.string()),
+        _required("p_w", pa.float32()),
+        _required("q_var", pa.float32()),
+        _required("p_avail_w", pa.float32()),
+        _required("s_rated_va", pa.float32()),
+        _nullable("tripped", pa.bool_()),
+    ]
+)
 
-def node_results(precision: Precision) -> pa.Schema:
-    """Node voltages; float64 in both precisions. Injections are ``Y_state V``."""
-    del precision
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("node_idx", pa.int32()),
-            _required("v_re", pa.float64()),
-            _required("v_im", pa.float64()),
-        ]
-    )
+OPF_META = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("opf_status", pa.string()),
+        _nullable("opf_message", pa.string()),
+        _required("opf_class", pa.string()),
+        _required("cost_preset", pa.string()),
+        _required("source_c1", pa.float64()),
+        _required("source_c2", pa.float64()),
+        _nullable("objective", pa.float64()),
+        _nullable("source_p_w", pa.float64()),
+        _nullable("iterations", pa.int32()),
+        _nullable("t_solve_s", pa.float32()),
+        _nullable("curtailment_w", pa.float32()),
+        _nullable("verified", pa.bool_()),
+        _nullable("verify_reason", pa.string()),
+        _nullable("verify_max_dv_pu", pa.float64()),
+        _nullable("verify_max_bound_excess_pu", pa.float64()),
+        _nullable("controls_hold", pa.bool_()),
+        _nullable("n_vmin_active", pa.int32()),
+        _nullable("n_vmax_active", pa.int32()),
+        _nullable("n_rating_active", pa.int32()),
+        _nullable("opf_start", pa.string()),
+    ]
+)
+"""``opf/opf_meta``: one row per scenario of a dataset with OPF labels."""
 
-
-def element_results(precision: Precision) -> pa.Schema:
-    real = _real(precision)
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("element_idx", pa.int32()),
-            _required("terminal", pa.int8()),
-            _required("position", pa.int8()),
-            _required("i_re", real),
-            _required("i_im", real),
-        ]
-    )
-
-
-def loads(precision: Precision) -> pa.Schema:
-    real = _real(precision)
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("element_idx", pa.int32()),
-            _required("p_w", real),
-            _required("q_var", real),
-            _nullable("zip", pa.string()),
-        ]
-    )
-
-
-def der(precision: Precision) -> pa.Schema:
-    real = _real(precision)
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("element_idx", pa.int32()),
-            _required("der_type", pa.string()),
-            _required("p_w", real),
-            _required("q_var", real),
-            _required("p_avail_w", real),
-            _required("s_rated_va", real),
-            _nullable("tripped", pa.bool_()),
-        ]
-    )
-
-
-def opf_meta(precision: Precision) -> pa.Schema:
-    """``opf/opf_meta``: one row per scenario of a dataset with OPF labels."""
-    real = _real(precision)
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("opf_status", pa.string()),
-            _nullable("opf_message", pa.string()),
-            _required("opf_class", pa.string()),
-            _required("cost_preset", pa.string()),
-            _required("source_c1", pa.float64()),
-            _required("source_c2", pa.float64()),
-            _nullable("objective", pa.float64()),
-            _nullable("source_p_w", pa.float64()),
-            _nullable("iterations", pa.int32()),
-            _nullable("t_solve_s", real),
-            _nullable("curtailment_w", real),
-            _nullable("verified", pa.bool_()),
-            _nullable("verify_reason", pa.string()),
-            _nullable("verify_max_dv_pu", pa.float64()),
-            _nullable("verify_max_bound_excess_pu", pa.float64()),
-            _nullable("controls_hold", pa.bool_()),
-            _nullable("n_vmin_active", pa.int32()),
-            _nullable("n_vmax_active", pa.int32()),
-            _nullable("n_rating_active", pa.int32()),
-            _nullable("opf_start", pa.string()),
-        ]
-    )
-
-
-def opf_der(precision: Precision) -> pa.Schema:
-    """``opf/opf_der``: the dispatch of each PV unit, for the solved scenarios."""
-    real = _real(precision)
-    return pa.schema(
-        [
-            _required("scenario_id", pa.int64()),
-            _required("element_idx", pa.int32()),
-            _required("p_w", real),
-            _required("q_var", real),
-            _required("q_max_var", real),
-            _required("c1", pa.float64()),
-            _required("c2", pa.float64()),
-        ]
-    )
-
+OPF_DER = pa.schema(
+    [
+        _required("scenario_id", pa.int64()),
+        _required("element_idx", pa.int32()),
+        _required("p_w", pa.float32()),
+        _required("q_var", pa.float32()),
+        _required("q_max_var", pa.float32()),
+        _required("c1", pa.float64()),
+        _required("c2", pa.float64()),
+    ]
+)
+"""``opf/opf_der``: the dispatch of each PV unit, for the solved scenarios."""
 
 SCENARIO_TABLES = {
-    "scenarios/scenario_meta": scenario_meta,
-    "scenarios/node_results": node_results,
-    "scenarios/element_results": element_results,
-    "scenarios/loads": loads,
-    "scenarios/der": der,
-    "opf/opf_meta": opf_meta,
-    "opf/opf_der": opf_der,
-    "opf/opf_node_results": node_results,
+    "scenarios/scenario_meta": SCENARIO_META,
+    "scenarios/node_results": NODE_RESULTS,
+    "scenarios/element_results": ELEMENT_RESULTS,
+    "scenarios/loads": LOADS,
+    "scenarios/der": DER,
+    "opf/opf_meta": OPF_META,
+    "opf/opf_der": OPF_DER,
+    "opf/opf_node_results": NODE_RESULTS,
 }
-"""Scenario-level tables (one part per chunk) -> schema for a precision."""
+"""Scenario-level tables (one part per chunk) -> schema."""
 
 # ---------------------------------------------------------------- Kron view (outputs.md §7.1)
 

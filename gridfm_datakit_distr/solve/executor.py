@@ -476,7 +476,6 @@ def _unit_tables(
     runner = slot.runner
     assert runner is not None
     assert slot.variant is not None
-    precision = config.settings.float_precision
     runner.begin_unit()
     if slot.kron is not None:
         slot.kron.begin_unit()
@@ -496,13 +495,11 @@ def _unit_tables(
     engines = versions_of(runner)
     if slot.opf is not None:
         engines["casadi"] = version("casadi")
-    found = chunk_tables(
-        runner, outcomes, precision=precision, config_hash=digest, versions=engines
-    )
+    found = chunk_tables(runner, outcomes, config_hash=digest, versions=engines)
     if slot.opf is not None:
-        found.update(slot.opf.tables(opf_rows, precision))
+        found.update(slot.opf.tables(opf_rows))
     for name, table in found.items():
-        out[name] = (chunk_key, table, schema.SCENARIO_TABLES[name](precision))
+        out[name] = (chunk_key, table, schema.SCENARIO_TABLES[name])
     for name, table in state_tables(runner.new_states(), runner.y_base).items():
         expected = STATES_PART if name == "states/states" else schema.TABLES[name]
         out[name] = (chunk_key, table, expected)

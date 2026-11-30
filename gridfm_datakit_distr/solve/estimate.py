@@ -10,7 +10,7 @@ by the executor, 6-core workstation):
   one's setpoints are set and checked through the engine's API. Networks with regulator or
   capacitor controls settle every scenario: IEEE 13 takes 1.2 times the estimate, IEEE 8500 22
   times. The Kron view, when on, adds its own solve (not in the estimate);
-- bytes per row as below (mixed and full precision; the views are float64 in both), plus a fixed
+- bytes per row as below (the views are float64), plus a fixed
   part per variant (its model tables and admittance, ~500 bytes per node).
 
 These are estimates of the order of magnitude, for planning; the run itself measures.
@@ -33,13 +33,10 @@ SECONDS = (3.7e-3, 0.03e-6, 22.4e-6)
 """Seconds per scenario: constant, per node, per customer (measured without views)."""
 CONTROLS_FACTOR = 22.0
 """Measured on IEEE 8500 (12 regulators, 9 capacitor controls) against the estimate."""
-BYTES = {
-    "mixed": {"meta": 374.0, "node": 10.6, "element": 4.2, "load": 8.4, "der": 7.8},
-    "full": {"meta": 392.0, "node": 10.6, "element": 6.3, "load": 16.3, "der": 12.6},
-}
+BYTES = {"meta": 374.0, "node": 10.6, "element": 4.2, "load": 8.4, "der": 7.8}
 """Bytes per row of the scenario tables in chunks of hundreds of scenarios: the part files of
 CSIRO n21_f3, one variant of 2000 scenarios in chunks of 500, PV at 30 % of the customers, written
-by generator 0.3.0.dev1 (``node``: voltages only, float64 in both precisions; ``element`` only with
+by generator 0.3.0.dev1 (``node``: voltages only, float64; ``element`` only with
 ``labels.element_currents``; ``meta`` is high because every row group of 16 scenarios carries its
 own dictionaries). ``meta`` then raised by the source-unbalance columns at their default, 17 and
 19 B per scenario (500 scenarios of one chunk, rewritten without them; 28 and 40 B when drawn)."""
@@ -82,7 +79,7 @@ def estimate_network(prepared: PreparedNetwork, config: GenerationConfig) -> Net
     pv = customers * mean_of(config.der.pv.penetration)
     pv *= 1 + mean_of(config.der.storage.share)  # storage units: rows of `der` too
     pv += customers // DG_EVERY if config.der.dg.enabled else 0  # DG rows
-    b = BYTES[config.settings.float_precision]
+    b = BYTES
     size = b["meta"] + b["node"] * nodes + b["load"] * customers + b["der"] * pv
     if config.labels.element_currents:
         size += b["element"] * element_rows

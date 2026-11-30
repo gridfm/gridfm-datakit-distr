@@ -94,14 +94,6 @@ def _data_type(t: pa.DataType) -> str:
     return "sc:Text"
 
 
-def _tables(manifest: Manifest) -> dict[str, pa.Schema]:
-    """Every table of the contract and its schema in this dataset's precision."""
-    precision = manifest.config["settings"]["float_precision"]
-    tables = {name: build(precision) for name, build in schema.SCENARIO_TABLES.items()}
-    tables.update(schema.TABLES)
-    return tables
-
-
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as f:
@@ -127,7 +119,7 @@ def croissant(root: Path) -> dict[str, Any]:
     ]
     distribution: list[dict[str, Any]] = []
     record_sets: list[dict[str, Any]] = []
-    for name, table_schema in _tables(manifest).items():
+    for name, table_schema in {**schema.SCENARIO_TABLES, **schema.TABLES}.items():
         single, parts = root / f"{name}.parquet", root / name
         file_id = f"{name}-files"
         if single.is_file():

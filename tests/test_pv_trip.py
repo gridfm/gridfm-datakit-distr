@@ -473,7 +473,6 @@ def test_oriented_units_trip_from_their_class_series(
 
     data = copy.deepcopy(CONFIG)
     data["der"] = {"pv": {"penetration": 1.0, "kwp": 30.0, "trip": TRIP}}
-    data["settings"]["float_precision"] = "full"
     section = {**ORIENTED, "startyear": 2020, "endyear": 2020, "locations": {"t/*": LONDON}}
     data["scenarios"]["pv_profile"] = {"provider": "pvgis", "pvgis": section}
     data["scenarios"]["source_voltage_pu"] = {"distribution": "uniform", "low": 1.0, "high": 1.12}

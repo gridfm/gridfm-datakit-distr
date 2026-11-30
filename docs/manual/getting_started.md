@@ -252,7 +252,7 @@ reproduces its own labels, with no engine in between.
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
 
 loop = closed_loop(scenario)  # solves the power flow from the tables, compares it with the stored v
-assert loop.max_dv_pu < 1e-6  # pu of each node's base; float32 setpoints (float_precision: mixed)
+assert loop.max_dv_pu < 1e-6  # pu of each node's base; the setpoints are float32
 print(f"the tables alone reproduce the stored voltages at all {len(v)} nodes within 1e-6 pu")
 ```
 

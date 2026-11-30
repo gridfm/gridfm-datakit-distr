@@ -40,7 +40,7 @@ def test_estimate_counts_the_rows(tmp_path: Path) -> None:
     assert e.seconds_per_scenario == pytest.approx(
         SECONDS[0] + SECONDS[1] * e.nodes + SECONDS[2] * 6
     )
-    b = BYTES["mixed"]
+    b = BYTES
     floor = b["meta"] + b["node"] * e.nodes + b["load"] * 6
     assert e.bytes_per_scenario > floor  # plus PV and the positive-sequence view (default on)
     assert e.bytes_per_variant > 0

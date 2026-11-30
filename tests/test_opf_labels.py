@@ -113,7 +113,7 @@ def test_every_scenario_has_an_opf_row(dataset: Path) -> None:
     )
     for name in ("opf/opf_meta", "opf/opf_der", "opf/opf_node_results"):
         for part in sorted((dataset / name).glob("part-*.parquet")):
-            schema.check_schema(pq.read_table(part), schema.SCENARIO_TABLES[name]("mixed"), name)
+            schema.check_schema(pq.read_table(part), schema.SCENARIO_TABLES[name], name)
 
 
 def test_the_slice_feeder_is_solved_and_verified(dataset: Path) -> None:
@@ -185,7 +185,7 @@ def test_a_variant_without_pv_is_solved(tmp_path: Path) -> None:
 
 
 def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
-    common = {"networks.include": ["t/lv"], "settings.float_precision": "full"}
+    common = {"networks.include": ["t/lv"]}
     out, without = tmp_path / "out", tmp_path / "without"
     data = config(**{
         **common, "der.storage": {"share": 1.0, "kw": 20.0},
@@ -227,7 +227,6 @@ def test_a_drawn_pv_reactive_power_meets_its_setpoints(tmp_path: Path) -> None:
     pv = {"penetration": 1.0, "kwp": 5.0, "reactive_mode": "uniform", "reactive_threshold": 0.0}
     data = config(**{
         "networks.include": ["t/lv"], "der.pv": pv, "scenarios.n_scenarios_per_variant": 12,
-        "settings.float_precision": "full",
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     meta = read(out, "scenarios/scenario_meta").to_pylist()
@@ -249,7 +248,6 @@ def test_a_drawn_pv_reactive_power_meets_its_setpoints(tmp_path: Path) -> None:
 DG_ONLY: dict[str, Any] = {
     "networks.include": ["t/dg"],
     "der.pv.penetration": 0.0,
-    "settings.float_precision": "full",
     # a lower bound the uncontrolled loads cross: class B scenarios without DG
     "networks.voltage_limits": {"vmin_pu": 0.97, "vmax_pu": 1.10},
 }
@@ -274,13 +272,14 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     assert all(sum(r[k] for k in active) >= 1 for r in opf.values())
     (net,) = Manifest.load(out).networks
     p_max = net["dg"]["p_max_w"]
+    p_max32 = float(np.float32(p_max))  # q_max_var is stored as float32
     der = read(out, "scenarios/der").to_pylist()
     dg_idx = {r["element_idx"] for r in der if r["der_type"] == "dg"}
     assert len(dg_idx) == 2
     rows = read(out, "opf/opf_der").to_pylist()
     assert {r["element_idx"] for r in rows} == dg_idx
     assert len(rows) == 2 * len(opf)
-    assert {(r["c1"], r["c2"], r["q_max_var"]) for r in rows} == {(0.1, 0.0, p_max)}
+    assert {(r["c1"], r["c2"], r["q_max_var"]) for r in rows} == {(0.1, 0.0, p_max32)}
     tol = 1e-6 * p_max
     assert all(-tol <= r["p_w"] <= p_max + tol and -tol <= r["q_var"] <= p_max + tol for r in rows)
     assert sum(r["p_w"] for r in rows) > 0.1 * p_max
@@ -344,7 +343,7 @@ def test_a_derated_dg_is_bounded_by_its_available_capacity(tmp_path: Path) -> No
     assert all(r["p_w"] == r["q_var"] == 0.0 for r in off)
     (net,) = Manifest.load(out).networks
     half = 0.5 * net["dg"]["p_max_w"]
-    assert {r["q_max_var"] for r in on} == {half}
+    assert {r["q_max_var"] for r in on} == {float(np.float32(half))}  # stored as float32
     tol = 1e-6 * half
     assert all(-tol <= r["p_w"] <= half + tol and -tol <= r["q_var"] <= half + tol for r in on)
     assert any(r["p_w"] >= half - tol for r in on)  # the derated bound is active
@@ -419,7 +418,7 @@ def test_a_class_b_scenario_with_nothing_to_dispatch_is_not_solved(tmp_path: Pat
 def test_without_violations_every_scenario_is_class_a_at_full_output(tmp_path: Path) -> None:
     out = tmp_path / "out"
     data = config(**{
-        "der.pv.kwp": 2.0, "networks.include": ["t/lv"], "settings.float_precision": "full",
+        "der.pv.kwp": 2.0, "networks.include": ["t/lv"],
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     opf = read(out, "opf/opf_meta").to_pylist()
@@ -439,7 +438,6 @@ def sampled(tmp_path_factory: pytest.TempPathFactory) -> Path:
     out = root / "out"
     data = config(**{
         "labels.opf.costs": "sampled", "networks.include": ["t/lv"],
-        "settings.float_precision": "full",
     })  # fmt: skip
     generate(data, out, catalog=catalog(root), root=root)
     return out
@@ -454,7 +452,9 @@ def test_stored_costs_reproduce_the_objective(sampled: Path) -> None:
         p0 = m["source_p_w"]
         cost = m["source_c1"] * p0 + m["source_c2"] * p0**2
         cost += sum(r["c1"] * r["p_w"] + r["c2"] * r["p_w"] ** 2 for r in mine)
-        assert cost == pytest.approx(m["objective"], rel=1e-9, abs=1e-6)
+        # p_w is stored as float32: each unit's cost moves by at most |c1 + 2 c2 p| ulp(p) / 2
+        rounding = sum(abs(r["c1"] + 2 * r["c2"] * r["p_w"]) * abs(r["p_w"]) for r in mine) * 2**-24
+        assert abs(cost - m["objective"]) <= rounding + 1e-9 * abs(m["objective"]) + 1e-6
 
 
 def test_sampled_costs_differ_by_unit_and_scenario(sampled: Path) -> None:

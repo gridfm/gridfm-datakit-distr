@@ -752,7 +752,6 @@ def test_a_pvgis_dataset_records_its_series(tmp_path: Path, http: Callable[..., 
 
     data = copy.deepcopy(CONFIG)
     data["der"] = {"pv": {"penetration": 1.0}}
-    data["settings"]["float_precision"] = "full"
     data["scenarios"]["pv_profile"] = {
         "provider": "pvgis",
         "pvgis": {"startyear": 2020, "endyear": 2020, "locations": {"t/*": LONDON}},
@@ -775,7 +774,7 @@ def test_a_pvgis_dataset_records_its_series(tmp_path: Path, http: Callable[..., 
         p = float(((m["pv_time_utc_s"] - s.start_s) // 3600) % 997)
         kwp = [kw for _, kw in sorted(variants[m["variant_id"]].items())]
         rows = [r for r in der if r["scenario_id"] == m["scenario_id"] and r["der_type"] == "pv"]
-        assert [r["p_avail_w"] for r in rows] == [k * p for k in kwp]
+        assert [r["p_avail_w"] for r in rows] == np.float32([k * p for k in kwp]).tolist()
 
     manifest = Manifest.load(out)
     record = manifest.networks[0]["pvgis"]

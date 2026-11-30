@@ -994,11 +994,6 @@ class Settings(_Config):
         description="Scenarios per work unit: one Parquet part per scenario table, the unit of "
         "scheduling, resume and failure, held in memory until written.",
     )
-    float_precision: Literal["mixed", "full"] = Field(
-        default="mixed",
-        description="`mixed`: float32 for currents, powers and setpoints, float64 for voltages "
-        "and admittances; `full`: float64 everywhere ([Outputs](outputs.md#1-conventions)).",
-    )
     residual_sample_rate: float = Field(
         default=0.01,
         ge=0,

@@ -60,7 +60,7 @@ def test_generate_writes_verified_opf_labels(
         parts = sorted((out / name).glob("part-*.parquet"))
         assert parts, name
         for part in parts:
-            schema.check_schema(pq.read_table(part), schema.SCENARIO_TABLES[name]("mixed"), name)
+            schema.check_schema(pq.read_table(part), schema.SCENARIO_TABLES[name], name)
 
     rows, ids = rows_of(out, "csiro_enwl/n02_f5")
     assert len(rows) == len(ids) == 6

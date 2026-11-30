@@ -31,8 +31,7 @@ This document is the contract between the generator and its consumers (models, b
 
 **Precision.**
 - `float64`: voltages, admittances (Yprim, Ybus), anything used in physics checks.
-- `float32` (with `settings.float_precision: mixed`, the default): currents, powers, setpoints.
-- `float_precision: full` → `float64` everywhere.
+- `float32`: currents, powers, setpoints.
 
 **Files.** Apache Parquet, zstd compression (dictionaries only for string columns; integer keys `scenario_id`, `*_idx` delta-encoded), each written to a temporary name and renamed into place. A table with a `scenario_id` column is written in row groups of 16 scenarios each (every scenario of a part has as many rows), so a reader filtering on `scenario_id` decodes 16 scenarios, not the whole part; other tables in one row group up to 2^20 rows. Tables are written in parts, one per work unit: variant-level tables `part-{network_idx:05d}-{variant_idx:04d}.parquet`, scenario-level tables `part-{network_idx:05d}-{variant_idx:04d}-{chunk:05d}.parquet` (`network_idx`: the network's index in the dataset, `catalog/networks`). State-level tables are written in chunk parts during generation and merged into single files when the dataset is complete (a state met by several chunks is stored once).
 
@@ -209,9 +208,10 @@ there, or with more than one, fails generation). With these and `Y_state` (§5),
 `scenarios/loads` and `scenarios/der` determine the voltages of `scenarios/node_results`: the
 reference loader `gridfm_datakit_distr.io.reader` and the power flow of
 `gridfm_datakit_distr.validate.closed_loop` reproduce them without OpenDSS. The tests require
-agreement within 1e-6 pu at either float precision. Measured on ten catalog networks: 2.5e-8 to
-9.0e-8 pu with `mixed`; with `full`, below 4e-10 pu on six of them and 3.6e-9 to 1.7e-8 pu on
-IEEE 13, 37, 123 and EDP industrial. On those four the limit is the stored OpenDSS solution, which
+agreement within 1e-6 pu. Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
+float32 setpoints. Float64 setpoints (an earlier option) gave below 4e-10 pu on six of them and
+3.6e-9 to 1.7e-8 pu on IEEE 13, 37, 123 and EDP industrial, where the limit is the stored OpenDSS
+solution, which
 satisfies the stored equations less exactly than the re-solved one (near-ideal switches on IEEE 13
 and 123, a zone tied to ground only by cable capacitance on IEEE 37).
 

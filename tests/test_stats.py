@@ -107,7 +107,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path) -> None:
     assert stats["t/feeder"].histograms["line_loading"].n > 0
     assert stats["t/feeder"].histograms["neutral_loading"].n > 0
     assert "line_loading" not in stats["t/reg"].histograms  # no load against a default ampacity
-    # the recomputed currents equal the stored ones (float32 in mixed precision)
+    # the recomputed currents equal the stored ones (float32)
     from gridfm_datakit_distr.stats import physics as module
 
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()

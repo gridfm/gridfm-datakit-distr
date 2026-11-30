@@ -18,10 +18,10 @@ from tests.test_executor import CONFIG, catalog
 
 
 def test_the_store_reads_back_what_the_generation_computed(tmp_path: Path) -> None:
-    """With element currents stored in full precision, the store's ``Yprim · V`` at each
-    scenario's state equals them bitwise; customers are the variant's enabled loads by name."""
+    """With element currents stored (float32), the store's ``Yprim · V`` at each scenario's
+    state, rounded to float32, equals them bitwise; customers are the variant's enabled loads by
+    name."""
     data = {**CONFIG, "labels": {"element_currents": True}}
-    data["settings"] = {**CONFIG["settings"], "float_precision": "full"}
     cfg = GenerationConfig.model_validate(data)
     out = tmp_path / "out"
     generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
@@ -43,7 +43,7 @@ def test_the_store_reads_back_what_the_generation_computed(tmp_path: Path) -> No
                         pc.equal(currents["scenario_id"], pa.scalar(o.scenario_id))
                     )
                     expected = rows["i_re"].to_numpy() + 1j * rows["i_im"].to_numpy()
-                    assert np.array_equal(o.i_pd, expected)
+                    assert np.array_equal(o.i_pd.astype(np.complex64), expected)
                     seen += 1
             assert seen == 5
             states.append(len(store._models))

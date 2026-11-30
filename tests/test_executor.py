@@ -327,6 +327,7 @@ def test_a_dataset_of_an_earlier_config_is_exported(tmp_path: Path) -> None:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest["config"]["labels"]["pf"] = True
     manifest["config"]["normalisation"]["loads"]["model"] = "as_is"
+    manifest["config"]["settings"]["float_precision"] = "full"
     path.write_text(json.dumps(manifest), encoding="utf-8")
     [result] = export_posseq(out, tmp_path / "export")
     assert result.statuses == {"converged": 5}
@@ -460,7 +461,6 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(tmp_pat
         data = copy.deepcopy(CONFIG)
         data["variants"]["n_variants"] = 3
         data["scenarios"]["n_scenarios_per_variant"] = 3
-        data["settings"]["float_precision"] = "full"  # setpoints stored as float64
         if scale is not None:
             data["scenarios"]["profiles"] = {"synthetic": {"variant_scale": scale}}
         out = tmp_path / name
@@ -494,8 +494,9 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(tmp_pat
         assert (a["scenario_id"], a["element_idx"]) == (b["scenario_id"], b["element_idx"])
         vid = variant_of[a["scenario_id"]]
         level = levels.get(vid, 1.0)
-        assert a["p_w"] == pytest.approx(level * b["p_w"], rel=1e-12)
-        assert a["q_var"] == pytest.approx(level * b["q_var"], rel=1e-12)
+        # both stored as float32: two roundings of half an ulp each
+        assert a["p_w"] == pytest.approx(level * b["p_w"], rel=2**-23)
+        assert a["q_var"] == pytest.approx(level * b["q_var"], rel=2**-23)
         seen.add(vid)
     assert set(levels) <= seen
 

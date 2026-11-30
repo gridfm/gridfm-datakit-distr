@@ -217,7 +217,6 @@ def test_an_oriented_dataset_reads_each_units_class_series(
 
     data = copy.deepcopy(CONFIG)
     data["der"] = {"pv": {"penetration": 1.0}}
-    data["settings"]["float_precision"] = "full"
     section = {**ORIENTED, "startyear": 2020, "endyear": 2020, "locations": {"t/*": LONDON}}
     data["scenarios"]["pv_profile"] = {"provider": "pvgis", "pvgis": section}
     config_path = tmp_path / "c.yaml"
@@ -259,7 +258,7 @@ def test_an_oriented_dataset_reads_each_units_class_series(
         kwp, classes = drawn["pv_kwp"], drawn["pv_orientation"]
         rows = [r for r in der if r["scenario_id"] == m["scenario_id"] and r["der_type"] == "pv"]
         expected = [kwp[e] * class_power(*classes[e])(i) for e in sorted(kwp)]
-        assert [r["p_avail_w"] for r in rows] == expected
+        assert [r["p_avail_w"] for r in rows] == np.float32(expected).tolist()
         seen |= {tuple(c) for c in classes.values()}
     assert len(seen) > 1  # units of the dataset read different series
 

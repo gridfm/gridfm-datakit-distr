@@ -43,10 +43,7 @@ def test_record_sets_follow_the_schema(dataset: Path) -> None:
     assert {"scenarios/node_results", "states/states"} <= set(sets)
     assert not any(name.startswith("views/") for name in sets)  # no view by default
     for name, record_set in sets.items():
-        expected = (
-            schema.SCENARIO_TABLES[name]("mixed") if name in schema.SCENARIO_TABLES
-            else schema.TABLES[name]
-        )  # fmt: skip
+        expected = {**schema.SCENARIO_TABLES, **schema.TABLES}[name]
         assert [f["name"] for f in record_set["field"]] == expected.names, name
     files = {d["@id"]: d for d in doc["distribution"]}
     states = files["states/states-files"]

@@ -111,7 +111,6 @@ def chunk_tables(
     runner: VariantRunner,
     outcomes: Sequence[ScenarioOutcome],
     *,
-    precision: schema.Precision,
     config_hash: str,
     versions: dict[str, str],
 ) -> dict[str, pa.Table]:
@@ -158,11 +157,7 @@ def chunk_tables(
         }
         for o in outcomes
     ]
-    tables = {
-        "scenarios/scenario_meta": pa.Table.from_pylist(
-            meta, schema=schema.scenario_meta(precision)
-        )
-    }
+    tables = {"scenarios/scenario_meta": pa.Table.from_pylist(meta, schema=schema.SCENARIO_META)}
 
     drawn = [o for o in outcomes if o.load_p_w.size]
     tables["scenarios/loads"] = concat_cast(
@@ -178,7 +173,7 @@ def chunk_tables(
             )
             for o in drawn
         ],
-        schema.loads(precision),
+        schema.LOADS,
     )
     der_parts = []
     for o in drawn:
@@ -204,7 +199,7 @@ def chunk_tables(
                 },
             )
         )
-    tables["scenarios/der"] = concat_cast(der_parts, schema.der(precision))
+    tables["scenarios/der"] = concat_cast(der_parts, schema.DER)
     converged = [o for o in outcomes if o.pf_status == "converged"]
     n_nodes = len(runner.model.nodes)
     node_idx = np.arange(n_nodes, dtype=np.int32)
@@ -238,15 +233,15 @@ def chunk_tables(
                     }
                 )
             )
-    tables["scenarios/node_results"] = concat_cast(node_parts, schema.node_results(precision))
+    tables["scenarios/node_results"] = concat_cast(node_parts, schema.NODE_RESULTS)
     if element_currents:
-        target = schema.element_results(precision)
+        target = schema.ELEMENT_RESULTS
         tables["scenarios/element_results"] = concat_cast(element_parts, target)
     return tables
 
 
 def concat_cast(parts: list[pa.Table], target: pa.Schema) -> pa.Table:
-    """Concatenate and cast to ``target`` (precision, nullability); an empty table if no part."""
+    """Concatenate and cast to ``target`` (types, nullability); an empty table if no part."""
     if not parts:
         return target.empty_table()
     return pa.concat_tables([p.cast(target) for p in parts])

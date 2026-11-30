@@ -26,10 +26,10 @@ from gridfm_datakit_distr.views.stored import VariantStore
 from tests.test_executor import catalog, config
 
 
-@pytest.fixture(scope="module", params=["full", "mixed"])
-def dataset(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    root = tmp_path_factory.mktemp(request.param)
-    generate(config(float_precision=request.param), root / "out", catalog=catalog(root), root=root)
+@pytest.fixture(scope="module")
+def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("reader")
+    generate(config(), root / "out", catalog=catalog(root), root=root)
     return root / "out"
 
 

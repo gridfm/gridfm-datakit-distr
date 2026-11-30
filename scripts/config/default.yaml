@@ -60,4 +60,3 @@ settings:
   data_dir: ./data
   num_processes: null # null: one per core
   chunk_size: 500 # scenarios per output part
-  float_precision: mixed # mixed: float64 voltages, float32 currents and setpoints

@@ -91,10 +91,12 @@ def validate_config(
 
 def stored_config(data: Mapping[str, Any]) -> GenerationConfig:
     """The resolved config of a dataset's manifest, without what was removed since it was
-    written: the key ``labels.pf`` and the value ``as_is`` of ``normalisation.loads.model``
-    (replaced by the default). Neither changes how the stored data is read."""
+    written: the keys ``labels.pf`` and ``settings.float_precision`` and the value ``as_is`` of
+    ``normalisation.loads.model`` (replaced by the default). None changes how the stored data is
+    read (a reader takes each column's type from its file)."""
     data = copy.deepcopy(dict(data))
     data.get("labels", {}).pop("pf", None)
+    data.get("settings", {}).pop("float_precision", None)
     loads = data.get("normalisation", {}).get("loads", {})
     if loads.get("model") == "as_is":
         del loads["model"]

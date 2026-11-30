@@ -66,7 +66,7 @@ def test_every_documented_table_has_its_schema() -> None:
     )
     for name, columns in documented.items():
         if name in schema.SCENARIO_TABLES:
-            actual = schema.SCENARIO_TABLES[name]("mixed").names
+            actual = schema.SCENARIO_TABLES[name].names
         elif name in schema.TABLES:
             actual = schema.TABLES[name].names
         else:
@@ -86,11 +86,10 @@ def test_the_docs_state_the_schema_version() -> None:
 
 
 def test_precision() -> None:
-    mixed, full = schema.node_results("mixed"), schema.node_results("full")
-    assert mixed.field("v_re").type == full.field("v_re").type == pa.float64()
-    mixed, full = schema.element_results("mixed"), schema.element_results("full")
-    assert mixed.field("i_re").type == pa.float32()
-    assert full.field("i_re").type == pa.float64()
+    """Voltages are float64; currents and setpoints float32."""
+    assert schema.NODE_RESULTS.field("v_re").type == pa.float64()
+    assert schema.ELEMENT_RESULTS.field("i_re").type == pa.float32()
+    assert schema.LOADS.field("p_w").type == pa.float32()
 
 
 # ------------------------------------------------------------------- writer and manifest
@@ -187,16 +186,15 @@ def run_chunk(
     return runner, result, [runner.run(s) for s in range(6)]
 
 
-@pytest.mark.parametrize("precision", ["mixed", "full"])
-def test_chunk_tables(tmp_path: Path, precision: schema.Precision) -> None:
+def test_chunk_tables(tmp_path: Path) -> None:
     runner, result, outcomes = run_chunk(
         tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 1.0}}, controls={"mode": "as_is"},
         labels={"element_currents": True},
     )  # fmt: skip
     versions = {"generator": __version__, "opendss": "x"}
-    tables = chunk_tables(runner, outcomes, precision=precision, config_hash="h", versions=versions)
+    tables = chunk_tables(runner, outcomes, config_hash="h", versions=versions)
     for name, table in tables.items():
-        schema.check_schema(table, schema.SCENARIO_TABLES[name](precision), name)
+        schema.check_schema(table, schema.SCENARIO_TABLES[name], name)
     converged = sum(o.pf_status == "converged" for o in outcomes)
     assert tables["scenarios/scenario_meta"].num_rows == 6
     meta = tables["scenarios/scenario_meta"].select(["state_id", "origin"]).to_pydict()
@@ -217,7 +215,7 @@ def test_states_are_consolidated_with_their_counts(tmp_path: Path) -> None:
     new = runner.new_states()
     assert new
     half = dict(list(new.items())[len(new) // 2 :])
-    meta = chunk_tables(runner, outcomes, precision="mixed", config_hash="h", versions=versions)
+    meta = chunk_tables(runner, outcomes, config_hash="h", versions=versions)
 
     def write_chunk(writer: DatasetWriter, chunk: int, met: dict[str, Any]) -> None:
         for name, table in state_tables(met, runner.y_base).items():
@@ -228,7 +226,7 @@ def test_states_are_consolidated_with_their_counts(tmp_path: Path) -> None:
                 "scenarios/scenario_meta",
                 part_key(0, 0, 0),
                 meta["scenarios/scenario_meta"],
-                schema.scenario_meta("mixed"),
+                schema.SCENARIO_META,
             )
 
     # two chunks that met overlapping states

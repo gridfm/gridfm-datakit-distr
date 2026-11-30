@@ -247,7 +247,7 @@ class OPFLabeller:
         )
         return "A" if inside and rated else "B"
 
-    def tables(self, rows: Sequence[OPFRow], precision: schema.Precision) -> dict[str, pa.Table]:
+    def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:
         """``opf/opf_meta`` for every row; ``opf/opf_der`` (the PV units, then the DG) and
         ``opf/opf_node_results`` for the solved scenarios."""
         meta = [
@@ -278,7 +278,7 @@ class OPFLabeller:
             }
             for r in rows
         ]
-        out = {"opf/opf_meta": pa.Table.from_pylist(meta, schema=schema.opf_meta(precision))}
+        out = {"opf/opf_meta": pa.Table.from_pylist(meta, schema=schema.OPF_META)}
         solved = [r for r in rows if r.result is not None and r.result.solved]
         der_idx = np.r_[self.pv_idx, self.dg_idx].astype(np.int32)
         n_nodes = self.runner.model.n_nodes
@@ -310,6 +310,6 @@ class OPFLabeller:
                     }
                 )
             )
-        out["opf/opf_der"] = concat_cast(der, schema.opf_der(precision))
-        out["opf/opf_node_results"] = concat_cast(nodes, schema.node_results(precision))
+        out["opf/opf_der"] = concat_cast(der, schema.OPF_DER)
+        out["opf/opf_node_results"] = concat_cast(nodes, schema.NODE_RESULTS)
         return out

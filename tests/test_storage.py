@@ -256,9 +256,7 @@ def test_storage_rows_in_the_der_table(tmp_path: Path) -> None:
     assert r.pv is not None
     assert r.storage is not None
     outcomes = [r.run(s) for s in range(3)]
-    tables = chunk_tables(
-        r, outcomes, precision="full", config_hash="h", versions={"generator": "x"}
-    )
+    tables = chunk_tables(r, outcomes, config_hash="h", versions={"generator": "x"})
     der = tables["scenarios/der"].to_pylist()
     n_pv, n_bess = len(r.pv.units), len(r.storage.units)
     assert len(der) == 3 * (n_pv + n_bess)
@@ -269,7 +267,7 @@ def test_storage_rows_in_the_der_table(tmp_path: Path) -> None:
     assert [d["element_idx"] for d in bess] == [index[u.generator] for u in r.storage.units]
     o = outcomes[0]
     assert o.bess_p_w is not None
-    assert [d["p_w"] for d in bess] == o.bess_p_w.tolist()
+    assert [d["p_w"] for d in bess] == np.float32(o.bess_p_w).tolist()
     assert all(d["p_avail_w"] == d["p_w"] and d["q_var"] == 0.0 for d in bess)
     assert [d["s_rated_va"] for d in bess] == [1e3 * u.kw for u in r.storage.units]
 
