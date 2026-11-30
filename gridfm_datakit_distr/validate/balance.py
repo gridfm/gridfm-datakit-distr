@@ -36,5 +36,5 @@ def power_balance(bus: pa.Table, branch: pa.Table, sn_mva: float = BASE_MVA) -> 
         v2 = col["Vm"] ** 2
         p_mis = col["Pg"] - col["Pd"] - p_out - col["GS"] * v2 * sn_mva
         q_mis = col["Qg"] - col["Qd"] - q_out + col["BS"] * v2 * sn_mva
-        out[k] = max(np.abs(p_mis).max(), np.abs(q_mis).max())
+        out[k] = np.abs(np.concatenate([p_mis, q_mis])).max()  # a NaN in either shows
     return out

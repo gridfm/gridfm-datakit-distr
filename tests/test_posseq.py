@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
@@ -357,3 +358,16 @@ def test_columns_equal_an_installed_datakit() -> None:
     column_names = pytest.importorskip("gridfm_datakit.utils.column_names")
     for attr in ("BUS_COLUMNS", "GEN_COLUMNS", "BRANCH_COLUMNS", "YBUS_COLUMNS"):
         assert getattr(column_names, attr) == getattr(datakit, attr), attr
+
+
+@pytest.mark.parametrize("column", ["Pd", "Qd"])
+def test_a_nan_injection_shows_in_the_power_balance(column: str) -> None:
+    bus = {c: [0.0] for c in ("Pd", "Qd", "Pg", "Qg", "GS", "BS")} | {
+        "load_scenario_idx": [0], "Vm": [1.0],
+    }  # fmt: skip
+    bus[column] = [float("nan")]
+    branch = pa.table(
+        {c: pa.array([], pa.float64()) for c in ("pf", "pt", "qf", "qt")}
+        | {c: pa.array([], pa.int64()) for c in ("load_scenario_idx", "from_bus", "to_bus")}
+    )
+    assert not np.isfinite(power_balance(pa.table(bus), branch)).all()

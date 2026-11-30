@@ -90,6 +90,20 @@ def test_admittance_is_judged_at_the_scale_of_cancelled_terms(tmp_path: Path) ->
     assert missing.max_rel == pytest.approx(5.0 / 105.0)
 
 
+def test_a_nan_admittance_entry_fails(tmp_path: Path) -> None:
+    """A single non-finite entry, on either side, fails C3 and is the one reported."""
+    ctx, model = solved(tmp_path, TWO_BUS)
+    y_solver, y_pc = ctx.system_y(), pc_source_admittance(ctx, model)
+    y_state = model.ybus().tolil()
+    y_state[4, 4] = complex("nan")
+    report = compare_admittance(model, y_state.tocsr(), y_solver, y_pc)
+    assert not report.passes()
+    assert report.worst == ("load.2", "load.2")
+    bad_solver = y_solver.tolil()
+    bad_solver[4, 4] = complex("nan")
+    assert not compare_admittance(model, model.ybus(), bad_solver.tocsr(), y_pc).passes()
+
+
 def test_residual_locates_a_wrong_injection(tmp_path: Path) -> None:
     ctx, model = solved(tmp_path, LATERAL)
     i_pc = injections(ctx, model)

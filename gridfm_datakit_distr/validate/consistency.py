@@ -49,8 +49,9 @@ def compare_admittance(
             raise ValueError(f"{name} has shape {m.shape}, the model has {n} nodes")
     a = sp.csr_matrix(y_state)
     b = sp.csr_matrix(y_solver - y_pc_sources)
-    pattern = sp.csr_matrix((abs(a) + abs(b)) > 0)
-    rows, cols = pattern.nonzero()
+    union = sp.coo_matrix(abs(a) + abs(b))
+    keep = union.data != 0  # NaN != 0: a non-finite entry is compared
+    rows, cols = union.row[keep], union.col[keep]
     if rows.size == 0:
         return AdmittanceReport(0.0, ("", ""), 0)
     av = np.asarray(a[rows, cols]).ravel()
@@ -58,7 +59,9 @@ def compare_admittance(
     solver = np.abs(np.asarray(sp.csr_matrix(y_solver)[rows, cols]).ravel())
     pc = np.abs(np.asarray(sp.csr_matrix(y_pc_sources)[rows, cols]).ravel())
     diff = np.abs(av - bv)
-    rel = diff / np.maximum.reduce([np.abs(av), solver, pc])
+    with np.errstate(invalid="ignore"):
+        rel = diff / np.maximum.reduce([np.abs(av), solver, pc])
+    rel[~np.isfinite(rel)] = np.inf  # a non-finite entry fails, never passes unseen
     k = int(np.argmax(rel))
     names = [node.opendss_node for node in model.nodes]
     return AdmittanceReport(
