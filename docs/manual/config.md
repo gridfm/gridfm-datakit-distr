@@ -129,14 +129,14 @@ passports (`catalog/passports`).
 
 ### `normalisation.loads`
 
-Model of every enabled load. Outside its voltage window [`vminpu`, `vmaxpu`] OpenDSS turns
-a load into a constant impedance and still reports convergence; every solve is checked against
+Every enabled load becomes constant P, Q (OpenDSS `model=1`), whatever its model in the
+source. Outside its voltage window [`vminpu`, `vmaxpu`] OpenDSS turns a load into a constant
+impedance and still reports convergence; every solve is checked against
 the setpoints, so a scenario where a load or generator misses its setpoint (1e-6 relative) is
 `off_setpoint`, without results. The PV units get the same window.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `normalisation.loads.model` | one of `constant_power` | `constant_power` | `constant_power`, the only model: every load becomes constant P, Q (OpenDSS `model=1`), whatever its model in the source. |
 | `normalisation.loads.vminpu` | number > 0 and < 1 | `0.6` | Lower end of the window (pu of each load's rated voltage). OpenDSS's own 0.95 would turn loads into impedances in ordinary undervoltage. |
 | `normalisation.loads.vmaxpu` | number > 1 | `1.5` | Upper end of the window (pu of each load's rated voltage). |
 

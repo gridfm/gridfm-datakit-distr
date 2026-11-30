@@ -75,7 +75,6 @@ def test_a_minimal_config_takes_the_documented_defaults() -> None:
         0.94,
         1.10,
     )
-    assert config.normalisation.loads.model == "constant_power"
     assert config.normalisation.s_base_va == "auto"
     # defaults perturb the variants (four per network)
     assert config.variants.n_variants == 4
@@ -346,11 +345,11 @@ def test_the_power_flow_labels_have_no_switch() -> None:
 
 
 def test_every_load_is_constant_power() -> None:
-    """`as_is` kept the source's load models, whose setpoints the solves never met."""
+    """There is no load-model key: every load is constant power."""
     one_issue(
-        with_("normalisation.loads.model", "as_is"),
+        with_("normalisation.loads.model", "constant_power"),
         "normalisation.loads.model",
-        "Input should be 'constant_power'",
+        "Extra inputs are not permitted",
     )
 
 
@@ -358,7 +357,11 @@ def test_a_stored_config_drops_the_keys_removed_since() -> None:
     """A dataset's manifest written before a key was removed is still read."""
     old = validate_config(MINIMAL).model_dump(mode="json")
     old["labels"]["pf"] = True
+    old["labels"]["element_currents"] = False
+    old["settings"]["float_precision"] = "full"
     old["normalisation"]["loads"]["model"] = "as_is"
+    assert stored_config(old) == validate_config(MINIMAL)
+    old["normalisation"]["loads"]["model"] = "constant_power"
     assert stored_config(old) == validate_config(MINIMAL)
 
 

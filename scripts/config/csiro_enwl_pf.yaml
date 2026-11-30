@@ -10,7 +10,6 @@ networks:
     vmax_pu: 1.10
 normalisation:
   loads:
-    model: constant_power
     vminpu: 0.6
     vmaxpu: 1.5
   s_base_va: auto

@@ -93,7 +93,6 @@ def prepare_options(config: GenerationConfig) -> PrepareOptions:
     """Normalisation and solver settings of a config."""
     loads, s_base = config.normalisation.loads, config.normalisation.s_base_va
     return PrepareOptions(
-        load_model=loads.model,
         vminpu=loads.vminpu,
         vmaxpu=loads.vmaxpu,
         tolerance=config.settings.validation_tolerance,

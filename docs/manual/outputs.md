@@ -341,7 +341,7 @@ the loads named in `variants/variants.perturbation` (`upstream.loads`), `Load.up
 `_b` and `_c` at the source bus, stand for the other feeders of the substation, each drawing the
 variant's load level times the scenario's global load factor times its nominal power
 ([Variants](variants.md#upstream-substation)).
-Every load is constant power (`normalisation.loads.model`), so a
+Every load is constant power, so a
 converged scenario's loads draw exactly their setpoints (`n_off_setpoint = 0`) and the stored
 tables determine the voltages.
 

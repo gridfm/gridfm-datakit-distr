@@ -88,8 +88,8 @@ other network before any work (exit 2), naming the networks. No source dates its
 `profile_time_s` counts seconds from the start of the profile. `scenarios.profiles.synthetic` may
 be set only with `provider: synthetic`.
 
-**Load model.** Every load draws constant P and Q (`normalisation.loads.model: constant_power`,
-the only model) between `vminpu` and `vmaxpu` (0.6 and 1.5 pu): OpenDSS's default window is
+**Load model.** Every load draws constant P and Q (OpenDSS `model=1`, whatever its model in the
+source) between `vminpu` and `vmaxpu` (0.6 and 1.5 pu): OpenDSS's default window is
 widened because outside it a load silently becomes a constant impedance (the scenario would then
 be `off_setpoint`). The stored setpoints therefore determine the voltages
 ([Outputs](outputs.md#scenariosloads)).

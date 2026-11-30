@@ -219,16 +219,12 @@ class Networks(_Config):
 
 
 class LoadNormalisation(_Config):
-    """Model of every enabled load. Outside its voltage window [`vminpu`, `vmaxpu`] OpenDSS turns
-    a load into a constant impedance and still reports convergence; every solve is checked against
+    """Every enabled load becomes constant P, Q (OpenDSS `model=1`), whatever its model in the
+    source. Outside its voltage window [`vminpu`, `vmaxpu`] OpenDSS turns a load into a constant
+    impedance and still reports convergence; every solve is checked against
     the setpoints, so a scenario where a load or generator misses its setpoint (1e-6 relative) is
     `off_setpoint`, without results. The PV units get the same window."""
 
-    model: Literal["constant_power"] = Field(
-        default="constant_power",
-        description="`constant_power`, the only model: every load becomes constant P, Q "
-        "(OpenDSS `model=1`), whatever its model in the source.",
-    )
     vminpu: float = Field(
         default=0.6,
         gt=0,
