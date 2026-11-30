@@ -445,6 +445,19 @@ def test_representations() -> None:
     )
 
 
+def test_a_representation_carries_its_own_neutral_expectation() -> None:
+    """The catalog's expectation is the default master's: a Kron-reduced model expects kron."""
+    from gridfm_datakit_distr.solve.executor import jobs_of
+
+    include = ["csiro_enwl/n01_f1@kron", "csiro_enwl/n01_f2@four_wire", "csiro_enwl/n01_f3"]
+    jobs = jobs_of(validate_config(with_("networks.include", include)), load_catalog())
+    assert [(j.network.id, j.network.neutral) for j in jobs] == [
+        ("csiro_enwl/n01_f1", "kron"),
+        ("csiro_enwl/n01_f2", "explicit"),
+        ("csiro_enwl/n01_f3", "explicit"),
+    ]
+
+
 def test_kron_selects_the_sources_kron_files_where_they_exist() -> None:
     catalog = load_catalog()
     data = with_(

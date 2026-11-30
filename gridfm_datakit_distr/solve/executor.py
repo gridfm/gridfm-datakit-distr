@@ -136,7 +136,11 @@ def jobs_of(config: GenerationConfig, catalog: Catalog) -> list[Job]:
         network = catalog.network(selected.network_id)
         if selected.representation is not None:
             master = network.representations[selected.representation]
-            network = network.model_copy(update={"master": master})
+            # the catalog's expectation is the default master's; a Kron model expects kron
+            neutral = network.neutral if master == network.master else None
+            if selected.representation == "kron":
+                neutral = "kron"
+            network = network.model_copy(update={"master": master, "neutral": neutral})
         settings = None
         if trip.enabled:
             try:
