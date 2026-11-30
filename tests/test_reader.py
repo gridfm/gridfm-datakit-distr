@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,19 @@ def test_the_closed_loop_reproduces_the_stored_voltages(dataset: Path) -> None:
     for sc in reader.scenarios(ids):
         result = closed_loop(sc)
         assert result.max_dv_pu <= 1e-6, (sc.variant.variant_id, result)
+
+
+def test_a_unit_without_voltage_across_it_is_named(dataset: Path) -> None:
+    """A unit drawing power across zero voltage (0/0) is reported as such, not as a power flow
+    that does not settle."""
+    reader = DatasetReader(dataset)
+    sid = next(r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged")
+    (sc,) = reader.scenarios([sid])
+    idx = next(iter(sc.s_drawn))
+    x = sc.variant.branches[idx][0][0]
+    shorted = replace(sc.variant, branches={**sc.variant.branches, idx: [(x, x)]})
+    with pytest.raises(ValueError, match="no voltage across"):
+        closed_loop(replace(sc, variant=shorted))
 
 
 def test_the_reader_imports_no_engine() -> None:

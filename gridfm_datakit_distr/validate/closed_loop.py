@@ -62,11 +62,19 @@ class _System:
         self.a, self.b = np.array(a, dtype=np.int64), np.array(b, dtype=np.int64)
         self.s = np.array(s, dtype=np.complex128)
         self.n = n
+        self.scenario_id, self.names = sc.scenario_id, [m.opendss_node for m in var.model.nodes]
 
     def injections(self, v: NDArray[np.complex128]) -> NDArray[np.complex128]:
         grounded = self.b == GROUND
         vb = np.where(grounded, 0.0, v[np.where(grounded, 0, self.b)])
-        i = np.conj(self.s / (v[self.a] - vb))
+        dv = v[self.a] - vb
+        zero = (dv == 0) & (self.s != 0)
+        if zero.any():  # s / 0: the iteration would only carry NaN on
+            k = int(np.argmax(zero))
+            b = "ground" if grounded[k] else self.names[int(self.b[k])]
+            raise ValueError(f"scenario {self.scenario_id}: a unit draws power with no voltage "
+                             f"across it ({self.names[int(self.a[k])]} to {b})")  # fmt: skip
+        i = np.conj(self.s / dv)
         out = np.zeros(self.n, dtype=np.complex128)
         np.subtract.at(out, self.a, i)
         np.add.at(out, self.b[~grounded], i[~grounded])
