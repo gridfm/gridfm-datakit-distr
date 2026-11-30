@@ -52,3 +52,33 @@ def test_a_series_reactor_on_the_neutral_leaves_no_orphan_node(tmp_path: Path) -
     v, script = kron_voltages(tmp_path, extra)
     assert "b3.4" not in v, script
     assert "b1.4" not in v, script
+
+
+def test_a_neutral_only_line_leaves_the_view(tmp_path: Path) -> None:
+    """A line carrying only the neutral (a jumper between two neutrals): the view merges both
+    into ground, so it has nothing left to model."""
+    extra = (
+        "New Line.l2 bus1=b1.1.2.3 bus2=b3.1.2.3 phases=3 r1=0.1 x1=0.05 r0=0.3 x0=0.1 c1=0 c0=0\n"
+        "~ length=0.05 units=km\n"
+        "New Line.nj bus1=b1.4 bus2=b3.4 phases=1 r1=0.2 x1=0.1 r0=0.2 x0=0.1 c1=0 c0=0\n"
+        "~ length=0.05 units=km\n"
+        "New Load.b3 bus1=b3.1.4 phases=1 kV=0.23 kW=1 kvar=0.2 model=1"
+    )
+    v, script = kron_voltages(tmp_path, extra)
+    assert "Disable Line.nj" in script
+    assert not any("nj_kron" in line for line in script)
+    assert "b3.4" not in v
+
+
+def test_one_open_phase_stays_the_only_open_one(tmp_path: Path) -> None:
+    """Phase 1 of a four-wire line open at its far end: the view opens that conductor only, and
+    the other phases still supply the load behind it."""
+    extra = (
+        "New Line.l2 bus1=b1.1.2.3.4 bus2=b3.1.2.3.4 phases=4 linecode=lc4 length=0.05 units=km\n"
+        "New Load.b3 bus1=b3.2.4 phases=1 kV=0.23 kW=1 kvar=0.2 model=1\n"
+        "Open Line.l2 2 1"
+    )
+    v, script = kron_voltages(tmp_path, extra)
+    assert "Open Line.l2_kron 2 1" in script, script
+    assert v["b3.1"] < 1.0
+    assert min(v["b3.2"], v["b3.3"]) > 200.0

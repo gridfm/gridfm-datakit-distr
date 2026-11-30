@@ -123,14 +123,21 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
     c = np.asarray(api.Lines.CMatrix(), dtype=np.float64).reshape(n, n)
     length = float(api.Lines.Length())
     units = ctx.command(f"? Line.{name}.units").strip()
-    ctx.activate_element(e.name)
-    opened = [t for t in range(1, len(e.terminals) + 1) if api.CktElement.IsOpen(t, 0)]
     neutral = [
         p
         for p in range(n)
         if any(t[p] != GROUND and model.nodes[t[p]].conductor == "n" for t in e.terminals)
     ]
     phases = [p for p in range(n) if p not in neutral]
+    if not phases:  # a neutral-only line: the view merges both its ends into ground
+        return [f"Disable {e.name}"]
+    ctx.activate_element(e.name)
+    opened = [  # (terminal, conductor of the view's line): only the phases that are open
+        (t, j)
+        for t in range(1, len(e.terminals) + 1)
+        for j, p in enumerate(phases, start=1)
+        if api.CktElement.IsOpen(t, p + 1)
+    ]
     z = r + 1j * x
     z_red = z[np.ix_(phases, phases)] - z[np.ix_(phases, neutral)] @ np.linalg.solve(
         z[np.ix_(neutral, neutral)], z[np.ix_(neutral, phases)]
@@ -145,7 +152,7 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
         f"New Line.{name}_kron bus1={buses[0]} bus2={buses[1]} phases={len(phases)} "
         f"rmatrix={_lower(z_red.real)} xmatrix={_lower(z_red.imag)} cmatrix={_lower(c_red)} "
         f"units={units} length={length!r}{amps}",
-        *(f"Open Line.{name}_kron {t}" for t in opened),  # an open switch stays open
+        *(f"Open Line.{name}_kron {t} {j}" for t, j in opened),  # an open switch stays open
     ]
 
 
