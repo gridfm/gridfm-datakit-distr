@@ -132,10 +132,13 @@ def _past_divergence(probe: Probe, lo: float, bad: float) -> tuple[str, float, f
 
 def _bisect(probe: Probe, lo: float, hi: float) -> tuple[str, float, float]:
     """Narrow ``(lo, hi)``, below every bound at ``lo`` and at one at ``hi``, to
-    :data:`BISECT_REL` of ``hi``."""
+    :data:`BISECT_REL` of ``hi``. A midpoint whose solve diverges is solved once more: after a
+    divergence the next solve starts afresh (:func:`dg_capacity`), not from the diverged state."""
     while hi - lo > BISECT_REL * hi:
         mid = 0.5 * (lo + hi)
         converged, ratio = probe(mid)
+        if not converged:
+            converged, ratio = probe(mid)
         if not converged:
             return "not_converged", lo, math.nan
         if ratio >= 1.0:
