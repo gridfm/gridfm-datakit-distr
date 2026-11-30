@@ -164,20 +164,25 @@ def read_states(
     disk: the single file of an earlier consolidation, then the parts in name order, each state's
     rows taken from the first of them that holds it (a part holds all rows of the states its chunk
     met, equal in every part). Rows keep their file's order; ``filters`` (pyarrow's) and
-    ``columns`` apply to every file. None if the table has no file."""
+    ``columns`` apply to every file (``state_id`` is read for the merge in any case). None if the
+    table has no file."""
     single = root / f"{table}.parquet"
     sources = [single] if single.exists() else []
     sources += sorted((root / table).glob("part-*.parquet"))
     seen: set[str] = set()
     pieces = []
+    keyed = columns if columns is None or "state_id" in columns else [*columns, "state_id"]
     for path in sources:
-        part = pq.read_table(path, filters=filters, columns=columns)
+        part = pq.read_table(path, filters=filters, columns=keyed)
         ids = part.column("state_id")
         # membership against the part's own ids: against all ids seen it grows with the parts
         new = [str(s) for s in pc.unique(ids).to_pylist() if s not in seen]
         pieces.append(part.filter(pc.is_in(ids, value_set=pa.array(new, pa.string()))))
         seen.update(new)
-    return pa.concat_tables(pieces) if pieces else None
+    if not pieces:
+        return None
+    merged = pa.concat_tables(pieces)
+    return merged if keyed is columns else merged.drop_columns(["state_id"])
 
 
 STATES_PART = pa.schema([f for f in schema.STATES if f.name != "n_scenarios"])
