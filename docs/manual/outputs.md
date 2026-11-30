@@ -432,7 +432,7 @@ One row per scenario of the dataset.
 |---|---|---|
 | `scenario_id` | int64 | |
 | `opf_status` | string | Ipopt's return status of the solve (`Solve_Succeeded` is the only label; e.g. `Infeasible_Problem_Detected`, `Maximum_WallTime_Exceeded`, `Maximum_Iterations_Exceeded`); `not_supported` (network outside the OPF's scope); `no_pf_label` (no power-flow label, not solved); `no_free_variable` (class B with every PV unit fixed and no dispatchable generator in service: nothing can move; not solved); `error` |
-| `opf_message` | string, nullable | the reason with `not_supported`, the exception with `error` |
+| `opf_message` | string, nullable | the reason with `not_supported`, the exception with `error`; when the solve from the power-flow start did not succeed either, `flat start: <status>`, Ipopt's status from the flat start (`opf_status` is the second solve's) |
 | `opf_class` | string | `A`: the uncontrolled power flow keeps every bounded voltage (the pairs of the introduction above: phase to neutral, to ground at a bus without neutral, phase to phase in a `ground_by_convention` zone) within the OPF's bounds and every rated transformer within its rating; `B`: it does not; `C`: no power-flow label |
 | `cost_preset` | string | `economic` (source 1 per W, PV units 0, dispatchable generators 0.1) or `sampled` (drawn per scenario, `labels.opf.sampled`) |
 | `source_c1`, `source_c2` | float64 | the source's cost coefficients, `c2 p² + c1 p` with `p` the power the source delivers (W): per W, per W² |

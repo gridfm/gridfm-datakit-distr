@@ -147,6 +147,7 @@ class OPFLabeller:
 
             result = solve()
             start = "flat"
+            note: str | None = None
             if not result.solved:
                 # A second solve from the power-flow solution, a feasible point when the scenario
                 # is of class A: from the flat start Ipopt can end such a scenario infeasible or
@@ -162,6 +163,8 @@ class OPFLabeller:
                     dg_q_var=np.zeros(n_dg),
                 )
                 retry = solve(pf)
+                if not retry.solved:  # keep Ipopt's verdict from the flat start too
+                    note = f"flat start: {result.status}"
                 result = replace(retry, t_solve_s=result.t_solve_s + retry.t_solve_s)
                 start = "power_flow"
             check = None
@@ -177,7 +180,7 @@ class OPFLabeller:
         active = self._active(problem, result, str(o.state_id)) if result.solved else None
         q_max = np.r_[q_max, dg_max]
         return OPFRow(
-            o.scenario_id, result.status, opf_class, None, result, check, curtailment, costs,
+            o.scenario_id, result.status, opf_class, note, result, check, curtailment, costs,
             q_max, active, start,
         )  # fmt: skip
 
