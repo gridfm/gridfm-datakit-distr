@@ -329,7 +329,10 @@ def _network_tables(
             manifest.networks[j]["opf_not_supported"] = unsupported_reason(prepared.model)
         if config.der.dg.enabled:
             vmax = config.networks.voltage_limits.vmax_pu
-            dg = dg_capacity(job.network, collect_targets(prepared), vmax, options, root)
+            try:
+                dg = dg_capacity(job.network, collect_targets(prepared), vmax, options, root)
+            except RuntimeError as exc:  # a bracket that does not reproduce
+                raise GenerationError(str(exc)) from exc
             manifest.networks[j]["dg"] = dg.record()
             job = replace(job, dg_kw=dg.kw)
         if config.variants.upstream.enabled:

@@ -348,6 +348,20 @@ def test_a_network_without_units_is_incomplete(tmp_path: Path) -> None:
     assert sorted(p.relative_to(tmp_path) for p in (tmp_path / "export").rglob("*")) == before
 
 
+def test_a_dg_capacity_that_does_not_reproduce_stops_the_run_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(network: Any, *args: Any) -> Any:
+        raise RuntimeError(f"{network.id}: the DG capacity's bracket did not reproduce")
+
+    monkeypatch.setattr(executor, "dg_capacity", broken)
+    data = copy.deepcopy(CONFIG)
+    data["der"] = {**data.get("der", {}), "dg": {"enabled": True}}
+    with pytest.raises(GenerationError, match="did not reproduce"):
+        generate(GenerationConfig.model_validate(data), tmp_path / "out",
+                 catalog=catalog(tmp_path), root=tmp_path)  # fmt: skip
+
+
 def test_a_dataset_of_an_earlier_config_is_exported(tmp_path: Path) -> None:
     """``export-posseq`` reads a manifest that holds keys removed since it was written."""
     data = copy.deepcopy(CONFIG)
