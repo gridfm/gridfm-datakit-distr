@@ -74,7 +74,6 @@ This document is the contract between the generator and its consumers (models, b
   scenarios/
     scenario_meta/part-*.parquet
     node_results/part-*.parquet
-    element_results/part-*.parquet  # only with labels.element_currents
     loads/part-*.parquet
     der/part-*.parquet
   views/
@@ -319,16 +318,10 @@ power-conversion elements and sources at each node is `I_inj = Y_state V` (§5),
 injected power is `V · conj(I_inj)`. At a node without power-conversion elements `I_inj` is zero up to
 the power flow's residual (`scenario_meta.residual_rel`, on the sampled scenarios).
 
-### `scenarios/element_results`
-
-Currents of PD elements per terminal and conductor position, written only with `labels.element_currents: true`: they are `Yprim · V_local` exactly, from `variants/yprim`, `states/yprim_state` and the node voltages (the extraction's own formula; the tutorial shows it). Flows are derived (`S = V · conj(I)`), not stored.
-
-| Column | Type | Description |
-|---|---|---|
-| `scenario_id` | int64 | |
-| `element_idx` | int32 | |
-| `terminal`, `position` | int8 | |
-| `i_re`, `i_im` | float32/64 | current flowing into the element at that terminal conductor (A) |
+Element currents are not stored: the current into each power-delivery element at its terminal
+conductors is `Yprim · V_local` exactly, from `variants/yprim`, `states/yprim_state` and the node
+voltages (the extraction's own formula; the tutorial shows it). Flows are derived
+(`S = V · conj(I)`).
 
 ### `scenarios/loads`
 

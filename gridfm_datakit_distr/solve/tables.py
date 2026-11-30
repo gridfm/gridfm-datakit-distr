@@ -5,8 +5,7 @@ Yprims). ``variant_ybus_table``: the variant's network admittance as compiled. `
 states a chunk met (row, tap-dependent Yprims, the entries of their network admittance that differ
 from the variant's).
 ``chunk_tables``: ``scenario_meta`` for every scenario; ``loads`` and ``der`` (setpoints) for every
-scenario with draws; ``node_results`` (and, when asked, ``element_results``) for converged
-scenarios only.
+scenario with draws; ``node_results`` for converged scenarios only.
 """
 
 from __future__ import annotations
@@ -114,9 +113,7 @@ def chunk_tables(
     config_hash: str,
     versions: dict[str, str],
 ) -> dict[str, pa.Table]:
-    """The scenario-level tables of a chunk; ``element_results`` only with the runner's
-    ``labels.element_currents`` (otherwise they are Yprim · V)."""
-    element_currents = runner.config.labels.element_currents
+    """The scenario-level tables of a chunk."""
     index = {e.name: e.idx for e in runner.model.elements}
     load_idx = np.array([index[e] for e in runner.load_elements], dtype=np.int32)
     der_idx = np.array([index[g] for g in runner.der_generators], dtype=np.int32)
@@ -203,8 +200,7 @@ def chunk_tables(
     converged = [o for o in outcomes if o.pf_status == "converged"]
     n_nodes = len(runner.model.nodes)
     node_idx = np.arange(n_nodes, dtype=np.int32)
-    node_parts, element_parts = [], []
-    plan = runner.plan
+    node_parts = []
     for o in converged:
         assert o.v is not None
         node_parts.append(
@@ -217,26 +213,7 @@ def chunk_tables(
                 }
             )
         )
-        if element_currents:
-            assert o.i_pd is not None
-            element_parts.append(
-                pa.table(
-                    {
-                        "scenario_id": np.full(
-                            plan.element_idx.size, o.scenario_id, dtype=np.int64
-                        ),
-                        "element_idx": plan.element_idx,
-                        "terminal": plan.terminal,
-                        "position": plan.position,
-                        "i_re": o.i_pd.real,
-                        "i_im": o.i_pd.imag,
-                    }
-                )
-            )
     tables["scenarios/node_results"] = concat_cast(node_parts, schema.NODE_RESULTS)
-    if element_currents:
-        target = schema.ELEMENT_RESULTS
-        tables["scenarios/element_results"] = concat_cast(element_parts, target)
     return tables
 
 

@@ -226,17 +226,6 @@ NODE_RESULTS = pa.schema(
 )
 """Node voltages; float64. Injections are ``Y_state V``."""
 
-ELEMENT_RESULTS = pa.schema(
-    [
-        _required("scenario_id", pa.int64()),
-        _required("element_idx", pa.int32()),
-        _required("terminal", pa.int8()),
-        _required("position", pa.int8()),
-        _required("i_re", pa.float32()),
-        _required("i_im", pa.float32()),
-    ]
-)
-
 LOADS = pa.schema(
     [
         _required("scenario_id", pa.int64()),
@@ -303,7 +292,6 @@ OPF_DER = pa.schema(
 SCENARIO_TABLES = {
     "scenarios/scenario_meta": SCENARIO_META,
     "scenarios/node_results": NODE_RESULTS,
-    "scenarios/element_results": ELEMENT_RESULTS,
     "scenarios/loads": LOADS,
     "scenarios/der": DER,
     "opf/opf_meta": OPF_META,

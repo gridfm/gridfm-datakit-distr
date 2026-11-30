@@ -38,7 +38,6 @@ CONFIG: dict[str, Any] = {
     "dataset_name": "t",
     "networks": {"include": ["x"]},
     "scenarios": {"n_scenarios_per_variant": 4},
-    "labels": {"element_currents": True},  # the runner's currents stand for the stored ones
     "settings": {"seed": 5},
 }
 
@@ -107,15 +106,21 @@ def view_of(runner: VariantRunner, cfg: GenerationConfig) -> PosSeqView:
     return PosSeqView(source, cfg)
 
 
-def stored(o: ScenarioOutcome) -> StoredScenario:
+def currents(runner: VariantRunner, o: ScenarioOutcome) -> Any:
+    """``Yprim · V`` at the scenario's state, which the runner's engine still holds."""
+    assert o.v is not None
+    assert o.state_id is not None
+    return runner._at_state(o.state_id)[1].currents(o.v)
+
+
+def stored(runner: VariantRunner, o: ScenarioOutcome) -> StoredScenario:
     """A converged outcome as the export reads it back."""
     assert o.pf_status == "converged", o.message
     assert o.v is not None
-    assert o.i_pd is not None
     assert o.state_id is not None
     return StoredScenario(
-        o.scenario_id, o.variant_id, o.state_id, o.v, o.i_pd, o.load_p_w, o.load_q_var,
-        o.pv_p_w, o.pv_q_var, o.pv_p_avail_w,
+        o.scenario_id, o.variant_id, o.state_id, o.v, currents(runner, o), o.load_p_w,
+        o.load_q_var, o.pv_p_w, o.pv_q_var, o.pv_p_avail_w,
     )  # fmt: skip
 
 
@@ -198,7 +203,7 @@ def solved(
     view = view_of(runner, cfg)
     pairs = []
     for s in range(n):
-        o = stored(runner.run(s))
+        o = stored(runner, runner.run(s))
         pairs.append((o, view.solve(o)))
     return view, pairs
 
@@ -265,10 +270,9 @@ def test_the_demand_closes_the_full_models_balance(tmp_path: Path) -> None:
         powers = complex_from_interleaved(runner.ctx.api.CktElement.Powers()) * 1e3
         supplied = -powers[:3].sum()
         assert o.v is not None
-        assert o.i_pd is not None
-        s_rows = (runner.plan.select @ o.v) * np.conj(o.i_pd)
+        s_rows = (runner.plan.select @ o.v) * np.conj(currents(runner, o))
         losses = s_rows[rows].sum()
-        demand = view.demand(stored(o))
+        demand = view.demand(stored(runner, o))
         assert demand.sum() + losses == pytest.approx(supplied, rel=1e-9)
         # b2's demand: its load h3, the lateral's load h5 and losses (lateral, earthing), less PV
         at_b2 = {"Load.h3", "Load.h5"}
@@ -303,7 +307,7 @@ def test_a_scenario_does_not_depend_on_the_ones_before(tmp_path: Path) -> None:
     """Bitwise, whatever the view solved before."""
     _, history = solved(tmp_path / "a", VARIANT_FEEDER, n=3, der={"pv": {"penetration": 0.5}})
     runner, cfg = runner_of(tmp_path / "b", VARIANT_FEEDER, der={"pv": {"penetration": 0.5}})
-    alone = view_of(runner, cfg).solve(stored(runner.run(2)))
+    alone = view_of(runner, cfg).solve(stored(runner, runner.run(2)))
     assert alone.v is not None
     assert np.array_equal(alone.v, history[2][1].v)  # 1.3e-13 apart without the fix
 
@@ -311,7 +315,7 @@ def test_a_scenario_does_not_depend_on_the_ones_before(tmp_path: Path) -> None:
 def test_failures_are_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner, cfg = runner_of(tmp_path, BANK)
     view = view_of(runner, cfg)
-    o = stored(runner.run(0))
+    o = stored(runner, runner.run(0))
     monkeypatch.setattr(posseq, "BALANCE_TOL", -1.0)
     p = view.solve(o)
     assert p.status == "off_setpoint"

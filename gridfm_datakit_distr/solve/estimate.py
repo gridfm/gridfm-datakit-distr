@@ -26,20 +26,19 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.config.value_spec import ValueSpec
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork
 from gridfm_datakit_distr.scenarios.profiles import customers_of
-from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.variants.perturbation import DG_EVERY
 
 SECONDS = (3.7e-3, 0.03e-6, 22.4e-6)
 """Seconds per scenario: constant, per node, per customer (measured without views)."""
 CONTROLS_FACTOR = 22.0
 """Measured on IEEE 8500 (12 regulators, 9 capacitor controls) against the estimate."""
-BYTES = {"meta": 374.0, "node": 10.6, "element": 4.2, "load": 8.4, "der": 7.8}
+BYTES = {"meta": 374.0, "node": 10.6, "load": 8.4, "der": 7.8}
 """Bytes per row of the scenario tables in chunks of hundreds of scenarios: the part files of
 CSIRO n21_f3, one variant of 2000 scenarios in chunks of 500, PV at 30 % of the customers, written
-by generator 0.3.0.dev1 (``node``: voltages only, float64; ``element`` only with
-``labels.element_currents``; ``meta`` is high because every row group of 16 scenarios carries its
-own dictionaries). ``meta`` then raised by the source-unbalance columns at their default, 17 and
-19 B per scenario (500 scenarios of one chunk, rewritten without them; 28 and 40 B when drawn)."""
+by generator 0.3.0.dev1 (``node``: voltages only, float64; ``meta`` is high because every row
+group of 16 scenarios carries its own dictionaries). ``meta`` then raised by the source-unbalance
+columns at their default, 17 and 19 B per scenario (500 scenarios of one chunk, rewritten
+without them; 28 and 40 B when drawn)."""
 VIEW_BYTES = {"kron": 11.3}
 """Bytes per Kron phase node and scenario, its state tables included (CSIRO n21_f3, 500
 scenarios, 2532 phase nodes; the writer of ``BYTES``)."""
@@ -72,7 +71,6 @@ def estimate_network(prepared: PreparedNetwork, config: GenerationConfig) -> Net
     model, api = prepared.model, prepared.ctx.api
     nodes = len(model.nodes)
     customers = len(customers_of(prepared))
-    element_rows = int(build_plan(model).element_idx.size)
     neutral = any(n.conductor == "n" for n in model.nodes)
     kron_nodes = sum(n.conductor != "n" for n in model.nodes) if neutral else 0
     controls = bool(api.RegControls.Count() or api.CapControls.Count())
@@ -81,8 +79,6 @@ def estimate_network(prepared: PreparedNetwork, config: GenerationConfig) -> Net
     pv += customers // DG_EVERY if config.der.dg.enabled else 0  # DG rows
     b = BYTES
     size = b["meta"] + b["node"] * nodes + b["load"] * customers + b["der"] * pv
-    if config.labels.element_currents:
-        size += b["element"] * element_rows
     if config.views.kron:
         size += VIEW_BYTES["kron"] * kron_nodes
     seconds = SECONDS[0] + SECONDS[1] * nodes + SECONDS[2] * customers

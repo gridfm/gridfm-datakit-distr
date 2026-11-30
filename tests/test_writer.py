@@ -86,9 +86,9 @@ def test_the_docs_state_the_schema_version() -> None:
 
 
 def test_precision() -> None:
-    """Voltages are float64; currents and setpoints float32."""
+    """Voltages are float64; powers and setpoints float32."""
     assert schema.NODE_RESULTS.field("v_re").type == pa.float64()
-    assert schema.ELEMENT_RESULTS.field("i_re").type == pa.float32()
+    assert schema.DER.field("p_w").type == pa.float32()
     assert schema.LOADS.field("p_w").type == pa.float32()
 
 
@@ -189,7 +189,6 @@ def run_chunk(
 def test_chunk_tables(tmp_path: Path) -> None:
     runner, result, outcomes = run_chunk(
         tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 1.0}}, controls={"mode": "as_is"},
-        labels={"element_currents": True},
     )  # fmt: skip
     versions = {"generator": __version__, "opendss": "x"}
     tables = chunk_tables(runner, outcomes, config_hash="h", versions=versions)
@@ -200,7 +199,6 @@ def test_chunk_tables(tmp_path: Path) -> None:
     meta = tables["scenarios/scenario_meta"].select(["state_id", "origin"]).to_pydict()
     assert meta["origin"] == [None if s is None else "as_is" for s in meta["state_id"]]
     assert tables["scenarios/node_results"].num_rows == converged * len(runner.model.nodes)
-    assert tables["scenarios/element_results"].num_rows == converged * runner.plan.element_idx.size
     assert tables["scenarios/loads"].num_rows == 6 * len(runner.customers)
     assert tables["scenarios/der"].num_rows == 6 * 6
     v = variant_tables(result)

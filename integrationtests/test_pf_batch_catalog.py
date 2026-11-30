@@ -29,7 +29,6 @@ def config(network_id: str, **sections: Any) -> GenerationConfig:
             }
         },
         "scenarios": {"n_scenarios_per_variant": 6},
-        "labels": {"element_currents": True},
         "settings": {"seed": 13, "residual_sample_rate": 0.5},
         **sections,
     }
@@ -64,10 +63,12 @@ CASES = [
 
 
 def check_currents(runner: VariantRunner, o: ScenarioOutcome) -> None:
-    """Extracted currents equal the engine's on 40 sampled elements (1e-8 relative)."""
-    assert o.i_pd is not None
+    """Currents ``Yprim · V`` equal the engine's on 40 sampled elements (1e-8 relative)."""
+    assert o.v is not None
+    assert o.state_id is not None
     assert o.t_extract_s > 0
     plan = runner.plan
+    i_pd = runner._at_state(o.state_id)[1].currents(o.v)  # the engine still holds the state
     elements = list(runner.model.pd_elements())
     rng = np.random.default_rng(o.scenario_id)
     for j in rng.choice(len(elements), size=min(40, len(elements)), replace=False):
@@ -75,7 +76,7 @@ def check_currents(runner: VariantRunner, o: ScenarioOutcome) -> None:
         runner.ctx.activate_element(e.name)
         raw = np.asarray(runner.ctx.api.CktElement.Currents())
         expected = raw[0::2] + 1j * raw[1::2]
-        got = o.i_pd[plan.element_idx == e.idx]
+        got = i_pd[plan.element_idx == e.idx]
         assert np.abs(got - expected).max() <= 1e-8 * max(np.abs(expected).max(), 1e-12), e.name
 
 

@@ -932,12 +932,6 @@ class OPFLabels(_Config):
 class Labels(_Config):
     """What is solved and stored for each scenario. The power-flow labels are always computed."""
 
-    element_currents: bool = Field(
-        default=False,
-        description="Also store the current of every power-delivery element at each terminal "
-        "conductor (`scenarios/element_results`); otherwise they follow exactly from the stored "
-        "data as Yprim · V ([Outputs](outputs.md#6-scenario-level)).",
-    )
     opf: OPFLabels = OPFLabels()
 
 

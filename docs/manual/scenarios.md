@@ -411,9 +411,7 @@ A sample of scenarios (`settings.residual_sample_rate`, 1 %, chosen by a hash of
 gets the full Kirchhoff residual check of the stored solution; its value is recorded in
 `residual_rel` and does not change `pf_status`.
 
-**Optional outputs.** `labels.element_currents: true` also stores every power-delivery element's
-current at each terminal conductor (`scenarios/element_results`; otherwise they are recomputed
-exactly as Yprim · V). `views.kron: true` re-solves every converged scenario in OpenDSS on the
+**Optional outputs.** `views.kron: true` re-solves every converged scenario in OpenDSS on the
 variant with the neutral eliminated (Kron-reduced lines, neutrals merged into ground, wye windings
 solidly grounded), with the same setpoints and network state, and stores that solution with a
 `view_status` per scenario; on a network without neutral conductors the view equals the full model

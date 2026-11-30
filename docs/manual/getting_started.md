@@ -206,9 +206,8 @@ no current injected at the 19 nodes where nothing connects
 
 ### Power flows from the element currents
 
-Line currents, power flows and losses are not stored by default (`labels.element_currents: true`
-stores the currents), but they follow exactly from the voltages and each element's `Yprim`: the
-current into its terminal conductors is `I = Yprim · V` and the complex power into a terminal is
+Line currents, power flows and losses are not stored, but they follow exactly from the voltages
+and each element's `Yprim`: the current into its terminal conductors is `I = Yprim · V` and the complex power into a terminal is
 `S = Σ V I*` over its conductors. They are the labels for branch quantities. The variant's model
 carries the `Yprim`s of the elements the network state does not change, which includes the lines
 (regulated transformers and switched capacitors have theirs per state).

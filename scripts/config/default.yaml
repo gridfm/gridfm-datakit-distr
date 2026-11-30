@@ -49,9 +49,6 @@ controls:
   mode: static_settle # settle regulators and capacitors, jitter the taps, settle again, freeze
   tap_jitter_steps: 2
 
-labels:
-  element_currents: false # true also stores every element's current (otherwise Yprim · V)
-
 views:
   kron: false # true also re-solves each scenario without the neutral (Kron reduction)
 

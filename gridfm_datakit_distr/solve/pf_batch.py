@@ -15,7 +15,7 @@ runs scenarios by index. Each scenario:
    trips: the tripped set only grows, and the label is the power flow, at a state the controls
    hold, of the scenario with those units out;
 5. returns a :class:`ScenarioOutcome`: status, draws and, if converged at its setpoints, the node
-   voltages (and the element currents with ``labels.element_currents``). Any exception becomes
+   voltages (element currents are ``Yprim · V``, recomputed when needed). Any exception becomes
    ``pf_status = error`` with its message: nothing is dropped.
 
 Every solve starts with ``Set Mode=Snap``: OpenDSS then starts from the same point whatever was
@@ -230,9 +230,6 @@ class ScenarioOutcome:
     message: str | None = None
     v: NDArray[np.complex128] | None = None
     """Node voltages (V) in the model's node order; only when converged at the setpoints."""
-    i_pd: NDArray[np.complex128] | None = None
-    """Currents into the PD elements per local position (``VariantRunner.plan`` rows, A); only
-    with ``labels.element_currents`` (otherwise ``Yprim · V``, recomputed when needed)."""
     t_extract_s: float = 0.0
     pv_tripped: NDArray[np.bool_] | None = None
     """Per PV unit: tripped in the label (its ``pv_p_w``, ``pv_q_var`` are 0); None without
@@ -396,12 +393,11 @@ class VariantRunner:
                 )  # fmt: skip
             solved = time.perf_counter()
             v = self.ctx.ynode_voltages()[self._to_model]
-            model, plan = self._at_state(state_id)
-            i_pd = plan.currents(v) if self.config.labels.element_currents else None
+            model, _ = self._at_state(state_id)
             extracted = time.perf_counter()
             return self._outcome(
                 s, draws, start, "converged", state, status.iterations,
-                rel=self._residual(s, model), v=v, i_pd=i_pd,
+                rel=self._residual(s, model), v=v,
                 t_solve_s=solved - start, t_extract_s=extracted - solved, tripped=tripped,
             )  # fmt: skip
         except Exception as exc:  # recorded, never dropped
@@ -559,7 +555,6 @@ class VariantRunner:
         n_off: int = 0,
         rel: float | None = None,
         v: NDArray[np.complex128] | None = None,
-        i_pd: NDArray[np.complex128] | None = None,
         t_solve_s: float | None = None,
         t_extract_s: float = 0.0,
         error: Exception | None = None,
@@ -603,7 +598,6 @@ class VariantRunner:
             t_solve_s=time.perf_counter() - start if t_solve_s is None else t_solve_s,
             message=message,
             v=v,
-            i_pd=i_pd,
             t_extract_s=t_extract_s,
             pv_tripped=None if tripped is None else tripped.copy(),
         )

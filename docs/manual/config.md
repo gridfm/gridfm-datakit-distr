@@ -361,10 +361,6 @@ control elements both keys are ignored: the state is the compiled one.
 
 What is solved and stored for each scenario. The power-flow labels are always computed.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `labels.element_currents` | boolean | `false` | Also store the current of every power-delivery element at each terminal conductor (`scenarios/element_results`); otherwise they follow exactly from the stored data as Yprim · V ([Outputs](outputs.md#6-scenario-level)). |
-
 ### `labels.opf`
 
 OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS

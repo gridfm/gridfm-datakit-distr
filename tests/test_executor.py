@@ -160,7 +160,7 @@ def test_a_dataset(tmp_path: Path) -> None:
     assert owner["b4"] == "b2"  # VARIANT_FEEDER's lateral
     assert owner["x"] == "a"  # REGULATED's lateral
     assert not (out / "views").exists()  # the truth only
-    assert not (out / "scenarios" / "element_results").exists()  # Yprim · V (labels default)
+    assert not (out / "scenarios" / "element_results").exists()  # never stored: Yprim · V
     exports = export_posseq(out, tmp_path / "export", processes=2)
     assert [r.network_id for r in exports] == ["t/feeder", "t/reg"]
     for r in exports:
@@ -328,6 +328,7 @@ def test_a_dataset_of_an_earlier_config_is_exported(tmp_path: Path) -> None:
     manifest["config"]["labels"]["pf"] = True
     manifest["config"]["normalisation"]["loads"]["model"] = "as_is"
     manifest["config"]["settings"]["float_precision"] = "full"
+    manifest["config"]["labels"]["element_currents"] = True
     path.write_text(json.dumps(manifest), encoding="utf-8")
     [result] = export_posseq(out, tmp_path / "export")
     assert result.statuses == {"converged": 5}

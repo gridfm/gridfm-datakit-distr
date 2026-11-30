@@ -12,6 +12,7 @@ import pytest
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import ALPHA, Histogram, physics, report_text, write_report
 from gridfm_datakit_distr.stats.plots import write_plots
+from gridfm_datakit_distr.views.stored import VariantStore
 from tests.circuits import VARIANT_FEEDER
 from tests.test_executor import catalog, config
 
@@ -90,24 +91,20 @@ def test_physics_against_a_direct_computation(dataset: Path) -> None:
 
 
 def test_loadings_from_recomputed_currents(tmp_path: Path) -> None:
-    """Currents recomputed as Yprim · V give the loadings of the stored element currents."""
+    """The statistics recompute currents as Yprim · V at each state, as the stored view does."""
     stored = tmp_path / "stored"
     data = config()
-    data = data.model_copy(
-        update={"labels": data.labels.model_copy(update={"element_currents": True})}
-    )
     networks = catalog(tmp_path)
     # the feeder's four-wire linecode declares an ampacity; the regulated network declares none
     master = tmp_path / "src" / "feeder" / "master.dss"
     lc4 = "New Linecode.lc4 nphases=4 units=km"
     master.write_text(VARIANT_FEEDER["master.dss"].replace(lc4, f"{lc4} normamps=200"))
     generate(data, stored, catalog=networks, root=tmp_path)
-    currents = pq.read_table(stored / "scenarios" / "element_results")
     stats = physics(stored, 0.94, 1.10)
     assert stats["t/feeder"].histograms["line_loading"].n > 0
     assert stats["t/feeder"].histograms["neutral_loading"].n > 0
     assert "line_loading" not in stats["t/reg"].histograms  # no load against a default ampacity
-    # the recomputed currents equal the stored ones (float32)
+    # the statistics' currents equal the stored view's (views/stored.py, its own code path)
     from gridfm_datakit_distr.stats import physics as module
 
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
@@ -121,8 +118,8 @@ def test_loadings_from_recomputed_currents(tmp_path: Path) -> None:
     nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
     sid = first["scenario_id"]
     v = np.array([complex(r["v_re"], r["v_im"]) for r in nodes if r["scenario_id"] == sid])
-    mine = [r for r in currents.to_pylist() if r["scenario_id"] == first["scenario_id"]]
-    stored_i = np.array([complex(r["i_re"], r["i_im"]) for r in mine])
+    store = VariantStore(stored, 0, 0, data)
+    stored_i = next(o.i_pd for _, c in store.chunks() for o in c if o.scenario_id == sid)
     recomputed = plan.currents(v)
     assert np.abs(recomputed - stored_i).max() <= 1e-6 * np.abs(stored_i).max()
 

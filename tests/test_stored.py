@@ -3,27 +3,39 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io.writer import part_key
+from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.views.stored import VariantStore
 from tests.test_executor import CONFIG, catalog
 
 
-def test_the_store_reads_back_what_the_generation_computed(tmp_path: Path) -> None:
-    """With element currents stored (float32), the store's ``Yprim · V`` at each scenario's
-    state, rounded to float32, equals them bitwise; customers are the variant's enabled loads by
+def test_the_store_reads_back_what_the_generation_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's ``Yprim · V`` at each scenario's state equals, bitwise, the currents the
+    generation's runner computes at that state; customers are the variant's enabled loads by
     name."""
-    data = {**CONFIG, "labels": {"element_currents": True}}
-    cfg = GenerationConfig.model_validate(data)
+    cfg = GenerationConfig.model_validate(CONFIG)
     out = tmp_path / "out"
+    computed: dict[int, Any] = {}
+    chunk_tables = executor.chunk_tables
+
+    def spy(runner: Any, outcomes: Any, **kwargs: Any) -> Any:
+        for o in outcomes:  # the runner's engine still holds the chunk's last state only
+            if o.pf_status == "converged":
+                computed[o.scenario_id] = runner._states[o.state_id][1].currents(o.v)
+        return chunk_tables(runner, outcomes, **kwargs)
+
+    monkeypatch.setattr(executor, "chunk_tables", spy)
     generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
     states = []
     for i in (0, 1):  # t/feeder, t/reg (regulated: one state per tap position met)
@@ -35,15 +47,9 @@ def test_the_store_reads_back_what_the_generation_computed(tmp_path: Path) -> No
             ]
             assert variant.customer_elements == tuple(sorted(loads))
             seen = 0
-            for chunk, scenarios in store.chunks():
-                name = f"part-{part_key(i, k, chunk)}.parquet"
-                currents = pq.read_table(out / "scenarios" / "element_results" / name)
+            for _, scenarios in store.chunks():
                 for o in scenarios:
-                    rows = currents.filter(
-                        pc.equal(currents["scenario_id"], pa.scalar(o.scenario_id))
-                    )
-                    expected = rows["i_re"].to_numpy() + 1j * rows["i_im"].to_numpy()
-                    assert np.array_equal(o.i_pd.astype(np.complex64), expected)
+                    assert np.array_equal(o.i_pd, computed[o.scenario_id])
                     seen += 1
             assert seen == 5
             states.append(len(store._models))
