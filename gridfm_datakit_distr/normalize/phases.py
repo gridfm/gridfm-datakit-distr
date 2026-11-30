@@ -33,14 +33,23 @@ class CentreTap:
 
 
 def centre_taps(elements: list[Element]) -> list[CentreTap]:
-    """Centre-tap transformers, recognised from their terminal maps."""
+    """Centre-tap transformers, recognised from their terminal maps: two secondary windings in
+    series through their shared centre, wound ``x.1.0 x.0.2`` or both the other way round
+    (``x.0.1 x.2.0``, the same series read from its other end). ``s1`` is the outer end in phase
+    with the primary. Windings in opposition (``x.1.0 x.2.0``) are not a split-phase secondary."""
     taps = []
     for e in elements:
         if e.element_class != "transformer" or e.n_terminals != 3 or e.n_conductors != 2:
             continue
-        (p, c2), (c3, q) = e.terminals[1], e.terminals[2]
-        if c2 == c3 and GROUND not in (p, q) and p != q:
-            taps.append(CentreTap(e.name, s1=p, s2=q, centre=c2))
+        (a, b), (c, d) = e.terminals[1], e.terminals[2]
+        if b == c:  # s1 -> centre -> s2
+            s1, centre, s2 = a, b, d
+        elif a == d:  # s2 <- centre <- s1
+            s1, centre, s2 = c, a, b
+        else:
+            continue
+        if GROUND not in (s1, s2) and s1 != s2:
+            taps.append(CentreTap(e.name, s1=s1, s2=s2, centre=centre))
     return taps
 
 

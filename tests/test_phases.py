@@ -47,6 +47,16 @@ def test_split_phase_with_explicit_neutral(tmp_path: Path) -> None:
     assert residual(model, ctx.ynode_voltages(), injections(ctx, model), tolerance=1e-10).passes()
 
 
+def test_split_phase_wound_the_other_way_round(tmp_path: Path) -> None:
+    """Both secondary windings reversed (``x.3.1 x.2.3``): the same secondary, its outer ends
+    swapped; s1 stays the end in phase with the primary."""
+    master = SPLIT_PHASE["master.dss"].replace("buses=[p.1 x.1.3 x.3.2]", "buses=[p.1 x.3.1 x.2.3]")
+    model = extracted(tmp_path, {"master.dss": master})
+    got = labels(model)
+    assert [got[f"x.{k}"] for k in (1, 2, 3)] == ["s2", "s1", "n"]
+    assert phase_consistency(model).passes()
+
+
 def test_split_phase_with_grounded_centre(tmp_path: Path) -> None:
     got = labels(extracted(tmp_path, ALL_CLASSES))
     assert (got["ct.1"], got["ct.2"]) == ("s1", "s2")
