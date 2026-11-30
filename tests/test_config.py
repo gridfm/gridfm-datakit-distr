@@ -364,6 +364,11 @@ def test_a_stored_config_drops_the_keys_removed_since() -> None:
     old["normalisation"]["loads"]["model"] = "constant_power"
     old["networks"]["voltage_limits"]["preset"] = "uk_esqcr"
     old["networks"]["neutral_representation"] = "as_is"
+    # the reserved, never-built features and the OPF stub of the v0.1.0 and v0.2.0 samples
+    old["variants"]["reconfiguration"] = {"enabled": False}
+    old["baselines"] = {"lindist_pf": False, "lindist_opf": False}
+    old["measurements"] = {"enabled": False}
+    old["labels"]["opf"].update(objectives=["min_import"], formulation="auto", max_cpu_time_s=60.0)
     assert stored_config(old) == validate_config(MINIMAL)
 
 

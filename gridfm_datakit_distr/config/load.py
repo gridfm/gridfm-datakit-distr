@@ -96,21 +96,29 @@ def stored_config(data: Mapping[str, Any]) -> GenerationConfig:
     ``networks.voltage_limits.preset`` (the manifest holds the limits it set); and the provider
     ``edp_smart_meter``, read as ``network_loadshapes`` (the same reader; only the name it
     recorded in ``scenario_meta.profile_source`` differed); and the value ``as_is`` of
-    ``networks.neutral_representation``, read as ``explicit`` (the same models). None changes how
-    the stored data is read (a reader takes each column's type from its file)."""
-    data = copy.deepcopy(dict(data))
-    data.get("labels", {}).pop("pf", None)
-    data.get("labels", {}).pop("element_currents", None)
-    data.get("settings", {}).pop("float_precision", None)
-    data.get("normalisation", {}).get("loads", {}).pop("model", None)
-    data.get("networks", {}).get("voltage_limits", {}).pop("preset", None)
-    networks = data.get("networks", {})
+    ``networks.neutral_representation``, read as ``explicit`` (the same models); and the sections
+    of features reserved before v0.3 and never built (``variants.reconfiguration``, ``baselines``,
+    ``measurements``, the OPF stub's ``labels.opf.objectives``, ``formulation``,
+    ``max_cpu_time_s``). None changes how the stored data is read (a reader takes each column's
+    type from its file)."""
+    raw: dict[str, Any] = copy.deepcopy(dict(data))
+    raw.pop("baselines", None)
+    raw.pop("measurements", None)
+    raw.get("variants", {}).pop("reconfiguration", None)
+    for key in ("objectives", "formulation", "max_cpu_time_s"):
+        raw.get("labels", {}).get("opf", {}).pop(key, None)
+    raw.get("labels", {}).pop("pf", None)
+    raw.get("labels", {}).pop("element_currents", None)
+    raw.get("settings", {}).pop("float_precision", None)
+    raw.get("normalisation", {}).get("loads", {}).pop("model", None)
+    raw.get("networks", {}).get("voltage_limits", {}).pop("preset", None)
+    networks = raw.get("networks", {})
     if networks.get("neutral_representation") == "as_is":
         networks["neutral_representation"] = "explicit"
-    profiles = data.get("scenarios", {}).get("profiles", {})
+    profiles = raw.get("scenarios", {}).get("profiles", {})
     if profiles.get("provider") == "edp_smart_meter":
         profiles["provider"] = "network_loadshapes"
-    return GenerationConfig.model_validate(data)
+    return GenerationConfig.model_validate(raw)
 
 
 def select_networks(networks: Networks, catalog: Catalog) -> list[SelectedNetwork]:
