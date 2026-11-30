@@ -359,6 +359,10 @@ def test_a_refused_request_says_why(tmp_path: Path, http: Callable[..., FakeHTTP
             ),
             "mountingplace 'building-integrated'",
         ),
+        (  # PVGIS echoes crystSi as c-Si, CIS as CIS (its 5.3 answers)
+            lambda d: d["inputs"]["pv_module"].__setitem__("technology", "CIS"),
+            "pvtechchoice 'CIS'",
+        ),
     ],
 )
 def test_a_response_must_report_the_request(

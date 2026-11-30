@@ -65,6 +65,11 @@ TIMEOUT_S = 300.0
 """A series of 19 years is about 16 MB."""
 _MOUNTING = {"free": "free-standing", "building": "building-integrated"}
 """``mountingplace`` as the response reports it."""
+_TECHNOLOGY = {
+    "crystSi": "c-Si", "crystSi2025": "c-Si2025", "CIS": "CIS", "CdTe": "CdTe",
+    "Unknown": "Unknown type",
+}  # fmt: skip
+"""``pvtechchoice`` as the response reports it (PVGIS 5.3's answers, asked 2026-11-30)."""
 
 
 class PVGISError(RuntimeError):
@@ -388,6 +393,7 @@ def _check_echo(doc: Mapping[str, Any], pvgis: PVGIS, location: PVGISLocation, o
             "endyear": inputs["meteo_data"]["year_max"],
             "peakpower": inputs["pv_module"]["peak_power"],
             "loss": inputs["pv_module"]["system_loss"],
+            "pvtechchoice": inputs["pv_module"]["technology"],
             "mountingplace": fixed["type"],
             "optimalangles": fixed["slope"]["optimal"] and fixed["azimuth"]["optimal"],
         }
@@ -402,6 +408,7 @@ def _check_echo(doc: Mapping[str, Any], pvgis: PVGIS, location: PVGISLocation, o
         "endyear": pvgis.endyear,
         "peakpower": 1.0,
         "loss": pvgis.loss,
+        "pvtechchoice": _TECHNOLOGY[pvgis.pvtechchoice],
         "mountingplace": _MOUNTING[pvgis.mountingplace],
         "optimalangles": pvgis.optimalangles,
     }
