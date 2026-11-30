@@ -1,5 +1,5 @@
 """Extraction, residual (C2), solver Y (C3), coverage (C4), phases (C5), neutral (C6), bases,
-load setpoints, semantic layer, passports, golden files (C7)."""
+load setpoints, passports, golden files (C7)."""
 
 from __future__ import annotations
 
@@ -8,22 +8,19 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
-from gridfm_datakit_distr.extract.extract_semantic import TO_METRE, extract_semantic
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import base_variant_id
-from gridfm_datakit_distr.model.semantic import SemanticModel
 from gridfm_datakit_distr.model.units import SQRT3
 from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.passport import build_passport
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.normalize.bases import check_bases, fix_bases, s_base_va
+from gridfm_datakit_distr.normalize.bases import check_bases, fix_bases
 from gridfm_datakit_distr.normalize.coverage import coverage_report
 from gridfm_datakit_distr.normalize.loads import normalize_loads
 from gridfm_datakit_distr.normalize.neutral import check_neutral, classify_neutral
@@ -155,38 +152,6 @@ def test_load_setpoints(network_master: Callable[[str], Path], network_id: str) 
     assert ctx.solve().converged
     report = setpoint_report(ctx)
     assert report.passes(), (report.off[:5], report.worst, report.max_rel)
-
-
-@pytest.mark.parametrize("network_id", NETWORKS)
-def test_semantic_layer(network_master: Callable[[str], Path], network_id: str) -> None:
-    """The semantic JSON validates; linecode lines carry their linecode matrices."""
-    ctx = compiled(network_master, network_id)
-    normalize_loads(ctx)
-    ctx.set_options(tolerance=1e-10, max_iterations=200)
-    assert ctx.solve().converged
-    model = extract_electrical(ctx, network_id, base_variant_id(network_id))
-    sem = extract_semantic(ctx, model, s_base_va=s_base_va(ctx, model)[0])
-    assert SemanticModel.model_validate_json(sem.model_dump_json()) == sem
-    api = ctx.api
-    checked, worst = 0, 0.0
-    for name, line in sem.line.items():
-        if not line.source_id.startswith("line."):
-            continue  # a series reactor or capacitor stored as a lumped line
-        api.Lines.Name(name)
-        code, line_unit = api.Lines.LineCode(), int(api.Lines.Units())
-        if not code:
-            continue
-        api.LineCodes.Name(code)
-        unit = int(api.LineCodes.Units()) or line_unit
-        per = TO_METRE[unit] if line.length_unit == "m" else 1.0
-        n = len(line.rs)
-        r = np.reshape(api.LineCodes.Rmatrix(), (n, n)) / per
-        x = np.reshape(api.LineCodes.Xmatrix(), (n, n)) / per
-        for ours, theirs in ((np.array(line.rs), r), (np.array(line.xs), x)):
-            worst = max(worst, float(np.abs(ours - theirs).max() / np.abs(theirs).max()))
-        checked += 1
-    assert checked > 0
-    assert worst <= 1e-9, worst
 
 
 @pytest.mark.parametrize("network_id", NETWORKS)

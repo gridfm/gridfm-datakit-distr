@@ -21,8 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.extract.extract_semantic import is_grounding_reactor
 from gridfm_datakit_distr.model.electrical import GROUND, ComplexMatrix
+from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork
 
 _PHASES = ("a", "b", "c")

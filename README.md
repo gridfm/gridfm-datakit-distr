@@ -221,7 +221,7 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 - **README.md**, **croissant.json**: the dataset card and its Croissant 1.0 metadata.
 - **catalog/**: the networks, with their passports.
 - **variants/**: per variant, the nodes (one per conductor), the elements and their terminals, the
-  primitive admittances, a semantic layer aligned with PowerModelsDistribution.
+  primitive admittances, the source and the network admittance matrix.
 - **states/**: per network state (taps, capacitor steps), the network admittance matrix and the
   state-dependent primitive admittances.
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER

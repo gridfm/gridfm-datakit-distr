@@ -68,7 +68,6 @@ This document is the contract between the generator and its consumers (models, b
     source/part-*.parquet          # the voltage source: ideal voltages ...
     source_yprim/part-*.parquet    # ... behind its admittance
     ybus/part-*.parquet            # network admittance matrix as compiled
-    semantic/<variant_id>.json     # semantic layer (PMD-ENGINEERING-aligned)
   states/
     states.parquet
     yprim_state.parquet            # tap/state-dependent elements
@@ -109,7 +108,7 @@ This document is the contract between the generator and its consumers (models, b
 | `n_buses`, `n_nodes`, `n_elements` | int32 | after normalisation |
 | `neutral_representation` | string | `explicit`, `kron`, `mixed` |
 | `has_split_phase` | bool | North-American secondaries present |
-| `s_base_va` | float64 | per-feeder power base (VA), `normalisation.s_base_va` (by default `auto`, set per network): semantic model and PMD export; scale of the positive-sequence export's source limits and balance tolerance |
+| `s_base_va` | float64 | per-feeder power base (VA), `normalisation.s_base_va` (by default `auto`, set per network): scale of the positive-sequence export's source limits and balance tolerance |
 | `frequency_hz` | float64 | base frequency |
 | `engine_version` | string | DSS C-API / AltDSS version string |
 | `passport_path` | string | relative path |
@@ -246,20 +245,6 @@ per network state, only the entries that differ from it (§5).
 | `row`, `col` | int32 | node indices |
 | `g`, `b` | float64 | S |
 
-### `variants/semantic/<variant_id>.json`
-
-Semantic layer aligned with the PMD ENGINEERING data model (field names as in PMD: `bus.terminals`, `bus.grounded`, `bus.rg`, `bus.xg`, `line.f_bus`, `line.t_bus`, `line.f_connections`, `line.t_connections`, `line.rs`, `line.xs`, `line.g_fr`, `line.b_fr`, `line.g_to`, `line.b_to`, `line.length`, `line.cm_ub`, `transformer.bus`, `transformer.connections`, `transformer.configuration`, `transformer.vm_nom`, `transformer.sm_nom`, `transformer.xsc`, `transformer.rw`, `transformer.tm_set`, `transformer.tm_lb`, `transformer.tm_ub`, `load.bus`, `load.connections`, `load.configuration`, `load.model`, `load.pd_nom`, `load.qd_nom`, `load.vm_nom`, `solar/generator/storage` fields, `shunt.gs`, `shunt.bs`, `switch.state`, `voltage_source.vm`, `voltage_source.va`, `settings.sbase_default`, `settings.vbases_default`, `settings.voltage_scale_factor`, `settings.power_scale_factor`). Units as in PMD (scale factors stated in `settings`). This file is the input of the PMD exporter.
-
-Normative definition: the pydantic models of `gridfm_datakit_distr.model.semantic`. Conventions:
-terminals are OpenDSS node numbers; conductors tied to node 0 share one extra grounded terminal per bus
-(4 unless taken; `rg = xg = 0`); delta windings and delta loads have no neutral connection; matrices are
-lists of rows; series and shunt parameters come from the Yprims. Two fields are not PMD's:
-`line.length_unit` (`"m"`, or `"none"` when neither the line nor its linecode declares a unit, as in
-IEEE 37, and for series reactors and capacitors stored as lumped lines of length 1: only
-`rs · length` etc. are then physical) and `transformer.leadlag` (`"lag"`/`"lead"`, the OpenDSS
-delta-wye phase-shift convention, mapped to PMD's `polarity` and connection order by the exporter).
-Single-phase transformers are not merged into banks.
-
 ---
 
 ## 5. Network-state level
@@ -354,8 +339,8 @@ Currents of PD elements per terminal and conductor position, written only with `
 | `p_w`, `q_var` | float32/64 | setpoint at nominal voltage |
 | `zip` | string (JSON), nullable | always null: every load is constant power |
 
-Connection (bus, phases, wye/delta) is static and lives in the semantic layer. The power divides
-equally between the branches of the element's terminal (`variants/element_terminals`): wye, when
+Connection (bus, phases, wye/delta) is static: the element's terminals and their nodes'
+conductors. The power divides equally between the branches of the element's terminal (`variants/element_terminals`): wye, when
 the last conductor is a neutral or ground, one branch from each other conductor to it; delta on
 three phases, between the pairs (a, b), (b, c), (c, a); one branch between two phases. The same
 holds for `scenarios/der`. With `variants.upstream` three rows per scenario are not customers:

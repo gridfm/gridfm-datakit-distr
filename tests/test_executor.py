@@ -154,7 +154,6 @@ def test_a_dataset(tmp_path: Path) -> None:
     feeder = {r["origin"] for r in rows if r["network_id"] == "t/feeder" and r["origin"]}
     assert "static_settle+jitter" in reg
     assert feeder == {"static_settle"}  # no regulator to jitter
-    assert (out / "variants" / "semantic" / "t" / "reg" / "v0001.json").exists()
     nodes = pq.read_table(out / "variants" / "nodes")
     buses, backbone = nodes.column("bus").to_pylist(), nodes.column("backbone_bus").to_pylist()
     owner = dict(zip(buses, backbone, strict=True))
@@ -310,7 +309,6 @@ def test_failed_units_are_recorded_without_files(
     assert {u.network_id for u in failed} == {"t/reg"}
     assert all("RuntimeError: boom" in (u.message or "") for u in failed)
     assert not list(out.rglob("part-00001-*"))  # t/reg is network 1: no unit file of any attempt
-    assert not list((out / "variants" / "semantic" / "t").glob("reg/*"))
     assert (out / "README.md").exists()
     with pytest.raises(ValueError, match=r"incomplete.*t/reg"):
         export_posseq(out, tmp_path / "export")
@@ -362,7 +360,7 @@ def test_export_refuses_a_network_id_that_leaves_the_output(
 
 def test_a_configured_power_base_is_the_datasets(tmp_path: Path) -> None:
     """A number for ``normalisation.s_base_va`` is every network's power base: in
-    ``catalog/networks``, the passports and the semantic layer."""
+    ``catalog/networks`` and the passports."""
     data = copy.deepcopy(CONFIG)
     data["networks"]["include"] = ["t/feeder"]
     data["variants"]["n_variants"] = 1
@@ -373,8 +371,6 @@ def test_a_configured_power_base_is_the_datasets(tmp_path: Path) -> None:
     assert networks.column("s_base_va").to_pylist() == [2.5e5]
     passport = json.loads((out / "catalog" / "passports" / "t" / "feeder.json").read_text())
     assert (passport["s_base_va"], passport["s_base_origin"]) == (2.5e5, "configured")
-    semantic = out / "variants" / "semantic" / "t" / "feeder" / "v0000.json"
-    assert json.loads(semantic.read_text())["settings"]["sbase_default"] == 250.0
 
 
 def test_a_network_without_a_view_exports_its_errors(tmp_path: Path) -> None:

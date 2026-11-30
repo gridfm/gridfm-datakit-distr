@@ -2,8 +2,8 @@
 
 ``croissant.json`` describes the dataset in MLCommons Croissant 1.0 (JSON-LD): one file set per
 partitioned table (``<table>/*.parquet``), one file object with its SHA-256 per single-file table,
-one record set per table with the fields of its schema (``io/schema.py``), the passports and
-semantic layers as JSON file sets, licences and citations from the passports, and the
+one record set per table with the fields of its schema (``io/schema.py``), the passports as a
+JSON file set, licences and citations from the passports, and the
 Responsible-AI fields: those this generator knows (how the data were made), the others as
 placeholders for the publisher. Nothing in it depends on the date or the machine, so it is the
 same for the same dataset. Validation (``validate``) needs the optional ``mlcroissant``.
@@ -163,15 +163,13 @@ def croissant(root: Path) -> dict[str, Any]:
                 ],
             }
         )
-    for name, pattern, what in (
-        ("passports", "catalog/passports/**/*.json", "network passports"),
-        ("semantic", "variants/semantic/**/*.json", "semantic layers of the variants"),
-    ):
-        if any(root.glob(pattern)):
-            distribution.append({
-                "@type": "cr:FileSet", "@id": f"{name}-files", "name": f"{name}-files",
-                "description": what, "encodingFormat": "application/json", "includes": pattern,
-            })  # fmt: skip
+    pattern = "catalog/passports/**/*.json"
+    if any(root.glob(pattern)):
+        distribution.append({
+            "@type": "cr:FileSet", "@id": "passports-files", "name": "passports-files",
+            "description": "network passports", "encodingFormat": "application/json",
+            "includes": pattern,
+        })  # fmt: skip
     networks = [n["network_id"] for n in manifest.networks]
     description = (
         f"Power-flow dataset of {len(networks)} three-phase unbalanced distribution network(s) "

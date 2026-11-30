@@ -119,3 +119,10 @@ def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, i
     if len(nodes) == 2:
         return [(nodes[0], nodes[1])]
     return None
+
+
+def is_grounding_reactor(element: Element, model: ElectricalModel) -> bool:
+    """A reactor from neutral conductors to ground."""
+    first = [k for k in element.terminals[0] if k != GROUND]
+    rest = [k for t in element.terminals[1:] for k in t if k != GROUND]
+    return bool(first) and not rest and all(model.nodes[k].conductor == "n" for k in first)

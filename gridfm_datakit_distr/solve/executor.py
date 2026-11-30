@@ -43,7 +43,6 @@ from gridfm_datakit_distr.config.load import select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.config.value_spec import ValueSpec
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.extract_semantic import extract_semantic
 from gridfm_datakit_distr.extract.source import read_source, source_tables
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card, networks_table
@@ -51,12 +50,10 @@ from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
 from gridfm_datakit_distr.io.writer import STATES_PART, DatasetWriter, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.ids import variant_id
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.passport import build_passport
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.normalize.bases import s_base_va
 from gridfm_datakit_distr.scenarios.pvgis import series_record
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
@@ -362,8 +359,6 @@ class _Slot:
 
     key: tuple[str, ...] | None = None
     variant: VariantResult | None = None
-    semantic: str | None = None
-    """The variant's semantic layer (JSON), extracted before its first scenario."""
     runner: VariantRunner | None = None
     kron: KronView | None = None
     opf: OPFLabeller | None = None
@@ -410,25 +405,20 @@ def _run_unit(
         tables = _unit_tables(slot, task, unit, config, digest)
         for name, (key, table, expected) in sorted(tables.items()):
             writer.write_part(name, key, table, expected)
-        if unit.chunk == 0 and slot.semantic is not None and slot.variant is not None:
-            rel = f"variants/semantic/{slot.variant.variant_id}.json"
-            writer.write_text(rel, slot.semantic + "\n")
         return UnitResult(unit.key, "done")
     except Exception as exc:  # recorded, never dropped; no partial unit stays
-        _remove_unit_files(out, task, unit)
+        _remove_unit_files(out, unit)
         first = str(exc).splitlines()[0] if str(exc) else ""
         return UnitResult(unit.key, "failed", f"{type(exc).__name__}: {first}")
 
 
-def _remove_unit_files(out: Path, task: Task, unit: Unit) -> None:
+def _remove_unit_files(out: Path, unit: Unit) -> None:
     """Every file the unit writes, of this attempt or of an earlier one interrupted before the
     manifest recorded it."""
     i, k = unit.network_idx, unit.variant_idx
     keys = [part_key(i, k, unit.chunk)]
     if unit.chunk == 0:
         keys.append(part_key(i, k))
-        semantic = out / "variants" / "semantic" / f"{variant_id(task.job.network.id, k)}.json"
-        semantic.unlink(missing_ok=True)
     for key in keys:
         for path in out.rglob(f"part-{key}.parquet"):
             path.unlink()
@@ -445,7 +435,7 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
     key = (*base, config.model_dump_json(), str(k))
     if slot.key == key:
         return slot
-    slot.key, slot.runner, slot.kron, slot.semantic, slot.opf = None, None, None, None, None
+    slot.key, slot.runner, slot.kron, slot.opf = None, None, None, None
     slot.backbone_owner = {}
     with _LOCK:
         targets = _TARGETS.get(base)
@@ -467,10 +457,6 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
     slot.variant = variant
     if variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
-        # auto: from the variant's loads, still as compiled
-        s_base = options.s_base_va or s_base_va(runner.ctx, runner.model)[0]
-        semantic = extract_semantic(runner.ctx, runner.model, s_base_va=s_base)
-        slot.semantic = semantic.model_dump_json()
         slot.runner = runner
         if config.views.kron:
             slot.kron = KronView(runner, network, variant, root=root)

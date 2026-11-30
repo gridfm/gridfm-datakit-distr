@@ -27,9 +27,9 @@ import pyarrow as pa
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.extract_semantic import is_grounding_reactor
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network

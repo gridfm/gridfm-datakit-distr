@@ -231,10 +231,10 @@ def test_the_unbalance_changes_the_source_and_nothing_else(datasets: tuple[Path,
     balanced, unbalanced_ = datasets
     files = sorted(p.relative_to(balanced) for p in (balanced / "variants").rglob("*")
                    if p.is_file())  # fmt: skip
-    assert any(f.suffix == ".json" for f in files)  # the semantic layer
+    assert files
     assert files == sorted(p.relative_to(unbalanced_) for p in (unbalanced_ / "variants").rglob("*")
                            if p.is_file())  # fmt: skip
-    for f in files:  # every variant table and the semantic layer, byte for byte
+    for f in files:  # every variant table, byte for byte
         assert (balanced / f).read_bytes() == (unbalanced_ / f).read_bytes(), f
     for name in ("scenarios/loads", "scenarios/der"):
         assert table(balanced, name).equals(table(unbalanced_, name)), name

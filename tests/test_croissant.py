@@ -54,7 +54,6 @@ def test_record_sets_follow_the_schema(dataset: Path) -> None:
     assert (states["@type"], states["sha256"]) == ("cr:FileObject", digest)
     assert files["scenarios/node_results-files"]["includes"] == "scenarios/node_results/*.parquet"
     assert "passports-files" in files
-    assert "semantic-files" in files
     assert all(doc[k] == PLACEHOLDER for k in RAI_PLACEHOLDERS)
     assert doc["rai:dataCollectionType"] == "Simulation"
 

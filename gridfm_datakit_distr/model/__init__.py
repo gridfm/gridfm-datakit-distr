@@ -1,1 +1,1 @@
-"""In-memory electrical and semantic models and their (de)serialisation (no OpenDSS)."""
+"""In-memory electrical model and its (de)serialisation (no OpenDSS)."""
