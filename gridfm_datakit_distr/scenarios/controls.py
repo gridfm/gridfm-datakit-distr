@@ -48,13 +48,18 @@ def regulated_windings(ctx: DssContext) -> list[tuple[str, int, float, float, fl
 
 
 def has_controls(ctx: DssContext) -> bool:
-    """Whether the circuit has an element of a control class (as the engine classifies them):
-    without one, ``ControlMode=STATIC`` changes nothing."""
+    """Whether the circuit has an enabled element of a control class (as the engine classifies
+    them): without one, ``ControlMode=STATIC`` changes nothing."""
     api = ctx.api
     for name in api.Basic.Classes():
         api.Circuit.SetActiveClass(name)
-        if api.ActiveClass.ActiveClassParent() == "TControlClass" and api.ActiveClass.Count():
-            return True
+        if api.ActiveClass.ActiveClassParent() != "TControlClass":
+            continue
+        i = api.ActiveClass.First()  # makes it the active circuit element
+        while i:
+            if api.CktElement.Enabled():
+                return True
+            i = api.ActiveClass.Next()
     return False
 
 

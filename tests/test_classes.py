@@ -102,6 +102,11 @@ def test_coverage_report(all_classes: tuple[DssContext, ElectricalModel], tmp_pa
     [
         ("New Isource.is bus1=load.1.2.3 phases=3 amps=2", "Isource.is"),
         ("New Fault.f1 bus1=load.1 phases=1 r=1", "Fault.f1"),
+        # it switches a line between solves: a scenario would depend on the one before
+        (
+            "New SwtControl.sc SwitchedObj=Line.l1 SwitchedTerm=1 Action=Open Delay=0",
+            "SwtControl.sc",
+        ),
     ],
 )
 def test_unsupported_classes(tmp_path: Path, extra: str, offender: str) -> None:
