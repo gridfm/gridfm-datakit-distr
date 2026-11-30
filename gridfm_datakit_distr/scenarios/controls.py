@@ -109,7 +109,8 @@ def settle(
     """Settle (or keep) the controls of the setpoints in ``ctx`` and freeze them: the returned
     state is applied and ``ControlMode`` is ``OFF``; the status is the last settling solve's. The
     origin is ``static_settle+jitter`` when settling again from the jittered taps ends at another
-    state than the first settling."""
+    state than the first settling; when that second settling does not converge, the first
+    settling (state and status) stands."""
     if mode == "as_is":
         ctx.command("Set ControlMode=OFF")
         return read_state(ctx, variant_id, "as_is"), None
@@ -122,10 +123,12 @@ def settle(
         jittered = _jitter(ctx, state, jitter_steps, rng)
         if jittered != state:  # an unmoved state is one the controls already hold
             apply_state(ctx, jittered)
-            status = ctx.solve()  # the controls settle again from the jittered taps
-            again = read_state(ctx, variant_id, "static_settle+jitter")
-            if again.state_id != state.state_id:
-                state = again
+            again_status = ctx.solve()  # the controls settle again from the jittered taps
+            if again_status.converged:
+                status = again_status
+                again = read_state(ctx, variant_id, "static_settle+jitter")
+                if again.state_id != state.state_id:
+                    state = again
     ctx.command("Set ControlMode=OFF")
     apply_state(ctx, state)
     return state, status
