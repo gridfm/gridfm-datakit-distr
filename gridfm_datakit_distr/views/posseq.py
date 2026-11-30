@@ -145,6 +145,8 @@ def find_backbone(model: ElectricalModel) -> Backbone:
     for e in model.elements:
         if not (e.is_pd and e.enabled):
             continue
+        if e.yprim is not None and e.n_terminals == 2 and not _couples(e):
+            continue  # an open switch: no admittance between its terminals, it joins nothing
         buses = _terminal_buses(e, model)
         distinct = sorted({b for b in buses if b is not None})
         if len(distinct) == 1:
@@ -208,6 +210,13 @@ def find_backbone(model: ElectricalModel) -> Backbone:
         groups=tuple(groups),
         shunts=tuple((b, tuple(shunts[b])) for b in order if b in shunts),
     )
+
+
+def _couples(e: Element) -> bool:
+    """Whether a two-terminal element's Yprim couples its terminals (an open one's does not)."""
+    assert e.yprim is not None
+    n = e.n_conductors
+    return bool(e.yprim[:n, n:].any())
 
 
 def _bfs(start: list[str], adjacency: dict[str, list[str]]) -> list[str]:

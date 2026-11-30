@@ -160,6 +160,29 @@ def test_backbone_and_mapping(tmp_path: Path) -> None:
     assert bb.shunts == ()  # the grounding reactor has no phase node
 
 
+OPEN_TIE = {
+    "master.dss": VARIANT_FEEDER["master.dss"].replace(
+        "Set VoltageBases",
+        "New Line.c bus1=b1.1.2.3.4 bus2=b5.1.2.3.4 phases=4 linecode=lc4 length=60 units=m\n"
+        "New Load.h6 bus1=b5.2.4 phases=1 kV=0.23 kW=2 kvar=0.5 model=1\n"
+        "New Line.tie bus1=b3.1.2.3.4 bus2=b5.1.2.3.4 phases=4 switch=yes\n"
+        "Open Line.tie 1\n"
+        "Set VoltageBases",
+    )
+}
+
+
+def test_an_open_tie_switch_is_no_branch_of_the_view(tmp_path: Path) -> None:
+    """An open switch carries nothing (its Yprim is zero): not a backbone branch, whose
+    impedance would be infinite."""
+    model = prepare_network(network(tmp_path, OPEN_TIE), root=tmp_path).model
+    pairs = {(g.from_bus, g.to_bus) for g in find_backbone(model).groups}
+    assert ("b1", "b5") in pairs
+    assert not {("b3", "b5"), ("b5", "b3")} & pairs
+    _, solves = solved(tmp_path / "v", OPEN_TIE)
+    assert [p.status for _, p in solves] == ["converged"] * len(solves), solves[0][1].message
+
+
 def test_a_bank_is_one_branch(tmp_path: Path) -> None:
     model = prepare_network(network(tmp_path, BANK), root=tmp_path).model
     bb = find_backbone(model)
