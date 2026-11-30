@@ -286,6 +286,23 @@ def test_the_identity_holds_casadi_only_with_opf_labels(
         executor._open(on, out, jobs)
 
 
+def test_the_first_manifest_written_lists_the_networks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run killed right after the manifest is created resumes it: it holds its networks."""
+    written: list[list[dict[str, Any]]] = []
+    real = Manifest.save
+
+    def save(self: Manifest) -> None:
+        written.append(list(self.networks))
+        real(self)
+
+    monkeypatch.setattr(Manifest, "save", save)
+    jobs = jobs_of(config(), catalog(tmp_path))
+    executor._open(config(), tmp_path / "out", jobs)
+    assert [n["network_id"] for n in written[0]] == [j.network.id for j in jobs]
+
+
 def test_failed_units_are_recorded_without_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

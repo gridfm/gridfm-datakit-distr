@@ -266,8 +266,7 @@ def _open(config: GenerationConfig, out: Path, jobs: Sequence[Job]) -> Manifest:
         shutil.rmtree(out)
     elif out.exists() and any(out.iterdir()):
         raise GenerationError(f"{out} exists and is not a dataset (no {MANIFEST}): not touched")
-    manifest = Manifest.create(out, resolved, current)
-    manifest.networks = [
+    networks = [
         {
             "network_id": job.network.id,
             "network_idx": job.network_idx,
@@ -275,8 +274,7 @@ def _open(config: GenerationConfig, out: Path, jobs: Sequence[Job]) -> Manifest:
         }
         for job in jobs
     ]
-    manifest.save()
-    return manifest
+    return Manifest.create(out, resolved, current, networks)
 
 
 def _network_tables(

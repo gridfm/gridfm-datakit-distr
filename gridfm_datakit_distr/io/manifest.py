@@ -73,8 +73,15 @@ class Manifest:
     schema_version: str = SCHEMA_VERSION
 
     @classmethod
-    def create(cls, root: Path, config: dict[str, Any], versions: dict[str, str]) -> Manifest:
-        manifest = cls(root, config, config_hash(config), versions)
+    def create(
+        cls,
+        root: Path,
+        config: dict[str, Any],
+        versions: dict[str, str],
+        networks: list[dict[str, Any]] | None = None,
+    ) -> Manifest:
+        """A new manifest, written once with its ``networks`` (a resume reads them)."""
+        manifest = cls(root, config, config_hash(config), versions, networks=networks or [])
         manifest.save()
         return manifest
 
