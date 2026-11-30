@@ -16,6 +16,7 @@ multi-point shape keep a constant (their one point or their nominal value) and a
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,9 @@ from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.scenarios.profiles.base import Customer, LoadDraw, ProfileError
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
+
+MAX_CACHED_SERIES = 4
+"""Networks whose series a process keeps (a dataset's tasks run one network at a time)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +84,27 @@ class LoadshapeSeries:
         return Coverage(len(customers), sum(c in profiled for c in customers), constant, unmapped)
 
 
+_SERIES: dict[tuple[str, str], LoadshapeSeries] = {}
+"""The series this process read, by network and cache root: compiling EDP urban takes 30 s, and
+every variant's runner reads the same series (providers only index into them)."""
+_SERIES_LOCK = threading.Lock()
+
+
 def read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
+    """The loads' loadshapes of ``network`` (:func:`_read_series`), read once per process."""
+    key = (network.model_dump_json(), str(root))
+    with _SERIES_LOCK:
+        cached = _SERIES.get(key)
+    if cached is None:
+        cached = _read_series(network, root)
+        with _SERIES_LOCK:
+            if len(_SERIES) >= MAX_CACHED_SERIES:
+                _SERIES.pop(next(iter(_SERIES)))  # the oldest
+            _SERIES[key] = cached
+    return cached
+
+
+def _read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
     """Compile ``network`` without coincident-peak base loads and read its loads' loadshapes."""
     ctx = DssContext.new()
     compile_network(ctx, network.model_copy(update={"base_loads": "as_is"}), root)
