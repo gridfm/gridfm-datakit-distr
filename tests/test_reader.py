@@ -158,3 +158,13 @@ def test_a_state_stores_only_its_changes(dataset: Path) -> None:
             assert sc.state_id not in changed
             assert (sc.y_state != sc.variant.y_base).nnz == 0
     assert changed  # t/reg's settled taps differ from the compiled ones
+
+
+def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:
+    """No ids, or only ids without node results (failed power flows): no voltages, no error."""
+    assert list(DatasetReader(dataset).scenarios([])) == []
+    shutil.copytree(dataset, tmp_path / "d")
+    shutil.rmtree(tmp_path / "d" / "scenarios" / "node_results")
+    reader = DatasetReader(tmp_path / "d")
+    ids = reader.meta.column("scenario_id").to_pylist()[:2]
+    assert [s.v for s in reader.scenarios(ids)] == [None, None]

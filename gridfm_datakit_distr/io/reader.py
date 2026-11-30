@@ -306,9 +306,8 @@ class DatasetReader:
         sids = nodes.column("scenario_id").to_numpy()
         v_all = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
         found, starts = np.unique(sids, return_index=True)  # sorted: one block per scenario
-        stored = {
-            int(sid): block for sid, block in zip(found, np.split(v_all, starts[1:]), strict=True)
-        }
+        blocks = np.split(v_all, starts[1:]) if found.size else []  # split of nothing: one block
+        stored = {int(sid): block for sid, block in zip(found, blocks, strict=True)}
         for sid in ids:
             m = meta[int(sid)]
             variant = self.variant(m["variant_id"])
