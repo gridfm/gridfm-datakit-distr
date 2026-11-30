@@ -72,7 +72,7 @@ def kron_script(ctx: DssContext, model: ElectricalModel) -> list[str] | None:
         elif cls == "reactor" and is_grounding_reactor(e, model):
             script.append(f"Disable {e.name}")
         elif cls in _SHUNT_OR_PC:
-            script.append(f"Edit {e.name} bus1={_bus_without_neutral(e.terminals[0], model)}")
+            script.append(_without_neutral(e, model))
         elif cls == "transformer":
             script += _transformer(e, model)
         else:
@@ -99,6 +99,20 @@ def _bus_without_neutral(terminal: list[int], model: ElectricalModel) -> str:
     return ".".join([_bus_of(terminal, model), *nodes])
 
 
+def _without_neutral(e: Element, model: ElectricalModel) -> str:
+    """A shunt, power-conversion or series element with its neutral conductors dropped from
+    every terminal (a second terminal at ground stays); disabled when a terminal holds only the
+    neutral, which the view merges into ground."""
+    buses = []
+    for t, terminal in enumerate(e.terminals, start=1):
+        if t > 1 and all(k == GROUND for k in terminal):
+            continue  # a shunt's second terminal at ground
+        if all(k == GROUND or model.nodes[k].conductor == "n" for k in terminal):
+            return f"Disable {e.name}"
+        buses.append(f"bus{t}={_bus_without_neutral(terminal, model)}")
+    return f"Edit {e.name} " + " ".join(buses)
+
+
 def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
     api = ctx.api
     name = e.name.split(".", 1)[1]
@@ -108,7 +122,10 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
     x = np.asarray(api.Lines.XMatrix(), dtype=np.float64).reshape(n, n)
     c = np.asarray(api.Lines.CMatrix(), dtype=np.float64).reshape(n, n)
     length = float(api.Lines.Length())
+    norm_amps = float(api.Lines.NormAmps())
     units = ctx.command(f"? Line.{name}.units").strip()
+    ctx.activate_element(e.name)
+    opened = [t for t in range(1, len(e.terminals) + 1) if api.CktElement.IsOpen(t, 0)]
     neutral = [
         p
         for p in range(n)
@@ -127,7 +144,8 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
         f"Disable {e.name}",
         f"New Line.{name}_kron bus1={buses[0]} bus2={buses[1]} phases={len(phases)} "
         f"rmatrix={_lower(z_red.real)} xmatrix={_lower(z_red.imag)} cmatrix={_lower(c_red)} "
-        f"units={units} length={length!r}",
+        f"units={units} length={length!r} normamps={norm_amps!r}",
+        *(f"Open Line.{name}_kron {t}" for t in opened),  # an open switch stays open
     ]
 
 
