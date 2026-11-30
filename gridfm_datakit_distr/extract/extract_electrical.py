@@ -159,9 +159,12 @@ def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float |
 
     ``NormalAmps()`` is 400 A when nothing is declared, so the provenance is read from the JSON
     of the line, which lists the properties that were set, in order (notes/opendss_api.md X3b):
-    with a LineCode, the linecode declares it or the line sets it after the linecode (it then
-    follows ``EmergAmps``, which a copy from the linecode precedes); with a Geometry or Spacing,
-    the engine gives 0 when no wire declares one; otherwise the line itself sets ``NormAmps``.
+    with a LineCode, the linecode declares it or the line sets it after the linecode, which
+    moves ``NormAmps`` out of the block ``Ratings, NormAmps, EmergAmps`` the copy puts right after
+    ``LineCode`` (behind ``EmergAmps`` or another property), unless the line then sets
+    ``EmergAmps`` too, right after it: then only a value other than the linecode's tells; with a
+    Geometry or Spacing, the engine gives 0 when no wire declares one; otherwise the line itself
+    sets ``NormAmps``.
     """
     api = ctx.api
     ctx.activate_element(name)
@@ -169,10 +172,16 @@ def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float |
         keys = list(json.loads(api.Element.ToJSON()))
         amps = float(api.CktElement.NormalAmps())
         code = str(api.Lines.LineCode()).lower() if "LineCode" in keys else ""
+        code_amps = None
+        if code:
+            api.LineCodes.Name(code)
+            code_amps = float(api.LineCodes.NormAmps())
     if "LineCode" in keys:
-        late = {"NormAmps", "EmergAmps"} <= set(keys) and (
-            keys.index("NormAmps") > keys.index("EmergAmps")
+        after = keys[keys.index("LineCode") + 1 :]
+        moved = "NormAmps" in after and any(
+            k != "Ratings" for k in after[: after.index("NormAmps")]
         )
+        late = moved or (code_amps is not None and amps != code_amps)
         return amps if code in rated_codes or late else None
     if "Geometry" in keys or "Spacing" in keys:
         return amps if amps > 0 else None
