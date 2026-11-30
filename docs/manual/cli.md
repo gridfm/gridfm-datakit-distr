@@ -10,7 +10,7 @@ extra is installed, or uv removes it).
 | [`fetch`](#fetch) | download catalog sources into the cache and verify them |
 | [`inspect`](#inspect) | prepare one network and print its summary |
 | [`validate`](#validate) | run the conformance suite on networks |
-| [`generate`](#generate) | generate, resume or estimate a dataset |
+| [`generate`](#generate) | generate, resume or count a dataset |
 | [`stats`](#stats) | statistics of a dataset |
 | [`croissant`](#croissant) | rewrite and validate a dataset's Croissant metadata |
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
@@ -80,7 +80,7 @@ network without a golden file fails C7. Exit 1 if a network fails.
 
 | Option | Effect |
 |---|---|
-| `--dry-run` | prepare every network and print counts and estimates of time and storage; write nothing |
+| `--dry-run` | prepare every network and print the counts of scenarios, work units, nodes and customers; write nothing |
 | `--data-dir DIR` | overrides `settings.data_dir` |
 | `--processes N` | overrides `settings.num_processes` (default: one per CPU) |
 | `--contexts N` | overrides `settings.contexts_per_process`: up to N units of one variant at once in each process, one thread and OpenDSS context each |

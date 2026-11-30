@@ -11,38 +11,6 @@ import pyarrow as pa
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 
-# The default `der.pv.penetration`, compared by value; _PV_DENSITY's figures hold for it only.
-_PV_DENSITY_SPEC = {"distribution": "uniform", "low": 0.0, "high": 0.8}
-_PV_DENSITY = (
-    "- PV density: the share of customers with PV is drawn per variant uniform on [0, 0.8) (the "
-    "default), median 0.40. Electricity North West's 14 374 distribution substations with 5 or "
-    "more customers have a median of 0.043 MCS-certified PV installations per customer (SP "
-    "Electricity North West open data, MCS installations per substation), a lower bound since "
-    "MCS certifies only part of the installations: the default's median is about 9 times it, "
-    "and 32.5 % of its draws lie within the substations' 5-95 % range (0.003-0.263). The dataset "
-    "therefore describes mostly networks with far more PV than today's. Hence frequent reverse "
-    "flow: at the default config the load of most of the catalog's CSIRO networks, all feeders "
-    "summed as at their substation, is negative at its 10th percentile over scenarios, against "
-    "0.7 % of the substations "
-    "Electricity North West monitors (SP Electricity North West open data, LV load duration "
-    "curves)."
-)
-# The default `scenarios.profiles.synthetic.variant_scale`; _LOAD_LEVEL's figures hold for it only.
-_LOAD_LEVEL_SPEC = {"distribution": "log_uniform", "low": 1 / 2.64, "high": 2.64}
-_LOAD_LEVEL = (
-    "- Load level: with synthetic loads, every nominal load of a variant is multiplied by one "
-    "factor L, drawn per variant log-uniform on [1/2.64, 2.64] (the default, median 1) and "
-    "recorded as `variant_scale` in `variants/variants.perturbation`; the networks with measured "
-    "nominal loads (EDP) and the MV feeders (IEEE 13, 34, 37, 123, 8500) keep L = 1. The range "
-    "is the widest measured spread of the peak load per customer across networks, relative to "
-    "the median of the catalog's CSIRO networks at L = 1: the 99th percentile of the 15-minute "
-    "load per housing unit of 24 residential LV feeders of FeederBW (Netze BW, Zenodo "
-    "10.5281/zenodo.17831177, CC BY 4.0) spans 0.38-2.58 "
-    "times that median, the 5-95 % range of the 90th percentile of half-hourly load per "
-    "customer at Electricity North West's substations 0.52-2.53 times (SP Electricity North "
-    "West open data, LV load duration curves)."
-)
-
 
 def networks_table(
     passports: Sequence[Mapping[str, Any]], networks: Sequence[Mapping[str, Any]]
@@ -140,8 +108,6 @@ def dataset_card(
             if pvgis
             else []
         ),
-        *([_PV_DENSITY] if config["der"]["pv"]["penetration"] == _PV_DENSITY_SPEC else []),
-        *([_LOAD_LEVEL] if _default_load_level(config) else []),
         f"- Work units: {sum(units.values())} ("
         + ", ".join(f"{k} {v}" for k, v in sorted(units.items()))
         + ").",
@@ -169,14 +135,6 @@ def dataset_card(
     for citation in sorted({p["citation"] for p in passports}):
         lines.append(f"- {citation}")
     return "\n".join(lines) + "\n"
-
-
-def _default_load_level(config: Mapping[str, Any]) -> bool:
-    profiles = config["scenarios"]["profiles"]
-    return bool(
-        profiles["provider"] == "synthetic"
-        and profiles["synthetic"]["variant_scale"] == _LOAD_LEVEL_SPEC
-    )
 
 
 def _dg(network: Mapping[str, Any]) -> str:

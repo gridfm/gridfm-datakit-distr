@@ -111,7 +111,7 @@ gridfm_datakit_distr fetch ieee13 csiro_enwl edp
 
 ### Generate Data
 
-Estimate the size and time, then generate:
+Count the scenarios and work units, then generate:
 
 ```bash
 gridfm_datakit_distr generate scripts/config/ieee13_small.yaml --dry-run

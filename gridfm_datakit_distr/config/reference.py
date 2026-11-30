@@ -71,8 +71,8 @@ Sample configs in `scripts/config/`:
 ## Checking a config
 
 `gridfm_datakit_distr generate <config> --dry-run` validates the config, loads its networks (they
-must be fetched) and prints the counts of scenarios and work units with time and storage
-estimates; it writes nothing. An invalid config stops it with exit code 2 and every problem listed
+must be fetched) and prints the counts of scenarios, work units, nodes and customers; it writes
+nothing. An invalid config stops it with exit code 2 and every problem listed
 at once, one line each: `<dotted.path>: <reason>` (list items as `[i]`). In Python,
 `gridfm_datakit_distr.config.load_config(path)` runs the same config checks without the network
 cache.

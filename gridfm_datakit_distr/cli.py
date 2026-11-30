@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
@@ -276,7 +275,9 @@ def generate(
     ],
     dry_run: Annotated[
         bool,
-        typer.Option("--dry-run", help="Print counts and time/storage estimates; write nothing."),
+        typer.Option(
+            "--dry-run", help="Print the counts of scenarios, units and nodes; write nothing."
+        ),
     ] = False,
     data_dir: Annotated[
         Path | None, typer.Option("--data-dir", help="Overrides settings.data_dir.")
@@ -302,7 +303,7 @@ def generate(
         ),
     ] = None,
 ) -> None:
-    """Generate a dataset from a config, or resume it (same config); --dry-run estimates it."""
+    """Generate a dataset from a config, or resume it (same config); --dry-run counts it."""
     from gridfm_datakit_distr.config.load import ConfigError, load_config
     from gridfm_datakit_distr.networks.cache import is_fetched
     from gridfm_datakit_distr.networks.catalog import load_catalog
@@ -396,9 +397,9 @@ def generate(
 
 
 def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out: Path) -> str:
-    """Counts and estimates of a generation (:mod:`solve.estimate`)."""
+    """Counts of a generation: scenarios, work units, and each network's nodes and customers."""
     from gridfm_datakit_distr.networks.prepare import prepare_network
-    from gridfm_datakit_distr.solve.estimate import CONTROLS_FACTOR, estimate_network
+    from gridfm_datakit_distr.scenarios.profiles import customers_of
     from gridfm_datakit_distr.solve.executor import plan_units
     from gridfm_datakit_distr.solve.pf_batch import prepare_options
 
@@ -411,49 +412,15 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
         f"{len(jobs)} network(s) x {n_variants} variant(s) x {n_scenarios} scenarios = "
         f"{len(jobs) * n_variants * n_scenarios} scenarios in {len(units)} units of at most "
         f"{config.settings.chunk_size}",
-        "network: nodes, customers; estimated per scenario (one context)",
+        "network: nodes, customers",
     ]
-    seconds = size = 0.0
-    controls = []
     for job in jobs:
-        e = estimate_network(prepare_network(job.network, options, cache), config)
-        n = n_variants * n_scenarios
-        seconds += e.seconds_per_scenario * n
-        size += e.bytes_per_scenario * n + e.bytes_per_variant * n_variants
-        flag = " (controls: may take several times longer)" if e.controls else ""
-        if e.controls:
-            controls.append(job.network.id)
+        prepared = prepare_network(job.network, options, cache)
         lines.append(
-            f"  {job.network.id}: {e.nodes} nodes, {e.customers} customers; "
-            f"{e.seconds_per_scenario * 1e3:.1f} ms, {e.bytes_per_scenario / 1e3:.1f} kB{flag}"
+            f"  {job.network.id}: {len(prepared.model.nodes)} nodes, "
+            f"{len(customers_of(prepared))} customers"
         )
-    processes = config.settings.num_processes or os.cpu_count() or 1
-    lines += [
-        f"estimated CPU time {_duration(seconds)}, about {_duration(seconds / processes)} of wall "
-        f"time on {processes} process(es); storage {_size(size)}",
-        "estimates from measurements: order of magnitude only"
-        + (
-            f"; networks with controls measured up to {CONTROLS_FACTOR:g}x the time estimate"
-            if controls
-            else ""
-        ),
-    ]
     return "\n".join(lines) + "\n"
-
-
-def _duration(seconds: float) -> str:
-    if seconds < 120:
-        return f"{seconds:.0f} s"
-    if seconds < 7200:
-        return f"{seconds / 60:.0f} min"
-    return f"{seconds / 3600:.1f} h"
-
-
-def _size(n_bytes: float) -> str:
-    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
-        if n_bytes >= scale:
-            return f"{n_bytes / scale:.1f} {unit}"
-    return f"{n_bytes:.0f} B"
 
 
 @app.command()

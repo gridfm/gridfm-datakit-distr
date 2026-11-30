@@ -34,15 +34,14 @@ and cached outside the repository (location, options and the EDP archives:
 
 ## 2. A first dataset: IEEE 13 in a few seconds
 
-`scripts/config/ieee13_small.yaml` asks for 2 variants × 20 scenarios of IEEE 13. Estimate first:
+`scripts/config/ieee13_small.yaml` asks for 2 variants × 20 scenarios of IEEE 13. Count first:
 
 ```bash
 uv run gridfm_datakit_distr generate scripts/config/ieee13_small.yaml --dry-run
 ```
 
-The dry run prepares the network and prints the number of scenarios and of work units, the nodes
-and customers of each network, and estimates of time and storage; it writes nothing. Then
-generate and summarise:
+The dry run prepares the network and prints the number of scenarios and of work units and the nodes
+and customers of each network; it writes nothing. Then generate and summarise:
 
 ```bash
 uv run gridfm_datakit_distr generate scripts/config/ieee13_small.yaml --data-dir data
@@ -507,11 +506,9 @@ The data do not depend on the number of processes or contexts, nor on the order 
 `manifest.json` records, for every unit, the peak resident memory of the process that ran it
 (`peak_rss_mib`); size `--processes` on a short run.
 
-**Estimates.** The dry run's time and storage come from measured constants and are orders of
-magnitude. Time grows with the customers (each one's setpoints are set and checked through the
-engine); networks with regulator or capacitor controls take longer, up to 22 times the estimate on
-IEEE 8500, and the dry run says so. OPF solves and the Kron view's solves are not in the time
-estimate. For scale: 10⁶ snapshots of CSIRO LV feeders take about 0.3 h on 32 cores and 60 GB
+**Time and size.** Time grows with the customers (each one's setpoints are set and checked through
+the engine); networks with regulator or capacitor controls settle every scenario and take longer;
+OPF labels and the Kron view add their own solves. Measure on a short run. For scale: 10⁶ snapshots of CSIRO LV feeders take about 0.3 h on 32 cores and 60 GB
 (extrapolated from 10⁵).
 
 ### Long runs

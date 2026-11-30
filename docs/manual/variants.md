@@ -57,6 +57,16 @@ multi-phase loads. A perturbation without elements to act on does nothing, and i
   then gets PV when its own uniform draw is below `ρ`, so the realised share
   (`scenario_meta.der_penetration`) scatters around `ρ`. Placement is monotone in the penetration:
   a customer with PV at 20 % has it, with the same size, at 40 %. `penetration: 0` places none.
+- **Default density.** Uniform on [0, 0.8), median 0.40. Electricity North West's 14 374
+  distribution substations with 5 or more customers have a median of 0.043 MCS-certified PV
+  installations per customer (SP Electricity North West open data, MCS installations per
+  substation), a lower bound since MCS certifies only part of the installations: the default's
+  median is about 9 times it, and 32.5 % of its draws lie within the substations' 5–95 % range
+  (0.003–0.263). The default therefore describes mostly networks with far more PV than today's,
+  hence frequent reverse flow: at the default config the load of most of the catalog's CSIRO
+  networks, all feeders summed as at their substation, is negative at its 10th percentile over
+  scenarios, against 0.7 % of the substations Electricity North West monitors (SP Electricity
+  North West open data, LV load duration curves).
 - **Unit.** An OpenDSS generator `Generator.pv_<load>` on its customer's nodes (after any phase
   move), with the customer's phases, voltage and wye or delta connection; constant P and Q within
   the load voltage window ([`normalisation.loads`](config.md#normalisationloads)).
