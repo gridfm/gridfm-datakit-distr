@@ -68,12 +68,12 @@ def export_posseq(
     if unknown:
         raise ValueError(f"not in the dataset: {', '.join(unknown)}")
     # The view is built from the files on disk: a failed or unfinished unit would drop silently.
-    incomplete = sorted(
-        {u.network_id for u in manifest.units.values() if u.status != "done"} & set(chosen)
-    )
+    with_units = {u.network_id for u in manifest.units.values()}
+    unfinished = {u.network_id for u in manifest.units.values() if u.status != "done"}
+    incomplete = sorted({n for n in chosen if n in unfinished or n not in with_units})
     if incomplete:
         raise ValueError(
-            f"incomplete in the dataset (failed or unfinished units; resume generate): "
+            f"incomplete in the dataset (failed, unfinished or no units; resume generate): "
             f"{', '.join(incomplete)}"
         )
     return [_network(dataset, out, n, known[n], processes) for n in chosen]

@@ -316,6 +316,21 @@ def test_failed_units_are_recorded_without_files(
     assert result.statuses == {"converged": 10}
 
 
+def test_a_network_without_units_is_incomplete(tmp_path: Path) -> None:
+    """A run stopped while loading its networks leaves a manifest without their units: the
+    export refuses them, and a previous export stays as it was."""
+    cat, out = catalog(tmp_path), tmp_path / "out"
+    generate(config(), out, catalog=cat, root=tmp_path)
+    export_posseq(out, tmp_path / "export")
+    before = sorted(p.relative_to(tmp_path) for p in (tmp_path / "export").rglob("*"))
+    manifest = Manifest.load(out)
+    manifest.units = {k: u for k, u in manifest.units.items() if u.network_id != "t/reg"}
+    manifest.save()
+    with pytest.raises(ValueError, match=r"incomplete.*t/reg"):
+        export_posseq(out, tmp_path / "export")
+    assert sorted(p.relative_to(tmp_path) for p in (tmp_path / "export").rglob("*")) == before
+
+
 def test_a_dataset_of_an_earlier_config_is_exported(tmp_path: Path) -> None:
     """``export-posseq`` reads a manifest that holds keys removed since it was written."""
     data = copy.deepcopy(CONFIG)
