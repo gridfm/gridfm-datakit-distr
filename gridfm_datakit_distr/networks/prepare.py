@@ -15,7 +15,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
-from gridfm_datakit_distr.extract.extract_electrical import disabled_elements, extract_electrical
+from gridfm_datakit_distr.extract.extract_electrical import (
+    declared_line_amps,
+    disabled_elements,
+    extract_electrical,
+)
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import base_variant_id
 from gridfm_datakit_distr.networks.catalog import Network
@@ -100,6 +104,7 @@ def prepare_network(
     opts = options or PrepareOptions()
     ctx = DssContext.new()
     compiled = compile_network(ctx, network, root)
+    line_amps = declared_line_amps(ctx) if edits else None
     for command in edits:
         ctx.command(command)
     loads = normalize_loads(ctx, model=opts.load_model, vminpu=opts.vminpu, vmaxpu=opts.vmaxpu)
@@ -107,12 +112,12 @@ def prepare_network(
     ctx.set_options(tolerance=opts.tolerance, max_iterations=opts.max_iterations)
     status = ctx.solve()
     variant = variant_id or base_variant_id(network.id)
-    model = extract_electrical(ctx, network.id, variant)
+    model = extract_electrical(ctx, network.id, variant, line_amps)
     as_loaded = check_bases(ctx, model)
     fix = tuple(fix_bases(ctx, as_loaded)) if as_loaded.rebase else ()
     if fix:
         status = ctx.solve()
-        model = extract_electrical(ctx, network.id, variant)
+        model = extract_electrical(ctx, network.id, variant, line_amps)
     model = with_nominal(model, network.nominal_kv_ln)
     bases = check_bases(ctx, model) if fix else as_loaded
     return PreparedNetwork(

@@ -122,7 +122,6 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
     x = np.asarray(api.Lines.XMatrix(), dtype=np.float64).reshape(n, n)
     c = np.asarray(api.Lines.CMatrix(), dtype=np.float64).reshape(n, n)
     length = float(api.Lines.Length())
-    norm_amps = float(api.Lines.NormAmps())
     units = ctx.command(f"? Line.{name}.units").strip()
     ctx.activate_element(e.name)
     opened = [t for t in range(1, len(e.terminals) + 1) if api.CktElement.IsOpen(t, 0)]
@@ -140,11 +139,12 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
     buses = [
         ".".join([_bus_of(t, model), *(_suffix(t[p], model) for p in phases)]) for t in e.terminals
     ]
+    amps = "" if e.rating_a is None else f" normamps={e.rating_a!r}"  # only a declared one
     return [
         f"Disable {e.name}",
         f"New Line.{name}_kron bus1={buses[0]} bus2={buses[1]} phases={len(phases)} "
         f"rmatrix={_lower(z_red.real)} xmatrix={_lower(z_red.imag)} cmatrix={_lower(c_red)} "
-        f"units={units} length={length!r} normamps={norm_amps!r}",
+        f"units={units} length={length!r}{amps}",
         *(f"Open Line.{name}_kron {t}" for t in opened),  # an open switch stays open
     ]
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from gridfm_datakit_distr.engine.context import DssContext
@@ -188,11 +189,34 @@ def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float |
     return amps if "NormAmps" in keys else None
 
 
+def declared_line_amps(ctx: DssContext) -> dict[str, float | None]:
+    """The declared ampacity (A, or None) of every enabled line and switch, by lower-case name.
+
+    Read before a variant's edits: an edit of the impedance matrices drops the line's LineCode,
+    and with it the provenance :func:`_declared_amps` reads (the engine's 400 A default would
+    then look declared). The variants never change an ampacity.
+    """
+    rated_codes = _rated_linecodes(ctx)
+    amps: dict[str, float | None] = {}
+    for name in ctx.api.Circuit.AllElementNames():
+        if str(name).lower().startswith("line."):
+            ctx.activate_element(name)
+            if ctx.api.CktElement.Enabled():
+                amps[str(name).lower()] = _declared_amps(ctx, name, rated_codes)
+    return amps
+
+
 def _ratings(
-    ctx: DssContext, raw: _Raw, element_class: str, rated_codes: set[str]
+    ctx: DssContext,
+    raw: _Raw,
+    element_class: str,
+    rated_codes: set[str],
+    line_amps: Mapping[str, float | None] | None,
 ) -> tuple[float | None, float | None]:
     api = ctx.api
     if element_class in ("line", "switch"):
+        if line_amps is not None and raw.name.lower() in line_amps:
+            return line_amps[raw.name.lower()], None
         return _declared_amps(ctx, raw.name, rated_codes), None
     if element_class == "transformer":
         api.Transformers.Name(raw.name.split(".", 1)[1])
@@ -201,8 +225,16 @@ def _ratings(
     return None, None
 
 
-def extract_electrical(ctx: DssContext, network_id: str, variant_id: str) -> ElectricalModel:
+def extract_electrical(
+    ctx: DssContext,
+    network_id: str,
+    variant_id: str,
+    line_amps: Mapping[str, float | None] | None = None,
+) -> ElectricalModel:
     """Read the compiled circuit of ``ctx`` into an :class:`ElectricalModel`.
+
+    ``line_amps`` (from :func:`declared_line_amps`, read before a variant's edits) gives the
+    ampacity of the lines it lists; the others are read from the engine.
 
     Steps: nodes from ``YNodeOrder`` (labels a, b, c, n or s1, s2, n in
     split-phase zones, :func:`conductor_labels`; LN base from
@@ -250,7 +282,7 @@ def extract_electrical(ctx: DssContext, network_id: str, variant_id: str) -> Ele
         terminals = _terminals(raw, index)
         yprim = ctx.element_yprim(raw.name) if is_pd else None
         rating_a, rating_va = (
-            _ratings(ctx, raw, element_class, rated_codes) if is_pd else (None, None)
+            _ratings(ctx, raw, element_class, rated_codes, line_amps) if is_pd else (None, None)
         )
         elements.append(
             Element(

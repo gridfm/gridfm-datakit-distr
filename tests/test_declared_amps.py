@@ -41,3 +41,34 @@ def test_a_rating_set_on_the_line_after_its_linecode_is_declared(
     rating = {e.name: e.rating_a for e in model.elements}
     assert rating["Line.after"] == pytest.approx(150.0)
     assert rating["Line.default"] is None  # the 400 A default: not declared
+
+
+EDITED = """\
+Clear
+New Circuit.amps basekv=0.4 pu=1.0 phases=3 bus1=src
+New Linecode.bare nphases=3 units=km r1=0.3 x1=0.1 r0=0.6 x0=0.3 c1=0 c0=0
+New Linecode.rated nphases=3 units=km r1=0.3 x1=0.1 r0=0.6 x0=0.3 c1=0 c0=0 normamps=120
+New Line.bare bus1=src bus2=a phases=3 linecode=bare length=0.1 units=km
+New Line.rated bus1=a bus2=b phases=3 linecode=rated length=0.1 units=km
+New Line.own bus1=b bus2=c phases=3 linecode=bare length=0.1 units=km normamps=90
+New Load.c bus1=c phases=3 kV=0.4 kW=10 kvar=3 model=1
+Set VoltageBases=[0.4]
+CalcVoltageBases
+"""
+
+# As a variant's neutral-impedance edit writes it: the matrices drop the LineCode.
+MATRIX_EDIT = (
+    "Edit {} rmatrix=[0.4 | 0.1 0.4 | 0.1 0.1 0.4] xmatrix=[0.15 | 0.05 0.15 | 0.05 0.05 0.15] "
+    "cmatrix=[0 | 0 0 | 0 0 0] units=km length=0.1"
+)
+
+
+def test_a_variant_edit_of_the_line_matrices_keeps_the_declared_ampacity(tmp_path: Path) -> None:
+    write_circuit(tmp_path / "src", {"master.dss": EDITED})
+    net = Network(id="t/e", source="src", master="master.dss")
+    edits = [MATRIX_EDIT.format(n) for n in ("Line.bare", "Line.rated", "Line.own")]
+    model = prepare_network(net, root=tmp_path, edits=edits).model
+    rating = {e.name: e.rating_a for e in model.elements}
+    assert rating["Line.bare"] is None  # nothing declared: not the engine's 400 A default
+    assert rating["Line.rated"] == pytest.approx(120.0)
+    assert rating["Line.own"] == pytest.approx(90.0)
