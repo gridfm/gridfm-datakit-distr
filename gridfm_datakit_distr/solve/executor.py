@@ -29,6 +29,7 @@ import threading
 from collections import Counter
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from multiprocessing import get_context
@@ -216,7 +217,16 @@ def generate(
             try:
                 for future in as_completed(futures):
                     _record(manifest, units, future.result())
-            except BaseException:  # Ctrl-C or a dead worker: stop, the queued tasks never run
+            except BrokenProcessPool as exc:  # a worker died: the units it ran stay pending
+                pool.shutdown(cancel_futures=True)
+                raise GenerationError(
+                    "a worker process died before its task ended. Workers are spawned: each "
+                    "imports the calling script again, so a script that calls generate() must "
+                    "protect the call with `if __name__ == '__main__':` (the CLI does). "
+                    "Otherwise the system may have killed it for memory: see `peak_rss_mib` of "
+                    "the done units in manifest.json and lower --processes; then resume."
+                ) from exc
+            except BaseException:  # Ctrl-C: stop, the queued tasks never run
                 pool.shutdown(cancel_futures=True)
                 raise
     finalise(config, out, manifest, passports, jobs)
