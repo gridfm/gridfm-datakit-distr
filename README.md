@@ -183,7 +183,7 @@ scenarios:
   n_scenarios_per_variant: 1000
   source_voltage_pu: {distribution: uniform, low: 0.98, high: 1.05}
   profiles:
-    provider: synthetic # synthetic | network_loadshapes | edp_smart_meter
+    provider: synthetic # synthetic | network_loadshapes
     synthetic:
       variant_scale: {distribution: log_uniform, low: 0.3787878787878788, high: 2.64} # load level of each variant (low = 1/2.64)
       global_scale: {distribution: uniform, low: 0.1, high: 1.2} # factor on every load, per scenario (1: design peak)

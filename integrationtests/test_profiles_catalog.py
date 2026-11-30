@@ -83,7 +83,7 @@ def test_edp_meter_data(
     prepared = prepare_network(network)  # base loads: c times the mean of each load's shape
     customers = customers_of(prepared)
     provider = make_provider(
-        Profiles.model_validate({"provider": "edp_smart_meter"}), customers, network
+        Profiles.model_validate({"provider": "network_loadshapes"}), customers, network
     )
     assert isinstance(provider, LoadshapeProvider)
     cov = provider.coverage

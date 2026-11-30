@@ -42,7 +42,7 @@ def make_provider(
     level, scales the synthetic provider's nominal loads (drawn for it only)."""
     if config.provider == "synthetic":
         return SyntheticProvider(customers, config.synthetic, level)
-    if config.provider in ("network_loadshapes", "edp_smart_meter"):
+    if config.provider == "network_loadshapes":
         return LoadshapeProvider(
             customers,
             read_series(network, root),

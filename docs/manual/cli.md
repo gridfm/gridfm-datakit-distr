@@ -89,7 +89,7 @@ network without a golden file fails C7. Exit 1 if a network fails.
 
 **What it checks first.** The config: every problem is listed as `<dotted.path>: <reason>`, exit
 2. The sources of its networks must be in the cache (exit 1 otherwise). A loadshape provider
-(`network_loadshapes`, `edp_smart_meter`) must find loadshapes in every network: the networks
+(`network_loadshapes`) must find loadshapes in every network: the networks
 without them are listed as `scenarios.profiles.provider: <network_id>: <reason>`, exit 2, also
 with `--dry-run`. With `scenarios.pv_profile.provider: pvgis`, every network needs a location
 (else an invalid config, exit 2) and its series in the cache, unchanged since download (else exit

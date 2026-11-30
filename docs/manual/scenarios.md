@@ -26,8 +26,7 @@ setpoints:
 | Provider | Setpoints |
 |---|---|
 | `synthetic` (default) | `P = L · g · m · P_nominal`: `L` per variant (`variant_scale`, log-uniform on [1/2.64, 2.64], below), `g` per scenario (`global_scale`, uniform 0.1–1.2), `m` per customer, lognormal with mean 1 (`exp(σz − σ²/2)`, `σ = local_sigma` = 0.3), so the mean load is `L · E[g] · P_nominal`. `Q = P · tan(acos(pf))`, lagging, with `pf` drawn per customer (`power_factor`, uniform 0.9–0.99): the source's nominal Q is not used. No time of day. |
-| `network_loadshapes` | the loads' own daily (else yearly) loadshapes, as OpenDSS reads them. A time is drawn uniformly over the profile window (the length of the shortest multi-point shape): one for all customers (`same_timestamp: true`, default, coincident demand) or one per customer (`false`). Without a Q curve, Q keeps the load's kvar/kW ratio. A customer with a one-point shape keeps that value, one without a shape its nominal value. |
-| `edp_smart_meter` | the same reader: in the EDP networks the loadshapes are the smart-meter files. The name is what `scenario_meta.profile_source` records. |
+| `network_loadshapes` | the loads' own daily (else yearly) loadshapes, as OpenDSS reads them (in the EDP networks, the smart-meter files). A time is drawn uniformly over the profile window (the length of the shortest multi-point shape): one for all customers (`same_timestamp: true`, default, coincident demand) or one per customer (`false`). Without a Q curve, Q keeps the load's kvar/kW ratio. A customer with a one-point shape keeps that value, one without a shape its nominal value. |
 
 **Default load scale.** The CSIRO feeders' nominal loads (about 0.9 kW per customer) behave like an
 after-diversity design peak, not a typical demand: with `L = 1`, `g = 1` is the design peak. The

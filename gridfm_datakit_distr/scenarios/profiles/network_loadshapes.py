@@ -1,6 +1,6 @@
 """Profiles from the loadshapes of the source model.
 
-``network_loadshapes`` and ``edp_smart_meter`` both read the loads' loadshapes through the engine:
+``network_loadshapes`` reads the loads' loadshapes through the engine:
 the EDP masters attach each meter's file to its load (``Load.Pn daily=Pn``, ``Loadshape.Pn
 PQCSVFile=PQ_csv/Pn.csv``), so the meter data are the loadshapes.
 

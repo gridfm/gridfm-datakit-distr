@@ -523,15 +523,14 @@ class SyntheticProfiles(_Config):
 class Profiles(_Config):
     """Where each scenario's loads come from ([Scenarios](scenarios.md))."""
 
-    provider: Literal["synthetic", "network_loadshapes", "edp_smart_meter"] = Field(
+    provider: Literal["synthetic", "network_loadshapes"] = Field(
         default="synthetic",
         description="`synthetic`: nominal loads times random factors (section `synthetic`). "
         "`network_loadshapes`: the loads' daily (else yearly) loadshapes in the source model, at "
         "a profile time drawn uniformly over the shortest multi-point loadshape; loads without "
-        "one keep their nominal (or one-point) value. `edp_smart_meter`: the same mechanism for "
-        "the EDP networks, whose loadshapes are the smart-meter files; only the recorded "
-        "`profile_source` differs. `generate` refuses either on a network without loadshapes "
-        "before any work, also with `--dry-run`.",
+        "one keep their nominal (or one-point) value; on the EDP networks the loadshapes are the "
+        "smart-meter files. `generate` refuses it on a network without loadshapes before any "
+        "work, also with `--dry-run`.",
     )
     same_timestamp: bool = Field(
         default=True,

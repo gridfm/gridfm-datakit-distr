@@ -91,7 +91,7 @@ def test_generate_refuses_a_provider_it_cannot_serve_before_any_work(
     config = tmp_path / "c.yaml"
     config.write_text(
         "dataset_name: d\nnetworks: {include: ['t/*']}\nsettings: {seed: 1}\nscenarios:\n"
-        "  n_scenarios_per_variant: 1\n  profiles: {provider: edp_smart_meter}\n"
+        "  n_scenarios_per_variant: 1\n  profiles: {provider: network_loadshapes}\n"
     )
     data = tmp_path / "data"
     args = ["generate", str(config), "--cache", str(tmp_path), "--data-dir", str(data)]

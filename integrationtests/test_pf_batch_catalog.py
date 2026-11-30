@@ -53,7 +53,7 @@ CASES = [
         {
             "scenarios": {
                 "n_scenarios_per_variant": 6,
-                "profiles": {"provider": "edp_smart_meter"},
+                "profiles": {"provider": "network_loadshapes"},
             },
             "der": {"pv": {"penetration": 0.3}},
         },
