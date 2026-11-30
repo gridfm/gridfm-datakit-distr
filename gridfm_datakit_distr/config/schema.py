@@ -182,13 +182,13 @@ class Networks(_Config):
         "converge. The selected networks are sorted by id: that order numbers them in scenario "
         "ids and file names (`network_idx`); a network's random draws depend on its id only.",
     )
-    neutral_representation: Literal["explicit", "kron", "as_is"] = Field(
+    neutral_representation: Literal["explicit", "kron"] = Field(
         default="explicit",
         description="`kron`: the `kron` representation of every network that has one (the CSIRO "
-        "feeders), the default model elsewhere. `explicit` and `as_is` both load each network's "
-        "default model; `explicit` also has `generate` print a note naming the networks whose "
-        "default model has no explicit neutral (the Kron-reduced IEEE feeders). An "
-        "`@representation` in `include` overrides this key.",
+        "feeders), the default model elsewhere. `explicit`: each network's default model, and "
+        "`generate` prints a note naming the networks whose default model has no explicit "
+        "neutral (the Kron-reduced IEEE feeders). An `@representation` in `include` overrides "
+        "this key.",
     )
     voltage_limits: VoltageLimits = VoltageLimits()
 

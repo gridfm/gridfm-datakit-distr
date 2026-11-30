@@ -237,7 +237,7 @@ def test_literals_list_their_values() -> None:
     one_issue(
         with_("networks.neutral_representation", "four_wire"),
         "networks.neutral_representation",
-        "Input should be 'explicit', 'kron' or 'as_is', got 'four_wire'",
+        "Input should be 'explicit' or 'kron', got 'four_wire'",
     )
 
 
@@ -359,6 +359,7 @@ def test_a_stored_config_drops_the_keys_removed_since() -> None:
     assert stored_config(old) == validate_config(MINIMAL)
     old["normalisation"]["loads"]["model"] = "constant_power"
     old["networks"]["voltage_limits"]["preset"] = "uk_esqcr"
+    old["networks"]["neutral_representation"] = "as_is"
     assert stored_config(old) == validate_config(MINIMAL)
 
 
@@ -515,7 +516,7 @@ def test_generate_notes_networks_without_an_explicit_neutral(tmp_path: Path) -> 
     result = CliRunner().invoke(app, ["generate", str(config), "--cache", str(tmp_path / "none")])
     assert "note: no explicit neutral in ieee13 (Kron-reduced source model)" in result.output
     assert "edp/rural" not in result.output.split("note:")[1].splitlines()[0]
-    explicit = config.read_text() + "  neutral_representation: as_is\n"
+    explicit = config.read_text() + "  neutral_representation: kron\n"
     config.write_text(explicit)
     result = CliRunner().invoke(app, ["generate", str(config), "--cache", str(tmp_path / "none")])
     assert "note:" not in result.output

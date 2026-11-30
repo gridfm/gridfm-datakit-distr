@@ -4,7 +4,7 @@ dataset_name: my_dataset # directory under settings.data_dir
 
 networks:
   include: [ieee13] # catalog ids or glob patterns, e.g. csiro_enwl/n01_*
-  neutral_representation: explicit # explicit | kron | as_is
+  neutral_representation: explicit # explicit | kron
 
 variants:
   n_variants: 4 # perturbed copies of each network
