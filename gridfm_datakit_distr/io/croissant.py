@@ -103,8 +103,8 @@ def _sha256(path: Path) -> str:
 
 
 def _license(text: str) -> str:
-    """An SPDX identifier as its URL; anything else as given."""
-    if text and " " not in text:
+    """An SPDX identifier as its URL; a URL or free text as given."""
+    if text and " " not in text and not text.startswith(("http://", "https://")):
         return f"https://spdx.org/licenses/{text}.html"
     return text
 
