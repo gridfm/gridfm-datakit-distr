@@ -59,7 +59,9 @@ class SpecRange:
     ceiling: float | None = None
 
     def parse(self, value: object) -> ValueSpec:
-        spec = value if isinstance(value, ValueSpec) else parse_spec(value, self.floor)
+        if isinstance(value, ValueSpec):  # from the Python API: checked as its config form is
+            value = value.to_config()
+        spec = parse_spec(value, self.floor)
         if self.ceiling is not None:
             high = spec.support()[1]
             if high > self.ceiling:

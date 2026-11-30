@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from gridfm_datakit_distr.config import (
     ConfigError,
@@ -26,6 +27,7 @@ from gridfm_datakit_distr.config import (
     validate_config,
 )
 from gridfm_datakit_distr.config.reference import reference_markdown
+from gridfm_datakit_distr.config.schema import Admittance, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, Uniform
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
@@ -258,6 +260,16 @@ def test_s_base() -> None:
     )
 
 
+def test_a_spec_object_meets_the_same_bounds_as_its_config_form() -> None:
+    """From the Python API a spec object is checked as YAML's number or mapping is."""
+    with pytest.raises(ValidationError, match="every value must be > 0"):
+        Admittance(neutral_impedance_scale=Fixed(-5.0))
+    with pytest.raises(ValidationError, match="every value must be > 0"):
+        Admittance(neutral_impedance_scale=Uniform(-1.0, 2.0))
+    assert Admittance(neutral_impedance_scale=Fixed(2.0)).neutral_impedance_scale == Fixed(2.0)
+    assert Variants()  # the defaults, spec objects themselves, pass
+
+
 def test_validation_tolerance_respects_the_setpoint_check() -> None:
     one_issue(
         with_("settings.validation_tolerance", 1.0e-6),
@@ -380,6 +392,24 @@ def test_a_stored_config_with_a_loadshape_provider_is_rebuilt() -> None:
     assert stored_config(stored) == config
     stored["scenarios"]["profiles"]["provider"] = "edp_smart_meter"  # its removed alias
     assert stored_config(stored) == config
+
+
+def test_a_stored_config_reads_after_an_unused_sections_defaults_change() -> None:
+    """A manifest stores the unused sections with the defaults of its version: a change of
+    those defaults since must not make it unreadable."""
+    data = with_("scenarios.profiles.provider", "network_loadshapes")
+    london = {"lat": 53.48, "lon": -2.24, "timezone": "Europe/London"}
+    data["scenarios"]["pv_profile"] = {"provider": "pvgis", "pvgis": {"locations": {"*": london}}}
+    config = validate_config(data)
+    stored = config.model_dump(mode="json")
+    first = next(iter(stored["scenarios"]["profiles"]["synthetic"]))
+    stored["scenarios"]["profiles"]["synthetic"][first] = "an earlier default"
+    stored["scenarios"]["pv_profile"]["cloudiness"] = {"kind": "fixed", "value": 0.5}
+    assert stored_config(stored) == config
+    clear = validate_config(MINIMAL).model_dump(mode="json")
+    first = next(k for k in clear["scenarios"]["pv_profile"]["pvgis"] if k != "orientation")
+    clear["scenarios"]["pv_profile"]["pvgis"][first] = "an earlier default"
+    assert stored_config(clear) == validate_config(MINIMAL)
 
 
 def test_networks_must_have_distinct_seed_keys(monkeypatch: pytest.MonkeyPatch) -> None:

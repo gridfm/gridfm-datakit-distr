@@ -99,8 +99,10 @@ def stored_config(data: Mapping[str, Any]) -> GenerationConfig:
     ``networks.neutral_representation``, read as ``explicit`` (the same models); and the sections
     of features reserved before v0.3 and never built (``variants.reconfiguration``, ``baselines``,
     ``measurements``, the OPF stub's ``labels.opf.objectives``, ``formulation``,
-    ``max_cpu_time_s``). None changes how the stored data is read (a reader takes each column's
-    type from its file)."""
+    ``max_cpu_time_s``); and the sections the providers do not use (``profiles.synthetic``,
+    ``pv_profile.pvgis`` or ``pv_profile.cloudiness``), stored with the defaults of their
+    version. None changes how the stored data is read (a reader takes each column's type from
+    its file)."""
     raw: dict[str, Any] = copy.deepcopy(dict(data))
     raw.pop("baselines", None)
     raw.pop("measurements", None)
@@ -118,6 +120,15 @@ def stored_config(data: Mapping[str, Any]) -> GenerationConfig:
     profiles = raw.get("scenarios", {}).get("profiles", {})
     if profiles.get("provider") == "edp_smart_meter":
         profiles["provider"] = "network_loadshapes"
+    # A section its provider does not use holds the defaults of the version that wrote it; the
+    # validators compare it with today's: read it as unset.
+    if profiles.get("provider", "synthetic") != "synthetic":
+        profiles.pop("synthetic", None)
+    pv = raw.get("scenarios", {}).get("pv_profile", {})
+    if pv.get("provider", "synthetic_clear_sky") == "pvgis":
+        pv.pop("cloudiness", None)
+    else:
+        pv.pop("pvgis", None)
     return GenerationConfig.model_validate(raw)
 
 
