@@ -377,6 +377,14 @@ def generate(
         raise typer.Exit(2)
     out = Path(config.settings.data_dir) / config.dataset_name
     if dry_run:
+        if config.variants.upstream.enabled:  # what generate checks before writing anything
+            from gridfm_datakit_distr.variants.upstream import substation_loads
+
+            try:
+                substation_loads([j.network.id for j in jobs], catalog, cache)
+            except ValueError as exc:
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(1) from exc
         typer.echo(_dry_run(config, jobs, cache, out), nl=False)
         return
     try:

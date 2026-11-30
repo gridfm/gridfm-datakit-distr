@@ -29,7 +29,7 @@ from __future__ import annotations
 import bisect
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -209,12 +209,42 @@ def upstream_issues(networks: Sequence[Network]) -> list[str]:
     return sorted(n.id for n in networks if not in_scope(n.id))
 
 
+FeederLoads = tuple[int, NDArray[np.float64], NDArray[np.float64], set[float]]
+"""A feeder's enabled loads: count, nominal P (W) and Q (var) per phase 1-3, rated voltages (kV)."""
+
+
+def substation_loads(
+    network_ids: Sequence[str], catalog: Catalog, root: Path | None = None
+) -> dict[str, FeederLoads]:
+    """The loads of every feeder of the substations of ``network_ids`` (those in scope), each
+    feeder compiled once in its own context; ``ValueError`` naming every load that is not
+    single-phase wye, which ``variants.upstream`` cannot lump."""
+    nets = {m["net"] for nid in network_ids if (m := _ID.fullmatch(nid))}
+    feeders = sorted(n for n in catalog.networks if (m := _ID.fullmatch(n)) and m["net"] in nets)
+    loads, refused = {}, []
+    for feeder in feeders:
+        ctx = DssContext.new()
+        compile_network(ctx, catalog.network(feeder), root)
+        try:
+            loads[feeder] = _loads(ctx, feeder)
+        except ValueError as exc:
+            refused.append(str(exc))
+    if refused:
+        raise ValueError(f"variants.upstream: {'; '.join(refused)}")
+    return loads
+
+
 def upstream_of(
-    network: Network, prepared: PreparedNetwork, catalog: Catalog, root: Path | None = None
+    network: Network,
+    prepared: PreparedNetwork,
+    catalog: Catalog,
+    root: Path | None = None,
+    loads: Mapping[str, FeederLoads] | None = None,
 ) -> Upstream:
-    """The substation of ``network`` (``prepared``: its unperturbed model); each sibling feeder
-    compiled once in its own context. ``ValueError`` outside the scope, for a source that is not
-    three-phase, or for a load that is not single-phase wye."""
+    """The substation of ``network`` (``prepared``: its unperturbed model); the siblings' loads
+    from ``loads`` (:func:`substation_loads`), else each sibling compiled in its own context.
+    ``ValueError`` outside the scope, for a source that is not three-phase, or for a load that
+    is not single-phase wye."""
     found = _ID.fullmatch(network.id)
     if found is None:
         raise ValueError(f"{network.id}: variants.upstream applies to csiro_enwl feeders only")
@@ -239,9 +269,12 @@ def upstream_of(
         raise ValueError(f"{network.id}: loads of several rated voltages {sorted(kvs)}")
     p, q = np.zeros(3), np.zeros(3)
     for sid in siblings:
-        ctx = DssContext.new()
-        compile_network(ctx, catalog.network(sid), root)
-        n, ps, qs, _ = _loads(ctx, sid)
+        known = None if loads is None else loads.get(sid)
+        if known is None:
+            ctx = DssContext.new()
+            compile_network(ctx, catalog.network(sid), root)
+            known = _loads(ctx, sid)
+        n, ps, qs, _ = known
         count, p, q = count + n, p + ps, q + qs
     with prepared.ctx.engine_call(f"Vsources {vs.name}"):
         prepared.ctx.api.Vsources.Name(vs.name.split(".", 1)[1])
@@ -256,9 +289,8 @@ def upstream_of(
     )  # fmt: skip
 
 
-def _loads(ctx: DssContext, network_id: str) -> tuple[int, np.ndarray, np.ndarray, set[float]]:
-    """Enabled loads of a compiled network: count, nominal P (W) and Q (var) per phase 1-3 and
-    the set of rated voltages (kV)."""
+def _loads(ctx: DssContext, network_id: str) -> FeederLoads:
+    """Enabled loads of a compiled network (:data:`FeederLoads`)."""
     api = ctx.api
     p, q, kvs, n = np.zeros(3), np.zeros(3), set(), 0
     with ctx.engine_call(f"Loads of {network_id}"):

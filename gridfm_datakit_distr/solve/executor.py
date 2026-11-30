@@ -27,7 +27,7 @@ import resource
 import shutil
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
@@ -66,7 +66,12 @@ from gridfm_datakit_distr.solve.tables import (
 from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
-from gridfm_datakit_distr.variants.upstream import Upstream, upstream_of
+from gridfm_datakit_distr.variants.upstream import (
+    FeederLoads,
+    Upstream,
+    substation_loads,
+    upstream_of,
+)
 from gridfm_datakit_distr.views.kron import KronView
 from gridfm_datakit_distr.views.posseq import PosSeqError, find_backbone
 
@@ -199,9 +204,15 @@ def generate(
     jobs = jobs_of(config, catalog)
     for source_id in sorted({job.network.source for job in jobs}):  # once, before any write
         verify_cached(catalog.source(source_id), root)
+    loads = None
+    if config.variants.upstream.enabled:  # the substations' loads, checked before any write
+        try:
+            loads = substation_loads([job.network.id for job in jobs], catalog, root)
+        except ValueError as exc:
+            raise GenerationError(str(exc)) from exc
     manifest = _open(config, out, jobs)
     writer = DatasetWriter(out)
-    passports, jobs = _network_tables(config, jobs, catalog, root, writer, manifest)
+    passports, jobs = _network_tables(config, jobs, catalog, root, writer, manifest, loads)
     manifest.add_units(plan_units(config, jobs))
     todo = [u for u in manifest.units.values() if u.status != "done"]
     width = config.settings.contexts_per_process
@@ -275,6 +286,7 @@ def _network_tables(
     root: Path | None,
     writer: DatasetWriter,
     manifest: Manifest,
+    loads: Mapping[str, FeederLoads] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Job]]:
     """Passports and ``catalog/networks`` (the networks are loaded once here: a network that
     does not load stops the run before any unit); with ``der.dg``, the capacity of each
@@ -324,7 +336,7 @@ def _network_tables(
             job = replace(job, dg_kw=dg.kw)
         if config.variants.upstream.enabled:
             try:
-                site = upstream_of(job.network, prepared, catalog, root)
+                site = upstream_of(job.network, prepared, catalog, root, loads)
             except ValueError as exc:
                 raise GenerationError(str(exc)) from exc
             manifest.networks[j]["upstream"] = site.record()

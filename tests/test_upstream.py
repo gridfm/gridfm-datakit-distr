@@ -226,6 +226,49 @@ def test_generate_refuses_networks_outside_the_scope(tmp_path: Path) -> None:
     assert f"variants.upstream.enabled: {expected}" in result.output
 
 
+def test_a_load_that_is_not_single_phase_is_refused_before_the_manifest(tmp_path: Path) -> None:
+    """Every such load of the substation is named, and nothing is written."""
+    from gridfm_datakit_distr.io.manifest import MANIFEST
+    from gridfm_datakit_distr.solve.executor import GenerationError
+
+    cat = catalog(tmp_path)
+    three = SIBLING.replace(_TAIL, "New Load.m bus1=b2.1.2.3 phases=3 kV=0.416 kW=5\n" + _TAIL)
+    write_circuit(tmp_path / "src" / "f2", {"master.dss": three})
+    with pytest.raises(ValueError, match=r"csiro_enwl/n01_f2: Load\.m is not single-phase"):
+        up.substation_loads(["csiro_enwl/n01_f1"], cat, tmp_path)
+    out = tmp_path / "out"
+    with pytest.raises(GenerationError, match=r"Load\.m"):
+        generate(config(), out, catalog=cat, root=tmp_path)
+    assert not (out / MANIFEST).exists()
+
+
+@pytest.mark.network_data
+def test_a_dry_run_reports_a_substation_with_three_phase_loads(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    config_path = tmp_path / "c.yaml"
+    config_path.write_text(
+        "dataset_name: d\nscenarios: {n_scenarios_per_variant: 1}\nsettings: {seed: 1}\n"
+        "variants: {upstream: {enabled: true}}\nnetworks: {include: [csiro_enwl/n12_f1]}\n"
+    )
+    result = CliRunner().invoke(app, ["generate", str(config_path), "--dry-run"])
+    assert result.exit_code == 1, result.output
+    assert "is not single-phase wye" in result.output
+
+
+def test_the_substation_reuses_the_loads_read_once(tmp_path: Path) -> None:
+    cat = catalog(tmp_path)
+    loads = up.substation_loads(["csiro_enwl/n01_f1", "csiro_enwl/n01_f2"], cat, tmp_path)
+    assert sorted(loads) == ["csiro_enwl/n01_f1", "csiro_enwl/n01_f2"]
+    network = cat.network("csiro_enwl/n01_f1")
+    prepared = prepare_network(network, root=tmp_path)
+    assert up.upstream_of(network, prepared, cat, tmp_path, loads) == up.upstream_of(
+        network, prepared, cat, tmp_path
+    )
+
+
 def test_a_loadshape_provider_is_refused() -> None:
     with pytest.raises(ValidationError, match=r"variants\.upstream needs"):
         config(scenarios={"profiles": {"provider": "network_loadshapes"}})
