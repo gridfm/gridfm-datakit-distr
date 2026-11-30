@@ -175,9 +175,8 @@ class Networks(_Config):
         "overlapping matches count once. `<pattern>@<representation>` loads that alternative "
         "model of every network the pattern matches (an error where one lacks it or is already "
         "selected with another representation) and wins over a plain match of the same network: "
-        "`four_wire` (the default), `kron`, "
-        "`phase_to_neutral`, `modified_phase_to_neutral` on the CSIRO feeders, `unbalanced` on "
-        "`ieee8500`; the alternatives are not yet validated. Patterns do not skip networks that "
+        "`four_wire` (the default) and `kron` (the source's Kron-reduced model, not yet "
+        "validated) on the CSIRO feeders. Patterns do not skip networks that "
         "fail the conformance suite: `*` selects `csiro_enwl/n13_f4`, whose variants do not "
         "converge. The selected networks are sorted by id: that order numbers them in scenario "
         "ids and file names (`network_idx`); a network's random draws depend on its id only.",

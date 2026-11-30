@@ -51,13 +51,13 @@ Some networks have other **representations** of the same feeder, selected with `
 
 | Network | Representations (default first) |
 |---|---|
-| `ieee8500` | the balanced load case; `unbalanced` |
-| CSIRO feeders | `four_wire`; `kron` (Kron-reduced), `phase_to_neutral`, `modified_phase_to_neutral` (three-wire) |
+| CSIRO feeders | `four_wire`; `kron` (three-wire, Kron-reduced) |
 
 `csiro_enwl/n01_*@kron` selects one; `networks.neutral_representation: kron` selects `kron`
 wherever it exists. `explicit` (default) loads each network's default model; the IEEE models have
-no neutral conductor, and `generate` notes it. The CSIRO three-wire representations
-and IEEE 8500's unbalanced case are not yet validated.
+no neutral conductor, and `generate` notes it. The CSIRO `kron` representation is not yet
+validated. The sources' other models (the CSIRO feeders' phase-to-neutral and modified
+phase-to-neutral three-wire models, IEEE 8500's unbalanced load case) are not loaded.
 
 ## Conformance suite
 

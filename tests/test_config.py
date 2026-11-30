@@ -419,17 +419,20 @@ def test_patterns_must_match_catalog_networks() -> None:
 
 def test_representations() -> None:
     catalog = load_catalog()
-    config = validate_config(
-        with_("networks.include", ["ieee8500@unbalanced", "csiro_enwl/n01_f*"])
-    )
+    config = validate_config(with_("networks.include", ["ieee8500", "csiro_enwl/n01_f*@kron"]))
     selected = select_networks(config.networks, catalog)
-    assert selected[0] == SelectedNetwork("csiro_enwl/n01_f1", None)
-    assert selected[-1] == SelectedNetwork("ieee8500", "unbalanced")
+    assert selected[0] == SelectedNetwork("csiro_enwl/n01_f1", "kron")
+    assert selected[-1] == SelectedNetwork("ieee8500", None)
     assert [s.network_id for s in selected] == sorted(s.network_id for s in selected)
     one_issue(
         with_("networks.include", ["ieee13@kron"]),
         "networks.include[0]",
         "ieee13 has no representation 'kron'",
+    )
+    one_issue(  # the source's unloaded models are not representations
+        with_("networks.include", ["ieee8500@unbalanced"]),
+        "networks.include[0]",
+        "ieee8500 has no representation 'unbalanced'",
     )
 
 
@@ -452,7 +455,7 @@ def test_a_suffix_overrides_a_pattern_and_two_suffixes_conflict() -> None:
         SelectedNetwork("csiro_enwl/n01_f1", "kron")
     ]
     one_issue(
-        with_("networks.include", ["csiro_enwl/n01_f1@kron", "csiro_enwl/n01_f1@phase_to_neutral"]),
+        with_("networks.include", ["csiro_enwl/n01_f1@kron", "csiro_enwl/n01_f1@four_wire"]),
         "networks.include[1]",
         "csiro_enwl/n01_f1 is already selected with representation 'kron'",
     )

@@ -166,6 +166,4 @@ def test_packaged_csiro_collection_has_128_four_wire_feeders() -> None:
     for feeder in feeders:
         assert feeder.neutral == "explicit"
         assert feeder.master.startswith("Four-wire/")
-        assert set(feeder.representations) == {
-            "four_wire", "kron", "phase_to_neutral", "modified_phase_to_neutral"
-        }  # fmt: skip
+        assert set(feeder.representations) == {"four_wire", "kron"}

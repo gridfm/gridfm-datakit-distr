@@ -89,7 +89,6 @@ networks:
     source: epri_ieee
     master: 8500-Node/Master.dss  # balanced load case, the reference of the test feeder
     neutral: kron
-    representations: {unbalanced: 8500-Node/Master-unbal.dss}
     load_level: false
   - {id: ieee123, source: epri_ieee, master: 123Bus/IEEE123Master.dss, neutral: kron, load_level: false}
   # A UK feeder: its loads are rated 0.23 kV on the 0.416 kV level, so 230 V is its nominal
@@ -138,11 +137,11 @@ collections:
   - source: csiro_enwl
     id: "csiro_enwl/n{network:02d}_f{feeder}"
     match: '^(?P<representation>[^/]+)/[Nn]etwork_(?P<network>\d+)/Feeder_(?P<feeder>\d+)/Master\.dss$'
-    representations:  # folder -> representation name
+    representations:  # folder -> representation name; null: not loaded (not validated)
       Four-wire: four_wire
       Three-wire-Kron-reduced: kron
-      Three-wire-phase-to-neutral: phase_to_neutral
-      Three-wire-modified-phase-to-neutral: modified_phase_to_neutral
+      Three-wire-phase-to-neutral: null
+      Three-wire-modified-phase-to-neutral: null
     default: four_wire
     neutral: explicit
     # ENWL feeders (UK): loads rated 0.23 kV on the 0.416 kV level, nominally 230 V

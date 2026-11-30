@@ -158,8 +158,9 @@ class Collection(_Model):
     """``str.format`` template over the named groups of ``match`` (numeric groups as int)."""
     match: str
     """Regex over manifest paths with a ``representation`` group and the id groups."""
-    representations: dict[str, str]
-    """Folder (value of the ``representation`` group) -> representation name."""
+    representations: dict[str, str | None]
+    """Folder (value of the ``representation`` group) -> representation name; null: a folder of
+    the source that is not loaded."""
     default: str
     neutral: NeutralRepresentation | None = None
     nominal_kv_ln: dict[float, float] = Field(default_factory=dict)
@@ -221,6 +222,8 @@ def _expand(collection: Collection, source: SourceT) -> list[Network]:
         key = tuple(sorted((k, int(v) if v.isdigit() else v) for k, v in groups.items()))
         masters = feeders.setdefault(key, {})
         name = collection.representations[folder]
+        if name is None:
+            continue
         if name in masters:
             raise CatalogError(f"{path}: two '{name}' masters for {dict(key)}")
         masters[name] = path
