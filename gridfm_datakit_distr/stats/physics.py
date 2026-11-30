@@ -2,13 +2,16 @@
 
 Per network, over the converged scenarios:
 
-- ``vm_<phase>``: |V| of the phase nodes (pu of the nominal line-to-neutral voltage,
-  ``variants/nodes.kv_nominal_ln``, else the base), phases a, b, c and the split-phase halves s1,
-  s2;
+- ``vm_<phase>``: |V| of each phase node to its bus's neutral, to ground at a bus without one (pu
+  of the nominal line-to-neutral voltage, ``variants/nodes.kv_nominal_ln``, else the base), phases
+  a, b, c and the split-phase halves s1, s2; in a zone whose voltage to ground is a numerical
+  convention (``variants/nodes.ground_by_convention``) the phase-to-phase voltages, pu of √3 times
+  it: the voltages the OPF bounds and verifies (``model.ground.phase_neutral_pairs``);
 - ``neutral_v``: |V| of the neutral nodes to ground (pu of the same voltage);
-- ``vuf``: |V2| / |V1| of every bus with phases a, b and c. The ratio is the same for
-  phase-to-ground, phase-to-neutral and line-to-line voltages (a common-mode voltage has no
-  sequence component; line voltages scale V1 and V2 by the same magnitude), so it is IEC's VUF;
+- ``vuf``: |V2| / |V1| of every bus with phases a, b and c and a positive sequence. The ratio is
+  the same for phase-to-ground, phase-to-neutral and line-to-line voltages (a common-mode voltage
+  has no sequence component; line voltages scale V1 and V2 by the same magnitude), so it is IEC's
+  VUF;
 - ``line_loading``: the largest |I| of a line's phase conductors (either end) over its normal
   ampacity; ``neutral_loading``: the same for its neutral conductors (currents are Yprim · V,
   recomputed from the stored primitive admittances at each scenario's network state);
@@ -35,6 +38,8 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.reader import VariantTables
 from gridfm_datakit_distr.io.writer import read_states
+from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
 from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 
 ALPHA = np.exp(2j * np.pi / 3)
@@ -148,7 +153,11 @@ class _Variant:
     variant_id: str
     nominal_v: NDArray[np.float64]
     conductor: NDArray[np.str_]
+    pairs: NDArray[np.int64]
+    """(k, 2) node pairs of :func:`phase_neutral_pairs` (second :data:`GROUND`: to ground)."""
+    pair_nominal: NDArray[np.float64]
     phase: dict[str, NDArray[np.intp]]
+    """Rows of ``pairs`` per conductor label of their phase node."""
     neutral: NDArray[np.intp]
     abc: NDArray[np.intp]
     """(buses, 3) node indices of the three-phase buses."""
@@ -181,12 +190,17 @@ def _variant(root: Path, key: str, variant_id: str, yprim_state: pa.Table | None
         by_bus.setdefault(b, {})[c] = k
     abc = [[d["a"], d["b"], d["c"]] for d in by_bus.values() if {"a", "b", "c"} <= set(d)]
     order = np.argsort(elements.column("element_idx").to_numpy())
+    model = stored.model()  # buses, conductors and nominal voltages: the same at every state
+    convention = np.flatnonzero(nodes.column("ground_by_convention").to_numpy(zero_copy_only=False))
+    pairs = phase_neutral_pairs(model, set(convention.tolist()))
     return _Variant(
         variant_id=variant_id,
         nominal_v=pc.coalesce(nodes.column("kv_nominal_ln"), nodes.column("kv_base_ln")).to_numpy()
         * 1e3,
         conductor=conductor,
-        phase={c: np.flatnonzero(conductor == c) for c in PHASE_LABELS},
+        pairs=pairs,
+        pair_nominal=pair_nominal_v(model, pairs),
+        phase={c: np.flatnonzero(conductor[pairs[:, 0]] == c) for c in PHASE_LABELS},
         neutral=np.flatnonzero(conductor == "n"),
         abc=np.array(abc, dtype=np.intp).reshape(-1, 3),
         element_class=np.array(elements.column("element_class").to_pylist())[order],
@@ -295,7 +309,9 @@ def _add_chunk(
     v = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
     v = v.reshape(n_scen, n_nodes)
     sids = nodes.column("scenario_id").to_numpy().reshape(n_scen, n_nodes)[:, 0]
-    vm = np.abs(v) / m.nominal_v
+    p, q = m.pairs[:, 0], m.pairs[:, 1]
+    to = np.where(q == GROUND, 0.0, v[:, np.maximum(q, 0)])
+    vm = np.abs(v[:, p] - to) / m.pair_nominal
     s.scenarios += n_scen
     out_of_band = np.zeros(n_scen, dtype=bool)
     for c, cols in m.phase.items():
@@ -304,12 +320,13 @@ def _add_chunk(
             out_of_band |= ((vm[:, cols] < vmin) | (vm[:, cols] > vmax)).any(axis=1)
     s.violations["voltage"] += int(out_of_band.sum())
     if m.neutral.size:
-        s.histogram("neutral_v").add(vm[:, m.neutral])
+        s.histogram("neutral_v").add(np.abs(v[:, m.neutral]) / m.nominal_v[m.neutral])
     if m.abc.size:
         vabc = v[:, m.abc]  # (scenarios, buses, 3)
         v1 = vabc[..., 0] + ALPHA * vabc[..., 1] + ALPHA**2 * vabc[..., 2]
         v2 = vabc[..., 0] + ALPHA**2 * vabc[..., 1] + ALPHA * vabc[..., 2]
-        s.histogram("vuf").add(np.abs(v2) / np.abs(v1))
+        alive = np.abs(v1) > 0  # a bus at 0 V has no positive sequence
+        s.histogram("vuf").add(np.abs(v2[alive]) / np.abs(v1[alive]))
     thermal = np.zeros(n_scen, dtype=bool)
     rated = False
     states = np.array([str(state_of[int(sid)]) for sid in sids])

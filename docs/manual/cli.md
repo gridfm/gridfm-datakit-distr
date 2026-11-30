@@ -122,8 +122,10 @@ model has no neutral conductor.
 ## `stats`
 
 `stats DATASET [--plots]` prints the summary of `generate` and, per network, the share of
-scenarios with a voltage or thermal violation and percentiles of the phase voltages (pu of the
-nominal line-to-neutral voltage), of the neutral voltage, of the voltage unbalance factor and of the
+scenarios with a voltage or thermal violation and percentiles of the phase voltages (phase to
+neutral, to ground at a bus without neutral, phase to phase where the voltage to ground is a
+numerical convention: the voltages the OPF bounds; pu of the nominal line-to-neutral voltage,
+√3 times it between phases), of the neutral voltage to ground, of the voltage unbalance factor and of the
 loadings. It writes them to `<dataset>/stats/stats.json`; `--plots` (needs the `plots` extra) also
 writes one PNG per quantity to `<dataset>/stats/`. Voltage limits are the dataset's
 `networks.voltage_limits`. Only converged scenarios count.

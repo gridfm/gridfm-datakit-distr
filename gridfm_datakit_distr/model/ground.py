@@ -16,7 +16,10 @@ told apart by where that shunt comes from (spike s43):
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import numpy as np
+from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 
@@ -126,3 +129,37 @@ def is_grounding_reactor(element: Element, model: ElectricalModel) -> bool:
     first = [k for k in element.terminals[0] if k != GROUND]
     rest = [k for t in element.terminals[1:] for k in t if k != GROUND]
     return bool(first) and not rest and all(model.nodes[k].conductor == "n" for k in first)
+
+
+def pair_nominal_v(model: ElectricalModel, pairs: NDArray[np.int64]) -> NDArray[np.float64]:
+    """Nominal voltage (V) of each pair: the phase node's nominal line-to-neutral voltage, times
+    √3 between two phases."""
+    ln = np.array([model.nodes[int(i)].nominal_v_ln for i in pairs[:, 0]], dtype=np.float64)
+    two_phases = np.array(
+        [j != GROUND and model.nodes[int(j)].conductor != "n" for j in pairs[:, 1]], dtype=bool
+    )
+    return np.where(two_phases, np.sqrt(3.0) * ln, ln)
+
+
+def phase_neutral_pairs(
+    model: ElectricalModel, conventional: Collection[int] | None = None
+) -> NDArray[np.int64]:
+    """``(k, 2)``: each phase node and its bus's neutral node (:data:`GROUND` if none). At a bus
+    without neutral in a zone whose voltage to ground is a numerical convention
+    (:func:`conventional_zones`, or the node indices ``conventional``, e.g. a dataset's
+    ``variants/nodes.ground_by_convention``), the bus's phase-to-phase pairs instead of pairs to
+    ground: ``(a, b), (b, c), (c, a)``, or the one pair of two phases."""
+    if conventional is None:
+        conventional = {i for z in conventional_zones(model) for i in z}
+    by_bus: dict[str, dict[str, int]] = {}
+    for node in model.nodes:
+        by_bus.setdefault(node.bus, {})[node.conductor] = node.idx
+    pairs: list[tuple[int, int]] = []
+    for nodes in by_bus.values():
+        phases = [idx for conductor, idx in nodes.items() if conductor != "n"]
+        if phases and "n" not in nodes and phases[0] in conventional:
+            ring = list(zip(phases, phases[1:] + phases[:1], strict=True))
+            pairs += ring if len(phases) > 2 else ring[:1] if len(phases) == 2 else []
+        else:
+            pairs += [(idx, nodes.get("n", GROUND)) for idx in phases]
+    return np.array(pairs, dtype=np.int64).reshape(-1, 2)

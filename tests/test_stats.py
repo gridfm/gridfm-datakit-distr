@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -69,11 +70,12 @@ def test_physics_against_a_direct_computation(dataset: Path) -> None:
             continue
         mine = [n for n in nodes if n["variant_id"] == vid]
         phase: dict[str, dict[str, complex]] = {}
+        neutral_of = {n["bus"]: v[n["node_idx"]] for n in mine if n["conductor"] == "n"}
         for n in mine:
             value = v[n["node_idx"]]
             base = n["kv_base_ln"] * 1e3
-            if n["conductor"] in "abc":
-                vm.append(abs(value) / base)
+            if n["conductor"] in "abc":  # phase to its bus's neutral (to ground without one)
+                vm.append(abs(value - neutral_of.get(n["bus"], 0.0)) / base)
                 phase.setdefault(n["bus"], {})[n["conductor"]] = value
             elif n["conductor"] == "n":
                 neutral.append(abs(value) / base)
@@ -88,6 +90,79 @@ def test_physics_against_a_direct_computation(dataset: Path) -> None:
     assert (h["vuf"].n, h["vuf"].maximum) == (len(vuf), pytest.approx(max(vuf)))
     assert (h["neutral_v"].n, h["neutral_v"].maximum) == (len(neutral), pytest.approx(max(neutral)))
     assert 0 < h["vuf"].maximum < 0.1
+    assert max(neutral) > 1e-3  # the neutral shift makes phase-to-ground and -to-neutral differ
+
+
+def _one_network(root: Path, files: dict[str, str]) -> Path:
+    """A dataset of one test circuit, two scenarios, no perturbation."""
+    from gridfm_datakit_distr.config.schema import GenerationConfig
+    from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
+    from tests.circuits import write_circuit
+
+    write_circuit(root / "src" / "net", files)
+    source = ArchivesSource(
+        kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
+        citation="-", archives={},
+    )  # fmt: skip
+    cat = Catalog(
+        sources={"src": source},
+        networks={"t/net": Network(id="t/net", source="src", master="net/master.dss")},
+    )
+    cfg = GenerationConfig.model_validate({
+        "dataset_name": "d", "networks": {"include": ["t/net"]},
+        "variants": {"n_variants": 1, "phase_reallocation": {"enabled": False}},
+        "der": {"pv": {"penetration": 0.0}}, "scenarios": {"n_scenarios_per_variant": 2},
+        "settings": {"seed": 3, "num_processes": 1},
+    })  # fmt: skip
+    out = root / "out"
+    generate(cfg, out, catalog=cat, root=root)
+    return out
+
+
+def test_a_zone_grounded_by_convention_has_no_false_voltage_violations(tmp_path: Path) -> None:
+    """Behind a delta-delta transformer the voltage to ground is a numerical convention: there the
+    statistics take the phase-to-phase voltages over √3 times the nominal, as the OPF does."""
+    from tests.circuits import DELTA_DELTA
+
+    # a load between two phases unbalances the zone: its conventional ground drifts
+    files = {"master.dss": DELTA_DELTA["master.dss"].replace(
+        "Set VoltageBases",
+        "New Load.xab bus1=x.1.2 phases=1 kV=0.48 kW=40 kvar=10 model=1\nSet VoltageBases",
+    )}  # fmt: skip
+    out = _one_network(tmp_path, files)
+    nodes = pq.read_table(out / "variants" / "nodes").to_pylist()
+    assert {n["bus"] for n in nodes if n["ground_by_convention"]} == {"x"}
+    results = pq.read_table(out / "scenarios" / "node_results").to_pylist()
+    v = {(r["scenario_id"], r["node_idx"]): complex(r["v_re"], r["v_im"]) for r in results}
+    x = {n["conductor"]: n for n in nodes if n["bus"] == "x"}
+    expected = []
+    for sid in {r["scenario_id"] for r in results}:
+        for p, q in (("a", "b"), ("b", "c"), ("c", "a")):
+            vpq = v[sid, x[p]["node_idx"]] - v[sid, x[q]["node_idx"]]
+            expected.append(abs(vpq) / (np.sqrt(3.0) * x[p]["kv_base_ln"] * 1e3))
+    stats = physics(out, 0.9, 1.1)["t/net"]
+    lowest = min(stats.histograms[f"vm_{c}"].minimum for c in "abc")
+    assert lowest == pytest.approx(min(expected))  # the LV bus is the lowest
+    assert stats.violations["voltage"] == 0
+
+
+def test_a_dead_bus_has_no_unbalance_factor(tmp_path: Path) -> None:
+    """A three-phase bus at 0 V (here written into the stored voltages) has no positive
+    sequence: no VUF, no division by zero."""
+    out = _one_network(tmp_path, VARIANT_FEEDER)
+    nodes = pq.read_table(out / "variants" / "nodes").to_pylist()
+    bus = next(n["bus"] for n in nodes if n["conductor"] == "c")
+    dead = {n["node_idx"] for n in nodes if n["bus"] == bus}
+    for part in (out / "scenarios" / "node_results").glob("*.parquet"):
+        table = pq.read_table(part)
+        idx = np.isin(table.column("node_idx").to_numpy(), sorted(dead))
+        for name in ("v_re", "v_im"):
+            column = np.where(idx, 0.0, table.column(name).to_numpy())
+            table = table.set_column(table.schema.get_field_index(name), name, pa.array(column))
+        pq.write_table(table, part)
+    stats = physics(out, 0.94, 1.10)["t/net"]
+    buses = {n["bus"] for n in nodes if n["conductor"] == "a"}
+    assert stats.histograms["vuf"].n == 2 * (len(buses) - 1)
 
 
 def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
