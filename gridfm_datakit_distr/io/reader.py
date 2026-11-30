@@ -186,11 +186,22 @@ class DatasetReader:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.meta = _read(
-            root / "scenarios" / "scenario_meta",
-            columns=[*META_COLUMNS],
-        )
-        self.chunk_size = int(Manifest.load(root).config["settings"]["chunk_size"])
+        meta = _read(root / "scenarios" / "scenario_meta")
+        for name in META_COLUMNS:  # nullable columns added after the dataset was written: null
+            if name not in meta.column_names:
+                field = schema.SCENARIO_META.field(name)
+                assert field.nullable, name
+                meta = meta.append_column(field, pa.nulls(meta.num_rows, field.type))
+        self.meta = meta.select(list(META_COLUMNS))
+        manifest = Manifest.load(root)
+        self.chunk_size = int(manifest.config["settings"]["chunk_size"])
+        version = tuple(int(x) for x in manifest.schema_version.split("-")[0].split(".")[:3])
+        self._no_source = version < (0, 3, 0)
+        """Before schema 0.3.0 the source (its ideal voltages and admittance) was not stored: the
+        metadata reads, the scenarios cannot be rebuilt."""
+        self._whole_states = version < (0, 6, 0)
+        """Before schema 0.6.0 ``states/ybus`` held each state's whole admittance and there was no
+        ``variants/ybus``."""
         self._variants: dict[str, VariantData] = {}
         self._states: dict[str, sp.csr_matrix] = {}
 
@@ -204,12 +215,21 @@ class DatasetReader:
         return found
 
     def _variant(self, variant_id: str) -> VariantData:
+        if self._no_source:
+            raise ValueError(
+                f"{self.root}: a dataset of schema {Manifest.load(self.root).schema_version} "
+                "stores no source (variants/source, from 0.3.0): its scenarios cannot be rebuilt"
+            )
         where = [("variant_id", "=", variant_id)]
         mine = self.meta.filter(pc.equal(self.meta["variant_id"], pa.scalar(variant_id)))
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
         model = VariantTables(self.root, key, variant_id).model()
-        y_base = pq.read_table(self.root / "variants" / "ybus" / f"part-{key}.parquet")
+        y_base = (
+            schema.VARIANT_YBUS.empty_table()
+            if self._whole_states
+            else pq.read_table(self.root / "variants" / "ybus" / f"part-{key}.parquet")
+        )
         source = _part(self.root, "variants/source", key, where).sort_by("position")
         y_rows = _part(self.root, "variants/source_yprim", key, where)
         position = {p: k for k, p in enumerate(source.column("position").to_pylist())}
