@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 
 from gridfm_datakit_distr.config import (
     ConfigError,
@@ -91,6 +92,9 @@ def test_a_minimal_config_takes_the_documented_defaults() -> None:
 
 @pytest.mark.parametrize("path", CONFIGS, ids=[p.name for p in CONFIGS])
 def test_example_configs_validate(path: Path) -> None:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if raw.get("labels", {}).get("opf", {}).get("enabled"):
+        pytest.importorskip("casadi")  # refused without the `opf` extra, by design
     config = load_config(path)
     assert config.dataset_name
 
