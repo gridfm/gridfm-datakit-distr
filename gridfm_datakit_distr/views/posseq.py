@@ -370,7 +370,11 @@ class PosSeqView:
         self.v_ln = {n.bus: n.kv_base_ln * 1e3 for n in model.nodes}
         self.v_ll = np.array([self.v_ln[b] * SQRT3 for b in bb.buses])
         limits = config.networks.voltage_limits
-        self.vm_limits = (limits.vmin_pu, limits.vmax_pu)
+        nominal = {n.bus: n.nominal_v_ln for n in model.nodes if n.conductor != "n"}
+        scale = np.array([nominal[b] / self.v_ln[b] for b in bb.buses])
+        self.vm_limits = (limits.vmin_pu * scale, limits.vmax_pu * scale)
+        """Per backbone bus, the limits (pu of each bus's nominal voltage) on the base of
+        ``vn_kv``."""
         self.s_base_va = source.s_base_va
         ix = ModelIndex(model)
         self._ix = ix
@@ -744,8 +748,8 @@ class PosSeqView:
                         "PV": types[:, 1],
                         "REF": types[:, 2],
                         "vn_kv": self.v_ll / 1e3,
-                        "min_vm_pu": np.full(n, self.vm_limits[0]),
-                        "max_vm_pu": np.full(n, self.vm_limits[1]),
+                        "min_vm_pu": self.vm_limits[0],
+                        "max_vm_pu": self.vm_limits[1],
                         "GS": ex.gs,
                         "BS": ex.bs,
                     },
