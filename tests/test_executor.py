@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -301,6 +302,22 @@ def test_the_first_manifest_written_lists_the_networks(
     jobs = jobs_of(config(), catalog(tmp_path))
     executor._open(config(), tmp_path / "out", jobs)
     assert [n["network_id"] for n in written[0]] == [j.network.id for j in jobs]
+
+
+def test_a_slot_is_rebuilt_for_another_job_of_the_same_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a job carries beyond the network and the config (its DG capacity, substation, trip
+    settings) is part of the variant: a slot does not serve one job's variant to another."""
+    monkeypatch.setattr(executor, "_SLOTS", {})
+    cfg = config()
+    job = jobs_of(cfg, catalog(tmp_path))[0]
+    first = executor._slot(0, executor.Task(job, 0, ()), cfg, tmp_path)
+    variant = first.variant
+    again = executor._slot(0, executor.Task(job, 0, ()), cfg, tmp_path)
+    assert again.variant is variant  # the same job: reused
+    other = executor._slot(0, executor.Task(replace(job, dg_kw=5.0), 0, ()), cfg, tmp_path)
+    assert other.variant is not variant
 
 
 def test_failed_units_are_recorded_without_files(

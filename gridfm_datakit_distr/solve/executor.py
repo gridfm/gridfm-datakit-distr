@@ -459,7 +459,7 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
     options = prepare_options(config)
     # everything a variant depends on (a process may serve several datasets, e.g. in tests)
     base = (str(root), network.model_dump_json(), repr(options))
-    key = (*base, config.model_dump_json(), str(k))
+    key = (*base, config.model_dump_json(), str(k), repr(task.job))  # DG, substation, trip
     if slot.key == key:
         return slot
     slot.key, slot.runner, slot.kron, slot.opf = None, None, None, None
