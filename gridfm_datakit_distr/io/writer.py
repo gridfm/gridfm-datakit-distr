@@ -181,7 +181,8 @@ def read_states(
         seen.update(new)
     if not pieces:
         return None
-    merged = pa.concat_tables(pieces)
+    # a part has no n_scenarios (STATES_PART): null for the states only a part holds
+    merged = pa.concat_tables(pieces, promote_options="default")
     return merged if keyed is columns else merged.drop_columns(["state_id"])
 
 
