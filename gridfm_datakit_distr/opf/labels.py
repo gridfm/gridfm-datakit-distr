@@ -166,7 +166,8 @@ class OPFLabeller:
                 start = "power_flow"
             check = None
             if result.solved:
-                check = verify(self.runner.ctx, self.runner.model, problem, result)
+                model = self.runner.state_model(str(o.state_id))  # Yprims at the scenario's taps
+                check = verify(self.runner.ctx, model, problem, result)
         except Exception as exc:  # recorded, never dropped
             first = str(exc).splitlines()[0] if str(exc) else ""
             message = f"{type(exc).__name__}: {first}"
