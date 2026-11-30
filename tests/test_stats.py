@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -12,7 +13,6 @@ import pytest
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import ALPHA, Histogram, physics, report_text, write_report
 from gridfm_datakit_distr.stats.plots import write_plots
-from gridfm_datakit_distr.views.stored import VariantStore
 from tests.circuits import VARIANT_FEEDER
 from tests.test_executor import catalog, config
 
@@ -90,8 +90,21 @@ def test_physics_against_a_direct_computation(dataset: Path) -> None:
     assert 0 < h["vuf"].maximum < 0.1
 
 
-def test_loadings_from_recomputed_currents(tmp_path: Path) -> None:
-    """The statistics recompute currents as Yprim · V at each state, as the stored view does."""
+def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statistics recompute, from the stored tables, the currents the generation's runner
+    computes as Yprim · V at each scenario's state."""
+    from gridfm_datakit_distr.solve import executor
+
+    computed: dict[int, Any] = {}
+    chunk_tables = executor.chunk_tables
+
+    def spy(runner: Any, outcomes: Any, **kwargs: Any) -> Any:
+        for o in outcomes:
+            if o.pf_status == "converged":
+                computed[o.scenario_id] = runner._states[o.state_id][1].currents(o.v)
+        return chunk_tables(runner, outcomes, **kwargs)
+
+    monkeypatch.setattr(executor, "chunk_tables", spy)
     stored = tmp_path / "stored"
     data = config()
     networks = catalog(tmp_path)
@@ -104,7 +117,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path) -> None:
     assert stats["t/feeder"].histograms["line_loading"].n > 0
     assert stats["t/feeder"].histograms["neutral_loading"].n > 0
     assert "line_loading" not in stats["t/reg"].histograms  # no load against a default ampacity
-    # the statistics' currents equal the stored view's (views/stored.py, its own code path)
+    # the statistics' currents equal the generation's
     from gridfm_datakit_distr.stats import physics as module
 
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
@@ -118,8 +131,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path) -> None:
     nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
     sid = first["scenario_id"]
     v = np.array([complex(r["v_re"], r["v_im"]) for r in nodes if r["scenario_id"] == sid])
-    store = VariantStore(stored, 0, 0, data)
-    stored_i = next(o.i_pd for _, c in store.chunks() for o in c if o.scenario_id == sid)
+    stored_i = computed[sid]
     recomputed = plan.currents(v)
     assert np.abs(recomputed - stored_i).max() <= 1e-6 * np.abs(stored_i).max()
 

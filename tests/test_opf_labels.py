@@ -432,29 +432,49 @@ def test_without_violations_every_scenario_is_class_a_at_full_output(tmp_path: P
         assert r["p_w"] == pytest.approx(expected, rel=1e-6, abs=1e-6)
 
 
+DISPATCH: dict[int, Any] = {}
+"""The ``sampled`` dataset's OPF dispatch per scenario in float64 (PV units, then DG), as the
+labeller held it before storage (``opf_der.p_w`` is float32)."""
+
+
 @pytest.fixture(scope="module")
 def sampled(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    from gridfm_datakit_distr.opf.labels import OPFLabeller
+
     root = tmp_path_factory.mktemp("opf_sampled")
     out = root / "out"
     data = config(**{
         "labels.opf.costs": "sampled", "networks.include": ["t/lv"],
     })  # fmt: skip
-    generate(data, out, catalog=catalog(root), root=root)
+    tables = OPFLabeller.tables
+
+    def spy(self: OPFLabeller, rows: Any) -> Any:
+        for r in rows:
+            if r.result is not None and r.result.solved:
+                DISPATCH[r.scenario_id] = np.r_[r.result.pv_p_w, r.result.dg_p_w]
+        return tables(self, rows)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(OPFLabeller, "tables", spy)
+        generate(data, out, catalog=catalog(root), root=root)
     return out
 
 
 def test_stored_costs_reproduce_the_objective(sampled: Path) -> None:
+    """The stored costs, source power and objective with the dispatch before storage (float64);
+    the stored dispatch is its float32 rounding."""
     meta = {r["scenario_id"]: r for r in read(sampled, "opf/opf_meta").to_pylist()}
     der = read(sampled, "opf/opf_der").to_pylist()
+    assert DISPATCH
     for sid, m in meta.items():
         assert m["cost_preset"] == "sampled"
         mine = [r for r in der if r["scenario_id"] == sid]
+        p = DISPATCH[sid]
+        assert [r["p_w"] for r in mine] == np.float32(p).tolist()
         p0 = m["source_p_w"]
         cost = m["source_c1"] * p0 + m["source_c2"] * p0**2
-        cost += sum(r["c1"] * r["p_w"] + r["c2"] * r["p_w"] ** 2 for r in mine)
-        # p_w is stored as float32: each unit's cost moves by at most |c1 + 2 c2 p| ulp(p) / 2
-        rounding = sum(abs(r["c1"] + 2 * r["c2"] * r["p_w"]) * abs(r["p_w"]) for r in mine) * 2**-24
-        assert abs(cost - m["objective"]) <= rounding + 1e-9 * abs(m["objective"]) + 1e-6
+        cost += sum(r["c1"] * pk + r["c2"] * pk**2 for r, pk in zip(mine, p, strict=True))
+        assert cost == pytest.approx(m["objective"], rel=1e-9, abs=1e-6)
 
 
 def test_sampled_costs_differ_by_unit_and_scenario(sampled: Path) -> None:

@@ -444,7 +444,9 @@ def test_a_network_draws_the_same_whatever_else_the_dataset_holds(tmp_path: Path
         assert table.equals(pq.read_table(alone / f"{name}.parquet")), name
 
 
-def test_the_load_level_scales_each_variant_and_spares_excluded_networks(tmp_path: Path) -> None:
+def test_the_load_level_scales_each_variant_and_spares_excluded_networks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Every load of a variant draws ``L`` times what it draws at ``variant_scale: 1``, one ``L``
     per variant as recorded; a network with catalog ``load_level: false`` draws no ``L``."""
     write_circuit(tmp_path / "src" / "feeder", VARIANT_FEEDER)
@@ -458,7 +460,16 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(tmp_pat
                           load_level=False),
     })  # fmt: skip
     tables = {}
+    drawn: dict[str, dict[int, Any]] = {"on": {}, "off": {}}  # the setpoints in float64
+    chunk_tables = executor.chunk_tables
     for name, scale in (("on", None), ("off", 1.0)):
+
+        def spy(runner: Any, outcomes: Any, _name: str = name, **kwargs: Any) -> Any:
+            for o in outcomes:
+                drawn[_name][o.scenario_id] = (o.load_p_w, o.load_q_var)
+            return chunk_tables(runner, outcomes, **kwargs)
+
+        monkeypatch.setattr(executor, "chunk_tables", spy)
         data = copy.deepcopy(CONFIG)
         data["variants"]["n_variants"] = 3
         data["scenarios"]["n_scenarios_per_variant"] = 3
@@ -490,14 +501,16 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(tmp_pat
         tables["on"]["scenarios/loads"].to_pylist(),
         tables["off"]["scenarios/loads"].to_pylist(),
     )
-    seen = set()
     for a, b in zip(on, off, strict=True):
         assert (a["scenario_id"], a["element_idx"]) == (b["scenario_id"], b["element_idx"])
-        vid = variant_of[a["scenario_id"]]
+    seen = set()
+    assert drawn["on"].keys() == drawn["off"].keys() == variant_of.keys()
+    for sid, (p_on, q_on) in drawn["on"].items():  # the float64 setpoints, before storage
+        vid = variant_of[sid]
         level = levels.get(vid, 1.0)
-        # both stored as float32: two roundings of half an ulp each
-        assert a["p_w"] == pytest.approx(level * b["p_w"], rel=2**-23)
-        assert a["q_var"] == pytest.approx(level * b["q_var"], rel=2**-23)
+        p_off, q_off = drawn["off"][sid]
+        assert p_on == pytest.approx(level * p_off, rel=1e-12)
+        assert q_on == pytest.approx(level * q_off, rel=1e-12)
         seen.add(vid)
     assert set(levels) <= seen
 
