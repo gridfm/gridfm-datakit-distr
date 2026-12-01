@@ -188,12 +188,27 @@ def test_the_inverter_rating_holds_whatever_the_power_base(case: Case) -> None:
     assert np.max(s) <= 30e3 * (1 + REL_TOL)
 
 
+def test_a_unit_rated_at_zero_stays_at_zero(case: Case) -> None:
+    customers = customers_of(case.prepared)
+    result = case.problem.solve(
+        source_v_pu=1.0,
+        load_p_w=[c.p_w for c in customers],
+        load_q_var=[c.q_var for c in customers],
+        pv_p_avail_w=[2e3, 2e3],
+        pv_s_rated_va=[0.0, 2.5e3],
+        costs=economic(2),
+    )
+    assert result.status == SOLVED
+    assert abs(complex(result.pv_p_w[0], result.pv_q_var[0])) <= 1e-6  # W, var
+    assert result.pv_p_w[1] == pytest.approx(2e3, rel=REL_TOL)
+
+
 def nlp_rows(
     case: Case, x: np.ndarray, source_v_pu: float = 1.0, u2: float = 0.0, angle: float = 0.0
 ) -> np.ndarray:
     """The NLP's constraint rows at ``x`` (per unit as the problem scales them)."""
     costs = economic(2)
-    par = case.problem.parameters(source_v_pu, u2, angle, costs.c1, costs.c2, np.ones(2))
+    par = case.problem.parameters(source_v_pu, u2, angle, costs.c1, costs.c2)
     g = case.problem._solver.get_function("nlp_g")(x=x, p=par)["g"]
     return np.asarray(g, dtype=np.float64).ravel()
 
