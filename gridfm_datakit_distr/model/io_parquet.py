@@ -168,11 +168,14 @@ def _yprims(table: pa.Table, sizes: Mapping[int, int]) -> dict[int, ComplexMatri
     rows = table["row"].to_numpy()
     cols = table["col"].to_numpy()
     values = table["g"].to_numpy() + 1j * table["b"].to_numpy()
-    for element in np.unique(idx):
+    order = np.argsort(idx, kind="stable")  # one pass over the rows, not one per element
+    idx, rows, cols, values = idx[order], rows[order], cols[order], values[order]
+    elements, starts = np.unique(idx, return_index=True)
+    ends = np.append(starts[1:], idx.size) if idx.size else starts
+    for element, lo, hi in zip(elements, starts, ends, strict=True):
         k = int(element)
-        sel = idx == element
         matrix = np.zeros((sizes[k], sizes[k]), dtype=np.complex128)
-        matrix[rows[sel], cols[sel]] = values[sel]
+        matrix[rows[lo:hi], cols[lo:hi]] = values[lo:hi]
         out[k] = matrix
     return out
 
