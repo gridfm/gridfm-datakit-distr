@@ -98,8 +98,9 @@ def test_only_a_circuit_with_a_control_element_has_controls(
     network = Network(id="t/plain", source="plain", master="master.dss")
     plain = prepare_network(network, root=tmp_path)
     assert not has_controls(plain.ctx)
+    prepared.ctx.command("Disable CapControl.cc")  # the active element now: a disabled control
+    assert has_controls(prepared.ctx)  # the regulator's control is found and read, not cc
     prepared.ctx.command("Disable RegControl.reg")
-    prepared.ctx.command("Disable CapControl.cc")
     assert not has_controls(prepared.ctx)  # disabled controls change nothing either
 
 
