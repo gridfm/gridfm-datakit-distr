@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
-from gridfm_datakit_distr.model.topology import UnionFind, galvanic_zones
+from gridfm_datakit_distr.model.topology import UnionFind, galvanic_groups, galvanic_zones
 
 NeutralRepresentation = Literal["explicit", "kron", "mixed"]
 ZoneKind = Literal["explicit", "kron", "three_wire"]
@@ -56,12 +56,14 @@ def classify_neutral(model: ElectricalModel) -> NeutralReport:
     bus_of = [node.bus for node in model.nodes]
     islands = UnionFind([n.opendss_node for n in model.nodes if n.conductor == "n"])
     for element in model.elements:
-        if not element.is_pd or element.element_class == "transformer":
+        if not element.is_pd:
             continue
-        nodes = [k for k in element.local_nodes() if k != GROUND]
-        neutrals = [model.nodes[k].opendss_node for k in nodes if model.nodes[k].conductor == "n"]
-        for left, right in itertools.pairwise(neutrals):
-            islands.union(left, right)
+        local = element.local_nodes()
+        for positions in galvanic_groups(element):  # a winding, an open element's end apart
+            nodes = [model.nodes[local[k]] for k in positions if local[k] != GROUND]
+            neutrals = [node.opendss_node for node in nodes if node.conductor == "n"]
+            for left, right in itertools.pairwise(neutrals):
+                islands.union(left, right)
     groups = galvanic_zones(bus_of, model.elements)
     zone_of = {bus: i for i, group in enumerate(groups) for bus in group}
     has_neutral = {zone_of[n.bus] for n in model.nodes if n.conductor == "n"}

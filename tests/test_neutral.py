@@ -169,3 +169,4 @@ def test_an_open_switch_separates_what_it_would_join(tmp_path: Path) -> None:
     behind = {f"b2.{k}" for k in (1, 2, 3, 4)}
     assert set(phase_consistency(model).islanded) == behind
     assert [{model.nodes[i].opendss_node for i in z} for z in floating_zones(model)] == [behind]
+    assert ("b2.4",) in classify_neutral(model).floating_islands  # its neutral floats too
