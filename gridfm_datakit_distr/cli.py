@@ -353,6 +353,14 @@ def generate(
     if missing:
         typer.echo(f"error: run `gridfm_datakit_distr fetch {' '.join(missing)}` first", err=True)
         raise typer.Exit(1)
+    from gridfm_datakit_distr.networks.fetch import verify_cached
+
+    try:  # before anything compiles a cached network (the profiles' check below does)
+        for source_id in sorted({j.network.source for j in jobs}):
+            verify_cached(catalog.source(source_id), cache)
+    except FetchError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
     pv_profile = config.scenarios.pv_profile
     if pv_profile.provider == "pvgis":
         from gridfm_datakit_distr.scenarios.pvgis import PVGISError, missing_series
@@ -377,14 +385,6 @@ def generate(
         raise typer.Exit(2)
     out = Path(config.settings.data_dir) / config.dataset_name
     if dry_run:
-        from gridfm_datakit_distr.networks.fetch import FetchError, verify_cached
-
-        try:  # what generate checks before writing anything
-            for source_id in sorted({j.network.source for j in jobs}):
-                verify_cached(catalog.source(source_id), cache)
-        except FetchError as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(1) from exc
         if config.variants.upstream.enabled:
             from gridfm_datakit_distr.variants.upstream import substation_loads
 

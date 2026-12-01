@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 import gridfm_datakit_distr
 from gridfm_datakit_distr.cli import app
 from gridfm_datakit_distr.networks import fetch
+from gridfm_datakit_distr.scenarios import profiles
 
 
 def test_version_is_pep440_like() -> None:
@@ -23,18 +24,23 @@ def test_cli_version_prints_package_version() -> None:
 
 
 @pytest.mark.network_data
-def test_a_dry_run_verifies_the_cache_as_a_run_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("dry_run", [["--dry-run"], []])
+def test_the_cache_is_verified_before_anything_compiles_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: list[str]
 ) -> None:
     def changed(source: Any, root: Any = None) -> None:
         raise fetch.ChecksumError(f"{source.id}: a cached file changed since fetch")
 
+    def compiled(*args: Any) -> list[str]:  # the profiles' check compiles cached networks
+        pytest.fail("a cached network compiled before its checksums were verified")
+
     monkeypatch.setattr(fetch, "verify_cached", changed)
+    monkeypatch.setattr(profiles, "profile_issues", compiled)
     config_path = tmp_path / "c.yaml"
     config_path.write_text(
         "dataset_name: d\nscenarios: {n_scenarios_per_variant: 1}\nsettings: {seed: 1}\n"
         "networks: {include: [ieee13]}\n"
     )
-    result = CliRunner().invoke(app, ["generate", str(config_path), "--dry-run"])
+    result = CliRunner().invoke(app, ["generate", str(config_path), *dry_run])
     assert result.exit_code == 1, result.output
     assert "changed since fetch" in result.output
