@@ -38,3 +38,6 @@ def test_the_consolidated_file_and_a_part_of_a_resumed_run_read_together(tmp_pat
     assert both is not None
     assert both.num_rows == full.num_rows + 1
     assert both.column("n_scenarios").to_pylist()[-1] is None
+    counts = read_states(out, "states/states", columns=["n_scenarios"])  # a part lacks it
+    assert counts is not None
+    assert counts.column("n_scenarios").to_pylist() == both.column("n_scenarios").to_pylist()

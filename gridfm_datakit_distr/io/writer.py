@@ -173,7 +173,9 @@ def read_states(
     pieces = []
     keyed = columns if columns is None or "state_id" in columns else [*columns, "state_id"]
     for path in sources:
-        part = pq.read_table(path, filters=filters, columns=keyed)
+        # a part lacks n_scenarios (STATES_PART): it reads as null below
+        here = keyed and [c for c in keyed if c in pq.read_schema(path).names]
+        part = pq.read_table(path, filters=filters, columns=here)
         ids = part.column("state_id")
         # membership against the part's own ids: against all ids seen it grows with the parts
         new = [str(s) for s in pc.unique(ids).to_pylist() if s not in seen]
