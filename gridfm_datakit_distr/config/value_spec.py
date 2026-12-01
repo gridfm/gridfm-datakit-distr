@@ -147,9 +147,9 @@ class Normal(ValueSpec):
 
     def to_config(self) -> dict[str, Any]:
         config: dict[str, Any] = {"distribution": "normal", "mean": self.mean, "std": self.std}
-        if not math.isinf(self.lower):
+        if self.lower != -math.inf:  # +inf, an empty interval, is kept to be refused
             config["min"] = self.lower
-        if not math.isinf(self.upper):
+        if self.upper != math.inf:
             config["max"] = self.upper
         return config
 

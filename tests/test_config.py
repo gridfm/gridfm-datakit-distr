@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from gridfm_datakit_distr.config import (
 )
 from gridfm_datakit_distr.config.reference import reference_markdown
 from gridfm_datakit_distr.config.schema import Admittance, Variants
-from gridfm_datakit_distr.config.value_spec import Fixed, Uniform
+from gridfm_datakit_distr.config.value_spec import Fixed, Normal, Uniform
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
 REPO = Path(__file__).resolve().parents[1]
@@ -267,6 +268,8 @@ def test_a_spec_object_meets_the_same_bounds_as_its_config_form() -> None:
     with pytest.raises(ValidationError, match="every value must be > 0"):
         Admittance(neutral_impedance_scale=Uniform(-1.0, 2.0))
     assert Admittance(neutral_impedance_scale=Fixed(2.0)).neutral_impedance_scale == Fixed(2.0)
+    with pytest.raises(ValidationError, match="finite"):  # an empty interval, not unbounded
+        Admittance(neutral_impedance_scale=Normal(1.0, 0.1, lower=math.inf))
     assert Variants()  # the defaults, spec objects themselves, pass
 
 
