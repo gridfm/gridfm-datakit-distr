@@ -78,7 +78,10 @@ def test_generate_writes_verified_opf_labels(
         "no_free_variable",
     }
     assert all(r["verified"] for r in rows if r["opf_status"] == SOLVED)
-    assert sum(r["opf_status"] == SOLVED for r in rows) >= 4
+    # XFM1's published loads put phase a 16 % over its share of the 500 kVA rating: in the heavier
+    # scenarios the power flow overloads it already, and the OPF, shedding no load, cannot clear it
+    assert all(r["opf_class"] == "B" for r in rows if r["opf_status"] != SOLVED)
+    assert sum(r["opf_status"] == SOLVED for r in rows) >= 3
     nodes = DatasetWriter(out).read("scenarios/node_results", columns=["scenario_id"])
     assert nodes is not None
     assert ids <= set(nodes.column("scenario_id").to_pylist())  # power-flow labels kept
