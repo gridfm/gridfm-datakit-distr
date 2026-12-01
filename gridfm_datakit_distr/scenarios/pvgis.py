@@ -232,6 +232,12 @@ def _cached(path: Path) -> PVSeries:
 
 def read_series(path: Path) -> PVSeries:
     """A cached series, checked against the SHA-256 recorded when it was downloaded."""
+    data, digest = _verified(path)
+    return _series(_document(data, str(path)), digest, str(path))
+
+
+def _verified(path: Path) -> tuple[bytes, str]:
+    """A cached series' bytes and their SHA-256, the one recorded when it was downloaded."""
     listed = _checksum_path(path)
     again = "download it again with `gridfm_datakit_distr fetch --config <config> --force`"
     if not path.is_file():
@@ -252,7 +258,7 @@ def read_series(path: Path) -> PVSeries:
             f"{path}: changed since it was downloaded (SHA-256 {digest}, recorded {recorded}); "
             f"{again}"
         )
-    return _series(_document(data, str(path)), digest, str(path))
+    return data, digest
 
 
 def series_for(
@@ -275,7 +281,7 @@ def series_for(
 
 def missing_series(pvgis: PVGIS, network_ids: Sequence[str], root: Path | None = None) -> list[str]:
     """The networks whose series is not in the cache; the cached ones are checked
-    (:class:`PVGISError` if one changed)."""
+    (:class:`PVGISError` if one changed), not parsed: a run parses them once."""
     missing, checked = [], set()
     for network_id in network_ids:
         location = location_of(pvgis, network_id)
@@ -284,7 +290,7 @@ def missing_series(pvgis: PVGIS, network_ids: Sequence[str], root: Path | None =
             missing.append(network_id)
         for path in paths:
             if path.is_file() and path not in checked:
-                read_series(path)
+                _verified(path)
                 checked.add(path)
     return missing
 

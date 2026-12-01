@@ -409,7 +409,9 @@ def test_missing_series_are_named_and_cached_ones_checked(
     assert missing_series(config, ["a/1", "a/2", "b"], tmp_path) == ["a/1", "a/2", "b"]
     http([], encode(document()))
     path, _, _ = fetch_series(config, MANCHESTER, tmp_path)
-    assert missing_series(config, ["a/1", "a/2", "b"], tmp_path) == ["b"]
+    with pytest.MonkeyPatch.context() as mp:  # checked by its checksum; the run parses it once
+        mp.setattr(pvgis, "_document", lambda *_: pytest.fail("parsed"))
+        assert missing_series(config, ["a/1", "a/2", "b"], tmp_path) == ["b"]
     path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(PVGISError, match="changed since"):
         missing_series(config, ["a/1"], tmp_path)
