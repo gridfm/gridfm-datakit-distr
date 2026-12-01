@@ -17,12 +17,13 @@ SOURCE_CLASSES = frozenset({"vsource"})
 """The slack."""
 CONTROL_CLASSES = frozenset(
     {"regcontrol", "capcontrol", "fuse", "recloser", "relay", "energymeter",
-     "monitor", "sensor", "storagecontroller", "gendispatcher"}
+     "monitor", "sensor", "storagecontroller"}
 )  # fmt: skip
 """Controllers, protection and meters: skipped by the electrical layer. Inverter controls
-(InvControl, ExpControl) change PV behaviour and are unsupported in v1; so is SwtControl, which
-switches a line between solves (``Set Mode=Snap`` does not undo it), so that a scenario would
-depend on the one solved before."""
+(InvControl, ExpControl) change PV behaviour and are unsupported in v1; so are SwtControl, which
+switches a line between solves (``Set Mode=Snap`` does not undo it), and GenDispatcher, which sets
+its generators' kW while settling (``Set Mode=Snap`` keeps it): a scenario would depend on the one
+solved before."""
 
 
 def category(element_class: str) -> Category:

@@ -107,6 +107,9 @@ def test_coverage_report(all_classes: tuple[DssContext, ElectricalModel], tmp_pa
             "New SwtControl.sc SwitchedObj=Line.l1 SwitchedTerm=1 Action=Open Delay=0",
             "SwtControl.sc",
         ),
+        # it sets its generators' kW while settling, which Set Mode=Snap keeps: the same
+        # scenario's label then depends on the scenario solved before
+        ("New GenDispatcher.gd Element=Line.l1 Terminal=1 kWLimit=5 kWBand=1", "GenDispatcher.gd"),
     ],
 )
 def test_unsupported_classes(tmp_path: Path, extra: str, offender: str) -> None:
