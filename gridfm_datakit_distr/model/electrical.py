@@ -212,15 +212,6 @@ class ElectricalModel:
         )
         return yblk, selection
 
-    def ground_admittance(self) -> NDArray[np.complex128]:
-        """Admittance (S) from each node to ground through the PD elements: row sums of Y_state.
-
-        Series branches contribute nothing to a row sum; shunts do: grounding impedances
-        (reactors to ground, transformer ``Rneut``/``Xneut``), capacitors, line charging and the
-        transformers' anti-float admittance.
-        """
-        return np.asarray(self.ybus().sum(axis=1), dtype=np.complex128).ravel()
-
     def ybus(self) -> sp.csr_matrix:
         """Network admittance ``Y_state`` (S): Σ over enabled PD elements of ``Sᵀ Yprim S``.
 

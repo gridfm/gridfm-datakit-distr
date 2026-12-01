@@ -19,6 +19,7 @@ from gridfm_datakit_distr.extract.classes import (
     SOURCE_CLASSES,
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.ground import ground_admittance
 from gridfm_datakit_distr.normalize.phases import PhaseError, conductor_labels
 
 log = logging.getLogger(__name__)
@@ -308,10 +309,10 @@ def extract_electrical(
     nodes = [replace(n, conductor=label) for n, label in zip(nodes, labels, strict=True)]
 
     # Neutral grounding, whatever element provides it (reactor to ground, transformer Rneut/Xneut,
-    # any shunt): the row sum of Y_state at the neutral node.
+    # any shunt): the neutral node's admittance to ground within its galvanic groups.
     draft = ElectricalModel(network_id=network_id, variant_id=variant_id, nodes=nodes,
                             elements=elements)  # fmt: skip
-    y_ground = draft.ground_admittance()
+    y_ground = ground_admittance(draft)
     grounding = {
         n.idx: 1.0 / complex(y_ground[n.idx]) + 0j  # + 0j: no negative zeros
         for n in nodes

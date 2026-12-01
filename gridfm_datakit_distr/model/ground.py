@@ -1,8 +1,9 @@
 """Galvanic zones without a ground reference, and what sets their voltage to ground.
 
-A zone gathers the nodes of every line, switch, reactor and capacitor, and of each terminal of a
-transformer (windings are coupled magnetically, not galvanically). It is grounded when it holds a
-source node, a grounded neutral, or an element position tied to node 0. In a floating zone the
+A zone gathers the nodes of every element's :func:`galvanic_groups`: a line, switch, reactor or
+capacitor whole, each end of an open one, each terminal of a transformer (windings are coupled
+magnetically, not galvanically). It is grounded when it holds a source node, a grounded neutral,
+or an element position tied to node 0. In a floating zone the
 common-mode voltage hangs on shunt admittances alone, weak against the series ones. Two kinds are
 told apart by where that shunt comes from (spike s43):
 
@@ -22,6 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.topology import galvanic_groups
 
 SHUNT_REL = 1e-12
 """A zone's shunt to ground from elements other than transformers counts when ``|1ᵀ Y_ZZ 1|`` of
@@ -45,15 +47,7 @@ def floating_zones(model: ElectricalModel) -> list[list[int]]:
             continue
         local = e.local_nodes()
         tied = tied_to_ground(e)
-        groups = (
-            [
-                list(range(k * e.n_conductors, (k + 1) * e.n_conductors))
-                for k in range(e.n_terminals)
-            ]
-            if e.element_class == "transformer"
-            else [list(range(len(local)))]
-        )
-        for positions in groups:
+        for positions in galvanic_groups(e):
             nodes = [local[k] for k in positions if local[k] != GROUND]
             if any(local[k] == GROUND and tied[k] for k in positions):
                 grounded.update(nodes)
@@ -90,12 +84,37 @@ def conventional_zones(model: ElectricalModel) -> list[list[int]]:
 
 
 def tied_to_ground(element: Element) -> list[bool]:
-    """Per local position: whether the Yprim couples it (a delta winding lists an unused fourth
-    position at node 0, with an empty row)."""
+    """Per local position: whether the Yprim couples it within its galvanic group (a delta
+    winding lists an unused fourth position at node 0, with an empty row). The scale is the
+    group's own: a solidly grounded primary neutral does not hide the secondary's grounding."""
+    tied = [False] * element.n_positions
     if element.yprim is None:
-        return [False] * element.n_positions
-    rows = np.abs(element.yprim).max(axis=1)
-    return [bool(r >= 1e-3 * rows.max()) for r in rows]
+        return tied
+    for group in galvanic_groups(element):
+        rows = np.abs(element.yprim[np.ix_(group, group)]).max(axis=1)
+        for k, r in zip(group, rows, strict=True):
+            tied[k] = bool(r > 0 and r >= 1e-3 * rows.max())
+    return tied
+
+
+def ground_admittance(model: ElectricalModel) -> NDArray[np.complex128]:
+    """Admittance (S) from each node to ground through the PD elements: the row sums of every
+    Yprim within each of its galvanic groups, i.e. the current to ground with the group's nodes
+    at 1 V and the rest at 0 V.
+
+    Series branches contribute nothing; shunts do: grounding impedances (reactors to ground,
+    transformer ``Rneut``/``Xneut``), capacitors, line charging and the transformers' anti-float
+    admittance. A winding's magnetic coupling to the other terminals does not: a neutral behind a
+    grounded primary is not grounded by it (Σ of the whole Ybus row would read it as such).
+    """
+    y = np.zeros(model.n_nodes, dtype=np.complex128)
+    for e in model.pd_elements():
+        assert e.yprim is not None  # pd_elements checked it
+        local = e.local_nodes()
+        for group in galvanic_groups(e):
+            inside = [k for k in group if local[k] != GROUND]
+            np.add.at(y, [local[k] for k in inside], e.yprim[np.ix_(inside, inside)].sum(axis=1))
+    return y
 
 
 def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, int]] | None:

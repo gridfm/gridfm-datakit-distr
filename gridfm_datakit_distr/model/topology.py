@@ -1,4 +1,4 @@
-"""Topology helpers on terminal maps: galvanic zones and node reachability.
+"""Topology helpers on terminal maps: galvanic groups and zones, node reachability.
 
 Pure functions on node bus names and elements, usable before the model is assembled.
 """
@@ -36,27 +36,59 @@ class UnionFind:
         return sorted(sorted(group) for group in out.values())
 
 
+def is_open(element: Element) -> bool:
+    """Whether a two-terminal element's Yprim leaves its terminals uncoupled: an open switch or
+    line (OpenDSS zeroes an open conductor's coupling; the closed end keeps its shunt)."""
+    if element.yprim is None or element.n_terminals != 2:
+        return False
+    n = element.n_conductors
+    return not element.yprim[:n, n:].any()
+
+
+def galvanic_groups(element: Element) -> list[list[int]]:
+    """Local positions the element joins galvanically: all of them, but each terminal of a
+    transformer (its windings couple magnetically) or of an open element on its own, merged with
+    the terminals it shares a node with (the centre tap of a split-phase secondary)."""
+    if element.element_class != "transformer" and not is_open(element):
+        return [list(range(element.n_positions))]
+    n = element.n_conductors
+    groups: list[tuple[set[int], list[int]]] = []
+    for k, terminal in enumerate(element.terminals):
+        nodes, positions = set(terminal) - {GROUND}, list(range(k * n, (k + 1) * n))
+        for shared in [g for g in groups if g[0] & nodes]:
+            groups.remove(shared)
+            nodes, positions = nodes | shared[0], shared[1] + positions
+        groups.append((nodes, positions))
+    return [sorted(positions) for _, positions in groups]
+
+
 def galvanic_zones(bus_of_node: Sequence[str], elements: Iterable[Element]) -> list[list[str]]:
-    """Buses joined by enabled PD elements other than transformers (sorted groups of buses)."""
+    """Buses joined by the :func:`galvanic_groups` of enabled PD elements (sorted groups)."""
     zones = UnionFind(sorted(set(bus_of_node)))
     for element in elements:
-        if not element.is_pd or not element.enabled or element.element_class == "transformer":
+        if not element.is_pd or not element.enabled:
             continue
-        nodes = [k for k in element.local_nodes() if k != GROUND]
-        for k in nodes[1:]:
-            zones.union(bus_of_node[nodes[0]], bus_of_node[k])
+        local = element.local_nodes()
+        for group in galvanic_groups(element):
+            nodes = [local[k] for k in group if local[k] != GROUND]
+            for k in nodes[1:]:
+                zones.union(bus_of_node[nodes[0]], bus_of_node[k])
     return zones.groups()
 
 
 def reachable_nodes(n_nodes: int, sources: Iterable[int], elements: Iterable[Element]) -> set[int]:
-    """Nodes reachable from ``sources`` through enabled PD elements (transformers included)."""
+    """Nodes reachable from ``sources`` through enabled PD elements (transformers included, an
+    open element's terminals apart)."""
     neighbours: list[set[int]] = [set() for _ in range(n_nodes)]
     for element in elements:
         if not element.is_pd or not element.enabled:
             continue
-        nodes = [k for k in element.local_nodes() if k != GROUND]
-        for k in nodes:
-            neighbours[k].update(nodes)
+        local = element.local_nodes()
+        groups = galvanic_groups(element) if is_open(element) else [list(range(len(local)))]
+        for group in groups:
+            nodes = [local[k] for k in group if local[k] != GROUND]
+            for k in nodes:
+                neighbours[k].update(nodes)
     seen = set(sources)
     queue = deque(seen)
     while queue:
