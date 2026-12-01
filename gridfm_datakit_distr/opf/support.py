@@ -108,17 +108,45 @@ def vpn_bounds(
     return pairs, vmin_pu * nominal, vmax_pu * nominal
 
 
+def coils(element: Element) -> tuple[NDArray[np.intp], FloatArray]:
+    """The coils a rated transformer's loading is read on: local positions ``(v_from, v_to,
+    i_from, i_to)`` and a weight each. The coil's voltage is ``V[v_from] - V[v_to]``, its current
+    ``w (I[i_from] - I[i_to])`` (``I[-1]``: 0).
+
+    A winding whose last conductor has Yprim entries has a star point there (a wye winding's
+    neutral, or node 0; a single-phase winding's other end): each other conductor ``p`` is a coil,
+    ``(p, last, p, -1)``, weight 1. A three-phase delta winding (its last conductor's row and
+    column empty) has the coils between consecutive conductors; their current is not seen at the
+    terminals (a zero-sequence current may circulate), so they are read, as ``(I_k - I_k+1) / 3``,
+    only on a transformer without a star-point winding, where nothing drives one. A transformer
+    with one carries the same coil currents on it."""
+    assert element.yprim is not None
+    c, y = element.n_conductors, element.yprim
+    star, delta = [], []
+    for t in range(element.n_terminals):
+        last = t * c + c - 1
+        if c == 4 and not (y[last].any() or y[:, last].any()):
+            delta += [
+                (t * c + k, t * c + (k + 1) % 3, t * c + k, t * c + (k + 1) % 3) for k in range(3)
+            ]
+        else:
+            star += [(p, last, p, -1) for p in range(t * c, last)]
+    rows, weight = (star, 1.0) if star else (delta, 1.0 / 3.0)
+    return np.array(rows, dtype=np.intp).reshape(-1, 4), np.full(len(rows), weight)
+
+
 def transformer_loading(element: Element, v: NDArray[np.complex128]) -> float:
-    """Largest per-phase loading of a rated transformer at node voltages ``v`` (V): over every
-    phase conductor ``p`` of every winding, ``n |V_p - V_r| |I_p| / rating``, ``I`` from the Yprim,
-    ``V_r`` the winding's last conductor (the neutral of a wye winding, the node 0 a delta one
-    lists, the other end of a single-phase one), ``n`` the winding's phases. ``|S|`` into a winding
-    is a lower bound (phases cancel): one phase behind a Dyn transformer reaches its share of the
-    rating at a third of it."""
+    """Largest coil loading of a rated transformer at node voltages ``v`` (V): over its
+    :func:`coils`, ``n |V_coil| |I_coil| / rating``, ``I`` from the Yprim, ``n`` the phases of a
+    winding (each coil's share of the rating is ``rating / n``). ``|S|`` into a winding is a lower
+    bound (phases cancel): one phase behind a Dyn transformer reaches its share of the rating at a
+    third of it."""
     assert element.yprim is not None
     assert element.rating_va
     local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
-    shape = (element.n_terminals, element.n_conductors)  # OpenDSS: phases + 1 per winding
-    u, i = local.reshape(shape), (element.yprim @ local).reshape(shape)
-    phase = np.abs(u[:, :-1] - u[:, -1:]) * np.abs(i[:, :-1])
-    return float((element.n_conductors - 1) * phase.max() / element.rating_va)
+    current = np.r_[element.yprim @ local, 0.0]  # position -1: no current
+    idx, weight = coils(element)
+    v_coil = local[idx[:, 0]] - local[idx[:, 1]]
+    i_coil = weight * (current[idx[:, 2]] - current[idx[:, 3]])
+    n = element.n_conductors - 1
+    return float(n * np.max(np.abs(v_coil) * np.abs(i_coil)) / element.rating_va)

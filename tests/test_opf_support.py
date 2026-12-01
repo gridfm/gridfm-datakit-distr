@@ -21,6 +21,7 @@ from gridfm_datakit_distr.opf.support import (
 )
 from tests.circuits import (
     ALL_CLASSES,
+    DELTA_DELTA,
     DG_FEEDER,
     FOUR_WIRE,
     MV_LV_FLOATING,
@@ -140,3 +141,22 @@ def test_a_dead_section_is_no_zone_grounded_by_convention(tmp_path: Path) -> Non
     (zone,) = floating_zones(model)
     assert {model.nodes[i].bus for i in zone} == {"b2"}
     assert conventional_zones(model) == []
+
+
+def test_a_delta_coil_is_read_on_the_coil_not_the_line(tmp_path: Path) -> None:
+    """A 86.6 kVA load across x.1-x.2 of a 150 kVA delta-delta transformer: its coil carries 2/3
+    of the load current, 57.7 kVA against a 50 kVA share (1.155), where the line current read
+    against the voltage to ground (a convention in this floating zone) says 1.016."""
+    load = "New Load.x bus1=x.1.2.3 phases=3 conn=delta kV=0.48 kW=60 kvar=20 model=1"
+    master = (
+        DELTA_DELTA["master.dss"]
+        .replace(load, "New Load.x bus1=x.1.2 phases=1 kV=0.48 kW=86.6 kvar=0 model=1 vminpu=0.5")
+        .replace("kW=20 kvar=0 model=1", "kW=0 kvar=0 model=1")
+    )
+    write_circuit(tmp_path / "src", {"master.dss": master})
+    prepared = prepare_network(Network(id="t/dd", source="src", master="master.dss"), root=tmp_path)
+    ctx, model = prepared.ctx, prepared.model
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    (dd,) = [e for e in model.elements if e.element_class == "transformer"]
+    # the primary coils carry the transformer's own losses too (XHL 2 %): 1.169
+    assert transformer_loading(dd, v) == pytest.approx(2 / np.sqrt(3), rel=2e-2)

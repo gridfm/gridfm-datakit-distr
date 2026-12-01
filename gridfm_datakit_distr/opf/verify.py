@@ -6,7 +6,7 @@ at the context's label tolerance, and the solution is checked: every load and ge
 point (:func:`setpoint_report`), node voltages equal to the OPF's within :data:`TOLERANCE_PU`
 of each node's base (in a zone whose voltage to ground is a numerical convention, the voltages
 relative to the zone's first node: its common mode is no label), the bounded voltages
-within the OPF's bounds up to :data:`TOLERANCE_PU`, every phase of every transformer the OPF
+within the OPF's bounds up to :data:`TOLERANCE_PU`, every coil of every transformer the OPF
 bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every PV unit within
 its rating, up to :data:`TOLERANCE_PU` of it. The NLP
 and OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The

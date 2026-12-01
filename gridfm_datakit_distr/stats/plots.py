@@ -22,7 +22,7 @@ FIGURES = {
     "neutral_loading": (("neutral_loading",), "neutral loading (|I_n| / line ampacity)"),
     "transformer_loading": (
         ("transformer_loading",),
-        "transformer loading (largest phase / its share of the rating)",
+        "transformer loading (largest coil / its share of the rating)",
     ),
 }
 

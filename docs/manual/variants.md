@@ -134,7 +134,7 @@ places them in every variant of every network. What the paper does not fix is ou
   which the units congest the unperturbed network, at its nominal loads, without PV and storage,
   every unit at `p = P^max`, `q = 0`, controls off (the taps as compiled), solved in OpenDSS.
   *Congest*: a bounded voltage of the OPF ([OPF labels](opf.md#the-problem): phase to neutral,
-  `networks.voltage_limits`) reaches the upper bound, or a phase of a transformer reaches its share of the
+  `networks.voltage_limits`) reaches the upper bound, or a coil of a transformer reaches its share of the
   rating (the OPF's only branch limit), counting only transformers below their rating without
   DG. A scan of `P = s · 2^k`, `k = 0 … 6` (`s`: the customers' total nominal apparent power per
   unit) brackets the first point at a limit, and a bisection narrows it to 0.1 % of `P`; the scan

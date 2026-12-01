@@ -22,10 +22,9 @@ minus its power. Constraints:
   (0: out of service, fixed at zero as a PV unit at night);
 - ``v_min <= |V_p - V_n| <= v_max`` at every phase node of every bus (``|V_p|`` where the bus
   has no neutral node), per unit of the node's nominal voltage;
-- ``n |V_p - V_r| |I_p| <= rating`` on every phase ``p`` of every winding of a transformer with
-  a rating, ``V_r`` the winding's neutral (or last) conductor and ``n`` its phases
-  (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``|S|`` into a winding is
-  only a lower bound of the loading, phases cancel.
+- ``n |V_coil| |I_coil| <= rating`` on every coil of a transformer with a rating, ``n`` the
+  phases of a winding (:func:`~gridfm_datakit_distr.opf.support.coils`): ``|S|`` into a winding
+  is only a lower bound of the loading, phases cancel.
 
 Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units and the DG
 (:class:`Costs`),
@@ -62,6 +61,7 @@ from gridfm_datakit_distr.model.ground import conventional_zones, unit_branches
 from gridfm_datakit_distr.opf.support import (
     BESS_PREFIX,
     DG_PREFIX,
+    coils,
     unsupported_reason,
     vpn_bounds,
 )
@@ -176,7 +176,7 @@ class OPFProblem:
         controls = pvs + dgs
         rated = [e for e in _devices(model, "transformer") if e.rating_va]
         self.transformer_names = tuple(e.name for e in rated)
-        """Transformers whose per-phase loading is bounded by their rating."""
+        """Transformers whose coil loading is bounded by their rating."""
         n, nl, ng = model.n_nodes, len(loads), len(controls)
         lb, gb = _branches(model, loads), _branches(model, controls)
         self._lb, self._gb = lb, gb
@@ -248,7 +248,7 @@ class OPFProblem:
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
             dvr**2 + dvi**2,  # |V_p - V_n|^2
             (gp**2 + gq**2) * par[3 + 2 * (1 + ng) :],  # |p + jq|^2 per unit of the rating^2
-            *phases,  # (n |V_p - V_r| |I_p| / rating)^2
+            *phases,  # (n |V_coil| |I_coil| / rating)^2
         )  # fmt: skip
         self._nt = len(phases)
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
@@ -469,9 +469,9 @@ def _impedance_rows(
 
 
 def _phase_loadings2(element: Element, vb: FloatArray, vr: ca.SX, vi: ca.SX) -> list[ca.SX]:
-    """``(n |V_p - V_r| |I_p| / rating)^2`` of every phase conductor ``p`` of every winding of a
-    rated transformer, 1 at the rating
-    (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``I = Y V``, ``Y`` its Yprim
+    """``(n |V_coil| |I_coil| / rating)^2`` of every coil of a rated transformer, 1 at the rating
+    (:func:`~gridfm_datakit_distr.opf.support.coils`,
+    :func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``I = Y V``, ``Y`` its Yprim
     at the state, the node voltages per unit on their bases ``vb``."""
     assert element.yprim is not None
     assert element.rating_va
@@ -479,16 +479,16 @@ def _phase_loadings2(element: Element, vb: FloatArray, vr: ca.SX, vi: ca.SX) -> 
     zero = ca.SX(0)
     ar = ca.vertcat(*[zero if node == GROUND else vb[node] * vr[node] for node in local])  # V
     ai = ca.vertcat(*[zero if node == GROUND else vb[node] * vi[node] for node in local])
-    c = element.n_conductors
-    y = element.yprim * ((c - 1) / element.rating_va)  # currents in units of rating / n per V
+    y = element.yprim * ((element.n_conductors - 1) / element.rating_va)  # A in rating / n per V
     g, b = ca.DM(y.real), ca.DM(y.imag)
     ir, ii = ca.mtimes(g, ar) - ca.mtimes(b, ai), ca.mtimes(b, ar) + ca.mtimes(g, ai)
     rows = []
-    for t in range(element.n_terminals):
-        r = t * c + c - 1  # the winding's last conductor
-        for p in range(t * c, r):
-            dv2 = (ar[p] - ar[r]) ** 2 + (ai[p] - ai[r]) ** 2
-            rows.append(dv2 * (ir[p] ** 2 + ii[p] ** 2))
+    idx, weight = coils(element)
+    for (vf, vt, i_from, i_to), w in zip(idx.tolist(), weight.tolist(), strict=True):
+        dr, di = ar[vf] - ar[vt], ai[vf] - ai[vt]
+        cr = w * (ir[i_from] - (ir[i_to] if i_to >= 0 else 0))
+        ci = w * (ii[i_from] - (ii[i_to] if i_to >= 0 else 0))
+        rows.append((dr**2 + di**2) * (cr**2 + ci**2))
     return rows
 
 

@@ -10,7 +10,7 @@ procedure. Ours:
   its nominal loads, without PV and storage, every unit at ``p = P``, ``q = 0``, controls off
   (the taps as compiled), solved in OpenDSS;
 - *congest*: a bounded voltage of the OPF (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`)
-  reaches the OPF's upper bound, or a phase of a transformer the OPF bounds reaches its share of
+  reaches the OPF's upper bound, or a coil of a transformer the OPF bounds reaches its share of
   the rating (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`, the OPF's only branch
   limit), counting only the transformers below their rating at ``P = 0``.
 

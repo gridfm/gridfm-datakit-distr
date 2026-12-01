@@ -260,3 +260,38 @@ def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
             seen += 1
             assert s.histograms["transformer_loading"].maximum == pytest.approx(max(expected))
     assert seen
+
+
+def test_the_statistics_read_a_delta_transformer_on_its_coils(tmp_path: Path) -> None:
+    """Delta-delta with a phase-to-phase load: the statistics' loading is the coils' one."""
+    from types import SimpleNamespace
+
+    from gridfm_datakit_distr.networks.catalog import Network
+    from gridfm_datakit_distr.networks.prepare import prepare_network
+    from gridfm_datakit_distr.opf.support import transformer_loading
+    from gridfm_datakit_distr.solve.extraction import build_plan
+    from gridfm_datakit_distr.stats import physics as module
+    from tests.circuits import DELTA_DELTA, write_circuit
+
+    load = "New Load.x bus1=x.1.2.3 phases=3 conn=delta kV=0.48 kW=60 kvar=20 model=1"
+    one = "New Load.x bus1=x.1.2 phases=1 kV=0.48 kW=60 kvar=0 model=1 vminpu=0.5"
+    write_circuit(tmp_path / "src", {"master.dss": DELTA_DELTA["master.dss"].replace(load, one)})
+    prepared = prepare_network(Network(id="t/dd", source="src", master="master.dss"), root=tmp_path)
+    ctx, model = prepared.ctx, prepared.model
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    plan = build_plan(model)
+    select = plan.select.tocsr()
+    node = np.full(plan.element_idx.size, -1, dtype=np.intp)
+    node[np.diff(select.indptr) > 0] = select.indices
+    m = SimpleNamespace(
+        conductor=np.array([n.conductor for n in model.nodes]),
+        element_class=np.array([e.element_class for e in model.elements]),
+        rating_a=np.array([e.rating_a or np.nan for e in model.elements]),
+    )
+    stats = module.NetworkStats("t/dd")
+    layout = module._rows(m, plan, model, node)  # type: ignore[arg-type]
+    module._loadings(stats, layout, v[None, :], plan.currents(v)[None, :])
+    (dd,) = [e for e in model.elements if e.element_class == "transformer"]
+    assert stats.histograms["transformer_loading"].maximum == pytest.approx(
+        transformer_loading(dd, v)
+    )

@@ -239,7 +239,7 @@ class OPFLabeller:
 
     def _class(self, v: NDArray[np.complex128], state_id: str) -> str:
         """``A`` when the uncontrolled power flow keeps every voltage within its bounds and every
-        phase of a rated transformer within its share of the rating
+        coil of a rated transformer within its share of the rating
         (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`), ``B`` otherwise."""
         neutral = np.where(self.pairs[:, 1] == GROUND, 0.0, v[self.pairs[:, 1]])
         vpn = np.abs(v[self.pairs[:, 0]] - neutral)

@@ -15,8 +15,8 @@ Per network, over the converged scenarios:
 - ``line_loading``: the largest |I| of a line's phase conductors (either end) over its normal
   ampacity; ``neutral_loading``: the same for its neutral conductors (currents are Yprim · V,
   recomputed from the stored primitive admittances at each scenario's network state);
-- ``transformer_loading``: the largest phase of any winding over its share of the rating,
-  ``n |V_p - V_r| |I_p| / rating`` (the OPF's bound,
+- ``transformer_loading``: the largest coil over its share of the rating,
+  ``n |V_coil| |I_coil| / rating`` (the OPF's bound,
   :func:`~gridfm_datakit_distr.opf.support.transformer_loading`);
 - violation counts per scenario: a phase node outside ``networks.voltage_limits``, a line or
   transformer above 1, a neutral conductor above its line's ampacity.
@@ -40,8 +40,9 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.reader import VariantTables
 from gridfm_datakit_distr.io.writer import read_states
-from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
+from gridfm_datakit_distr.opf.support import coils
 from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 
 ALPHA = np.exp(2j * np.pi / 3)
@@ -177,11 +178,10 @@ class _Rows:
     line_phase: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
     """(rows of line phase conductors, group of their line, the line's ampacity per row)."""
     line_neutral: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
-    xf: tuple[
-        NDArray[np.intp], NDArray[np.intp], NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]
-    ]
-    """(rows of the phase conductors of every winding, their node or -1, the node or -1 of their
-    winding's last conductor, group of their transformer, its phases over its rating per row)."""
+    xf: tuple[NDArray[np.intp], NDArray[np.float64], NDArray[np.intp], NDArray[np.float64]]
+    """Per transformer coil (:func:`~gridfm_datakit_distr.opf.support.coils`): (k, 4) the plan
+    rows of its two currents (-1: none) and the nodes of its two ends (-1: ground), the current's
+    weight, the group of its transformer, its phases over its rating."""
 
 
 def _variant(root: Path, key: str, variant_id: str, yprim_state: pa.Table | None) -> _Variant:
@@ -228,37 +228,52 @@ def _plan(m: _Variant, state_id: str) -> tuple[ExtractionPlan, _Rows]:
             node = np.full(plan.element_idx.size, -1, dtype=np.intp)
             filled = np.diff(select.indptr) > 0
             node[filled] = select.indices
-            m.plans[state_id] = (plan, _rows(m, plan.element_idx, plan.position, node))
+            m.plans[state_id] = (plan, _rows(m, plan, model, node))
         if len(m.plans) > MAX_CACHED_STATES:
             m.plans.pop(next(iter(m.plans)))  # the oldest
     return m.plans[state_id]
 
 
 def _rows(
-    m: _Variant,
-    element: NDArray[np.int32],
-    position: NDArray[np.int8],
-    node: NDArray[np.intp],
+    m: _Variant, plan: ExtractionPlan, model: ElectricalModel, node: NDArray[np.intp]
 ) -> _Rows:
-    """Row layout of the element currents of the extraction plan (element, conductor position
-    within its terminal, node)."""
+    """Row layout of the element currents of the extraction plan (``node``: each row's node,
+    -1 at ground), and the coils of its rated transformers."""
+    element = plan.element_idx
     conductor = np.where(node >= 0, m.conductor[np.maximum(node, 0)], "0")
-    cls, amps, va = m.element_class[element], m.rating_a[element], m.rating_va[element]
+    cls, amps = m.element_class[element], m.rating_a[element]
     line = np.isin(cls, ("line", "switch")) & np.isfinite(amps) & (amps > 0)
     ph = line & np.isin(conductor, PHASE_LABELS)
     nn = line & (conductor == "n")
-    last = np.r_[position[1:] == 0, True]  # a terminal's last conductor: the next row starts anew
-    ends = np.flatnonzero(last)
-    ref = ends[np.searchsorted(ends, np.arange(element.size))]
-    xf = (cls == "transformer") & ~last & np.isfinite(va) & (va > 0)
+    coil_rows, weights, groups, scales = [], [], [], []
+    rated = [e for e in model.pd_elements() if e.element_class == "transformer" and e.rating_va]
+    for g, e in enumerate(rated):
+        assert e.rating_va
+        idx, weight = coils(e)
+        local = np.array(e.local_nodes(), dtype=np.intp)
+        at = plan.offsets[e.idx] + idx[:, 2:]
+        at[:, 1] = np.where(idx[:, 3] >= 0, at[:, 1], -1)
+        coil_rows.append(np.c_[at, local[idx[:, :2]]])
+        weights.append(weight)
+        groups.append(np.full(len(idx), g, dtype=np.intp))
+        scales.append(np.full(len(idx), (e.n_conductors - 1) / e.rating_va))
 
     def grouped(mask: NDArray[np.bool_]) -> NDArray[np.intp]:
         return np.unique(element[mask], return_inverse=True)[1].astype(np.intp)
 
+    def cat(parts: list[Any], width: int = 0) -> NDArray[Any]:
+        shape = (0, width) if width else (0,)
+        return np.concatenate(parts) if parts else np.zeros(shape)
+
     return _Rows(
         line_phase=(np.flatnonzero(ph), grouped(ph), amps[ph]),
         line_neutral=(np.flatnonzero(nn), grouped(nn), amps[nn]),
-        xf=(np.flatnonzero(xf), node[xf], node[ref[xf]], grouped(xf), position[ref[xf]] / va[xf]),
+        xf=(
+            cat(coil_rows, 4).astype(np.intp),
+            cat(weights),
+            cat(groups).astype(np.intp),
+            cat(scales),
+        ),
     )
 
 
@@ -374,14 +389,15 @@ def _loadings(
         s.violations["neutral"] = s.violations.get("neutral", 0) + int(
             (loading > 1).any(axis=1).sum()
         )
-    rows, node, ref, xf, scale = layout.xf
-    if rows.size:
+    ends, weight, xf, scale = layout.xf
+    if ends.size:
 
-        def at(k: NDArray[np.intp]) -> NDArray[np.complex128]:
-            return np.where(k >= 0, v[:, np.maximum(k, 0)], 0)
+        def at(x: NDArray[np.complex128], k: NDArray[np.intp]) -> NDArray[np.complex128]:
+            return np.where(k >= 0, x[:, np.maximum(k, 0)], 0)
 
-        phase = np.abs(at(node) - at(ref)) * np.abs(i_local[:, rows]) * scale
-        loading = _reduce(phase, xf, np.maximum)
+        current = weight * (at(i_local, ends[:, 0]) - at(i_local, ends[:, 1]))
+        voltage = at(v, ends[:, 2]) - at(v, ends[:, 3])
+        loading = _reduce(np.abs(voltage) * np.abs(current) * scale, xf, np.maximum)
         s.histogram("transformer_loading").add(loading)
         thermal |= (loading > 1).any(axis=1)
     return thermal
