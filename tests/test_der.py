@@ -151,7 +151,7 @@ def test_a_drawn_reactive_limit_is_used(targets: VariantTargets) -> None:
 
 def test_clear_sky_and_clouds() -> None:
     assert clear_sky(12.0) == pytest.approx(1.0)
-    assert clear_sky(6.0) == pytest.approx(0.0, abs=1e-15)
+    assert clear_sky(6.0) == clear_sky(18.0) == 0.0  # not cos(±π/2) = 6e-17: no free PV in the OPF
     assert clear_sky(0.0) == clear_sky(3.0) == clear_sky(21.0) == 0.0
     assert clear_sky(9.0) == pytest.approx(math.cos(math.pi / 4))
     assert cloud_factor(0.0) == 1.0

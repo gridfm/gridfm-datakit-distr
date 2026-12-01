@@ -68,7 +68,7 @@ DAY_S = 86400
 
 def clear_sky(hour: float) -> float:
     """Synthetic clear-sky output (per unit of kWp) at a time of day (h)."""
-    return max(0.0, math.cos(math.pi * (hour - 12.0) / 12.0)) if 6.0 <= hour <= 18.0 else 0.0
+    return math.cos(math.pi * (hour - 12.0) / 12.0) if 6.0 < hour < 18.0 else 0.0
 
 
 def cloud_factor(cloudiness: float) -> float:
