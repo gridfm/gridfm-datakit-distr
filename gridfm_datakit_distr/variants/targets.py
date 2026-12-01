@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ComplexMatrix
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
+from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork
 
 _PHASES = ("a", "b", "c")
@@ -138,16 +139,16 @@ def _lines(prepared: PreparedNetwork) -> tuple[LineTarget, ...]:
     api = ctx.api
     out = []
     for e in sorted(model.elements, key=lambda e: e.name):
-        if e.element_class != "line" or not e.enabled or e.yprim is None:
-            continue
+        if e.element_class != "line" or not e.enabled or e.yprim is None or is_open(e):
+            continue  # an open line's terminals are uncoupled: no series impedance to scale
         name = e.name.split(".", 1)[1]
         api.Lines.Name(name)
         n = len(e.terminals[0])
         neutral = tuple(
             p
-            for p, k in enumerate(e.terminals[0])
-            if k != GROUND and model.nodes[k].conductor == "n"
-        )
+            for p, ends in enumerate(zip(*e.terminals, strict=True))
+            if any(k != GROUND and model.nodes[k].conductor == "n" for k in ends)
+        )  # a neutral at either end: one of them may be node 0
         out.append(
             LineTarget(
                 element=e.name,

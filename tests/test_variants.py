@@ -97,6 +97,23 @@ def test_a_reactor_bonding_the_neutral_to_the_source_is_not_an_electrode(tmp_pat
     assert [t.element for t in targets.loads] == ["Load.house"]
 
 
+def test_a_line_neutral_counts_at_either_end_and_an_open_line_is_no_target(
+    tmp_path: Path,
+) -> None:
+    """A line whose neutral is node 0 at bus1 and a node at bus2 has a neutral to scale; an
+    enabled but open line has no series impedance to scale (its terminals are uncoupled)."""
+    extra = (
+        "New Line.g0 bus1=b1.1.2.3.0 bus2=b9.1.2.3.4 phases=4 linecode=lc4 length=0.05 units=km\n"
+        "New Line.sw bus1=b1.1.2.3.4 bus2=b8.1.2.3.4 phases=4 switch=yes\nOpen Line.sw 1\n"
+    )
+    master = FOUR_WIRE["master.dss"].replace("Set VoltageBases", extra + "Set VoltageBases")
+    write_circuit(tmp_path / "src", {"master.dss": master})
+    network = Network(id="t/four", source="src", master="master.dss")
+    lines = {t.element: t for t in collect_targets(prepare_network(network, root=tmp_path)).lines}
+    assert lines["Line.g0"].neutral == (3,)
+    assert "Line.sw" not in lines
+
+
 # ------------------------------------------------------------------- sampling
 
 
