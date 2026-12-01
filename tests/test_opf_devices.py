@@ -22,7 +22,7 @@ from gridfm_datakit_distr.opf.problem import (
     economic,
     power_base,
 )
-from gridfm_datakit_distr.opf.support import unsupported_reason, winding_va
+from gridfm_datakit_distr.opf.support import transformer_loading, unsupported_reason
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, verify, voltage_gap
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from tests.circuits import DELTA_DELTA, LATERAL, OPF_DEVICES, write_circuit
@@ -100,7 +100,10 @@ def test_reverse_flow_is_curtailed_to_the_transformer_rating(devices: Case) -> N
     assert result.status == SOLVED
     assert sum(p_avail) - result.pv_p_w.sum() > 1e3
     (xfm,) = [e for e in devices.prepared.model.elements if e.name == "Transformer.t"]
-    assert winding_va(xfm, result.v) == pytest.approx(250e3, rel=1e-6)
+    assert transformer_loading(xfm, result.v) == pytest.approx(1.0, rel=1e-6)
+    assert xfm.yprim is not None  # the loads are unbalanced: a phase binds before the total
+    local = np.array([0.0 if k < 0 else result.v[k] for k in xfm.local_nodes()])
+    assert abs(np.sum(local[:4] * np.conj(xfm.yprim[:4] @ local))) < 0.995 * 250e3  # was 1
     check = verify(devices.prepared.ctx, devices.prepared.model, devices.problem, result)
     assert check.verified, check.reason
 

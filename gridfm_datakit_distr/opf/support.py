@@ -7,9 +7,9 @@ the network state, with one voltage source grounded at its second terminal, load
 connected wye (phases to a neutral node or to ground) or delta, on any number of phases
 (:func:`~gridfm_datakit_distr.model.ground.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
-yet. Also the OPF's bounds evaluated at given voltages (:func:`vpn_bounds`, :func:`winding_va`),
-which the capacity of the dispatchable generators uses without the OPF. No CasADi here: the
-check runs without the ``opf`` extra.
+yet. Also the OPF's bounds evaluated at given voltages (:func:`vpn_bounds`,
+:func:`transformer_loading`), which the capacity of the dispatchable generators uses without the
+OPF. No CasADi here: the check runs without the ``opf`` extra.
 """
 
 from __future__ import annotations
@@ -108,10 +108,17 @@ def vpn_bounds(
     return pairs, vmin_pu * nominal, vmax_pu * nominal
 
 
-def winding_va(element: Element, v: NDArray[np.complex128]) -> float:
-    """``|S|`` (VA) into winding 1 of a transformer at node voltages ``v`` (V), from its Yprim."""
+def transformer_loading(element: Element, v: NDArray[np.complex128]) -> float:
+    """Largest per-phase loading of a rated transformer at node voltages ``v`` (V): over every
+    phase conductor ``p`` of every winding, ``n |V_p - V_r| |I_p| / rating``, ``I`` from the Yprim,
+    ``V_r`` the winding's last conductor (the neutral of a wye winding, the node 0 a delta one
+    lists, the other end of a single-phase one), ``n`` the winding's phases. ``|S|`` into a winding
+    is a lower bound (phases cancel): one phase behind a Dyn transformer reaches its share of the
+    rating at a third of it."""
     assert element.yprim is not None
+    assert element.rating_va
     local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
-    first = element.n_conductors
-    current = element.yprim[:first] @ local
-    return float(abs(np.sum(local[:first] * np.conj(current))))
+    shape = (element.n_terminals, element.n_conductors)  # OpenDSS: phases + 1 per winding
+    u, i = local.reshape(shape), (element.yprim @ local).reshape(shape)
+    phase = np.abs(u[:, :-1] - u[:, -1:]) * np.abs(i[:, :-1])
+    return float((element.n_conductors - 1) * phase.max() / element.rating_va)

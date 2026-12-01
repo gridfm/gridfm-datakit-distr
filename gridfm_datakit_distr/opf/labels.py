@@ -39,7 +39,7 @@ from gridfm_datakit_distr.opf.problem import (
     economic,
     power_base,
 )
-from gridfm_datakit_distr.opf.support import unsupported_reason, vpn_bounds, winding_va
+from gridfm_datakit_distr.opf.support import transformer_loading, unsupported_reason, vpn_bounds
 from gridfm_datakit_distr.opf.verify import Verification, verify
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner
@@ -195,8 +195,8 @@ class OPFLabeller:
         high = int(np.sum(vpn >= problem.vpn_hi_v * (1 - ACTIVE_REL)))
         model = self.runner.state_model(state_id)
         names = set(problem.transformer_names)
-        ratings = [(e, e.rating_va) for e in model.elements if e.name in names and e.rating_va]
-        at_rating = sum(winding_va(e, v) >= va * (1 - ACTIVE_REL) for e, va in ratings)
+        rated = [e for e in model.elements if e.name in names and e.rating_va]
+        at_rating = sum(transformer_loading(e, v) >= 1 - ACTIVE_REL for e in rated)
         return low, high, int(at_rating)
 
     def costs_of(self, sid: int) -> Costs:
@@ -239,13 +239,14 @@ class OPFLabeller:
 
     def _class(self, v: NDArray[np.complex128], state_id: str) -> str:
         """``A`` when the uncontrolled power flow keeps every voltage within its bounds and every
-        rated transformer within its rating, ``B`` otherwise."""
+        phase of a rated transformer within its share of the rating
+        (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`), ``B`` otherwise."""
         neutral = np.where(self.pairs[:, 1] == GROUND, 0.0, v[self.pairs[:, 1]])
         vpn = np.abs(v[self.pairs[:, 0]] - neutral)
         inside = bool(np.all((vpn >= self.vpn_lo_v) & (vpn <= self.vpn_hi_v)))
         model = self.runner.state_model(state_id)
         rated = all(
-            winding_va(e, v) <= e.rating_va
+            transformer_loading(e, v) <= 1.0
             for e in model.elements
             if e.enabled and e.element_class == "transformer" and e.rating_va
         )

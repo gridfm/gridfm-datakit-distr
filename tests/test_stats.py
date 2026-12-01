@@ -225,3 +225,38 @@ def test_violations_and_report(dataset: Path) -> None:
     assert "t/reg:" in report_text(stats)
     figures = {p.name for p in write_plots(dataset, stats)}
     assert {"voltage.png", "vuf.png", "neutral_voltage.png"} <= figures
+
+
+def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
+    """The statistics' transformer loading of a scenario is the per-phase loading the OPF bounds
+    (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`)."""
+    from gridfm_datakit_distr.opf.support import transformer_loading
+    from gridfm_datakit_distr.stats import physics as module
+
+    stored = tmp_path / "stored"
+    generate(config(), stored, catalog=catalog(tmp_path), root=tmp_path)
+    meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
+    nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
+    single = stored / "states" / "yprim_state.parquet"
+    seen = 0
+    for key in ("00000-0000", "00001-0000"):
+        variant = pq.read_table(stored / "variants" / "variants" / f"part-{key}.parquet")
+        vid = variant.column("variant_id")[0].as_py()
+        first = next(m for m in meta if m["variant_id"] == vid and m["pf_status"] == "converged")
+        states = pq.read_table(single) if single.exists() else None
+        m = module._variant(stored, key, vid, states)
+        plan, layout = module._plan(m, first["state_id"])
+        sid = first["scenario_id"]
+        v = np.array([complex(r["v_re"], r["v_im"]) for r in nodes if r["scenario_id"] == sid])
+        s = module.NetworkStats("t")
+        module._loadings(s, layout, v[None, :], plan.currents(v)[None, :])
+        model = m.stored.model(first["state_id"])
+        expected = [
+            transformer_loading(e, v)
+            for e in model.elements
+            if e.element_class == "transformer" and e.rating_va
+        ]
+        if expected:
+            seen += 1
+            assert s.histograms["transformer_loading"].maximum == pytest.approx(max(expected))
+    assert seen

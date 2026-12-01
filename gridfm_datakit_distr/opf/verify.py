@@ -6,9 +6,9 @@ at the context's label tolerance, and the solution is checked: every load and ge
 point (:func:`setpoint_report`), node voltages equal to the OPF's within :data:`TOLERANCE_PU`
 of each node's base (in a zone whose voltage to ground is a numerical convention, the voltages
 relative to the zone's first node: its common mode is no label), the bounded voltages
-within the OPF's bounds up to :data:`TOLERANCE_PU`, and the apparent power into winding 1 of every
-transformer the OPF bounds and of every PV unit within its rating, up to :data:`TOLERANCE_PU` of
-it. The NLP
+within the OPF's bounds up to :data:`TOLERANCE_PU`, every phase of every transformer the OPF
+bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every PV unit within
+its rating, up to :data:`TOLERANCE_PU` of it. The NLP
 and OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The
 generators get back their outputs afterwards; a failed check is returned, never raised.
 """
@@ -25,7 +25,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v
 from gridfm_datakit_distr.opf.problem import OPFProblem, OPFResult
-from gridfm_datakit_distr.opf.support import winding_va
+from gridfm_datakit_distr.opf.support import transformer_loading
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
     apply_state,
@@ -94,7 +94,7 @@ def verify(
     excess_max = max(float(np.max(excess, initial=0.0)), 0.0)
     bounded = set(problem.transformer_names)
     loading = {
-        e.name: winding_va(e, v) / e.rating_va
+        e.name: transformer_loading(e, v)
         for e in model.elements
         if e.name in bounded and e.rating_va
     }

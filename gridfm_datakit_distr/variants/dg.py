@@ -10,9 +10,9 @@ procedure. Ours:
   its nominal loads, without PV and storage, every unit at ``p = P``, ``q = 0``, controls off
   (the taps as compiled), solved in OpenDSS;
 - *congest*: a bounded voltage of the OPF (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`)
-  reaches the OPF's upper bound, or a transformer the OPF bounds reaches its rating at winding 1
-  (:func:`~gridfm_datakit_distr.opf.support.winding_va`, the OPF's only branch limit), counting
-  only the transformers below their rating at ``P = 0``.
+  reaches the OPF's upper bound, or a phase of a transformer the OPF bounds reaches its share of
+  the rating (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`, the OPF's only branch
+  limit), counting only the transformers below their rating at ``P = 0``.
 
 Search. ``r(P)``, the largest of those ratios (value over bound), is close to convex in ``P``: the
 voltages rise with ``P``, a transformer's flow falls, then rises. A convex ``r`` below 1 at
@@ -43,7 +43,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PrepareOptions, prepare_network
-from gridfm_datakit_distr.opf.support import vpn_bounds, winding_va
+from gridfm_datakit_distr.opf.support import transformer_loading, vpn_bounds
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.perturbation import Perturbation, dg_sites, edit_script
@@ -171,9 +171,7 @@ def dg_capacity(
     positions = ctx.ynode_positions(n.opendss_node for n in model.nodes)
     pairs, _, v_hi = vpn_bounds(model, 0.0, vmax_pu)
     rated = [
-        (e, e.rating_va)
-        for e in model.elements
-        if e.enabled and e.element_class == "transformer" and e.rating_va
+        e for e in model.elements if e.enabled and e.element_class == "transformer" and e.rating_va
     ]
 
     diverged = False
@@ -192,13 +190,13 @@ def dg_capacity(
         v = ctx.ynode_voltages()[positions]
         neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
         vpn = np.abs(v[pairs[:, 0]] - neutral)
-        return np.r_[np.max(vpn / v_hi), [winding_va(e, v) / va for e, va in rated]]
+        return np.r_[np.max(vpn / v_hi), [transformer_loading(e, v) for e in rated]]
 
     at_zero = ratios(0.0)
     if at_zero is None:
         return DGCapacity("not_converged", len(sites))
     counted = np.r_[True, at_zero[1:] < 1.0]
-    ignored = tuple(e.name for (e, _), over in zip(rated, ~counted[1:], strict=True) if over)
+    ignored = tuple(e.name for e, over in zip(rated, ~counted[1:], strict=True) if over)
     if at_zero[0] >= 1.0:
         return DGCapacity("voltage_at_bound", len(sites), ignored=ignored)
 
@@ -217,6 +215,6 @@ def dg_capacity(
         return DGCapacity("off_setpoint", len(sites), ignored=ignored)
     if not np.max(below[counted]) < 1.0 <= np.max(top[counted]):
         raise RuntimeError(f"{network.id}: the DG capacity's bracket did not reproduce")
-    names = ["voltage", *(e.name for e, _ in rated)]
+    names = ["voltage", *(e.name for e in rated)]
     binding = names[int(np.argmax(np.where(counted, top, -np.inf)))]
     return DGCapacity("ok", len(sites), hi, binding, ignored)

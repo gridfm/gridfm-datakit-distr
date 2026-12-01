@@ -433,7 +433,7 @@ One row per scenario of the dataset.
 | `scenario_id` | int64 | |
 | `opf_status` | string | Ipopt's return status of the solve (`Solve_Succeeded` is the only label; e.g. `Infeasible_Problem_Detected`, `Maximum_WallTime_Exceeded`, `Maximum_Iterations_Exceeded`); `not_supported` (network outside the OPF's scope); `no_pf_label` (no power-flow label, not solved); `no_free_variable` (class B with every PV unit fixed and no dispatchable generator in service: nothing can move; not solved); `error` |
 | `opf_message` | string, nullable | the reason with `not_supported`, the exception with `error`; when the solve from the power-flow start did not succeed either, `flat start: <status>`, Ipopt's status from the flat start (`opf_status` is the second solve's) |
-| `opf_class` | string | `A`: the uncontrolled power flow keeps every bounded voltage (the pairs of the introduction above: phase to neutral, to ground at a bus without neutral, phase to phase in a `ground_by_convention` zone) within the OPF's bounds and every rated transformer within its rating; `B`: it does not; `C`: no power-flow label |
+| `opf_class` | string | `A`: the uncontrolled power flow keeps every bounded voltage (the pairs of the introduction above: phase to neutral, to ground at a bus without neutral, phase to phase in a `ground_by_convention` zone) within the OPF's bounds and every phase of every winding of a rated transformer within its share of the rating (`n |V_p − V_r| |I_p| ≤ rating_va`, [OPF](opf.md#the-problem)); `B`: it does not; `C`: no power-flow label |
 | `cost_preset` | string | `economic` (source 1 per W, PV units 0, dispatchable generators 0.1) or `sampled` (drawn per scenario, `labels.opf.sampled`) |
 | `source_c1`, `source_c2` | float64 | the source's cost coefficients, `c2 p² + c1 p` with `p` the power the source delivers (W): per W, per W² |
 | `objective` | float64, nullable | `Σ c2 p² + c1 p` over the source, the PV units and the dispatchable generators at the returned point (W with `economic`); null without a solve |
@@ -447,7 +447,7 @@ One row per scenario of the dataset.
 | `verify_max_bound_excess_pu` | float64, nullable | largest excess of a bounded voltage over its bounds in the OpenDSS solution, per unit of its nominal voltage (phase to phase: √3 times the line-to-neutral one); at most 1e-6 when verified |
 | `controls_hold` | bool, nullable | on a network with regulators or switched capacitors: whether a solve with the controls on (`ControlMode=STATIC`) at the solved dispatch keeps the scenario's taps and steps; null without controls or without a verification. Not part of `verified`: the label is the optimum at the frozen state |
 | `n_vmin_active`, `n_vmax_active` | int32, nullable | bounded voltages (phase to neutral, or phase to phase in a `ground_by_convention` zone) at their lower and upper bounds at the solution (within 1e-6 relative); null unless `Solve_Succeeded` |
-| `n_rating_active` | int32, nullable | transformers at their rating at the solution (within 1e-6 relative); null unless `Solve_Succeeded` |
+| `n_rating_active` | int32, nullable | transformers with a phase at its share of the rating at the solution (within 1e-6 relative); null unless `Solve_Succeeded` |
 | `opf_start` | string, nullable | `flat`, or `power_flow` when the flat start did not end `Solve_Succeeded` and the row comes from a second solve started at the scenario's power-flow solution (`t_solve_s` then counts both, `iterations` the second); null without a solve |
 
 ### `opf/opf_der`

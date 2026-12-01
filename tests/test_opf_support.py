@@ -6,12 +6,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.io_parquet import variant_level_tables
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.opf.support import floating_buses, unsupported_reason
+from gridfm_datakit_distr.opf.support import (
+    floating_buses,
+    transformer_loading,
+    unsupported_reason,
+)
 from tests.circuits import (
     ALL_CLASSES,
     DG_FEEDER,
@@ -88,3 +95,32 @@ def test_a_zone_tied_to_ground_by_line_capacitance_only_is_not_covered(tmp_path:
     assert "mv2" not in reason  # the MV zone holds the source
     nodes = variant_level_tables(model)["variants/nodes"].to_pylist()
     assert not any(r["ground_by_convention"] for r in nodes)  # physical, if weak
+
+
+HOUSE = "New Load.house bus1=c.1.4 phases=1 kV=0.23 kW=8 kvar=2 model=1"
+
+
+@pytest.mark.parametrize(
+    ("load", "total"),
+    [
+        ("New Load.one bus1=lv.1.4 phases=1 kV=0.23 kW=50 kvar=0 model=1 vminpu=0.8", 0.2),
+        ("New Load.three bus1=lv.1.2.3.4 phases=3 kV=0.4 kW=150 kvar=0 model=1 vminpu=0.8", 0.6),
+    ],
+)
+def test_a_phase_of_a_winding_carries_a_third_of_the_rating(
+    tmp_path: Path, load: str, total: float
+) -> None:
+    """Behind a 250 kVA Dyn transformer, 50 kW on one phase loads it as much as 150 kW on three:
+    0.6, though the first draws 0.2 of the rating into winding 1."""
+    master = MV_LV_RNEUT["master.dss"].replace(HOUSE, load)
+    write_circuit(tmp_path / "src", {"master.dss": master})
+    prepared = prepare_network(Network(id="t/xf", source="src", master="master.dss"), root=tmp_path)
+    assert prepared.solve.converged
+    ctx, model = prepared.ctx, prepared.model
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    (xfm,) = [e for e in model.elements if e.element_class == "transformer"]
+    assert xfm.yprim is not None
+    local = np.array([0.0 if k < 0 else v[k] for k in xfm.local_nodes()])
+    into_1 = abs(np.sum(local[:4] * np.conj(xfm.yprim[:4] @ local))) / 250e3
+    assert into_1 == pytest.approx(total, rel=1e-2)
+    assert transformer_loading(xfm, v) == pytest.approx(0.6, rel=1e-2)

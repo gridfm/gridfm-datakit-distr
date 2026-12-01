@@ -20,7 +20,10 @@ FIGURES = {
     "vuf": (("vuf",), "voltage unbalance factor |V2|/|V1|"),
     "line_loading": (("line_loading",), "line loading (phase conductors, |I| / ampacity)"),
     "neutral_loading": (("neutral_loading",), "neutral loading (|I_n| / line ampacity)"),
-    "transformer_loading": (("transformer_loading",), "transformer loading (|S| / rating)"),
+    "transformer_loading": (
+        ("transformer_loading",),
+        "transformer loading (largest phase / its share of the rating)",
+    ),
 }
 
 

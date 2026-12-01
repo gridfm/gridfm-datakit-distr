@@ -22,7 +22,10 @@ minus its power. Constraints:
   (0: out of service, fixed at zero as a PV unit at night);
 - ``v_min <= |V_p - V_n| <= v_max`` at every phase node of every bus (``|V_p|`` where the bus
   has no neutral node), per unit of the node's nominal voltage;
-- ``|S| <= rating`` into winding 1 of every transformer with a rating.
+- ``n |V_p - V_r| |I_p| <= rating`` on every phase ``p`` of every winding of a transformer with
+  a rating, ``V_r`` the winding's neutral (or last) conductor and ``n`` its phases
+  (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``|S|`` into a winding is
+  only a lower bound of the loading, phases cancel.
 
 Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units and the DG
 (:class:`Costs`),
@@ -173,8 +176,8 @@ class OPFProblem:
         controls = pvs + dgs
         rated = [e for e in _devices(model, "transformer") if e.rating_va]
         self.transformer_names = tuple(e.name for e in rated)
-        """Transformers whose apparent power at winding 1 is bounded by their rating."""
-        n, nl, ng, nt = model.n_nodes, len(loads), len(controls), len(rated)
+        """Transformers whose per-phase loading is bounded by their rating."""
+        n, nl, ng = model.n_nodes, len(loads), len(controls)
         lb, gb = _branches(model, loads), _branches(model, controls)
         self._lb, self._gb = lb, gb
         self._n, self._nl, self._ng = n, nl, ng
@@ -238,16 +241,16 @@ class OPFProblem:
         p_k = ca.vertcat(p_src, gp)
         c1, c2 = par[3 : 4 + ng], par[4 + ng : 5 + 2 * ng]
         f = ca.dot(c1, p_k) + ca.dot(c2, p_k**2)
-        windings = [_winding_s2(model, e, vb, e.rating_va, vr, vi) for e in rated if e.rating_va]
+        phases = [row for e in rated for row in _phase_loadings2(e, vb, vr, vi)]
         h = ca.vertcat(
             ulr * lr + uli * li, uli * lr - ulr * li,  # load branch P, Q
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
             dvr**2 + dvi**2,  # |V_p - V_n|^2
             (gp**2 + gq**2) * par[3 + 2 * (1 + ng) :],  # |p + jq|^2 per unit of the rating^2
-            *windings,  # |S_winding1|^2 per unit of the rating^2
+            *phases,  # (n |V_p - V_r| |I_p| / rating)^2
         )  # fmt: skip
-        self._nt = nt
+        self._nt = len(phases)
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
         a_kcl, b_kcl = _impedance_rows(a_kcl.tocsr(), np.r_[b1.real, b1.imag], src, ys, n)
@@ -465,30 +468,28 @@ def _impedance_rows(
     return sp.csr_matrix(t @ a), np.asarray(t @ b, dtype=np.float64)
 
 
-def _winding_s2(
-    model: ElectricalModel,
-    element: Element,
-    vb: FloatArray,
-    s_base: float,
-    vr: ca.SX,
-    vi: ca.SX,
-) -> ca.SX:
-    """``|S|^2`` (pu of ``s_base``) into winding 1 of a transformer: ``sum V_k conj((Y V)_k)``
-    over the positions of its first terminal, ``Y`` its Yprim at the state, per unit on the
-    nodes' bases ``vb``."""
+def _phase_loadings2(element: Element, vb: FloatArray, vr: ca.SX, vi: ca.SX) -> list[ca.SX]:
+    """``(n |V_p - V_r| |I_p| / rating)^2`` of every phase conductor ``p`` of every winding of a
+    rated transformer, 1 at the rating
+    (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``I = Y V``, ``Y`` its Yprim
+    at the state, the node voltages per unit on their bases ``vb``."""
     assert element.yprim is not None
+    assert element.rating_va
     local = element.local_nodes()
-    base = np.array([1.0 if node == GROUND else vb[node] for node in local])
-    y = base[:, None] * element.yprim * base[None, :] / s_base
     zero = ca.SX(0)
-    ur = ca.vertcat(*[zero if node == GROUND else vr[node] for node in local])
-    ui = ca.vertcat(*[zero if node == GROUND else vi[node] for node in local])
-    first = element.n_conductors
-    g, b = ca.DM(y.real[:first]), ca.DM(y.imag[:first])
-    ir, ii = ca.mtimes(g, ur) - ca.mtimes(b, ui), ca.mtimes(b, ur) + ca.mtimes(g, ui)
-    s_re = ca.dot(ur[:first], ir) + ca.dot(ui[:first], ii)
-    s_im = ca.dot(ui[:first], ir) - ca.dot(ur[:first], ii)
-    return s_re**2 + s_im**2
+    ar = ca.vertcat(*[zero if node == GROUND else vb[node] * vr[node] for node in local])  # V
+    ai = ca.vertcat(*[zero if node == GROUND else vb[node] * vi[node] for node in local])
+    c = element.n_conductors
+    y = element.yprim * ((c - 1) / element.rating_va)  # currents in units of rating / n per V
+    g, b = ca.DM(y.real), ca.DM(y.imag)
+    ir, ii = ca.mtimes(g, ar) - ca.mtimes(b, ai), ca.mtimes(b, ar) + ca.mtimes(g, ai)
+    rows = []
+    for t in range(element.n_terminals):
+        r = t * c + c - 1  # the winding's last conductor
+        for p in range(t * c, r):
+            dv2 = (ar[p] - ar[r]) ** 2 + (ai[p] - ai[r]) ** 2
+            rows.append(dv2 * (ir[p] ** 2 + ii[p] ** 2))
+    return rows
 
 
 def _incidence(n: int, ends: NDArray[np.int64], vb: FloatArray) -> sp.csc_matrix:

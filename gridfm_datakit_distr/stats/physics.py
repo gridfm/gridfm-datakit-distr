@@ -15,7 +15,9 @@ Per network, over the converged scenarios:
 - ``line_loading``: the largest |I| of a line's phase conductors (either end) over its normal
   ampacity; ``neutral_loading``: the same for its neutral conductors (currents are Yprim · V,
   recomputed from the stored primitive admittances at each scenario's network state);
-- ``transformer_loading``: |S| into winding 1 over the rated power;
+- ``transformer_loading``: the largest phase of any winding over its share of the rating,
+  ``n |V_p - V_r| |I_p| / rating`` (the OPF's bound,
+  :func:`~gridfm_datakit_distr.opf.support.transformer_loading`);
 - violation counts per scenario: a phase node outside ``networks.voltage_limits``, a line or
   transformer above 1, a neutral conductor above its line's ampacity.
 
@@ -175,9 +177,11 @@ class _Rows:
     line_phase: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
     """(rows of line phase conductors, group of their line, the line's ampacity per row)."""
     line_neutral: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
-    xf: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
-    """(rows of winding-1 positions, their node or -1, group of their transformer, its rating
-    per group)."""
+    xf: tuple[
+        NDArray[np.intp], NDArray[np.intp], NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]
+    ]
+    """(rows of the phase conductors of every winding, their node or -1, the node or -1 of their
+    winding's last conductor, group of their transformer, its phases over its rating per row)."""
 
 
 def _variant(root: Path, key: str, variant_id: str, yprim_state: pa.Table | None) -> _Variant:
@@ -224,7 +228,7 @@ def _plan(m: _Variant, state_id: str) -> tuple[ExtractionPlan, _Rows]:
             node = np.full(plan.element_idx.size, -1, dtype=np.intp)
             filled = np.diff(select.indptr) > 0
             node[filled] = select.indices
-            m.plans[state_id] = (plan, _rows(m, plan.element_idx, plan.terminal, node))
+            m.plans[state_id] = (plan, _rows(m, plan.element_idx, plan.position, node))
         if len(m.plans) > MAX_CACHED_STATES:
             m.plans.pop(next(iter(m.plans)))  # the oldest
     return m.plans[state_id]
@@ -233,27 +237,28 @@ def _plan(m: _Variant, state_id: str) -> tuple[ExtractionPlan, _Rows]:
 def _rows(
     m: _Variant,
     element: NDArray[np.int32],
-    terminal: NDArray[np.int8],
+    position: NDArray[np.int8],
     node: NDArray[np.intp],
 ) -> _Rows:
-    """Row layout of the element currents of the extraction plan (element, terminal, node)."""
+    """Row layout of the element currents of the extraction plan (element, conductor position
+    within its terminal, node)."""
     conductor = np.where(node >= 0, m.conductor[np.maximum(node, 0)], "0")
     cls, amps, va = m.element_class[element], m.rating_a[element], m.rating_va[element]
     line = np.isin(cls, ("line", "switch")) & np.isfinite(amps) & (amps > 0)
     ph = line & np.isin(conductor, PHASE_LABELS)
     nn = line & (conductor == "n")
-    xf = (cls == "transformer") & (terminal == 0) & np.isfinite(va) & (va > 0)
+    last = np.r_[position[1:] == 0, True]  # a terminal's last conductor: the next row starts anew
+    ends = np.flatnonzero(last)
+    ref = ends[np.searchsorted(ends, np.arange(element.size))]
+    xf = (cls == "transformer") & ~last & np.isfinite(va) & (va > 0)
 
     def grouped(mask: NDArray[np.bool_]) -> NDArray[np.intp]:
         return np.unique(element[mask], return_inverse=True)[1].astype(np.intp)
 
-    xf_groups = grouped(xf)
-    n_xf = int(xf_groups.max(initial=-1)) + 1
-    ratings = np.array([va[xf][xf_groups == g][0] for g in range(n_xf)])
     return _Rows(
         line_phase=(np.flatnonzero(ph), grouped(ph), amps[ph]),
         line_neutral=(np.flatnonzero(nn), grouped(nn), amps[nn]),
-        xf=(np.flatnonzero(xf), node[xf], xf_groups, ratings),
+        xf=(np.flatnonzero(xf), node[xf], node[ref[xf]], grouped(xf), position[ref[xf]] / va[xf]),
     )
 
 
@@ -369,11 +374,14 @@ def _loadings(
         s.violations["neutral"] = s.violations.get("neutral", 0) + int(
             (loading > 1).any(axis=1).sum()
         )
-    rows, node, xf, rating = layout.xf
+    rows, node, ref, xf, scale = layout.xf
     if rows.size:
-        v_xf = np.where(node >= 0, v[:, np.maximum(node, 0)], 0)
-        power = _reduce(v_xf * np.conj(i_local[:, rows]), xf, np.add)
-        loading = np.abs(power) / rating
+
+        def at(k: NDArray[np.intp]) -> NDArray[np.complex128]:
+            return np.where(k >= 0, v[:, np.maximum(k, 0)], 0)
+
+        phase = np.abs(at(node) - at(ref)) * np.abs(i_local[:, rows]) * scale
+        loading = _reduce(phase, xf, np.maximum)
         s.histogram("transformer_loading").add(loading)
         thermal |= (loading > 1).any(axis=1)
     return thermal
