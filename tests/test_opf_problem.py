@@ -15,6 +15,7 @@ from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.extract.source import Source, read_source
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.opf import problem as opf_problem
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     Costs,
@@ -281,3 +282,51 @@ def test_impedance_rows_change_only_the_source_rows() -> None:
     z = np.linalg.inv(ys)
     np.testing.assert_allclose(a2[src] + 1j * a2[n + src], z @ (a[src] + 1j * a[n + src]))
     np.testing.assert_allclose(b2[src] + 1j * b2[n + src], z @ (b[src] + 1j * b[n + src]))
+
+
+def grounded_case(root: Path, reactor: str, four_wire: bool) -> Case:
+    """The inline feeder with its grounding reactor replaced; ``four_wire``: the weekly PMD
+    test's source (the 3x3 impedance repeated on the neutral, ideal voltage 0 there)."""
+    old = "New Reactor.grounding phases=1 bus1=src.4 bus2=src.0 R=0 X=0.01"
+    assert old in OPF_FEEDER["master.dss"]
+    write_circuit(root / "src", {"master.dss": OPF_FEEDER["master.dss"].replace(old, reactor)})
+    prepared = prepare_network(Network(id="t/opf", source="src", master="master.dss"), root=root)
+    model = prepared.model
+    source = read_source(prepared.ctx, model)
+    if four_wire:
+        z3 = np.linalg.inv(source.y_s)
+        z4 = z3[0, 1] + (z3[0, 0] - z3[0, 1]) * np.eye(4)
+        (neutral,) = [n.idx for n in model.nodes if n.bus == "src" and n.conductor == "n"]
+        source = Source(np.r_[source.nodes, neutral], np.linalg.inv(z4), np.r_[source.e_v, 0.0])
+    problem = OPFProblem(model, source, VMIN_PU, VMAX_PU)
+    return Case(prepared, source, problem, np.zeros(0, dtype=np.int64))
+
+
+@pytest.mark.parametrize("four_wire", [False, True])
+@pytest.mark.parametrize("buses", ["bus1=src.4 bus2=src.0", "bus1=src.0 bus2=src.4"])
+def test_a_near_zero_grounding_reactor_is_an_ideal_ground(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, buses: str, four_wire: bool
+) -> None:
+    """A 1e-10 ohm reactor from the source's neutral to ground, written either way round and
+    with a three- or four-wire source, grounds the neutral ideally: its voltage is 0 and the
+    optimum is the one of the reactor kept as an admittance."""
+    reactor = f"New Reactor.grounding phases=1 {buses} R=0 X=1e-10"
+    c = grounded_case(tmp_path / "ideal", reactor, four_wire)
+    (neutral,) = [n.idx for n in c.prepared.model.nodes if n.bus == "src" and n.conductor == "n"]
+    assert c.problem._grounded.tolist() == [neutral]
+    ideal = solve(c, pv_kw=10.0, kva_per_kwp=1.1)
+    assert ideal.solved
+    assert ideal.v[neutral] == 0
+    monkeypatch.setattr(opf_problem, "GROUND_OHM", 1e-12)  # the reactor stays an admittance
+    stiff = grounded_case(tmp_path / "stiff", reactor, four_wire)
+    assert stiff.problem._grounded.size == 0
+    kept = solve(stiff, pv_kw=10.0, kva_per_kwp=1.1)
+    assert kept.solved
+    assert ideal.objective == pytest.approx(kept.objective, rel=1e-8)
+
+
+def test_a_milliohm_grounding_reactor_stays_an_admittance(tmp_path: Path) -> None:
+    reactor = "New Reactor.grounding phases=1 bus1=src.4 bus2=src.0 R=0 X=0.001"
+    c = grounded_case(tmp_path, reactor, four_wire=True)
+    assert opf_problem._ideal_grounds(c.prepared.model).size == 0
+    assert solve(c, pv_kw=10.0, kva_per_kwp=1.1).solved
