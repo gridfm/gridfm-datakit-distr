@@ -103,10 +103,12 @@ class VariantStore:
     def at_state(self, state_id: str) -> tuple[ElectricalModel, ExtractionPlan]:
         """The model and the extraction plan at a network state (cached)."""
         if state_id not in self._models:
-            if len(self._models) >= MAX_CACHED_STATES:
-                self._models.pop(next(iter(self._models)))  # the oldest
             model = self.stored.model(state_id)
-            self._models[state_id] = (model, build_plan(model))
+            known = next(iter(self._models.values()), None)
+            plan = build_plan(model) if known is None else known[1].at_state(model)
+            self._models[state_id] = (model, plan)
+            if len(self._models) > MAX_CACHED_STATES:
+                self._models.pop(next(iter(self._models)))  # the oldest
         return self._models[state_id]
 
     def first_state(self) -> str | None:

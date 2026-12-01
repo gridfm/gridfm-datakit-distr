@@ -211,16 +211,22 @@ def _variant(root: Path, key: str, variant_id: str, yprim_state: pa.Table | None
 
 
 def _plan(m: _Variant, state_id: str) -> tuple[ExtractionPlan, _Rows]:
-    """The extraction plan of the variant at a state (rebuilt from the tables) and its rows."""
+    """The extraction plan of the variant at a state and its rows: built from the tables once,
+    then given each state's tap-dependent blocks (rows and other blocks are the same)."""
     if state_id not in m.plans:
-        if len(m.plans) >= MAX_CACHED_STATES:
+        model = m.stored.model(state_id)
+        if m.plans:
+            known, rows = next(iter(m.plans.values()))
+            m.plans[state_id] = (known.at_state(model), rows)
+        else:
+            plan = build_plan(model)
+            select = plan.select.tocsr()
+            node = np.full(plan.element_idx.size, -1, dtype=np.intp)
+            filled = np.diff(select.indptr) > 0
+            node[filled] = select.indices
+            m.plans[state_id] = (plan, _rows(m, plan.element_idx, plan.terminal, node))
+        if len(m.plans) > MAX_CACHED_STATES:
             m.plans.pop(next(iter(m.plans)))  # the oldest
-        plan = build_plan(m.stored.model(state_id))
-        select = plan.select.tocsr()
-        node = np.full(plan.element_idx.size, -1, dtype=np.intp)
-        filled = np.diff(select.indptr) > 0
-        node[filled] = select.indices
-        m.plans[state_id] = (plan, _rows(m, plan.element_idx, plan.terminal, node))
     return m.plans[state_id]
 
 
