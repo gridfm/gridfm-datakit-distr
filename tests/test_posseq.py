@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -181,6 +182,20 @@ def test_an_open_tie_switch_is_no_branch_of_the_view(tmp_path: Path) -> None:
     assert not {("b3", "b5"), ("b5", "b3")} & pairs
     _, solves = solved(tmp_path / "v", OPEN_TIE)
     assert [p.status for _, p in solves] == ["converged"] * len(solves), solves[0][1].message
+
+
+def test_a_capacitor_switched_off_stays_a_shunt(tmp_path: Path) -> None:
+    """A switched capacitor whose steps are all off has an all-zero Yprim, as an open switch has
+    no coupling between its terminals: it is still a shunt of its bus, realised at other states."""
+    model = prepare_network(network(tmp_path, BANK), root=tmp_path).model
+    off = [
+        replace(e, yprim=np.zeros_like(e.yprim))
+        if e.element_class == "capacitor" and e.yprim is not None
+        else e
+        for e in model.elements
+    ]
+    bb = find_backbone(replace(model, elements=off))
+    assert [b for b, _ in bb.shunts] == ["a"]
 
 
 def test_a_bank_is_one_branch(tmp_path: Path) -> None:

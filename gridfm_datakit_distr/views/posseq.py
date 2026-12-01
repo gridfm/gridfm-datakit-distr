@@ -146,14 +146,14 @@ def find_backbone(model: ElectricalModel) -> Backbone:
     for e in model.elements:
         if not (e.is_pd and e.enabled):
             continue
-        if is_open(e):
-            continue  # an open switch: no admittance between its terminals, it joins nothing
         buses = _terminal_buses(e, model)
         distinct = sorted({b for b in buses if b is not None})
-        if len(distinct) == 1:
+        if len(distinct) == 1:  # a shunt, even with a zero Yprim (a capacitor's steps off)
             if any(_phases(t, model) for t in e.terminals):
                 shunts[distinct[0]].append(e.idx)
             continue
+        if is_open(e):
+            continue  # an open switch: no admittance between its terminals, it joins nothing
         if len(distinct) > 2 or len(buses) > 2:
             multi.append(e)
         for i, (bi, ti) in enumerate(zip(buses, e.terminals, strict=True)):
