@@ -15,15 +15,14 @@ PC_CLASSES = frozenset({"load", "generator", "pvsystem", "storage"})
 """Power conversion: injections, not part of the network admittance."""
 SOURCE_CLASSES = frozenset({"vsource"})
 """The slack."""
-CONTROL_CLASSES = frozenset(
-    {"regcontrol", "capcontrol", "fuse", "recloser", "relay", "energymeter",
-     "monitor", "sensor", "storagecontroller"}
-)  # fmt: skip
-"""Controllers, protection and meters: skipped by the electrical layer. Inverter controls
-(InvControl, ExpControl) change PV behaviour and are unsupported in v1; so are SwtControl, which
-switches a line between solves (``Set Mode=Snap`` does not undo it), and GenDispatcher, which sets
-its generators' kW while settling (``Set Mode=Snap`` keeps it): a scenario would depend on the one
-solved before."""
+CONTROL_CLASSES = frozenset({"regcontrol", "capcontrol", "energymeter", "monitor", "sensor"})
+"""Controllers and meters: skipped by the electrical layer. Inverter controls (InvControl,
+ExpControl) change PV behaviour and are unsupported in v1; so are SwtControl, which switches a line
+between solves (``Set Mode=Snap`` does not undo it), and GenDispatcher, which sets its generators'
+kW while settling (``Set Mode=Snap`` keeps it): a scenario would depend on the one solved before.
+Fuse, Recloser, Relay and StorageController are unsupported too: they open their element or
+dispatch their fleet while settling and ``Set Mode=Snap`` undoes it, so the taps would settle
+against another circuit than the one labelled."""
 
 
 def category(element_class: str) -> Category:

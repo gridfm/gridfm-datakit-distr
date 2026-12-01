@@ -110,11 +110,21 @@ def test_coverage_report(all_classes: tuple[DssContext, ElectricalModel], tmp_pa
         # it sets its generators' kW while settling, which Set Mode=Snap keeps: the same
         # scenario's label then depends on the scenario solved before
         ("New GenDispatcher.gd Element=Line.l1 Terminal=1 kWLimit=5 kWBand=1", "GenDispatcher.gd"),
+        # they act while the controls settle and Set Mode=Snap undoes it before the label solve:
+        # the taps would settle against another circuit than the one labelled
+        ("New Fuse.f MonitoredObj=Line.l1 MonitoredTerm=1", "Fuse.f"),
+        ("New Recloser.r MonitoredObj=Line.l1 MonitoredTerm=1", "Recloser.r"),
+        ("New Relay.r MonitoredObj=Line.l1 MonitoredTerm=1", "Relay.r"),
+        (
+            "New Storage.st bus1=load.1.2.3 phases=3 kV=0.4 kWrated=5 kWhrated=20\n"
+            "New StorageController.sc Element=Line.l1 Terminal=1",
+            "StorageController.sc",
+        ),
     ],
 )
 def test_unsupported_classes(tmp_path: Path, extra: str, offender: str) -> None:
     ctx = DssContext.new()
-    ctx.load(write_circuit(tmp_path, TWO_BUS), extra_commands=(extra,))
+    ctx.load(write_circuit(tmp_path, TWO_BUS), extra_commands=tuple(extra.splitlines()))
     report = coverage_report(ctx)
     assert not report.passes()
     assert report.unsupported_enabled == [offender.split(".")[0].lower()]
