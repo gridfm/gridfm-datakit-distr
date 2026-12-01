@@ -232,9 +232,13 @@ def test_a_load_that_is_not_single_phase_is_refused_before_the_manifest(tmp_path
     from gridfm_datakit_distr.solve.executor import GenerationError
 
     cat = catalog(tmp_path)
-    three = SIBLING.replace(_TAIL, "New Load.m bus1=b2.1.2.3 phases=3 kV=0.416 kW=5\n" + _TAIL)
+    three = SIBLING.replace(
+        _TAIL,
+        "New Load.m bus1=b2.1.2.3 phases=3 kV=0.416 kW=5\n"
+        "New Load.d bus1=b2.1.2 phases=1 kV=0.416 kW=1\n" + _TAIL,  # phase to phase
+    )
     write_circuit(tmp_path / "src" / "f2", {"master.dss": three})
-    with pytest.raises(ValueError, match=r"csiro_enwl/n01_f2: Load\.m is not single-phase"):
+    with pytest.raises(ValueError, match=r"csiro_enwl/n01_f2: Load\.m, Load\.d are not single"):
         up.substation_loads(["csiro_enwl/n01_f1"], cat, tmp_path)
     out = tmp_path / "out"
     with pytest.raises(GenerationError, match=r"Load\.m"):
@@ -255,7 +259,7 @@ def test_a_dry_run_reports_a_substation_with_three_phase_loads(tmp_path: Path) -
     )
     result = CliRunner().invoke(app, ["generate", str(config_path), "--dry-run"])
     assert result.exit_code == 1, result.output
-    assert "is not single-phase wye" in result.output
+    assert "are not single-phase wye" in result.output
 
 
 def test_the_substation_reuses_the_loads_read_once(tmp_path: Path) -> None:

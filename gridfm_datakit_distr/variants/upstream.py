@@ -293,17 +293,21 @@ def _loads(ctx: DssContext, network_id: str) -> FeederLoads:
     """Enabled loads of a compiled network (:data:`FeederLoads`)."""
     api = ctx.api
     p, q, kvs, n = np.zeros(3), np.zeros(3), set(), 0
+    refused = []
     with ctx.engine_call(f"Loads of {network_id}"):
         i = api.Loads.First()
         while i:
             if api.CktElement.Enabled():
                 phases = [k for k in api.CktElement.NodeOrder() if k in (1, 2, 3)]
                 if len(phases) != 1 or api.Loads.IsDelta():
-                    raise ValueError(f"{network_id}: Load.{api.Loads.Name()} is not single-phase "
-                                     "wye")  # fmt: skip
-                p[phases[0] - 1] += float(api.Loads.kW()) * 1e3
-                q[phases[0] - 1] += float(api.Loads.kvar()) * 1e3
-                kvs.add(float(api.Loads.kV()))
-                n += 1
+                    refused.append(f"Load.{api.Loads.Name()}")
+                else:
+                    p[phases[0] - 1] += float(api.Loads.kW()) * 1e3
+                    q[phases[0] - 1] += float(api.Loads.kvar()) * 1e3
+                    kvs.add(float(api.Loads.kV()))
+                    n += 1
             i = api.Loads.Next()
+    if refused:
+        verb = "is" if len(refused) == 1 else "are"
+        raise ValueError(f"{network_id}: {', '.join(refused)} {verb} not single-phase wye")
     return n, p, q, kvs
