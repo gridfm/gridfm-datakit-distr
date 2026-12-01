@@ -23,6 +23,9 @@ from gridfm_datakit_distr.engine.errors import DssError
 
 ControlMode = Literal["OFF", "STATIC"]
 
+MAX_CONTROL_ITERATIONS_EXCEEDED = 485
+"""OpenDSS error number of a control loop that reached ``MaxControlIter``."""
+
 
 class SolveStatus(NamedTuple):
     """Outcome of one power-flow solve."""
@@ -194,13 +197,20 @@ class DssContext:
         self.command(f"Set ControlMode={control_mode}")
 
     def solve(self) -> SolveStatus:
-        """Solve the power flow. Non-convergence is reported in the status, not raised."""
-        with self.engine_call("Solve"):
-            self._dss.Solution.Solve()
-            return SolveStatus(
-                converged=bool(self._dss.Solution.Converged()),
-                iterations=int(self._dss.Solution.Iterations()),
-            )
+        """Solve the power flow. Non-convergence is reported in the status, not raised; so are
+        controls that exceed ``MaxControlIter`` (OpenDSS error 485, raised although the last
+        power flow converged): they have not settled."""
+        try:
+            with self.engine_call("Solve"):
+                self._dss.Solution.Solve()
+        except DssError as exc:
+            if exc.code != MAX_CONTROL_ITERATIONS_EXCEEDED:
+                raise
+            return SolveStatus(converged=False, iterations=int(self._dss.Solution.Iterations()))
+        return SolveStatus(
+            converged=bool(self._dss.Solution.Converged()),
+            iterations=int(self._dss.Solution.Iterations()),
+        )
 
     def ynode_order(self) -> list[str]:
         """Node names ``bus.conductor`` (lower case) in the engine's Y-matrix order."""

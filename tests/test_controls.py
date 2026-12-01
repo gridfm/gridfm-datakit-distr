@@ -12,6 +12,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.scenarios import controls
 from gridfm_datakit_distr.scenarios.controls import (
     StateRegistry,
     apply_state,
@@ -100,6 +101,22 @@ def test_only_a_circuit_with_a_control_element_has_controls(
     prepared.ctx.command("Disable RegControl.reg")
     prepared.ctx.command("Disable CapControl.cc")
     assert not has_controls(prepared.ctx)  # disabled controls change nothing either
+
+
+def test_controls_that_do_not_settle_are_not_converged(
+    prepared: PreparedNetwork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenDSS raises error 485 when the controls exceed MaxControlIter (its last power flow
+    converged): the controls have not settled, a non-convergence, not an error."""
+    heavy(prepared)
+    prepared.ctx.command("Set ControlMode=STATIC MaxControlIter=1")
+    prepared.ctx.command("Set Mode=Snap")
+    assert not prepared.ctx.solve().converged
+    monkeypatch.setattr(controls, "MAX_CONTROL_ITER", 1)
+    state, status = settle(prepared.ctx, "static_settle", VID)
+    assert status is not None
+    assert not status.converged
+    assert state.origin == "static_settle"
 
 
 def test_as_is_keeps_the_compiled_taps(prepared: PreparedNetwork) -> None:
