@@ -7,7 +7,8 @@ point (:func:`setpoint_report`), node voltages equal to the OPF's within :data:`
 of each node's base (in a zone whose voltage to ground is a numerical convention, the voltages
 relative to the zone's first node: its common mode is no label), the bounded voltages
 within the OPF's bounds up to :data:`TOLERANCE_PU`, and the apparent power into winding 1 of every
-transformer the OPF bounds within its rating, up to :data:`TOLERANCE_PU` of it. The NLP
+transformer the OPF bounds and of every PV unit within its rating, up to :data:`TOLERANCE_PU` of
+it. The NLP
 and OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The
 generators get back their outputs afterwards; a failed check is returned, never raised.
 """
@@ -98,6 +99,12 @@ def verify(
         if e.name in bounded and e.rating_va
     }
     over = {name: x for name, x in loading.items() if not x <= 1.0 + TOLERANCE_PU}
+    inverter = np.hypot(result.pv_p_w, result.pv_q_var) / result.pv_s_rated_va
+    beyond = {
+        n: float(x)
+        for n, x in zip(problem.pv_names, inverter, strict=True)
+        if not x <= 1.0 + TOLERANCE_PU
+    }
     failed = []
     if not report.passes():
         failed.append(f"set points: {len(report.off)} off, worst {report.worst}")
@@ -108,6 +115,9 @@ def verify(
     if over:
         worst = max(over, key=over.__getitem__)
         failed.append(f"transformer rating exceeded: {worst} at {over[worst]:.6f} of it")
+    if beyond:
+        worst = max(beyond, key=beyond.__getitem__)
+        failed.append(f"inverter rating exceeded: {worst} at {beyond[worst]:.6f} of it")
     reason = "; ".join(failed) or None
     return Verification(reason is None, reason, True, dv, excess_max, hold)
 

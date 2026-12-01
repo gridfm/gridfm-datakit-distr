@@ -27,9 +27,11 @@ minus its power. Constraints:
 Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units and the DG
 (:class:`Costs`),
 ``p_k`` the active power element ``k`` delivers; the source's is that of its ideal voltages,
-``Re sum E conj(Y_s (E - V_s))``. The model is built once per network state; the source voltage
-and the costs are CasADi parameters, the loads, PV limits and ratings enter as the bounds of the
-call, so each scenario is one Ipopt solve from a flat start. ``E`` is the scenario's
+``Re sum E conj(Y_s (E - V_s))``. The model is built once per network state; the source voltage,
+the costs and the inverter ratings are CasADi parameters, the loads and PV limits enter as the
+bounds of the call, so each scenario is one Ipopt solve from a flat start. Each rating row is per
+unit of its own rating: Ipopt relaxes a bound by 1e-8 of ``max(1, |bound|)``, which on ``|S|^2``
+in units of the power base is a relative ``1e-8 (s_base / S)^2``. ``E`` is the scenario's
 (:func:`~gridfm_datakit_distr.extract.source.scenario_e`): ``v_pu e + w n``, ``e`` the ideal
 voltages at 1 pu, ``n`` their negative sequence and ``w = v_pu u2 exp(j angle)``, so its
 parameters are ``v_pu`` and the real and imaginary parts of ``w`` (exact zeros for a balanced
@@ -119,6 +121,8 @@ class OPFResult:
     """Active power each DG injects (W), in :attr:`OPFProblem.dg_names` order."""
     dg_q_var: FloatArray = field(default_factory=lambda: np.zeros(0))
     """Reactive power each DG injects (var)."""
+    pv_s_rated_va: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The PV units' inverter ratings the solve bounded ``|p + jq|`` by (VA)."""
 
     @property
     def solved(self) -> bool:
@@ -211,7 +215,7 @@ class OPFProblem:
         # AD its Jacobian costs one colour per nonzero of the densest row (hub buses).
         nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng
         x = ca.SX.sym("x", nx)
-        par = ca.SX.sym("p", 3 + 2 * (1 + ng))
+        par = ca.SX.sym("p", 3 + 2 * (1 + ng) + ng)
         vr, vi = x[:n], x[n : 2 * n]
         o = 2 * n
         lr, li = x[o : o + nlb], x[o + nlb : o + 2 * nlb]
@@ -232,17 +236,17 @@ class OPFProblem:
         isi = ca.mtimes(ysi, dr) + ca.mtimes(ysr, di)
         p_src = ca.dot(er, isr) + ca.dot(ei, isi)
         p_k = ca.vertcat(p_src, gp)
-        c1, c2 = par[3 : 4 + ng], par[4 + ng :]
+        c1, c2 = par[3 : 4 + ng], par[4 + ng : 5 + 2 * ng]
         f = ca.dot(c1, p_k) + ca.dot(c2, p_k**2)
+        windings = [_winding_s2(model, e, vb, e.rating_va, vr, vi) for e in rated if e.rating_va]
         h = ca.vertcat(
             ulr * lr + uli * li, uli * lr - ulr * li,  # load branch P, Q
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
             dvr**2 + dvi**2,  # |V_p - V_n|^2
-            gp**2 + gq**2,  # inverter rating
-            *[_winding_s2(model, e, vb, s_base_va, vr, vi) for e in rated],  # |S_winding1|^2
+            (gp**2 + gq**2) * par[3 + 2 * (1 + ng) :],  # |p + jq|^2 per unit of the rating^2
+            *windings,  # |S_winding1|^2 per unit of the rating^2
         )  # fmt: skip
-        self._s_rated2 = np.array([e.rating_va for e in rated], dtype=np.float64) ** 2
         self._nt = nt
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
@@ -268,13 +272,19 @@ class OPFProblem:
         source_u2_angle_rad: float | None,
         c1: FloatArray,
         c2: FloatArray,
+        s_rated: FloatArray,
     ) -> FloatArray:
         """The NLP's parameter vector: ``v_pu``, the real and imaginary parts of ``w = v_pu u2
-        exp(j angle)``, then ``c1`` and ``c2`` (``c2`` already scaled by the power base)."""
+        exp(j angle)``, ``c1`` and ``c2`` (``c2`` already scaled by the power base), then
+        ``1 / s_rated^2`` of each control (``s_rated`` per unit of the power base; ``inf``: no
+        rating circle)."""
         if source_u2 != 0.0 and not self._three_phase:
             raise ValueError("a negative sequence needs a three-phase source")
+        if not np.all(s_rated > 0):
+            raise ValueError(f"inverter ratings must be positive: {s_rated}")
         w = source_v_pu * source_u2 * np.exp(1j * (source_u2_angle_rad or 0.0))
-        return np.asarray(np.r_[source_v_pu, w.real, w.imag, c1, c2], dtype=np.float64)
+        circle = 1.0 / s_rated**2
+        return np.asarray(np.r_[source_v_pu, w.real, w.imag, c1, c2, circle], dtype=np.float64)
 
     def _start_from(self, start: PowerFlowStart, load_pu: NDArray[np.complex128]) -> FloatArray:
         """The NLP's variables at a power-flow solution, per unit as the problem scales them."""
@@ -331,19 +341,18 @@ class OPFProblem:
         lo, hi = self._vpn2
         zeros = np.zeros(2 * n)
         pv_rows = np.zeros(2 * self._ngb)
-        t_hi = self._s_rated2 / s**2
         bounds = {
             "lbx": np.r_[-free, np.zeros(ng), q_lo],
             "ubx": np.r_[free, p_avail, q_hi],
             "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(ng + self._nt, -np.inf)],
-            "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, s_rated**2, t_hi],
+            "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, np.ones(ng + self._nt)],
         }
         if start is None:
             v0 = source_v_pu * self._e_node
             x0 = np.r_[v0.real, v0.imag, np.zeros(2 * self._nlb + 2 * self._ngb + 2 * ng)]
         else:
             x0 = self._start_from(start, pl + 1j * ql)
-        par = self.parameters(source_v_pu, source_u2, source_u2_angle_rad, c1, c2)
+        par = self.parameters(source_v_pu, source_u2, source_u2_angle_rad, c1, c2, s_rated)
         t0 = time.perf_counter()
         sol = self._solver(x0=x0, p=par, **bounds)
         t_solve = time.perf_counter() - t0
@@ -361,6 +370,7 @@ class OPFProblem:
             source_p_w=float(self._p_source(x, par)) * s,
             dg_p_w=x[o + npv : o + ng] * s,
             dg_q_var=x[o + ng + npv :] * s,
+            pv_s_rated_va=s_rated[:npv] * s,
         )
 
 

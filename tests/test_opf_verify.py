@@ -73,6 +73,18 @@ def test_a_dispatch_altered_by_hand_fails_on_the_voltages(case: Case) -> None:
     assert check.max_dv_pu > TOLERANCE_PU
 
 
+def test_a_dispatch_outside_an_inverter_rating_is_not_verified(case: Case) -> None:
+    uncontrolled(case, 30.0)
+    result = solve(case, pv_kw=30.0, kva_per_kwp=1.0)
+    ctx, model = case.prepared.ctx, case.prepared.model
+    assert verify(ctx, model, case.problem, result).verified
+    derated = replace(result, pv_s_rated_va=0.95 * result.pv_s_rated_va)
+    check = verify(ctx, model, case.problem, derated)
+    assert not check.verified
+    assert check.reason is not None
+    assert check.reason.startswith("inverter rating exceeded: Generator.pv_h")
+
+
 def test_the_uncontrolled_power_flow_is_reproduced_afterwards(case: Case) -> None:
     before = uncontrolled(case, 30.0)
     set_before = outputs(case)

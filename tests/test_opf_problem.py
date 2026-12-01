@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -177,12 +177,23 @@ def test_different_costs_give_different_dispatches(case: Case) -> None:
     assert cheap_h3[1] > cheap_h2[1] + 1.0
 
 
+def test_the_inverter_rating_holds_whatever_the_power_base(case: Case) -> None:
+    """Ipopt relaxes a bound by 1e-8 of max(1, |bound|): on |S|^2 in units of a power base far
+    above the unit's rating, a relative 1e-8 (s_base/S)^2 (1e-3 for 30 kVA under 10 MVA)."""
+    problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=1e7)
+    result = solve(replace(case, problem=problem), pv_kw=30.0, kva_per_kwp=1.0)
+    assert result.status == SOLVED
+    s = np.hypot(result.pv_p_w, result.pv_q_var)
+    assert np.max(s) == pytest.approx(30e3, rel=1e-3)  # the circle binds
+    assert np.max(s) <= 30e3 * (1 + REL_TOL)
+
+
 def nlp_rows(
     case: Case, x: np.ndarray, source_v_pu: float = 1.0, u2: float = 0.0, angle: float = 0.0
 ) -> np.ndarray:
     """The NLP's constraint rows at ``x`` (per unit as the problem scales them)."""
     costs = economic(2)
-    par = case.problem.parameters(source_v_pu, u2, angle, costs.c1, costs.c2)
+    par = case.problem.parameters(source_v_pu, u2, angle, costs.c1, costs.c2, np.ones(2))
     g = case.problem._solver.get_function("nlp_g")(x=x, p=par)["g"]
     return np.asarray(g, dtype=np.float64).ravel()
 
