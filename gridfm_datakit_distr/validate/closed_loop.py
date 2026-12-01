@@ -74,7 +74,8 @@ class _System:
             b = "ground" if grounded[k] else self.names[int(self.b[k])]
             raise ValueError(f"scenario {self.scenario_id}: a unit draws power with no voltage "
                              f"across it ({self.names[int(self.a[k])]} to {b})")  # fmt: skip
-        i = np.conj(self.s / dv)
+        idle = self.s == 0  # no current, whatever the voltage across: no 0/0
+        i = np.conj(self.s / np.where(idle, 1.0, dv))
         out = np.zeros(self.n, dtype=np.complex128)
         np.subtract.at(out, self.a, i)
         np.add.at(out, self.b[~grounded], i[~grounded])

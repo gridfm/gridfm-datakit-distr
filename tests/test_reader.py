@@ -69,6 +69,10 @@ def test_a_unit_without_voltage_across_it_is_named(dataset: Path) -> None:
     shorted = replace(sc.variant, branches={**sc.variant.branches, idx: [(x, x)]})
     with pytest.raises(ValueError, match="no voltage across"):
         closed_loop(replace(sc, variant=shorted))
+    # a unit at zero power draws no current, whatever its voltage (a PV unit at night on a dead
+    # section): no 0/0
+    idle = replace(sc, variant=shorted, s_drawn={**sc.s_drawn, idx: 0j})
+    assert np.isfinite(closed_loop(idle).max_dv_pu)
 
 
 def test_the_reader_imports_no_engine() -> None:
