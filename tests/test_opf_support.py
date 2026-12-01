@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.ground import conventional_zones
+from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones
 from gridfm_datakit_distr.model.io_parquet import variant_level_tables
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
@@ -124,3 +124,19 @@ def test_a_phase_of_a_winding_carries_a_third_of_the_rating(
     into_1 = abs(np.sum(local[:4] * np.conj(xfm.yprim[:4] @ local))) / 250e3
     assert into_1 == pytest.approx(total, rel=1e-2)
     assert transformer_loading(xfm, v) == pytest.approx(0.6, rel=1e-2)
+
+
+def test_a_dead_section_is_no_zone_grounded_by_convention(tmp_path: Path) -> None:
+    """Behind an open line without capacitance nothing ties a section to ground, not even the
+    windings' anti-float admittance: its voltage to ground is undefined, not a convention."""
+    dead = (
+        "New Line.sw bus1=b1.1.2.3.4 bus2=b2.1.2.3.4 phases=4 r1=0.1 x1=0.1 r0=0.1 x0=0.1 c1=0 "
+        "c0=0 length=0.01 units=km\nNew Load.far bus1=b2.1.4 phases=1 kV=0.23 kW=2 kvar=0.5 "
+        "model=1\nOpen Line.sw 1\nSet VoltageBases"
+    )
+    model = model_of(
+        tmp_path, {"master.dss": FOUR_WIRE["master.dss"].replace("Set VoltageBases", dead)}
+    )
+    (zone,) = floating_zones(model)
+    assert {model.nodes[i].bus for i in zone} == {"b2"}
+    assert conventional_zones(model) == []
