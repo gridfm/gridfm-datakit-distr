@@ -169,6 +169,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.M
     """The statistics recompute, from the stored tables, the currents the generation's runner
     computes as Yprim · V at each scenario's state."""
     from gridfm_datakit_distr.solve import executor
+    from gridfm_datakit_distr.solve.extraction import build_plan
 
     computed: dict[int, Any] = {}
     chunk_tables = executor.chunk_tables
@@ -176,7 +177,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.M
     def spy(runner: Any, outcomes: Any, **kwargs: Any) -> Any:
         for o in outcomes:
             if o.pf_status == "converged":
-                computed[o.scenario_id] = runner._states[o.state_id][1].currents(o.v)
+                computed[o.scenario_id] = build_plan(runner.state_model(o.state_id)).currents(o.v)
         return chunk_tables(runner, outcomes, **kwargs)
 
     monkeypatch.setattr(executor, "chunk_tables", spy)

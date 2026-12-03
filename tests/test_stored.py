@@ -15,6 +15,7 @@ from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.io_parquet import YPRIM_STATE
 from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
+from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.views import stored
 from gridfm_datakit_distr.views.stored import VariantStore
 from tests.test_executor import CONFIG, catalog
@@ -34,7 +35,7 @@ def test_the_store_reads_back_what_the_generation_computed(
     def spy(runner: Any, outcomes: Any, **kwargs: Any) -> Any:
         for o in outcomes:  # the runner's engine still holds the chunk's last state only
             if o.pf_status == "converged":
-                computed[o.scenario_id] = runner._states[o.state_id][1].currents(o.v)
+                computed[o.scenario_id] = build_plan(runner.state_model(o.state_id)).currents(o.v)
         return chunk_tables(runner, outcomes, **kwargs)
 
     monkeypatch.setattr(executor, "chunk_tables", spy)

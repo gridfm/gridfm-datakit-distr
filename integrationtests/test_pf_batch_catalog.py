@@ -12,6 +12,7 @@ import pytest
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.targets import collect_targets
@@ -67,8 +68,8 @@ def check_currents(runner: VariantRunner, o: ScenarioOutcome) -> None:
     assert o.v is not None
     assert o.state_id is not None
     assert o.t_extract_s > 0
-    plan = runner.plan
-    i_pd = runner._at_state(o.state_id)[1].currents(o.v)  # the engine still holds the state
+    plan = build_plan(runner.state_model(o.state_id))
+    i_pd = plan.currents(o.v)  # the engine still holds the state
     elements = list(runner.model.pd_elements())
     rng = np.random.default_rng(o.scenario_id)
     for j in rng.choice(len(elements), size=min(40, len(elements)), replace=False):

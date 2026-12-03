@@ -19,6 +19,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.normalize.bases import s_base_va
+from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, prepare_options
 from gridfm_datakit_distr.validate.balance import power_balance
 from gridfm_datakit_distr.variants.generate import generate_variant
@@ -97,7 +98,7 @@ def view_of(runner: VariantRunner, cfg: GenerationConfig) -> PosSeqView:
     source = StoredVariant(
         variant_id=runner.variant_id,
         model=runner.model,
-        plan=runner.plan,
+        plan=build_plan(runner.model),
         customer_elements=tuple(c.element for c in runner.customers),
         pv_generators=tuple(u.generator for u in (runner.pv.units if runner.pv else ())),
         frequency_hz=float(runner.ctx.api.Solution.Frequency()),
@@ -109,10 +110,10 @@ def view_of(runner: VariantRunner, cfg: GenerationConfig) -> PosSeqView:
 
 
 def currents(runner: VariantRunner, o: ScenarioOutcome) -> Any:
-    """``Yprim · V`` at the scenario's state, which the runner's engine still holds."""
+    """``Yprim · V`` at the scenario's state, whose model the runner still keeps."""
     assert o.v is not None
     assert o.state_id is not None
-    return runner._at_state(o.state_id)[1].currents(o.v)
+    return build_plan(runner.state_model(o.state_id)).currents(o.v)
 
 
 def stored(runner: VariantRunner, o: ScenarioOutcome) -> StoredScenario:
@@ -302,14 +303,15 @@ def test_the_demand_closes_the_full_models_balance(tmp_path: Path) -> None:
     runner, cfg = runner_of(tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 0.5}})
     view = view_of(runner, cfg)
     realised = {e for g in view.backbone.groups for e in g.elements}
-    rows = np.isin(runner.plan.element_idx, sorted(realised))
+    plan = build_plan(runner.model)
+    rows = np.isin(plan.element_idx, sorted(realised))
     for s in range(3):
         o = runner.run(s)
         runner.ctx.activate_element("Vsource.source")
         powers = complex_from_interleaved(runner.ctx.api.CktElement.Powers()) * 1e3
         supplied = -powers[:3].sum()
         assert o.v is not None
-        s_rows = (runner.plan.select @ o.v) * np.conj(currents(runner, o))
+        s_rows = (plan.select @ o.v) * np.conj(currents(runner, o))
         losses = s_rows[rows].sum()
         demand = view.demand(stored(runner, o))
         assert demand.sum() + losses == pytest.approx(supplied, rel=1e-9)

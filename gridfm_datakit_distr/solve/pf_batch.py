@@ -76,7 +76,7 @@ from gridfm_datakit_distr.scenarios.seeds import (
     scenario_rng,
     scenario_seed,
 )
-from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
+from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
 from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.generate import VariantResult
@@ -311,12 +311,10 @@ class VariantRunner:
         self._der_idx = engine_indices(self.ctx.api.Generators.AllNames(), self.der_generators)
         """Engine indices (1-based) of the customers' loads and the DER generators."""
         self.registry = StateRegistry()
-        self.plan = build_plan(self.model)
-        """Rows of the element results (element, terminal, position)."""
         self.y_base = self.model.ybus()
         """Network admittance of the variant as compiled (S): ``variants/ybus``, the base of the
         entries stored per state."""
-        self._states: dict[str, tuple[ElectricalModel, ExtractionPlan]] = {}
+        self._states: dict[str, ElectricalModel] = {}
         self._met: set[str] = set()
         self._new: dict[str, ElectricalModel] = {}
         self._to_model = self.ctx.ynode_positions(n.opendss_node for n in self.model.nodes)
@@ -392,7 +390,7 @@ class VariantRunner:
                 )  # fmt: skip
             solved = time.perf_counter()
             v = self.ctx.ynode_voltages()[self._to_model]
-            model, _ = self._at_state(state_id)
+            model = self._at_state(state_id)
             extracted = time.perf_counter()
             return self._outcome(
                 s, draws, start, "converged", state, status.iterations,
@@ -433,23 +431,21 @@ class VariantRunner:
             self._source, draws.v_src, i_neg,
         )  # fmt: skip
 
-    def _at_state(self, state_id: str) -> tuple[ElectricalModel, ExtractionPlan]:
-        """The model and plan at the current (frozen, solved) state, kept for the last states; a
-        state met for the first time since :meth:`begin_unit` is also kept for
-        :meth:`new_states`."""
+    def _at_state(self, state_id: str) -> ElectricalModel:
+        """The model at the current (frozen, solved) state, kept for the last states; a state met
+        for the first time since :meth:`begin_unit` is also kept for :meth:`new_states`."""
         if state_id not in self._states:
             if len(self._states) >= MAX_CACHED_STATES:
                 self._states.pop(next(iter(self._states)))
-            model = model_at_state(self.model, self.ctx)
-            self._states[state_id] = (model, self.plan.at_state(model))
+            self._states[state_id] = model_at_state(self.model, self.ctx)
         if state_id not in self._met:
             self._met.add(state_id)
-            self._new[state_id] = self._states[state_id][0]
+            self._new[state_id] = self._states[state_id]
         return self._states[state_id]
 
     def state_model(self, state_id: str) -> ElectricalModel:
         """The model at a state met by a recent scenario (the last one's is always kept)."""
-        return self._states[state_id][0]
+        return self._states[state_id]
 
     def begin_unit(self) -> None:
         """Start a work unit: :meth:`new_states` then reports every state the unit meets, also
