@@ -42,6 +42,7 @@ def test_budgets_on_the_median_feeder(
         {
             "dataset_name": "budget",
             "networks": {"include": [NETWORK]},
+            "variants": {"n_variants": 1},
             "der": {"pv": {"penetration": {"distribution": "uniform", "low": 0.0, "high": 0.6}}},
             "scenarios": {"n_scenarios_per_variant": SCENARIOS},
             "settings": {"seed": 19, "chunk_size": SCENARIOS, "num_processes": 1},
@@ -53,8 +54,11 @@ def test_budgets_on_the_median_feeder(
     seconds = time.perf_counter() - start
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     nodes = sum(pq.read_table(out / "catalog" / "networks.parquet").column("n_nodes").to_pylist())
-    stored = size / (nodes * SCENARIOS) * MEAN_NODES * SNAPSHOTS
-    hours = SNAPSHOTS * seconds / SCENARIOS / CORES / 3600
+    total = config.variants.n_variants * SCENARIOS
+    meta_rows = pq.read_table(out / "scenarios" / "scenario_meta", columns=["scenario_id"]).num_rows
+    assert meta_rows == total
+    stored = size / (nodes * total) * MEAN_NODES * SNAPSHOTS
+    hours = SNAPSHOTS * seconds / total / CORES / 3600
     print(f"\n{stored / 1e9:.0f} GB and {hours:.2f} h per 10^6 snapshots on {CORES} cores")
     assert stored <= STORAGE_LIMIT
     assert hours <= HOURS_LIMIT
