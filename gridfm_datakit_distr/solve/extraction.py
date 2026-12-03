@@ -48,7 +48,8 @@ class ExtractionPlan:
 
     def currents(self, v: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """Currents into the elements at each local position (A)."""
-        return np.asarray(self.fixed @ (self.select @ v) + self.dependent @ (self.select @ v))
+        v_local = self.select @ v
+        return np.asarray(self.fixed @ v_local + self.dependent @ v_local)
 
     def injections(self, i_local: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """Net current injected into the network at each node (A): ``Sᵀ I_local``."""

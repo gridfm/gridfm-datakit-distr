@@ -11,9 +11,11 @@ import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.io.writer import part_key
+from gridfm_datakit_distr.io.writer import part_key, read_states
+from gridfm_datakit_distr.model.io_parquet import YPRIM_STATE
 from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
+from gridfm_datakit_distr.views import stored
 from gridfm_datakit_distr.views.stored import VariantStore
 from tests.test_executor import CONFIG, catalog
 
@@ -54,6 +56,29 @@ def test_the_store_reads_back_what_the_generation_computed(
             assert seen == 5
             states.append(len(store._models))
     assert max(states) > 1  # the regulated network: one model per tap position met
+
+
+def test_the_store_reads_the_state_yprims_of_its_variant_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = GenerationConfig.model_validate(CONFIG)
+    out = tmp_path / "out"
+    generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
+    everything = read_states(out, YPRIM_STATE)
+    assert everything is not None
+    assert len(set(everything.column("variant_id").to_pylist())) > 1
+    read: list[pa.Table] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        table = read_states(*args, **kwargs)
+        read.append(table)
+        return table
+
+    monkeypatch.setattr(stored, "read_states", spy)
+    for i in (0, 1):
+        for k in (0, 1):
+            store = VariantStore(out, i, k, cfg)
+            assert set(read.pop().column("variant_id").to_pylist()) <= {store.variant_id}
 
 
 def test_a_variant_without_converged_scenarios(tmp_path: Path) -> None:
