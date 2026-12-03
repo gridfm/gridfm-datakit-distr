@@ -189,7 +189,8 @@ class OPFProblem:
         self._n, self._nl, self._ng = n, nl, ng
         self._load_share = _shares(lb, nl)  # (branches, loads): 1 / n_branches
         pv_share = _shares(gb, ng)
-        self._s_base = s_base_va
+        self.s_base_va = s_base_va
+        """Power base of the NLP's scaling (VA)."""
         # Per unit on each node's own base voltage and s_base: Y_pu = D Y D / s_base, D the
         # diagonal of the bases; a device's current is per unit of its first node's base.
         vb = np.array([node.kv_base_ln * 1e3 for node in model.nodes], dtype=np.float64)
@@ -301,7 +302,9 @@ class OPFProblem:
         v = start.v / self._vb
         il = _branch_currents(v, self._vb, self._lb, load_pu)
         p = np.r_[np.asarray(start.pv_p_w), np.asarray(start.dg_p_w)]
-        g = (p + 1j * np.r_[np.asarray(start.pv_q_var), np.asarray(start.dg_q_var)]) / self._s_base
+        g = (
+            p + 1j * np.r_[np.asarray(start.pv_q_var), np.asarray(start.dg_q_var)]
+        ) / self.s_base_va
         ig = _branch_currents(v, self._vb, self._gb, g)
         parts = [v.real, v.imag, il.real, il.imag, ig.real, ig.imag, g.real, g.imag]
         return np.asarray(np.concatenate(parts), dtype=np.float64)
@@ -334,7 +337,7 @@ class OPFProblem:
         available capacities in :attr:`dg_names` order (W), the bound of both ``p`` and ``q``. The
         status is returned, never raised.
         """
-        n, nc, ng, s = self._n, self._n_customers, self._ng, self._s_base
+        n, nc, ng, s = self._n, self._n_customers, self._ng, self.s_base_va
         nb, npv = self._nl - nc, self._n_pv
         nd = ng - npv
         pl = np.r_[_vector(load_p_w, nc, "load_p_w"), -_vector(bess_p_w, nb, "bess_p_w")] / s

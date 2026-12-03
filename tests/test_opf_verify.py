@@ -14,12 +14,12 @@ from pathlib import Path
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
-from gridfm_datakit_distr.opf.problem import OPFProblem, economic
+from gridfm_datakit_distr.opf.problem import S_BASE_VA, OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, Verification, verify
 from gridfm_datakit_distr.scenarios.controls import model_at_state, read_state, settle
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from tests.circuits import CONTROLLED, write_circuit
-from tests.test_opf_problem import Case, make_case, solve
+from tests.test_opf_problem import VMAX_PU, VMIN_PU, Case, make_case, solve
 
 
 @pytest.fixture(scope="module")
@@ -83,6 +83,42 @@ def test_a_dispatch_outside_an_inverter_rating_is_not_verified(case: Case) -> No
     assert not check.verified
     assert check.reason is not None
     assert check.reason.startswith("inverter rating exceeded: Generator.pv_h")
+
+
+def zero_rated(case: Case) -> OPFResult:
+    """The OPF with the first PV unit rated at 0 VA (and 2 kW available on both)."""
+    uncontrolled(case, 2.0)
+    customers = customers_of(case.prepared)
+    result = case.problem.solve(
+        source_v_pu=1.0,
+        load_p_w=[c.p_w for c in customers],
+        load_q_var=[c.q_var for c in customers],
+        pv_p_avail_w=[2e3, 2e3],
+        pv_s_rated_va=[0.0, 2.5e3],
+        costs=economic(2),
+    )
+    assert result.solved
+    return result
+
+
+@pytest.mark.parametrize("s_base_va", [S_BASE_VA, 1e6])
+def test_a_unit_rated_at_zero_verifies_at_zero_output(case: Case, s_base_va: float) -> None:
+    """The NLP leaves a unit rated 0 VA at a round-off of its power base: measured 4e-8 VA under
+    1 kVA, 2e-5 VA under 10 kVA, 5e-3 VA under 1 MVA."""
+    problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=s_base_va)
+    result = zero_rated(replace(case, problem=problem))
+    check = verify(case.prepared.ctx, case.prepared.model, problem, result)
+    assert check.verified, check.reason
+
+
+def test_a_unit_rated_at_zero_fails_verification_with_nonzero_output(case: Case) -> None:
+    result = zero_rated(case)
+    p = result.pv_p_w.copy()
+    p[0] = 1.0  # W, on a unit rated 0 VA
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem, replace(result, pv_p_w=p))
+    assert not check.verified
+    assert check.reason is not None
+    assert "inverter rating exceeded: Generator.pv_h2" in check.reason
 
 
 def test_the_uncontrolled_power_flow_is_reproduced_afterwards(case: Case) -> None:

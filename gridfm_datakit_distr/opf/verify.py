@@ -8,7 +8,8 @@ of each node's base (in a zone whose voltage to ground is a numerical convention
 relative to the zone's first node: its common mode is no label), the bounded voltages
 within the OPF's bounds up to :data:`TOLERANCE_PU`, every coil of every transformer the OPF
 bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every PV unit within
-its rating, up to :data:`TOLERANCE_PU` of it. The NLP
+its rating, up to :data:`TOLERANCE_PU` of it (a unit rated 0 VA at zero output, up to
+:data:`TOLERANCE_PU` of the NLP's power base). The NLP
 and OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The
 generators get back their outputs afterwards; a failed check is returned, never raised.
 """
@@ -99,12 +100,16 @@ def verify(
         if e.name in bounded and e.rating_va
     }
     over = {name: x for name, x in loading.items() if not x <= 1.0 + TOLERANCE_PU}
-    inverter = np.hypot(result.pv_p_w, result.pv_q_var) / result.pv_s_rated_va
-    beyond = {
-        n: float(x)
-        for n, x in zip(problem.pv_names, inverter, strict=True)
-        if not x <= 1.0 + TOLERANCE_PU
-    }
+    apparent = np.hypot(result.pv_p_w, result.pv_q_var)
+    beyond: dict[str, float] = {}
+    for name, s_va, rated_va in zip(problem.pv_names, apparent, result.pv_s_rated_va, strict=True):
+        if rated_va > 0.0:
+            ratio = float(s_va / rated_va)
+        else:  # rated 0 VA: only zero output passes, to the NLP's accuracy (per unit of its base)
+            zero = rated_va == 0.0 and s_va <= TOLERANCE_PU * problem.s_base_va
+            ratio = 0.0 if zero else np.inf
+        if not ratio <= 1.0 + TOLERANCE_PU:
+            beyond[name] = ratio
     failed = []
     if not report.passes():
         failed.append(f"set points: {len(report.off)} off, worst {report.worst}")

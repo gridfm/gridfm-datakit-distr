@@ -238,7 +238,7 @@ def test_the_source_rows_hold_at_the_power_flow(case: Case) -> None:
     ctx = case.prepared.ctx
     assert ctx.solve().converged  # PV units at their compiled 2 kW, 0 kvar
     v = ctx.ynode_voltages()[case.to_model]
-    s = case.problem._s_base
+    s = case.problem.s_base_va
     load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
     x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load)
     assert np.max(np.abs(source_rows(case, nlp_rows(case, x)))) <= 1e-9
@@ -258,7 +258,7 @@ def test_the_source_rows_hold_at_an_unbalanced_power_flow(tmp_path: Path) -> Non
     ctx.api.Isource.AngleDeg(float(np.degrees(np.angle(i_neg))))
     assert ctx.solve().converged
     v = ctx.ynode_voltages()[case.to_model]
-    s = case.problem._s_base
+    s = case.problem.s_base_va
     load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
     x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load)
     assert np.max(np.abs(source_rows(case, nlp_rows(case, x, 1.0, u2, angle)))) <= 1e-9
