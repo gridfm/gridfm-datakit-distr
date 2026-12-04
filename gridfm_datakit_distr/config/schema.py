@@ -401,6 +401,7 @@ class PV(_Config):
         default=Fixed(1.0),
         description="Power factor of each inverter in the power flow, drawn per unit and "
         "variant. Below 1 the inverter absorbs reactive power, `q = -p · tan(acos(pf))`, limited "
+        "to the OPF's reactive limit (`reactive_fraction`, none below `reactive_threshold`) and "
         "to its rating.",
     )
     reactive_mode: Literal["power_factor", "uniform"] = Field(
@@ -422,15 +423,15 @@ class PV(_Config):
     )
     reactive_fraction: FractionSpec = Field(
         default=Fixed(0.44),
-        description="Largest reactive power of each inverter in the OPF, and in the power flow "
-        "with `reactive_mode: uniform`, as a fraction of its rating (IEEE 1547-2018 Category B: "
+        description="Largest reactive power of each inverter in the OPF and in the power flow "
+        "(either `reactive_mode`), as a fraction of its rating (IEEE 1547-2018 Category B: "
         "0.44; 1: the rating's circle only); drawn per unit and variant.",
     )
     reactive_threshold: FractionSpec = Field(
         default=Fixed(0.05),
         description="A unit whose available power is below this fraction of its rating gives "
-        "no reactive power in the OPF, and in the power flow with `reactive_mode: uniform` "
-        "(IEEE 1547-2018 Category B: 0.05; 0: no threshold); drawn per unit and variant.",
+        "no reactive power in the OPF nor in the power flow (either `reactive_mode`; IEEE "
+        "1547-2018 Category B: 0.05; 0: no threshold); drawn per unit and variant.",
     )
     trip: PVTrip = PVTrip()
 

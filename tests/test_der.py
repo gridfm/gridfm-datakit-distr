@@ -306,6 +306,29 @@ def test_a_uniform_reactive_mode_draws_q_both_ways_within_its_limits(
     assert binds == {"none", "circle", "opf"}
 
 
+def test_a_power_factor_is_held_within_the_reactive_limit(
+    base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
+) -> None:
+    """``q = -min(p tan(acos pf), L)``: the power flow's operating point stays within the OPF's
+    reactive range. At pf 0.85 (tan 0.62 > 0.44) the OPF's limit binds at high output; just after
+    sunrise (available power below the threshold) the unit gives no reactive power."""
+    fleet, _ = outputs(base, targets, power_factor=0.85)
+    tan = np.tan(np.arccos([u.power_factor for u in fleet.units]))
+    rated = np.array([u.s_rated_va for u in fleet.units])
+    binds: set[str] = set()
+    hours = [None] * 40 + [6.1 * 3600]
+    for s, time_s in enumerate(hours):
+        draw = fleet.draw(SEED, 0, 0, s, time_s)
+        limit = reactive_limit(fleet, draw.p_avail_w, draw.p_w)
+        np.testing.assert_array_equal(draw.q_var, -np.minimum(draw.p_w * tan, limit))
+        opf = (limit < draw.p_w * tan) & (limit < np.sqrt(rated**2 - draw.p_w**2))
+        if opf.any():
+            binds.add("opf")
+        if ((draw.p_w > 0) & (limit == 0)).any():
+            binds.add("threshold")
+    assert binds == {"opf", "threshold"}
+
+
 def test_the_engine_delivers_the_sampled_outputs(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:

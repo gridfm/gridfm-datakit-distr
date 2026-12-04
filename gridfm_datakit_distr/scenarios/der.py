@@ -6,13 +6,13 @@ customer's nodes, ``model=1`` (constant P and Q within the load window).
 
 Output per scenario: ``p_avail = kWp · clear_sky(hour) · cloud_factor(cloudiness) · a``, injected
 up to the inverter rating, ``p = min(p_avail, s_rated)`` with ``s_rated = inverter_kva_per_kwp ·
-kWp`` (clipping; no curtailment in PF labels); ``q = -p · tan(acos(pf))`` (the inverter absorbs
-reactive power below unit power factor), limited so that ``p² + q² ≤ s_rated²``. With
-``der.pv.reactive_mode: uniform`` (power factor 1) ``q = u · q_lim`` instead, ``u`` uniform on
-[-1, 1) per unit and scenario from ``PV_Q`` and ``q_lim = min(q_max_var(p_avail),
-sqrt(s_rated² - p²))``, the
-OPF's limit and the rating's circle: IEEE 1547-2018's constant reactive power mode with a setpoint
-drawn per scenario (it does not follow the voltage). The hour is the
+kWp`` (clipping; no curtailment in PF labels); ``q = -min(p · tan(acos(pf)), q_lim)`` (the
+inverter absorbs reactive power below unit power factor), ``q_lim = min(q_max_var(p_avail),
+sqrt(s_rated² - p²))`` the OPF's limit and the rating's circle, so that the power flow's operating
+point is one the OPF can take. With ``der.pv.reactive_mode: uniform`` (power factor 1)
+``q = u · q_lim`` instead, ``u`` uniform on [-1, 1) per unit and scenario from ``PV_Q``: IEEE
+1547-2018's constant reactive power mode with a setpoint drawn per scenario (it does not follow
+the voltage). The hour is the
 time of day of the load profile when the scenario has one (seconds since the profile start, taken as
 midnight), else drawn uniformly from the scenario's ``PROFILE_TIME`` stream; cloudiness, one per
 scenario for the whole network, from ``PV_OUTPUT``; the availability ``a``, one per unit and
@@ -86,17 +86,17 @@ class PVUnit:
     s_rated_va: float
     power_factor: float
     reactive_fraction: float
-    """Largest |q| in the OPF (and of a drawn q), as a fraction of ``s_rated_va``."""
+    """Largest |q| in the OPF and in the power flow, as a fraction of ``s_rated_va``."""
     reactive_threshold: float
-    """No reactive power in the OPF (nor a drawn q) below this available power (fraction of
-    ``s_rated_va``)."""
+    """No reactive power in the OPF nor in the power flow below this available power (fraction
+    of ``s_rated_va``)."""
     orientation: tuple[int, int] | None = None
     """(tilt, azimuth) of the PVGIS series the unit reads (degrees), with
     ``scenarios.pv_profile.pvgis.orientation``."""
 
     def q_max_var(self, p_avail_w: float) -> float:
-        """The largest |q| (var) the OPF may dispatch at an available power (W); with
-        ``reactive_mode: uniform`` also the bound of the power flow's drawn q."""
+        """The largest |q| (var) the OPF may dispatch at an available power (W), also the bound
+        of the power flow's q in either ``reactive_mode``."""
         if p_avail_w < self.reactive_threshold * self.s_rated_va:
             return 0.0
         return self.reactive_fraction * self.s_rated_va
@@ -225,13 +225,12 @@ class PVOutputs:
         self, p_avail: NDArray[np.float64], seed: int, net: int, k: int, s: int
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         p = np.minimum(p_avail, self._rated)  # inverter clipping when kVA < kWp
-        q_limit = np.sqrt(np.maximum(self._rated**2 - p**2, 0.0))
+        q_opf = [u.q_max_var(float(a)) for u, a in zip(self.units, p_avail, strict=True)]
+        q_limit = np.minimum(q_opf, np.sqrt(np.maximum(self._rated**2 - p**2, 0.0)))
         if self.spec.reactive_mode == "uniform":
-            q_opf = [u.q_max_var(float(a)) for u, a in zip(self.units, p_avail, strict=True)]
             rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_Q)
-            return p, rng.uniform(-1.0, 1.0, len(self.units)) * np.minimum(q_opf, q_limit)
-        q = -np.minimum(p * self._tan, q_limit)
-        return p, q
+            return p, rng.uniform(-1.0, 1.0, len(self.units)) * q_limit
+        return p, -np.minimum(p * self._tan, q_limit)
 
 
 def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int, int]]:
