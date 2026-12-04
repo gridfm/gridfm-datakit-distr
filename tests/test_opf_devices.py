@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -92,6 +93,39 @@ def test_a_fixed_dispatch_reproduces_the_opendss_power_flow(devices: Case) -> No
     check = verify(devices.prepared.ctx, devices.prepared.model, devices.problem, result)
     assert check.verified, check.reason
     assert check.max_dv_pu <= TOLERANCE_PU
+
+
+def test_dispatchable_generators_have_box_bounds_only(tmp_path: Path) -> None:
+    """The device network with its PV units as dispatchable generators: the NLP has no rating
+    circle for them (no constraint without an upper bound), and its dispatch verifies."""
+    dss = OPF_DEVICES["master.dss"].replace("Generator.pv_", "Generator.dg_")
+    case = build(tmp_path, {"master.dss": dss})
+    problem = case.problem
+    assert (len(problem.pv_names), len(problem.dg_names)) == (0, 3)
+    solver, bounds = problem._solver, {}
+
+    class Recorder:
+        def __call__(self, **kwargs: Any) -> Any:
+            bounds.update(kwargs)
+            return solver(**kwargs)
+
+        def stats(self) -> Any:
+            return solver.stats()
+
+    problem._solver = Recorder()
+    customers = customers_of(case.prepared)
+    api = case.prepared.ctx.api
+    api.Vsources.First()
+    result = problem.solve(
+        source_v_pu=float(api.Vsources.PU()), load_p_w=[c.p_w for c in customers],
+        load_q_var=[c.q_var for c in customers], pv_p_avail_w=[], pv_s_rated_va=[],
+        costs=economic(0, 3), dg_p_max_w=[10e3, 3e3, 10e3],
+    )  # fmt: skip
+    assert np.all(np.isfinite(bounds["ubg"]))
+    assert result.status == SOLVED
+    np.testing.assert_allclose(result.dg_p_w, [10e3, 3e3, 10e3], rtol=1e-6)  # cheaper: at p_max
+    check = verify(case.prepared.ctx, case.prepared.model, problem, result)
+    assert check.verified, check.reason
 
 
 def test_reverse_flow_is_curtailed_to_the_transformer_rating(devices: Case) -> None:

@@ -211,10 +211,13 @@ class OPFProblem:
         ys_nodes = sp.csr_matrix((ys.ravel(), (np.repeat(src, k), np.tile(src, k))), shape=(n, n))
         scale = sp.diags(vb)
         y = (scale @ sp.csr_matrix(model.ybus()) @ scale / s_base_va + ys_nodes).tocsc()
-        b1 = np.zeros(n, dtype=np.complex128)
-        b1[src] = ys @ e
-        bn = np.zeros(n, dtype=np.complex128)
-        bn[src] = ys @ en  # times w = wr + j wi: wr [re; im] + wi [-im; re]
+        # Right-hand sides of the source rows, already in impedance form (Z_s Y_s E = E), real
+        # parts then imaginary parts; zero elsewhere. The negative sequence enters times
+        # w = wr + j wi: wr [re; im] + wi [-im; re].
+        b_kcl, b_wr, b_wi = np.zeros((3, 2 * n))
+        b_kcl[src], b_kcl[n + src] = e.real, e.imag
+        b_wr[src], b_wr[n + src] = en.real, en.imag
+        b_wi[src], b_wi[n + src] = -en.imag, en.real
         self._e_node = _flat_start(model, source, e)
 
         nlb, ngb = len(lb), len(gb)
@@ -260,16 +263,13 @@ class OPFProblem:
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
             dvr**2 + dvi**2,  # |V_p - V_n|^2
-            gp**2 + gq**2,  # inverter rating
+            gp[: self._n_pv] ** 2 + gq[: self._n_pv] ** 2,  # PV inverter rating (DG: none)
             *phases,  # (n |V_coil| |I_coil| / rating)^2
         )  # fmt: skip
         self._nt = len(phases)
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
-        a_kcl, b_kcl = _impedance_rows(a_kcl.tocsr(), np.r_[b1.real, b1.imag], src, ys, n)
-        none = sp.csr_matrix((2 * n, 0))  # the same row transform on the negative sequence's b
-        b_wr = _impedance_rows(none, np.r_[bn.real, bn.imag], src, ys, n)[1]
-        b_wi = _impedance_rows(none, np.r_[-bn.imag, bn.real], src, ys, n)[1]
+        a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
         keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
         kcl = ca.mtimes(_dm(a_kcl[keep]), xm) - pm[0] * ca.DM(b_kcl[keep])
         g = ca.vertcat(kcl - pm[1] * ca.DM(b_wr[keep]) - pm[2] * ca.DM(b_wi[keep]), h_m)
@@ -347,7 +347,6 @@ class OPFProblem:
         s_rated = _vector(pv_s_rated_va, npv, "pv_s_rated_va") / s
         q_pv = s_rated if pv_q_max_var is None else _vector(pv_q_max_var, npv, "pv_q_max_var") / s
         q_lo, q_hi = np.r_[-q_pv, np.zeros(nd)], np.r_[q_pv, p_max]
-        s_rated = np.r_[s_rated, np.full(nd, np.inf)]  # DG: no rating circle
         c1, c2 = _vector(costs.c1, 1 + ng, "c1"), _vector(costs.c2, 1 + ng, "c2") * s
         free = np.full(2 * n + 2 * self._nlb + 2 * self._ngb, np.inf)
         plb, qlb = self._load_share @ pl, self._load_share @ ql
@@ -357,7 +356,7 @@ class OPFProblem:
         bounds = {
             "lbx": np.r_[-free, np.zeros(ng), q_lo],
             "ubx": np.r_[free, p_avail, q_hi],
-            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(ng + self._nt, -np.inf)],
+            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(npv + self._nt, -np.inf)],
             "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, s_rated**2, np.ones(self._nt)],
         }
         if start is None:
@@ -385,7 +384,7 @@ class OPFProblem:
             source_p_w=float(self._p_source(x, par)) * s,
             dg_p_w=x[o + npv : o + ng] * s,
             dg_q_var=x[o + ng + npv :] * s,
-            pv_s_rated_va=s_rated[:npv] * s,
+            pv_s_rated_va=s_rated * s,
         )
 
 
@@ -457,17 +456,13 @@ def _shares(branches: NDArray[np.int64], n_devices: int) -> sp.csr_matrix:
 
 
 def _impedance_rows(
-    a: sp.csr_matrix,
-    b: FloatArray,
-    src: NDArray[np.int64],
-    ys: NDArray[np.complex128],
-    n: int,
-) -> tuple[sp.csr_matrix, FloatArray]:
-    """The KCL rows ``a x = b`` with the rows of the source nodes ``src`` multiplied by the source
+    a: sp.csr_matrix, src: NDArray[np.int64], ys: NDArray[np.complex128], n: int
+) -> sp.csr_matrix:
+    """The KCL matrix ``a`` with the rows of the source nodes ``src`` multiplied by the source
     impedance ``Z_s = Y_s^-1`` (per unit): ``E - V - Z_s I = 0`` instead of ``Y_s (E - V) = I``.
-    ``a`` and ``b`` are in real form, the real parts of the ``n`` complex rows first, then the
-    imaginary parts; ``ys`` is the source admittance at ``src`` (pu). ``Z_s`` is invertible, so
-    the solutions are the same; the coefficients are of order 1 instead of ``|Y_s|``."""
+    ``a`` is in real form, the real parts of the ``n`` complex rows first, then the imaginary
+    parts; ``ys`` is the source admittance at ``src`` (pu). ``Z_s`` is invertible, so the
+    solutions are the same; the coefficients are of order 1 instead of ``|Y_s|``."""
     z = np.linalg.inv(ys)
     rows = np.r_[src, n + src]
     k = rows.size
@@ -477,7 +472,7 @@ def _impedance_rows(
     t = sp.diags(keep, format="csr") + sp.csr_matrix(
         (block.ravel(), (np.repeat(rows, k), np.tile(rows, k))), shape=(2 * n, 2 * n)
     )
-    return sp.csr_matrix(t @ a), np.asarray(t @ b, dtype=np.float64)
+    return sp.csr_matrix(t @ a)
 
 
 def _phase_loadings2(element: Element, vb: FloatArray, vr: ca.SX, vi: ca.SX) -> list[ca.SX]:

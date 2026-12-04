@@ -271,17 +271,13 @@ def test_impedance_rows_change_only_the_source_rows() -> None:
     rng = np.random.default_rng(0)
     n, m, src = 5, 7, np.array([1, 3])
     a = rng.normal(size=(2 * n, m))
-    b = rng.normal(size=2 * n)
     ys = rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2)) + 3 * np.eye(2)
-    a2, b2 = _impedance_rows(sp.csr_matrix(a), b, src, ys, n)
-    a2 = a2.toarray()
+    a2 = _impedance_rows(sp.csr_matrix(a), src, ys, n).toarray()
     rows = np.r_[src, n + src]
     keep = np.setdiff1d(np.arange(2 * n), rows)
     np.testing.assert_array_equal(a2[keep], a[keep])
-    np.testing.assert_array_equal(b2[keep], b[keep])
     z = np.linalg.inv(ys)
     np.testing.assert_allclose(a2[src] + 1j * a2[n + src], z @ (a[src] + 1j * a[n + src]))
-    np.testing.assert_allclose(b2[src] + 1j * b2[n + src], z @ (b[src] + 1j * b[n + src]))
 
 
 def grounded_case(root: Path, reactor: str, four_wire: bool) -> Case:
