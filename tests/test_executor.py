@@ -19,6 +19,7 @@ from gridfm_datakit_distr.io import datakit_columns as datakit
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.io.writer import STATE_TABLES
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
 from gridfm_datakit_distr.networks.fetch import ChecksumError
 from gridfm_datakit_distr.solve import executor
@@ -142,10 +143,14 @@ def test_a_dataset(tmp_path: Path) -> None:
     meta = pq.read_table(out / "scenarios" / "scenario_meta")
     ids = meta.column("scenario_id").to_pylist()
     assert len(ids) == len(set(ids)) == 2 * 2 * 5  # networks x variants x scenarios
-    assert not (out / "states" / "states").exists()  # parts merged at finalisation
-    states = pq.read_table(out / "states" / "states.parquet")
-    with_state = [s for s in meta.column("state_id").to_pylist() if s is not None]
-    assert sum(states.column("n_scenarios").to_pylist()) == len(with_state)
+    for name in ("states/states", "states/ybus"):  # chunk parts merged per variant
+        assert sorted(p.name for p in (out / name).glob("*.parquet")) == [
+            "part-00000-0000.parquet", "part-00000-0001.parquet",
+            "part-00001-0000.parquet", "part-00001-0001.parquet",
+        ], name  # fmt: skip
+    states = pq.read_table(out / "states" / "states")
+    with_state = {s for s in meta.column("state_id").to_pylist() if s is not None}
+    assert set(states.column("state_id").to_pylist()) == with_state
     assert len(set(states.column("state_id").to_pylist())) == states.num_rows
     # the origin is per scenario: scenarios that share a state can reach it by different routes
     assert "origin" not in states.column_names
@@ -342,7 +347,10 @@ def test_failed_units_are_recorded_without_files(
     failed = [u for u in manifest.units.values() if u.status == "failed"]
     assert {u.network_id for u in failed} == {"t/reg"}
     assert all("RuntimeError: boom" in (u.message or "") for u in failed)
-    assert not list(out.rglob("part-00001-*"))  # t/reg is network 1: no unit file of any attempt
+    # t/reg is network 1: no unit file of any attempt; its states, merged per variant from every
+    # chunk by the first run's finalisation, are not one unit's and stay
+    left = {p.parent.relative_to(out).as_posix() for p in out.rglob("part-00001-*")}
+    assert left <= set(STATE_TABLES)
     assert (out / "README.md").exists()
     with pytest.raises(ValueError, match=r"incomplete.*t/reg"):
         export_posseq(out, tmp_path / "export")
@@ -494,17 +502,12 @@ def test_a_network_draws_the_same_whatever_else_the_dataset_holds(tmp_path: Path
         return table
 
     parts = sorted(both.rglob("part-00001-*.parquet"))
-    assert parts
+    checked = {str(p.parent.relative_to(both)) for p in parts}
+    assert {"states/states", "states/ybus", "scenarios/node_results"} <= checked
     for part in parts:
         rel = part.relative_to(both)
         twin = alone / rel.parent / part.name.replace("part-00001-", "part-00000-")
         assert local(pq.read_table(part)).equals(local(pq.read_table(twin))), rel
-    states = pq.read_table(alone / "states" / "states.parquet")
-    mine = set(states.column("state_id").to_pylist())
-    for name in ("states/states", "states/ybus"):
-        table = pq.read_table(both / f"{name}.parquet")
-        table = table.filter(pa.compute.is_in(table["state_id"], pa.array(sorted(mine))))
-        assert table.equals(pq.read_table(alone / f"{name}.parquet")), name
 
 
 def test_the_load_level_scales_each_variant_and_spares_excluded_networks(

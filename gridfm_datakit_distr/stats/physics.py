@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
@@ -184,8 +183,8 @@ class _Rows:
     weight, the group of its transformer, its phases over its rating."""
 
 
-def _variant(root: Path, key: str, variant_id: str, yprim_state: pa.Table | None) -> _Variant:
-    stored = VariantTables(root, key, variant_id, yprim_state)
+def _variant(root: Path, key: str, variant_id: str) -> _Variant:
+    stored = VariantTables(root, key, variant_id, read_states(root, "states/yprim_state", key=key))
     nodes, elements = stored.tables["variants/nodes"], stored.tables["variants/elements"]
     conductor = np.array([str(c) for c in nodes.column("conductor").to_pylist()])
     bus = [str(b) for b in nodes.column("bus").to_pylist()]
@@ -292,7 +291,6 @@ def physics(root: Path, vmin: float, vmax: float) -> dict[str, NetworkStats]:
         int(r["network_idx"]): str(r["network_id"])
         for r in pq.read_table(root / "catalog" / "networks.parquet").to_pylist()
     }
-    yprim_state = read_states(root, "states/yprim_state")
     stats: dict[str, NetworkStats] = {}
     current: _Variant | None = None
     for part in sorted((root / "scenarios" / "node_results").glob("part-*.parquet")):
@@ -308,7 +306,7 @@ def physics(root: Path, vmin: float, vmax: float) -> dict[str, NetworkStats]:
         )
         variant_id = str(meta.column("variant_id")[0].as_py())
         if current is None or current.variant_id != variant_id:  # one variant at a time
-            current = _variant(root, f"{i}-{k}", variant_id, yprim_state)
+            current = _variant(root, f"{i}-{k}", variant_id)
         s = stats.setdefault(networks[int(i)], NetworkStats(networks[int(i)]))
         _add_chunk(s, current, part, state_of, vmin, vmax)
     return stats

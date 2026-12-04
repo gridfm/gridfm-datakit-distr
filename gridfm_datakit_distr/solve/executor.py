@@ -49,7 +49,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card, networks_table
 from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.writer import STATES_PART, DatasetWriter, part_key
+from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
@@ -441,14 +441,15 @@ def _run_unit(
 
 def _remove_unit_files(out: Path, unit: Unit) -> None:
     """Every file the unit writes, of this attempt or of an earlier one interrupted before the
-    manifest recorded it."""
+    manifest recorded it: its chunk parts and, for chunk 0, the variant's own tables. Never the
+    variant's merged state parts: they hold the states of its other chunks too."""
     i, k = unit.network_idx, unit.variant_idx
-    keys = [part_key(i, k, unit.chunk)]
+    for path in out.rglob(f"part-{part_key(i, k, unit.chunk)}.parquet"):
+        path.unlink()
     if unit.chunk == 0:
-        keys.append(part_key(i, k))
-    for key in keys:
-        for path in out.rglob(f"part-{key}.parquet"):
-            path.unlink()
+        for path in out.rglob(f"part-{part_key(i, k)}.parquet"):
+            if path.parent.relative_to(out).as_posix() not in STATE_TABLES:
+                path.unlink()
 
 
 def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None) -> _Slot:
@@ -528,8 +529,7 @@ def _unit_tables(
     for name, table in found.items():
         out[name] = (chunk_key, table, schema.SCENARIO_TABLES[name])
     for name, table in state_tables(runner.new_states(), runner.y_base).items():
-        expected = STATES_PART if name == "states/states" else schema.TABLES[name]
-        out[name] = (chunk_key, table, expected)
+        out[name] = (chunk_key, table, schema.TABLES[name])
     if slot.kron is not None:
         out["views/kron/node_results"] = (
             chunk_key, slot.kron.results_table(kron_pairs), schema.KRON_NODE_RESULTS,

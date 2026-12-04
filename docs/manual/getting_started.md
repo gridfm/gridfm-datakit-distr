@@ -76,7 +76,7 @@ data/ieee13_small/
 Each piece of data is stored once, at the level where it changes: network, variant, network state
 (regulator taps and capacitor steps), scenario. Tables are Parquet: a directory of parts, one per
 work unit (`scenarios/node_results/part-*.parquet`), or a single file
-(`states/ybus.parquet`). Every table and column, units and conventions: [Outputs](outputs.md).
+(`catalog/networks.parquet`). Every table and column, units and conventions: [Outputs](outputs.md).
 
 Nothing is dropped. Every scenario has a row in `scenarios/scenario_meta` with its `pf_status`
 (`converged`, `off_setpoint`, `not_converged`, `error`) and a message; only `converged` scenarios
@@ -156,7 +156,7 @@ admittance matrix (S) describe the network:
   `node_idx`: the `Yprim` of every power-delivery element added in at the nodes it connects.
   Loads, generators and sources are not in it: they are what injects current. It depends on the
   state (tap positions, capacitor steps): `variants/ybus` with the entries `states/ybus` changes
-  ([Outputs](outputs.md#statesybusparquet)).
+  ([Outputs](outputs.md#statesybuspart-parquet)).
 
 Together with the loads and PV units, they make up the power-flow problem a model learns: the
 setpoints are the input, `Y_state` the graph, the voltages the output. Two equations tie them:

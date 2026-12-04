@@ -242,7 +242,7 @@ def test_a_trip_resettles_the_controls(tmp_path: Path) -> None:
     assert tripped
     assert any(o.pf_status == "converged" for o in tripped)
     referenced = {o.state_id for o in outcomes if o.state_id is not None}
-    assert sum(r.registry.counts.values()) == sum(o.state_id is not None for o in outcomes)
+    assert set(r.registry.states) == referenced  # no state of an intermediate pass
     assert set(r.new_states()) <= referenced
 
 
@@ -302,7 +302,7 @@ def test_a_pass_that_fails_after_a_trip_is_recorded(
     assert o.message is not None
     assert "after tripping 3 PV unit(s)" in o.message
     assert o.state_id is not None
-    assert r.registry.counts[o.state_id] == 1
+    assert set(r.registry.states) == {o.state_id}
 
 
 # ------------------------------------------------------------------- draws and config

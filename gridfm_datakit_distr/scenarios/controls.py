@@ -168,26 +168,23 @@ def model_at_state(model: ElectricalModel, ctx: DssContext) -> ElectricalModel:
 
 @dataclass(slots=True)
 class StateRegistry:
-    """The distinct states of a variant's scenarios, with how many scenarios use each."""
+    """The distinct states of a variant's scenarios."""
 
     states: dict[str, NetworkState] = field(default_factory=dict)
-    counts: dict[str, int] = field(default_factory=dict)
 
     def add(self, state: NetworkState) -> str:
         sid = state.state_id
         self.states.setdefault(sid, state)  # every route to a state gives the same content
-        self.counts[sid] = self.counts.get(sid, 0) + 1
         return sid
 
     def table(self) -> pa.Table:
-        """Rows of ``states/states.parquet`` (outputs.md §5)."""
+        """Rows of ``states/states`` (outputs.md §5)."""
         rows = [
             {
                 "state_id": sid,
                 "variant_id": s.variant_id,
                 "taps": s.taps_json(),
                 "capacitor_states": s.capacitors_json(),
-                "n_scenarios": self.counts[sid],
             }
             for sid, s in self.states.items()
         ]

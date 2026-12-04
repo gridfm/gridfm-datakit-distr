@@ -19,7 +19,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card
 from gridfm_datakit_distr.io.manifest import Manifest, Unit, config_hash
-from gridfm_datakit_distr.io.writer import STATES_PART, DatasetWriter, part_key
+from gridfm_datakit_distr.io.writer import DatasetWriter, part_key
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
@@ -212,26 +212,16 @@ def test_chunk_tables(tmp_path: Path) -> None:
         schema.check_schema(table, schema.TABLES[name], name)
 
 
-def test_states_are_consolidated_with_their_counts(tmp_path: Path) -> None:
-    runner, _, outcomes = run_chunk(tmp_path / "net", CONTROLLED, controls={"tap_jitter_steps": 1})
+def test_states_are_consolidated_per_variant(tmp_path: Path) -> None:
+    runner, _, _ = run_chunk(tmp_path / "net", CONTROLLED, controls={"tap_jitter_steps": 1})
     writer = DatasetWriter(tmp_path / "data")
-    versions = {"generator": __version__, "opendss": "x"}
     new = runner.new_states()
     assert new
     half = dict(list(new.items())[len(new) // 2 :])
-    meta = chunk_tables(runner, outcomes, config_hash="h", versions=versions)
 
     def write_chunk(writer: DatasetWriter, chunk: int, met: dict[str, Any]) -> None:
         for name, table in state_tables(met, runner.y_base).items():
-            expected = STATES_PART if name == "states/states" else schema.TABLES[name]
-            writer.write_part(name, part_key(0, 0, chunk), table, expected)
-        if chunk == 0:
-            writer.write_part(
-                "scenarios/scenario_meta",
-                part_key(0, 0, 0),
-                meta["scenarios/scenario_meta"],
-                schema.SCENARIO_META,
-            )
+            writer.write_part(name, part_key(0, 0, chunk), table, schema.TABLES[name])
 
     # two chunks that met overlapping states
     for chunk, met in ((0, new), (1, half)):
@@ -245,25 +235,16 @@ def test_states_are_consolidated_with_their_counts(tmp_path: Path) -> None:
     write_chunk(resumed, 0, new)
     resumed.consolidate_states()
     for name in ("states/states", "states/ybus", "states/yprim_state"):
-        a = pq.read_table(tmp_path / "data" / f"{name}.parquet")
-        assert a.equals(pq.read_table(tmp_path / "resumed" / f"{name}.parquet")), name
-    states = pq.read_table(tmp_path / "data" / "states" / "states.parquet")
+        directory = tmp_path / "data" / name
+        assert sorted(p.name for p in directory.iterdir()) == ["part-00000-0000.parquet"], name
+        a = pq.read_table(directory / "part-00000-0000.parquet")
+        resumed_part = tmp_path / "resumed" / name / "part-00000-0000.parquet"
+        assert a.equals(pq.read_table(resumed_part)), name
+    states = pq.read_table(tmp_path / "data" / "states" / "states" / "part-00000-0000.parquet")
     schema.check_schema(states, schema.STATES, "states/states")
-    assert sorted(states.column("state_id").to_pylist()) == sorted(new)  # each state once
-    counts = Counter(o.state_id for o in outcomes if o.state_id)
-    assert (
-        dict(
-            zip(
-                states.column("state_id").to_pylist(),
-                states.column("n_scenarios").to_pylist(),
-                strict=True,
-            )
-        )
-        == counts
-    )
-    ybus = pq.read_table(tmp_path / "data" / "states" / "ybus.parquet")
+    assert states.column("state_id").to_pylist() == sorted(new)  # each state once, in order
+    ybus = pq.read_table(tmp_path / "data" / "states" / "ybus" / "part-00000-0000.parquet")
     assert set(ybus.column("state_id").to_pylist()) == set(new)
-    assert not (tmp_path / "data" / "states" / "ybus").exists()
 
 
 def test_consolidation_checks_each_part_against_its_own_states(
@@ -298,7 +279,7 @@ def test_consolidation_checks_each_part_against_its_own_states(
 
     monkeypatch.setattr(pc, "is_in", counting)
     writer.consolidate_states()
-    got = pq.read_table(tmp_path / "states" / "ybus.parquet").to_pylist()
+    got = pq.read_table(tmp_path / "states" / "ybus" / "part-00000-0000.parquet").to_pylist()
     assert [(r["state_id"], r["row"], r["g"]) for r in got] == [
         (s, r, g) for (s, r), g in sorted(expected.items())
     ]

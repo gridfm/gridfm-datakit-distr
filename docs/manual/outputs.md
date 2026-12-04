@@ -33,7 +33,7 @@ This document is the contract between the generator and its consumers (models, b
 - `float64`: voltages, admittances (Yprim, Ybus), anything used in physics checks.
 - `float32`: currents, powers, setpoints.
 
-**Files.** Apache Parquet, zstd compression (dictionaries only for string columns; integer keys `scenario_id`, `*_idx` delta-encoded), each written to a temporary name and renamed into place. A table with a `scenario_id` column and several rows per scenario (every scenario of a part has as many) is written in row groups of whole scenarios, at least 16 scenarios and 4096 rows each, so a reader filtering on `scenario_id` decodes one group, not the whole part; one-row-per-scenario tables (`scenario_meta`, `opf_meta`) and other tables in one row group up to 2^20 rows. Tables are written in parts, one per work unit: variant-level tables `part-{network_idx:05d}-{variant_idx:04d}.parquet`, scenario-level tables `part-{network_idx:05d}-{variant_idx:04d}-{chunk:05d}.parquet` (`network_idx`: the network's index in the dataset, `catalog/networks`). State-level tables are written in chunk parts during generation and merged into single files when the dataset is complete (a state met by several chunks is stored once).
+**Files.** Apache Parquet, zstd compression (dictionaries only for string columns; integer keys `scenario_id`, `*_idx` delta-encoded), each written to a temporary name and renamed into place. A table with a `scenario_id` column and several rows per scenario (every scenario of a part has as many) is written in row groups of whole scenarios, at least 16 scenarios and 4096 rows each, so a reader filtering on `scenario_id` decodes one group, not the whole part; one-row-per-scenario tables (`scenario_meta`, `opf_meta`) and other tables in one row group up to 2^20 rows. Tables are written in parts, one per work unit: variant-level tables `part-{network_idx:05d}-{variant_idx:04d}.parquet`, scenario-level tables `part-{network_idx:05d}-{variant_idx:04d}-{chunk:05d}.parquet` (`network_idx`: the network's index in the dataset, `catalog/networks`). State-level tables are written in chunk parts during generation and merged per variant into `part-{network_idx:05d}-{variant_idx:04d}.parquet` when the dataset is complete (a state belongs to one variant; a state met by several chunks is stored once).
 
 **Conductor labels.** `a`, `b`, `c` for phases, `n` for neutral; North-American split-phase secondaries use `s1`, `s2`, `n`. OpenDSS conductor numbers are kept in `opendss_node`.
 
@@ -68,9 +68,9 @@ This document is the contract between the generator and its consumers (models, b
     source_yprim/part-*.parquet    # ... behind its admittance
     ybus/part-*.parquet            # network admittance matrix as compiled
   states/
-    states.parquet
-    yprim_state.parquet            # tap/state-dependent elements
-    ybus.parquet                   # per state, the entries that differ from the variant's
+    states/part-*.parquet
+    yprim_state/part-*.parquet     # tap/state-dependent elements
+    ybus/part-*.parquet            # per state, the entries that differ from the variant's
   scenarios/
     scenario_meta/part-*.parquet
     node_results/part-*.parquet
@@ -79,7 +79,7 @@ This document is the contract between the generator and its consumers (models, b
   views/
     kron/
       nodes/part-*.parquet           # per variant
-      ybus.parquet                   # Kron-view admittance per state
+      ybus/part-*.parquet            # Kron-view admittance per state
       node_results/part-*.parquet
   opf/                             # with labels.opf.enabled (§8)
     opf_meta/part-*.parquet
@@ -248,7 +248,7 @@ per network state, only the entries that differ from it (§5).
 
 ## 5. Network-state level
 
-### `states/states.parquet`
+### `states/states/part-*.parquet`
 
 | Column | Type | Description |
 |---|---|---|
@@ -256,13 +256,12 @@ per network state, only the entries that differ from it (§5).
 | `variant_id` | string | |
 | `taps` | string (JSON) | `{transformer_name: [tap per winding/phase]}` (per-unit ratio, rounded to 1e-9; the label solves of the state apply these taps) |
 | `capacitor_states` | string (JSON) | `{capacitor_name: [0/1 per step]}` |
-| `n_scenarios` | int32 | scenarios referencing this state |
 
-### `states/yprim_state.parquet`
+### `states/yprim_state/part-*.parquet`
 
 Same columns as `variants/yprim` plus `state_id`, for elements with `is_tap_dependent = true`.
 
-### `states/ybus.parquet`
+### `states/ybus/part-*.parquet`
 
 The network admittance matrix of a state, `Y_state`, at node level (node indices of the variant), stored as its changes: the entries that differ from the variant's matrix (`variants/ybus`), an entry that vanishes stored as zero. `Y_state` is `variants/ybus` of the state's variant (`states/states.variant_id`) with the state's rows here in place of the entries at the same (`row`, `col`): a join on (`row`, `col`) that takes the state's value where it has one. A state equal to its variant's matrix has no rows; networks without regulators or switched capacitors have one state per variant, mostly with none. `Y_state` includes all PD elements (lines, transformers at their taps, switches, reactors, capacitors at their state) and excludes power-conversion elements (loads, generators, PV, storage) and the source's internal impedance. `gridfm_datakit_distr.io.reader` rebuilds it.
 

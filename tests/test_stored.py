@@ -76,10 +76,15 @@ def test_the_store_reads_the_state_yprims_of_its_variant_only(
         return table
 
     monkeypatch.setattr(stored, "read_states", spy)
+    found = 0
     for i in (0, 1):
         for k in (0, 1):
             store = VariantStore(out, i, k, cfg)
-            assert set(read.pop().column("variant_id").to_pylist()) <= {store.variant_id}
+            table = read.pop()  # None: a variant without tap-dependent elements has no file
+            if table is not None:
+                assert set(table.column("variant_id").to_pylist()) == {store.variant_id}
+                found += 1
+    assert found == len(set(everything.column("variant_id").to_pylist()))
 
 
 def test_a_variant_without_converged_scenarios(tmp_path: Path) -> None:

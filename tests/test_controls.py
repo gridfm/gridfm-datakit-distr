@@ -195,6 +195,5 @@ def test_states_are_deduplicated(prepared: PreparedNetwork) -> None:
     table = registry.table()
     schema.check_schema(table, schema.STATES, "states/states")
     rows = {r["state_id"]: r for r in table.to_pylist()}
-    assert rows[a.state_id]["n_scenarios"] == 2
-    assert rows[b.state_id]["n_scenarios"] == 1
+    assert list(rows) == [a.state_id, b.state_id]  # each state once
     assert json.loads(rows[b.state_id]["taps"]) == {"reg": [1.0, 1.0125]}

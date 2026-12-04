@@ -49,8 +49,10 @@ def test_record_sets_follow_the_schema(dataset: Path) -> None:
         assert [f["name"] for f in record_set["field"]] == expected.names, name
     files = {d["@id"]: d for d in doc["distribution"]}
     states = files["states/states-files"]
-    digest = hashlib.sha256((dataset / "states" / "states.parquet").read_bytes()).hexdigest()
-    assert (states["@type"], states["sha256"]) == ("cr:FileObject", digest)
+    assert (states["@type"], states["includes"]) == ("cr:FileSet", "states/states/*.parquet")
+    catalog = files["catalog/networks-files"]
+    digest = hashlib.sha256((dataset / "catalog" / "networks.parquet").read_bytes()).hexdigest()
+    assert (catalog["@type"], catalog["sha256"]) == ("cr:FileObject", digest)
     assert files["scenarios/node_results-files"]["includes"] == "scenarios/node_results/*.parquet"
     assert "passports-files" in files
     assert all(doc[k] == PLACEHOLDER for k in RAI_PLACEHOLDERS)

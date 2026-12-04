@@ -19,7 +19,6 @@ import pyarrow as pa
 import scipy.sparse as sp
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.writer import STATES_PART
 from gridfm_datakit_distr.model import io_parquet
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.state import NetworkState
@@ -67,7 +66,7 @@ def ybus_changes(
 def state_tables(
     states: dict[str, tuple[NetworkState, ElectricalModel]], base: sp.csr_matrix
 ) -> dict[str, pa.Table]:
-    """Rows of the states met by a chunk (``states/states`` without the count); ``base``: the
+    """Rows of the states met by a chunk; ``base``: the
     variant's network admittance (:func:`variant_ybus_table`)."""
     if not states:
         return {}
@@ -98,7 +97,7 @@ def state_tables(
             )
         )
     out = {
-        "states/states": pa.Table.from_pylist(rows, schema=STATES_PART),
+        "states/states": pa.Table.from_pylist(rows, schema=schema.STATES),
         "states/ybus": pa.concat_tables(ybus),
     }
     if yprims:

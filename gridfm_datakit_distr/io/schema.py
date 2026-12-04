@@ -128,7 +128,6 @@ STATES = pa.schema(
         _required("variant_id", pa.string()),
         _required("taps", pa.string()),
         _required("capacitor_states", pa.string()),
-        _required("n_scenarios", pa.int32()),
     ]
 )
 """``states/states``: one row per distinct network state of a variant; JSON columns."""

@@ -35,8 +35,8 @@ from gridfm_datakit_distr.model.io_parquet import (
     NODES,
     TERMINALS,
     YPRIM,
-    YPRIM_STATE,
     from_tables,
+    with_state_yprims,
 )
 
 VARIANT_TABLES = (NODES, ELEMENTS, TERMINALS, YPRIM)
@@ -56,6 +56,8 @@ META_COLUMNS = (
 @dataclass(frozen=True, slots=True, eq=False)
 class VariantData:
     variant_id: str
+    part_key: str
+    """The variant's part key (:func:`part_key`)."""
     model: ElectricalModel
     """Nodes, elements and tap-independent Yprims (tap-dependent ones are in each state's Y)."""
     base_v: NDArray[np.float64]
@@ -119,12 +121,13 @@ class VariantTables:
     def __init__(
         self, root: Path, key: str, variant_id: str, yprim_state: pa.Table | None = None
     ) -> None:
-        """``key``: the variant's part key (:func:`part_key`); ``yprim_state``: the dataset's
+        """``key``: the variant's part key (:func:`part_key`); ``yprim_state``: the variant's
         ``states/yprim_state`` (:func:`read_states`), None to rebuild without states."""
         self.variant_id = variant_id
         self.tables = {
             name: pq.read_table(root / name / f"part-{key}.parquet") for name in VARIANT_TABLES
         }
+        self._base: ElectricalModel | None = None
         self._state_rows: dict[str, pa.Table] | None = None
         if yprim_state is not None:  # cut once per variant: filtering per state is quadratic
             mine = yprim_state.filter(pc.equal(yprim_state["variant_id"], pa.scalar(variant_id)))
@@ -132,12 +135,13 @@ class VariantTables:
 
     def model(self, state_id: str | None = None) -> ElectricalModel:
         """The model at ``state_id``, with the tap-dependent Yprims of that state; without a state
-        (or without ``yprim_state``) the tap-dependent elements have none."""
-        tables = dict(self.tables)
-        if state_id is not None and self._state_rows is not None:
-            empty = schema.YPRIM_STATE.empty_table()
-            tables[YPRIM_STATE] = self._state_rows.get(state_id, empty)
-        return from_tables(tables, self.variant_id, state_id)
+        (or without ``yprim_state``) the tap-dependent elements have none. Rebuilt from the
+        tables once; a state only replaces the tap-dependent Yprims."""
+        if self._base is None:
+            self._base = from_tables(self.tables, self.variant_id)
+        if state_id is None or self._state_rows is None:
+            return self._base
+        return with_state_yprims(self._base, self._state_rows.get(state_id), state_id)
 
 
 def admittance(table: pa.Table, n: int) -> sp.csr_matrix:
@@ -246,6 +250,7 @@ class DatasetReader:
                 branches[e.idx] = found
         return VariantData(
             variant_id=variant_id,
+            part_key=key,
             model=model,
             base_v=np.array([x.kv_base_ln for x in model.nodes]) * 1e3,
             y_base=admittance(y_base, model.n_nodes),
@@ -258,7 +263,8 @@ class DatasetReader:
     def _state(self, state_id: str, variant: VariantData) -> sp.csr_matrix:
         found = self._states.pop(state_id, None)
         if found is None:
-            t = read_states(self.root, "states/ybus", [("state_id", "=", state_id)])
+            where = [("state_id", "=", state_id)]
+            t = read_states(self.root, "states/ybus", where, key=variant.part_key)
             if t is None:
                 raise FileNotFoundError(self.root / "states" / "ybus")
             found = with_changes(variant.y_base, t)

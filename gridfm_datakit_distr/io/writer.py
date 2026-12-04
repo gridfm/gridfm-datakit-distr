@@ -9,16 +9,15 @@ before they are written. Layout (outputs.md §2): one part per unit,
     scenarios/<table>/part-{i:05d}-{k:04d}-{chunk:05d}.parquet    per chunk
 
 with ``i`` the network index, ``k`` the variant index. :meth:`DatasetWriter.consolidate_states`
-merges the state parts (a state met by several chunks is stored once) into
-``states/<table>.parquet`` with the number of scenarios of each state, counted in
-``scenario_meta``; :func:`read_states` reads a state table by the same rule before that.
+merges the chunk parts of each variant's states (a state met by several chunks is stored once;
+a state belongs to one variant) into ``states/<table>/part-{i:05d}-{k:04d}.parquet``;
+:func:`read_states` reads a state table by the same rule before that.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 from pathlib import Path
 from typing import Any, Literal
 
@@ -137,64 +136,72 @@ class DatasetWriter:
         return pa.concat_tables([pq.read_table(p, columns=columns) for p in parts])
 
     def consolidate_states(self) -> None:
-        """Merge the state parts into single tables (:func:`read_states`: one row set per state,
-        that of the first file holding it), with each state's count of scenarios from
-        ``scenario_meta``; remove the parts. Rows are ordered by state."""
-        meta = self.read("scenarios/scenario_meta", columns=["state_id"])
-        counts: dict[str, int] = {}
-        if meta is not None:
-            for sid in meta.column("state_id").drop_null().to_pylist():
-                counts[str(sid)] = counts.get(str(sid), 0) + 1
+        """Merge the chunk parts of each variant's states into its part
+        ``<table>/part-{i:05d}-{k:04d}.parquet`` (:func:`read_states`: one row set per state, that
+        of the first file holding it), rows ordered by state; remove the merged chunk parts and
+        any temporary file of a killed writer."""
         for table in STATE_TABLES:
-            if not any((self.root / table).glob("part-*.parquet")):
+            directory = self.root / table
+            if not directory.is_dir():
                 continue
-            # an earlier finalisation's count is recomputed below
-            columns = STATES_PART.names if table == "states/states" else None
-            data = read_states(self.root, table, columns=columns)
-            assert data is not None
-            # by state, whatever the history of the parts (a resumed run); the sort is stable
-            data = data.take(pc.sort_indices(data, sort_keys=[("state_id", "ascending")]))
-            if table == "states/states":
-                ids = [str(s) for s in data.column("state_id").to_pylist()]
-                n = pa.array([counts.get(s, 0) for s in ids], pa.int32())
-                data = data.append_column(schema.STATES.field("n_scenarios"), n)
-                expected = schema.STATES
-            else:
-                expected = schema.TABLES[table]
-            self.write_table(table, data, expected)
-            shutil.rmtree(self.root / table)  # with any temporary file of a killed writer
+            chunks: dict[str, list[Path]] = {}
+            for path in directory.glob("part-*-*-*.parquet"):
+                _, i, k, _ = path.stem.split("-")
+                chunks.setdefault(f"{i}-{k}", []).append(path)
+            for key, paths in sorted(chunks.items()):
+                data = read_states(self.root, table, key=key)
+                assert data is not None
+                # by state, whatever the history of the parts (a resumed run); the sort is stable
+                data = data.take(pc.sort_indices(data, sort_keys=[("state_id", "ascending")]))
+                self.write_part(table, key, data, schema.TABLES[table])
+                for path in paths:
+                    path.unlink()
+            for tmp in directory.glob(".*.tmp"):
+                tmp.unlink()
+
+
+def _state_sources(root: Path, table: str, key: str | None) -> list[Path]:
+    """The files of state table ``table``, in merge order: the single file of a dataset before
+    per-variant state parts, then the variants' merged parts, then the chunk parts (a merged part
+    ``part-i-k`` comes before its chunk parts ``part-i-k-c``, though ``-`` sorts before ``.``);
+    only variant ``key``'s parts if given."""
+    single = root / f"{table}.parquet"
+    sources = [single] if single.exists() else []
+    directory = root / table
+    if key is None:
+        parts = list(directory.glob("part-*.parquet"))
+    else:
+        parts = [*directory.glob(f"part-{key}.parquet"), *directory.glob(f"part-{key}-*.parquet")]
+    return sources + sorted(parts, key=lambda p: (p.stem.count("-"), p.name))
 
 
 def read_states(
-    root: Path, table: str, filters: Any = None, columns: list[str] | None = None
+    root: Path,
+    table: str,
+    filters: Any = None,
+    columns: list[str] | None = None,
+    *,
+    key: str | None = None,
 ) -> pa.Table | None:
     """A state table as :meth:`DatasetWriter.consolidate_states` merges it, from whatever is on
-    disk: the single file of an earlier consolidation, then the parts in name order, each state's
-    rows taken from the first of them that holds it (a part holds all rows of the states its chunk
-    met, equal in every part). Rows keep their file's order; ``filters`` (pyarrow's) and
-    ``columns`` apply to every file (``state_id`` is read for the merge in any case). None if the
-    table has no file."""
-    single = root / f"{table}.parquet"
-    sources = [single] if single.exists() else []
-    sources += sorted((root / table).glob("part-*.parquet"))
+    disk (:func:`_state_sources`), each state's rows taken from the first file that holds it (a
+    part holds all rows of the states its chunk met, equal in every part). Rows keep their file's
+    order; ``filters`` (pyarrow's) and ``columns`` apply to every file (``state_id`` is read for
+    the merge in any case); ``key`` (:func:`part_key` of a variant) reads that variant's files
+    only. None if the table has no file."""
+    sources = _state_sources(root, table, key)
+    if not sources:
+        return None
     seen: set[str] = set()
     pieces = []
     keyed = columns if columns is None or "state_id" in columns else [*columns, "state_id"]
     for path in sources:
-        # a part lacks n_scenarios (STATES_PART): it reads as null below
-        here = keyed and [c for c in keyed if c in pq.read_schema(path).names]
-        part = pq.read_table(path, filters=filters, columns=here)
+        part = pq.read_table(path, filters=filters, columns=keyed)
         ids = part.column("state_id")
         # membership against the part's own ids: against all ids seen it grows with the parts
         new = [str(s) for s in pc.unique(ids).to_pylist() if s not in seen]
         pieces.append(part.filter(pc.is_in(ids, value_set=pa.array(new, pa.string()))))
         seen.update(new)
-    if not pieces:
-        return None
-    # a part has no n_scenarios (STATES_PART): null for the states only a part holds
+    # files of different schema versions (an older single file next to newer parts) unify
     merged = pa.concat_tables(pieces, promote_options="default")
     return merged if keyed is columns else merged.drop_columns(["state_id"])
-
-
-STATES_PART = pa.schema([f for f in schema.STATES if f.name != "n_scenarios"])
-"""``states/states`` parts: without the count, known only when the dataset is complete."""

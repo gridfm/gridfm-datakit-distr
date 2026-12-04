@@ -69,7 +69,7 @@ def test_scenarios_converge_with_their_draws(tmp_path: Path) -> None:
         assert o.state_id in r.registry.states
         assert o.profile_source == "synthetic"
         assert o.profile_time_s is None
-    assert sum(r.registry.counts.values()) == 4
+    assert set(r.registry.states) == {o.state_id for o in outcomes}
     assert not hasattr(r, "plan")  # the runner builds no extraction plan
 
 

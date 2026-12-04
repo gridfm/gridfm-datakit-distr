@@ -83,7 +83,7 @@ class VariantStore:
         key = part_key(i, k)
         variants = pq.read_table(root / "variants/variants" / f"part-{key}.parquet")
         self.variant_id = str(variants.column("variant_id")[0].as_py())
-        yprim_state = read_states(root, YPRIM_STATE, filters=[("variant_id", "=", self.variant_id)])
+        yprim_state = read_states(root, YPRIM_STATE, key=key)
         self.stored = VariantTables(root, key, self.variant_id, yprim_state)
         self._models: dict[str, tuple[ElectricalModel, ExtractionPlan]] = {}
         """Per state: the model and plan; the most recent ``MAX_CACHED_STATES``."""

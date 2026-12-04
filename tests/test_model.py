@@ -179,6 +179,27 @@ def test_an_unknown_state_is_an_error() -> None:
         io_parquet.from_tables(tables, model.variant_id, "s2")
 
 
+def test_a_state_onto_the_base_model_equals_the_rebuilt_model() -> None:
+    """:func:`with_state_yprims` on the model rebuilt without a state gives the model rebuilt at
+    the state."""
+    model = small_model()
+    tables = io_parquet.to_tables(model, state_id="s1")
+    state = tables.pop(io_parquet.YPRIM_STATE)
+    base = io_parquet.from_tables(tables, model.variant_id)
+    assert io_parquet.with_state_yprims(base, state, "s1") == model
+    with pytest.raises(ValueError, match="no stored Yprim"):
+        io_parquet.with_state_yprims(base, state.slice(0, 0), "s2")
+    with pytest.raises(ValueError, match="no stored Yprim"):
+        io_parquet.with_state_yprims(base, None, "s2")
+    model.elements[2].element_class = "capacitor"  # all zero at a state: no rows, zeros
+    model.elements[2].yprim = np.zeros_like(model.elements[2].yprim)
+    tables = io_parquet.to_tables(model, state_id="s1")
+    state = tables.pop(io_parquet.YPRIM_STATE)
+    assert state.num_rows == 0
+    base = io_parquet.from_tables(tables, model.variant_id)
+    assert io_parquet.with_state_yprims(base, None, "s1") == model
+
+
 def test_tables_with_several_variants(tmp_path: Path) -> None:
     a, b = small_model("net/v0000"), small_model("net/v0001")
     b.elements[0].yprim = 2 * Y_LINE

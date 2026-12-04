@@ -198,11 +198,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.M
 
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
     first = next(m for m in meta if m["pf_status"] == "converged")
-    key = "00000-0000"
-    single = stored / "states" / "yprim_state.parquet"
-    m = module._variant(
-        stored, key, first["variant_id"], pq.read_table(single) if single.exists() else None
-    )
+    m = module._variant(stored, "00000-0000", first["variant_id"])
     plan, _ = module._plan(m, first["state_id"])
     nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
     sid = first["scenario_id"]
@@ -238,14 +234,12 @@ def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
     generate(config(), stored, catalog=catalog(tmp_path), root=tmp_path)
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
     nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
-    single = stored / "states" / "yprim_state.parquet"
     seen = 0
     for key in ("00000-0000", "00001-0000"):
         variant = pq.read_table(stored / "variants" / "variants" / f"part-{key}.parquet")
         vid = variant.column("variant_id")[0].as_py()
         first = next(m for m in meta if m["variant_id"] == vid and m["pf_status"] == "converged")
-        states = pq.read_table(single) if single.exists() else None
-        m = module._variant(stored, key, vid, states)
+        m = module._variant(stored, key, vid)
         plan, layout = module._plan(m, first["state_id"])
         sid = first["scenario_id"]
         v = np.array([complex(r["v_re"], r["v_im"]) for r in nodes if r["scenario_id"] == sid])

@@ -162,7 +162,7 @@ def test_a_state_stores_only_its_changes(dataset: Path) -> None:
     equals its variant's matrix and stores no entry."""
     reader = DatasetReader(dataset)
     yprim_state = read_states(dataset, "states/yprim_state")
-    changed = set(pq.read_table(dataset / "states" / "ybus.parquet")["state_id"].to_pylist())
+    changed = set(pq.read_table(dataset / "states" / "ybus")["state_id"].to_pylist())
     seen = set()
     for sc in reader.scenarios(reader.meta.column("scenario_id").to_pylist()):
         if sc.state_id is None or sc.state_id in seen:

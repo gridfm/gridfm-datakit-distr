@@ -12,6 +12,7 @@ elements and tap-dependent elements read without their state get ``None``.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -256,4 +257,30 @@ def from_tables(
     network_id, _ = split_variant_id(variant_id)
     return ElectricalModel(
         network_id=network_id, variant_id=variant_id, nodes=nodes, elements=elements
+    )
+
+
+def with_state_yprims(
+    base: ElectricalModel, state: pa.Table | None, state_id: str
+) -> ElectricalModel:
+    """``base`` (:func:`from_tables` without a state) with the tap-dependent Yprims of
+    ``state_id`` from ``state``, its ``states/yprim_state`` rows (None: none stored), as
+    :func:`from_tables` would rebuild it at that state; the other elements are shared."""
+    if state is None:
+        state = schema.YPRIM_STATE.empty_table()
+    schema.check_schema(state, schema.YPRIM_STATE, YPRIM_STATE)
+    if not state.num_rows and any(
+        e.element_class == "transformer" and e.is_tap_dependent and e.enabled for e in base.elements
+    ):  # a transformer's Yprim is never all zero: the state is not in the tables
+        raise ValueError(f"{base.variant_id}: no stored Yprim for state {state_id!r}")
+    yprims = _yprims(state, {e.idx: e.n_positions for e in base.elements})
+
+    def at_state(e: Element) -> Element:
+        y = yprims.get(e.idx)
+        if y is None and e.is_pd and e.enabled and e.is_tap_dependent:
+            y = np.zeros((e.n_positions, e.n_positions), dtype=np.complex128)  # all zero
+        return e if y is None else replace(e, yprim=y)
+
+    return ElectricalModel(
+        base.network_id, base.variant_id, list(base.nodes), [at_state(e) for e in base.elements]
     )
