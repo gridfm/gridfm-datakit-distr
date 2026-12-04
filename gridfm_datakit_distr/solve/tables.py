@@ -165,7 +165,6 @@ def chunk_tables(
                     "element_idx": load_idx,
                     "p_w": o.load_p_w,
                     "q_var": o.load_q_var,
-                    "zip": pa.nulls(load_idx.size, pa.string()),
                 },
             )
             for o in drawn

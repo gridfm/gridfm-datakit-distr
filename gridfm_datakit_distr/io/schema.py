@@ -232,7 +232,6 @@ LOADS = pa.schema(
         _required("element_idx", pa.int32()),
         _required("p_w", pa.float32()),
         _required("q_var", pa.float32()),
-        _nullable("zip", pa.string()),
     ]
 )
 

@@ -330,7 +330,6 @@ voltages (the extraction's own formula; the tutorial shows it). Flows are derive
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | load element |
 | `p_w`, `q_var` | float32 | setpoint at nominal voltage |
-| `zip` | string (JSON), nullable | always null: every load is constant power |
 
 Connection (bus, phases, wye/delta) is static: the element's terminals and their nodes'
 conductors. The power divides equally between the branches of the element's terminal (`variants/element_terminals`): wye, when
