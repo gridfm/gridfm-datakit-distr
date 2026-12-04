@@ -263,8 +263,10 @@ def test_the_stored_tables_reproduce_the_unbalanced_voltages(datasets: tuple[Pat
 def test_the_opf_with_an_unbalanced_source_is_verified(datasets: tuple[Path, Path]) -> None:
     """The OPF sees the scenario's unbalanced source: its dispatch gives OpenDSS, which holds the
     same source, the OPF's voltages within 1e-6 pu."""
+    from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
+
     opf = table(datasets[1], "opf/opf_meta").to_pylist()
-    solved = [r for r in opf if r["opf_status"] == "Solve_Succeeded"]
+    solved = [r for r in opf if r["opf_status"] in LABEL_STATUSES]
     assert len(solved) >= len(opf) // 2
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
 

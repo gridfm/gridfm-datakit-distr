@@ -326,9 +326,10 @@ uv run --extra opf gridfm_datakit_distr generate scripts/config/opf_small.yaml -
 
 `opf/opf_meta` has one row per scenario, solved or not: its `opf_status` (Ipopt's, or why the
 scenario was not solved), its class, and `curtailment_w`, the active power the OPF takes off the PV
-units against the power flow. Only `Solve_Succeeded` rows are labels. Here all ten are solved; in
-three of the four class-`B` scenarios the OPF curtails PV, in the fourth reactive power alone
-removes the violation.
+units against the power flow. Only `Solve_Succeeded` and `fixed_feasible` rows are labels. Here all
+ten are labels: four class-`A` night scenarios have nothing to dispatch, so their power flow is the
+label (`fixed_feasible`, no solve); in three of the four class-`B` scenarios the OPF curtails PV, in
+the fourth reactive power alone removes the violation.
 
 ```python
 import json
@@ -339,7 +340,7 @@ import pyarrow.parquet as pq
 
 DATASET = Path("data/opf_small")
 opf = pq.read_table(DATASET / "opf" / "opf_meta").to_pylist()  # one row per scenario
-solved = [r for r in opf if r["opf_status"] == "Solve_Succeeded"]
+solved = [r for r in opf if r["opf_status"] in ("Solve_Succeeded", "fixed_feasible")]
 assert all(r["verified"] for r in solved)  # OpenDSS reproduces every dispatch
 # curtailment_w is round-off (about 1e-3 W) where nothing is curtailed
 curtailed = {r["scenario_id"] for r in solved if r["curtailment_w"] > 1.0}  # W
@@ -355,8 +356,9 @@ Output:
 
 ```text
 status             class scenarios curtailed
-Solve_Succeeded    A             6         0
+Solve_Succeeded    A             2         0
 Solve_Succeeded    B             4         3
+fixed_feasible     A             4         0
 ```
 
 ### Voltages: power flow against OPF

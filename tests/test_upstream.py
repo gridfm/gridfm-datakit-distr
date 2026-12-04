@@ -580,8 +580,10 @@ def test_the_stored_tables_reproduce_the_voltages(dataset: Path) -> None:
 
 def test_the_opf_is_verified_with_the_substation(dataset: Path) -> None:
     """The lumped loads are fixed loads of the OPF; its dispatch verifies in OpenDSS."""
+    from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
+
     opf = pq.read_table(dataset / "opf/opf_meta").to_pylist()
-    solved = [r for r in opf if r["opf_status"] == "Solve_Succeeded"]
+    solved = [r for r in opf if r["opf_status"] in LABEL_STATUSES]
     assert len(solved) >= len(opf) // 2
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
     kron = pq.read_table(dataset / "views/kron/node_results")

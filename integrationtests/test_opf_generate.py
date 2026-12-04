@@ -18,6 +18,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.writer import DatasetWriter
+from gridfm_datakit_distr.opf.labels import FIXED_FEASIBLE, LABEL_STATUSES
 from gridfm_datakit_distr.opf.problem import SOLVED
 from gridfm_datakit_distr.solve.executor import generate
 
@@ -64,7 +65,7 @@ def test_generate_writes_verified_opf_labels(
 
     rows, ids = rows_of(out, "csiro_enwl/n02_f5")
     assert len(rows) == len(ids) == 6
-    assert {r["opf_status"] for r in rows} == {SOLVED}
+    assert {r["opf_status"] for r in rows} <= LABEL_STATUSES
     assert all(r["verified"] for r in rows)
     assert any(r["opf_class"] == "B" and r["curtailment_w"] > 1.0 for r in rows)
 
@@ -74,14 +75,15 @@ def test_generate_writes_verified_opf_labels(
     # no_free_variable: a class-B scenario at night, every PV unit without available power
     assert {r["opf_status"] for r in rows} <= {
         SOLVED,
+        FIXED_FEASIBLE,
         "Infeasible_Problem_Detected",
         "no_free_variable",
     }
-    assert all(r["verified"] for r in rows if r["opf_status"] == SOLVED)
+    assert all(r["verified"] for r in rows if r["opf_status"] in LABEL_STATUSES)
     # XFM1's published loads put phase a 16 % over its share of the 500 kVA rating: in the heavier
     # scenarios the power flow overloads it already, and the OPF, shedding no load, cannot clear it
-    assert all(r["opf_class"] == "B" for r in rows if r["opf_status"] != SOLVED)
-    assert sum(r["opf_status"] == SOLVED for r in rows) >= 3
+    assert all(r["opf_class"] == "B" for r in rows if r["opf_status"] not in LABEL_STATUSES)
+    assert sum(r["opf_status"] in LABEL_STATUSES for r in rows) >= 3
     nodes = DatasetWriter(out).read("scenarios/node_results", columns=["scenario_id"])
     assert nodes is not None
     assert ids <= set(nodes.column("scenario_id").to_pylist())  # power-flow labels kept
@@ -107,7 +109,7 @@ def test_storage_on_the_small_opf_config(
     assert pc.max(pc.abs(bess["p_w"])).as_py() > 1e3
     rows, ids = rows_of(out, "csiro_enwl/n02_f5")
     assert len(rows) == len(ids) == 10
-    solved = [r for r in rows if r["opf_status"] == SOLVED]
+    solved = [r for r in rows if r["opf_status"] in LABEL_STATUSES]
     assert solved
     assert all(r["verified"] for r in solved)
 
@@ -133,7 +135,7 @@ def test_dg_on_the_small_opf_config(network_master: Callable[[str], Path], tmp_p
     dg_idx = set(dg["element_idx"].to_pylist())
     rows, ids = rows_of(out, "csiro_enwl/n02_f5")
     assert len(rows) == len(ids) == 10
-    solved = [r for r in rows if r["opf_status"] == SOLVED]
+    solved = [r for r in rows if r["opf_status"] in LABEL_STATUSES]
     assert solved
     assert all(r["verified"] for r in solved)
     dispatch = writer.read("opf/opf_der")

@@ -22,9 +22,16 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.writer import DatasetWriter
-from gridfm_datakit_distr.opf.labels import NO_FREE_VARIABLE
+from gridfm_datakit_distr.opf.labels import (
+    FIXED_FEASIBLE,
+    LABEL_STATUSES,
+    NO_FREE_VARIABLE,
+    OPFLabeller,
+    OPFRow,
+)
 from gridfm_datakit_distr.opf.problem import SOLVED
 from gridfm_datakit_distr.solve.executor import generate
+from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
 from tests.circuits import dg_catalog
 from tests.circuits import opf_catalog as catalog
 from tests.test_executor import same_dataset
@@ -122,7 +129,7 @@ def test_the_slice_feeder_is_solved_and_verified(dataset: Path) -> None:
     opf = read(dataset, "opf/opf_meta").to_pylist()
     rows = [r for r in opf if r["scenario_id"] in lv]
     assert rows
-    assert {r["opf_status"] for r in rows} == {SOLVED}
+    assert {r["opf_status"] for r in rows} == {SOLVED, FIXED_FEASIBLE}  # the night: nothing free
     assert all(r["verified"] and r["verify_reason"] is None for r in rows)
     assert all(r["verify_max_dv_pu"] <= 1e-6 for r in rows)
     assert all((r["cost_preset"], r["source_c1"], r["source_c2"]) == ("economic", 1.0, 0.0)
@@ -145,7 +152,7 @@ def test_a_network_with_a_transformer_is_solved_and_verified(dataset: Path) -> N
     mvlv = set(pc.filter(meta, pc.equal(meta["network_id"], "t/mvlv"))["scenario_id"].to_pylist())
     rows = [r for r in read(dataset, "opf/opf_meta").to_pylist() if r["scenario_id"] in mvlv]
     assert len(rows) == len(mvlv) == 8
-    assert {r["opf_status"] for r in rows} == {SOLVED}
+    assert {r["opf_status"] for r in rows} <= LABEL_STATUSES
     assert all(r["verified"] for r in rows)
 
 
@@ -172,16 +179,104 @@ def test_a_network_outside_the_scope_keeps_its_power_flow_labels(dataset: Path) 
     assert "PVSystem.pv" in networks["t/other"]["opf_not_supported"]
 
 
-def test_a_variant_without_pv_is_solved(tmp_path: Path) -> None:
+def test_a_variant_without_pv_is_labelled_without_a_solve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Class A with nothing free: the power flow is the label, verified in OpenDSS, and no NLP is
+    built."""
+
+    def no_problem(self: OPFLabeller, state_id: str) -> Any:
+        pytest.fail("no OPF problem is built for a class-A scenario with nothing free")
+
+    monkeypatch.setattr(OPFLabeller, "_problem", no_problem)
     out = tmp_path / "out"
     data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"]})
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     opf = read(out, "opf/opf_meta").to_pylist()
-    assert {r["opf_status"] for r in opf} == {SOLVED}
-    assert all(r["verified"] and r["curtailment_w"] == 0.0 for r in opf)
+    assert len(opf) == 8  # a raise in the labeller fails its unit: no rows
+    assert {(r["opf_status"], r["opf_class"]) for r in opf} == {(FIXED_FEASIBLE, "A")}
+    assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in opf)
+    assert all(r["curtailment_w"] == 0.0 and r["iterations"] == 0 for r in opf)
+    assert all(r["opf_start"] is None and r["opf_message"] is None for r in opf)
+    assert all(r["n_vmin_active"] is not None for r in opf)
     assert read(out, "opf/opf_der").num_rows == 0
+    nodes = read(out, "opf/opf_node_results")
+    assert set(nodes.column("scenario_id").to_pylist()) == {r["scenario_id"] for r in opf}
+    pf = read(out, "scenarios/node_results").sort_by([("scenario_id", "ascending"),
+                                                      ("node_idx", "ascending")])  # fmt: skip
+    nodes = nodes.sort_by([("scenario_id", "ascending"), ("node_idx", "ascending")])
+    assert nodes.column("v_re").equals(pf.column("v_re"))  # the power flow's voltages
     # with nothing to dispatch, the objective is the power the source delivers in the power flow
     assert all(np.isfinite(r["objective"]) and r["objective"] > 0 for r in opf)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {
+            "labels.opf.costs": "sampled",
+            "labels.opf.sampled": {
+                "source_c2": {"distribution": "uniform", "low": 1e-5, "high": 1e-4}
+            },
+            "scenarios.source_unbalance": 0.02,
+        },
+    ],
+    ids=["economic", "sampled_unbalanced"],
+)
+def test_a_fixed_label_is_the_solution_of_the_nlp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
+) -> None:
+    """A ``fixed_feasible`` row holds what the NLP gives: its source power is the NLP's at the
+    power-flow voltages, and Ipopt, solving the square system, lands on the same voltages."""
+    checked: list[dict[str, Any]] = []  # asserted below: a raise in the labeller fails a unit only
+    real = OPFLabeller.label
+
+    def spy(self: OPFLabeller, o: ScenarioOutcome) -> OPFRow:
+        row = real(self, o)
+        if row.status != FIXED_FEASIBLE or row.result is None or row.costs is None or o.v is None:
+            return row
+        problem = self._problem(str(o.state_id))
+        s = problem.s_base_va
+        x = np.zeros(problem._p_source.size1_in(0))
+        v = o.v / problem._vb
+        v[problem._grounded] = 0.0  # an ideal ground, as the NLP has it
+        x[: v.size], x[v.size : 2 * v.size] = v.real, v.imag
+        par = problem.parameters(o.source_v_pu, o.source_u2, o.source_u2_angle_rad,
+                                 row.costs.c1, row.costs.c2 * s)  # fmt: skip
+        result = problem.solve(
+            source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
+            pv_p_avail_w=np.zeros(len(self.units)), pv_s_rated_va=self.s_rated_va,
+            costs=row.costs, pv_q_max_var=np.zeros(len(self.units)),
+            bess_p_w=o.bess_p_w if o.bess_p_w is not None else np.zeros(0),
+            dg_p_max_w=np.zeros(len(self.dg_units)), source_u2=o.source_u2,
+            source_u2_angle_rad=o.source_u2_angle_rad,
+        )  # fmt: skip
+        base = np.array([n.kv_base_ln for n in self.runner.model.nodes]) * 1e3
+        checked.append({
+            "p": row.result.source_p_w, "p_nlp": float(problem._p_source(x, par)) * s,
+            "objective": row.result.objective, "status": result.status,
+            "objective_ipopt": result.objective, "dv_pu": np.max(np.abs(result.v - o.v) / base),
+        })  # fmt: skip
+        return row
+
+    monkeypatch.setattr(OPFLabeller, "label", spy)
+    out = tmp_path / "out"
+    data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"], **changes})
+    generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
+    assert len(checked) == 8
+    for c in checked:
+        assert c["p"] == pytest.approx(c["p_nlp"], rel=1e-10)  # round-off of E^H Y_s (E - V)
+        assert c["status"] == SOLVED
+        assert c["dv_pu"] <= 1e-8
+        # the source's power is |Y_s| times as sensitive to the voltages as they are to the
+        # solvers' tolerances: 3.5e-10 pu moves it by 1e-5 of itself on this stiff source
+        assert c["objective"] == pytest.approx(c["objective_ipopt"], rel=1e-4)
+    if changes:
+        meta = read(out, "opf/opf_meta").to_pylist()
+        assert all(r["source_c2"] > 0 for r in meta)
+        drawn = read(out, "scenarios/scenario_meta").column("source_u2").to_numpy()
+        assert np.allclose(drawn, 0.02)  # stored as float32
 
 
 def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
@@ -197,10 +292,11 @@ def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
     assert len(bess) == 3 * 8  # one unit per PV customer
     assert max(abs(r["p_w"]) for r in bess) > 10e3
     opf = {r["scenario_id"]: r for r in read(out, "opf/opf_meta").to_pylist()}
-    solved = [r for r in opf.values() if r["opf_status"] == SOLVED]
+    solved = [r for r in opf.values() if r["opf_status"] in LABEL_STATUSES]
     assert len(solved) >= 3
     # at night a violation the storage causes has no PV to move it: not solved, recorded
-    assert {r["opf_status"] for r in opf.values()} == {SOLVED, NO_FREE_VARIABLE}
+    assert {r["opf_status"] for r in opf.values()} <= LABEL_STATUSES | {NO_FREE_VARIABLE}
+    assert NO_FREE_VARIABLE in {r["opf_status"] for r in opf.values()}
     # OpenDSS holds the storage set-points: the OPF's voltages agree only if it used them too
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
     pv = {r["element_idx"] for r in der if r["der_type"] == "pv"}
@@ -213,7 +309,9 @@ def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
     moved = [
         (base[sid]["source_p_w"] - opf[sid]["source_p_w"], p)
         for sid, p in net.items()
-        if abs(p) > 5e3 and opf[sid]["opf_status"] == base[sid]["opf_status"] == SOLVED
+        if abs(p) > 5e3
+        and opf[sid]["opf_status"] in LABEL_STATUSES
+        and base[sid]["opf_status"] in LABEL_STATUSES
     ]
     assert moved
     assert all(np.sign(d) == np.sign(p) for d, p in moved)
@@ -240,8 +338,9 @@ def test_a_drawn_pv_reactive_power_meets_its_setpoints(tmp_path: Path) -> None:
         s = r["s_rated_va"]
         limit = min(0.44 * s, float(np.sqrt(max(s**2 - r["p_w"] ** 2, 0.0))))
         assert abs(r["q_var"]) <= limit * (1 + 1e-9)
-    solved = [r for r in read(out, "opf/opf_meta").to_pylist() if r["opf_status"] == SOLVED]
-    assert solved
+    opf = read(out, "opf/opf_meta").to_pylist()
+    solved = [r for r in opf if r["opf_status"] in LABEL_STATUSES]
+    assert SOLVED in {r["opf_status"] for r in solved}
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
 
 
@@ -290,7 +389,7 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
 
 def test_dg_out_of_service_are_fixed_at_zero_in_the_opf(tmp_path: Path) -> None:
     """Availability 0: every DG is fixed at p = q = 0, so each scenario gets the class, the status
-    and the objective it has without DG: class A solved and verified with zero-width bounds,
+    and the objective it has without DG: class A ``fixed_feasible`` (its power flow, verified),
     class B ``no_free_variable`` with the DG named in the message."""
     out, without = tmp_path / "out", tmp_path / "without"
     dg = {"der.dg": {"enabled": True}, "scenarios.dg_profile": {"availability": 0.0}}
@@ -302,8 +401,8 @@ def test_dg_out_of_service_are_fixed_at_zero_in_the_opf(tmp_path: Path) -> None:
     assert {s: tuple(r[k] for k in key) for s, r in opf.items()} == {
         s: tuple(r[k] for k in key) for s, r in base.items()
     }
-    assert {r["opf_status"] for r in opf.values()} == {SOLVED, NO_FREE_VARIABLE}
-    solved = [s for s, r in opf.items() if r["opf_status"] == SOLVED]
+    assert {r["opf_status"] for r in opf.values()} == {FIXED_FEASIBLE, NO_FREE_VARIABLE}
+    solved = [s for s, r in opf.items() if r["opf_status"] in LABEL_STATUSES]
     assert all(opf[s]["verified"] for s in solved)
     for s in solved:
         assert opf[s]["objective"] == pytest.approx(base[s]["objective"], rel=1e-6)
@@ -348,7 +447,7 @@ def test_a_derated_dg_is_bounded_by_its_available_capacity(tmp_path: Path) -> No
     assert all(-tol <= r["p_w"] <= half + tol and -tol <= r["q_var"] <= half + tol for r in on)
     assert any(r["p_w"] >= half - tol for r in on)  # the derated bound is active
     meta = read(out, "opf/opf_meta").to_pylist()
-    assert all(r["verified"] for r in meta if r["opf_status"] == SOLVED)
+    assert all(r["verified"] for r in meta if r["opf_status"] in LABEL_STATUSES)
 
 
 def test_sampled_dg_costs_come_after_the_pv_costs(tmp_path: Path) -> None:
@@ -422,7 +521,8 @@ def test_without_violations_every_scenario_is_class_a_at_full_output(tmp_path: P
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     opf = read(out, "opf/opf_meta").to_pylist()
-    assert {(r["opf_status"], r["opf_class"]) for r in opf} == {(SOLVED, "A")}
+    assert {r["opf_status"] for r in opf} <= LABEL_STATUSES
+    assert {r["opf_class"] for r in opf} == {"A"}
     avail = {
         (r["scenario_id"], r["element_idx"]): r["p_avail_w"]
         for r in read(out, "scenarios/der").to_pylist()
@@ -450,7 +550,7 @@ def sampled(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     def spy(self: OPFLabeller, rows: Any) -> Any:
         for r in rows:
-            if r.result is not None and r.result.solved:
+            if r.result is not None and r.status in LABEL_STATUSES:
                 DISPATCH[r.scenario_id] = np.r_[r.result.pv_p_w, r.result.dg_p_w]
         return tables(self, rows)
 
@@ -487,14 +587,17 @@ def test_sampled_costs_differ_by_unit_and_scenario(sampled: Path) -> None:
 
 def test_active_limits_are_counted(dataset: Path) -> None:
     opf = read(dataset, "opf/opf_meta").to_pylist()
-    solved = [r for r in opf if r["opf_status"] == SOLVED]
+    solved = [r for r in opf if r["opf_status"] in LABEL_STATUSES]
     assert all(r["n_vmin_active"] is not None for r in solved)
     curtailing = [r for r in solved if r["curtailment_w"] > 1.0]
     assert curtailing
     # PV curtailed for an overvoltage: an upper voltage bound (or a rating) binds
     assert all(r["n_vmax_active"] + r["n_rating_active"] >= 1 for r in curtailing)
     assert all(r["controls_hold"] is None for r in solved)  # no regulator in these networks
-    assert {r["opf_start"] for r in solved} == {"flat"}  # no second start needed here
+    by_status = {
+        s: {r["opf_start"] for r in solved if r["opf_status"] == s} for s in LABEL_STATUSES
+    }
+    assert by_status == {SOLVED: {"flat"}, FIXED_FEASIBLE: {None}}  # no second start needed here
 
 
 def test_controls_hold_is_reported_on_a_regulated_network(tmp_path: Path) -> None:
@@ -508,7 +611,7 @@ def test_controls_hold_is_reported_on_a_regulated_network(tmp_path: Path) -> Non
     generate(GenerationConfig.model_validate(data), out, catalog=executor_catalog(tmp_path),
              root=tmp_path)  # fmt: skip
     opf = read(out, "opf/opf_meta").to_pylist()
-    solved = [r for r in opf if r["opf_status"] == SOLVED]
+    solved = [r for r in opf if r["opf_status"] in LABEL_STATUSES]
     assert solved
     assert all(r["verified"] for r in solved)
     assert all(isinstance(r["controls_hold"], bool) for r in solved)

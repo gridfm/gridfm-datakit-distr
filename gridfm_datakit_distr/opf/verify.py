@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,7 +26,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v
-from gridfm_datakit_distr.opf.problem import OPFProblem, OPFResult
+from gridfm_datakit_distr.opf.problem import OPFResult
 from gridfm_datakit_distr.opf.support import transformer_loading
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
@@ -37,6 +38,28 @@ from gridfm_datakit_distr.validate.setpoints import setpoint_report
 
 TOLERANCE_PU = 1e-6
 """Largest voltage difference and bound excess accepted, per unit of the node's base."""
+
+
+class Verifiable(Protocol):
+    """What a verification reads of the problem a dispatch solves (an
+    :class:`~gridfm_datakit_distr.opf.problem.OPFProblem` is one)."""
+
+    @property
+    def pv_names(self) -> tuple[str, ...]: ...
+    @property
+    def dg_names(self) -> tuple[str, ...]: ...
+    @property
+    def pairs(self) -> NDArray[np.int64]: ...
+    @property
+    def vpn_lo_v(self) -> NDArray[np.float64]: ...
+    @property
+    def vpn_hi_v(self) -> NDArray[np.float64]: ...
+    @property
+    def conventional(self) -> Sequence[NDArray[np.int64]]: ...
+    @property
+    def transformer_names(self) -> tuple[str, ...]: ...
+    @property
+    def s_base_va(self) -> float: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,9 +82,9 @@ class Verification:
 
 
 def verify(
-    ctx: DssContext, model: ElectricalModel, problem: OPFProblem, result: OPFResult
+    ctx: DssContext, model: ElectricalModel, problem: Verifiable, result: OPFResult
 ) -> Verification:
-    """Check ``result`` (a solve of ``problem`` for the scenario ``ctx`` holds) in OpenDSS."""
+    """Check ``result`` (a dispatch of ``problem`` for the scenario ``ctx`` holds) in OpenDSS."""
     api = ctx.api
     before: list[tuple[float, float]] = []
     names = problem.pv_names + problem.dg_names

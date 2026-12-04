@@ -55,6 +55,7 @@ def test_the_caches_are_bounded(dataset: Path, monkeypatch: pytest.MonkeyPatch) 
 
 def test_the_opf_tables_of_some_scenarios(tmp_path: Path) -> None:
     pytest.importorskip("casadi")
+    from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
     from tests.circuits import opf_catalog
     from tests.test_opf_labels import config as opf_config
 
@@ -63,7 +64,7 @@ def test_the_opf_tables_of_some_scenarios(tmp_path: Path) -> None:
              root=tmp_path)  # fmt: skip
     r = DatasetReader(out)
     meta = pq.read_table(out / "opf" / "opf_meta").to_pylist()
-    solved = [m["scenario_id"] for m in meta if m["opf_status"] == "Solve_Succeeded"][:2]
+    solved = [m["scenario_id"] for m in meta if m["opf_status"] in LABEL_STATUSES][:2]
     assert solved
     tables = r.opf(solved)
     assert sorted(set(tables["opf/opf_meta"].column("scenario_id").to_pylist())) == sorted(solved)

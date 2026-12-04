@@ -14,7 +14,7 @@ labels:
     time_limit_s: 300       # wall-clock limit of one solve
 ```
 
-The config is refused when the extra is missing. Each scenario then costs one Ipopt solve (0.2 to 1.5 s on a small CSIRO feeder) and one more OpenDSS power flow. With the OPF off, CasADi is never imported and the dataset has no `opf/` tables. The dataset card (`README.md`) counts the scenarios by OPF status.
+The config is refused when the extra is missing. Each scenario with something to dispatch then costs one Ipopt solve (0.2 to 1.5 s on a small CSIRO feeder) and one more OpenDSS power flow. With the OPF off, CasADi is never imported and the dataset has no `opf/` tables. The dataset card (`README.md`) counts the scenarios by OPF status.
 
 ## The problem
 
@@ -42,10 +42,11 @@ The OPF covers networks of lines, switches, transformers, capacitors and reactor
 | Status | Meaning |
 |---|---|
 | `Solve_Succeeded` | solved: the label (check `verified` too) |
+| `fixed_feasible` | class A with every PV unit fixed (none placed, or no available power and no reactive range) and no dispatchable generator in service: nothing can move, the NLP's equations are the power flow's and its solution meets every bound, so the power flow is the label (every unit at 0, the power flow's voltages), verified in OpenDSS; not solved (`iterations` 0, `opf_start` null), e.g. at night without dispatchable generators |
 | another Ipopt status | e.g. `Infeasible_Problem_Detected` (no dispatch meets the limits: a violation the PV units and dispatchable generators cannot remove), `Maximum_WallTime_Exceeded` (`labels.opf.time_limit_s`), `Solved_To_Acceptable_Level`: not a label |
 | `not_supported` | the network is outside the scope above |
 | `no_pf_label` | the scenario's power flow gave no label (not converged, or off its set points); not solved |
-| `no_free_variable` | class B with every PV unit fixed (none placed, or no available power and no reactive range) and no dispatchable generator in service (none placed, or all with availability 0): nothing can move to remove the violation, e.g. at night when charging storage pulls the voltages below their limits; not solved. A class-A scenario in that case is solved as before (its label is the power flow) |
+| `no_free_variable` | class B with every PV unit fixed (none placed, or no available power and no reactive range) and no dispatchable generator in service (none placed, or all with availability 0): nothing can move to remove the violation, e.g. at night when charging storage pulls the voltages below their limits; not solved. A class-A scenario in that case is `fixed_feasible` |
 | `error` | building, solving or verifying raised; the message is in `opf_message` |
 
 `opf_class` says what the OPF had to do: `A` when the uncontrolled power flow already keeps the voltages within the limits and every coil of the transformers within its share of the rating (with `economic` the OPF then keeps the PV at its available power and moves the reactive power to reduce the losses), `B` when it does not, `C` without a power-flow label.
@@ -55,8 +56,9 @@ in the campaign on the default configuration (before generator 0.3.0.dev3, with 
 U(0.2, 1.2)), 6 of 6 986 class-A scenarios ended at the iteration
 limit, at an acceptable level or with `Feasible_Point_Found`: on IEEE 123 (3) and a CSIRO feeder
 (1), all at night with no PV power available, so that nothing can move and the problem is the power
-flow's own equations, and on IEEE 8500 (2). They are recorded with their status and carry no OPF
-label.
+flow's own equations, and on IEEE 8500 (2). Since generator 0.3.0.dev15 the night ones are
+`fixed_feasible` and carry their power flow as the label; the others are recorded with their
+status and carry no OPF label.
 
 ## Reproducibility
 

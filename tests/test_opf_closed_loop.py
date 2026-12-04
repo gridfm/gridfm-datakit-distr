@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
 from tests.circuits import opf_catalog
@@ -29,7 +30,7 @@ def test_the_opf_tables_reproduce_the_opf_voltages(tmp_path: Path) -> None:
     ids = reader.meta.column("scenario_id").to_pylist()
     opf = reader.opf(ids)
     solved = [r["scenario_id"] for r in opf["opf/opf_meta"].to_pylist()
-              if r["opf_status"] == "Solve_Succeeded"]  # fmt: skip
+              if r["opf_status"] in LABEL_STATUSES]  # fmt: skip
     assert solved
     der = {}
     for r in opf["opf/opf_der"].to_pylist():
