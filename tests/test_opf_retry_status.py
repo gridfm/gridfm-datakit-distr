@@ -41,3 +41,27 @@ def test_a_failed_retry_keeps_the_flat_starts_status(
     for r in retried:
         assert r["opf_status"] == "Maximum_Iterations_Exceeded"
         assert r["opf_message"] == "flat start: Infeasible_Problem_Detected"
+
+
+def test_a_wall_time_expiry_is_not_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A flat start that ran out of time (here forced) is not solved again from the power flow,
+    which could take as long again: the row keeps the expiry as its status."""
+    solve = problem_module.OPFProblem.solve
+    retries: list[Any] = []
+
+    def expired(self: Any, *args: Any, start: Any = None, **kwargs: Any) -> Any:
+        if start is not None:
+            retries.append(start)
+        result = solve(self, *args, start=start, **kwargs)
+        return replace(result, status="Maximum_WallTime_Exceeded")
+
+    monkeypatch.setattr(problem_module.OPFProblem, "solve", expired)
+    out = tmp_path / "out"
+    generate(
+        config(**{"networks.include": ["t/lv"]}), out, catalog=opf_catalog(tmp_path), root=tmp_path
+    )
+    meta = pq.read_table(out / "opf" / "opf_meta").to_pylist()
+    expired_rows = [r for r in meta if r["opf_status"] == "Maximum_WallTime_Exceeded"]
+    assert expired_rows
+    assert all(r["opf_start"] == "flat" and r["opf_message"] is None for r in expired_rows)
+    assert not retries

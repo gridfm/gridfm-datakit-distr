@@ -370,7 +370,7 @@ OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS
 |---|---|---|---|
 | `labels.opf.enabled` | boolean | `false` | Solve and verify the OPF of every scenario. The config is refused unless the `opf` extra (CasADi) is installed. Networks outside the OPF's scope get `not_supported` rows. |
 | `labels.opf.costs` | one of `economic`, `sampled` | `economic` | Cost preset. `economic`: source 1 per W, PV units 0 (minimum import), dispatchable generators 0.1 (a tenth of the source's, as Geth, Claeys and Deconinck, PSCC 2022); `sampled`: coefficients drawn per scenario from `sampled`. |
-| `labels.opf.time_limit_s` | number > 0 | `300.0` | Wall-clock limit (s) of each Ipopt solve (`max_wall_time`). A scenario not solved from the flat start is solved once more from its power flow, so it can take twice this. Machine-dependent; the 3000-iteration limit is the deterministic bound. |
+| `labels.opf.time_limit_s` | number > 0 | `300.0` | Wall-clock limit (s) of each Ipopt solve (`max_wall_time`). A scenario not solved from the flat start is solved once more from its power flow, so it can take twice this; not one that ran out of time (`Maximum_WallTime_Exceeded`), which keeps that status. Machine-dependent; the 3000-iteration limit is the deterministic bound. |
 
 #### `labels.opf.sampled`
 

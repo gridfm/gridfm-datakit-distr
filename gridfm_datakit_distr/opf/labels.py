@@ -70,6 +70,9 @@ whose solution meets every bound, so the power flow at p = q = 0 is the label. N
 Ipopt; verified in OpenDSS and written to ``opf/opf_der`` and ``opf/opf_node_results``."""
 LABEL_STATUSES = frozenset({SOLVED, FIXED_FEASIBLE})
 """``opf_status`` values that carry an OPF label (rows in ``opf_der`` and ``opf_node_results``)."""
+NO_RETRY_STATUSES = frozenset({"Maximum_WallTime_Exceeded"})
+"""Ipopt statuses after which the flat start is not followed by a second solve from the power
+flow: a solve that ran out of time could take as long again."""
 MAX_CACHED_PROBLEMS = 4
 """OPF problems kept, those of the most recent states (about 6.5 MiB each on IEEE 13): with
 regulators nearly every scenario meets a new state."""
@@ -193,7 +196,7 @@ class OPFLabeller:
             result = solve()
             start = "flat"
             note: str | None = None
-            if not result.solved:
+            if not result.solved and result.status not in NO_RETRY_STATUSES:
                 # A second solve from the power-flow solution, a feasible point when the scenario
                 # is of class A: from the flat start Ipopt can end such a scenario infeasible or
                 # unfinished (seen on IEEE 13, 34, 123).

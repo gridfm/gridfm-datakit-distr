@@ -896,7 +896,8 @@ class OPFLabels(_Config):
         gt=0,
         description="Wall-clock limit (s) of each Ipopt solve (`max_wall_time`). A scenario not "
         "solved from the flat start is solved once more from its power flow, so it can take "
-        "twice this. Machine-dependent; the 3000-iteration limit is the deterministic bound.",
+        "twice this; not one that ran out of time (`Maximum_WallTime_Exceeded`), which keeps "
+        "that status. Machine-dependent; the 3000-iteration limit is the deterministic bound.",
     )
 
 
