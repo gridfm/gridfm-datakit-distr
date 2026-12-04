@@ -329,8 +329,9 @@ def shunt_admittance(ix: ModelIndex, bus: str, elements: Sequence[int]) -> compl
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class Export:
-    """The per-unit model of the view at one network state (datakit's columns)."""
+class StateModel:
+    """The view's per-unit model at one network state, in datakit's columns (plain arrays: it
+    crosses process boundaries)."""
 
     r: NDArray[np.float64]
     x: NDArray[np.float64]
@@ -340,6 +341,69 @@ class Export:
     """Yff, Yft, Ytf, Ytt."""
     gs: NDArray[np.float64]
     bs: NDArray[np.float64]
+    ybus_row: NDArray[np.int64]
+    """Non-zero entries of the network admittance, row-major (datakit's ``y_bus`` order)."""
+    ybus_col: NDArray[np.int64]
+    ybus_g: NDArray[np.float64]
+    ybus_b: NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class VariantStatic:
+    """What datakit's tables of a variant repeat in every scenario: the buses and branches, and
+    the model of every network state met."""
+
+    variant_id: str
+    n_buses: int
+    from_bus: NDArray[np.int64]
+    to_bus: NDArray[np.int64]
+    v_ll_kv: NDArray[np.float64]
+    """``vn_kv`` of every bus."""
+    min_vm_pu: NDArray[np.float64]
+    max_vm_pu: NDArray[np.float64]
+    rate_mva: NDArray[np.float64]
+    phi_deg: NDArray[np.float64]
+    """Vector-group shift removed from every branch."""
+    s_base_mva: float
+    """Limits of the source's generator (±)."""
+    states: dict[str, StateModel]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SolvedBatch:
+    """Converged views of consecutive scenarios of one variant (``S`` scenarios, ``n`` buses)."""
+
+    scenario_id: NDArray[np.int64]
+    """(S,), increasing."""
+    state_id: tuple[str, ...]
+    v: NDArray[np.complex128]
+    """(S, n) bus voltages of the view (pu)."""
+    truth: NDArray[np.complex128]
+    """(S, n) V1 of the full model (pu), in the view's reference."""
+    demand_va: NDArray[np.complex128]
+    """(S, n) equivalent demand (VA, three-phase)."""
+    slack_va: NDArray[np.complex128]
+    """(S,) power the source delivers (VA, three-phase)."""
+    der_p_mw: NDArray[np.float64]
+    """(S, n) DER output and available power aggregated at each bus."""
+    der_q_mvar: NDArray[np.float64]
+    der_p_avail_mw: NDArray[np.float64]
+
+    def slice(self, start: int, stop: int) -> SolvedBatch:
+        """Scenarios ``[start, stop)`` of the batch."""
+        return SolvedBatch(
+            self.scenario_id[start:stop], self.state_id[start:stop], self.v[start:stop],
+            self.truth[start:stop], self.demand_va[start:stop], self.slack_va[start:stop],
+            self.der_p_mw[start:stop], self.der_q_mvar[start:stop],
+            self.der_p_avail_mw[start:stop],
+        )  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Export:
+    """The per-unit model of the view at one network state and its factorisation."""
+
+    model: StateModel
     ybus: sp.csr_matrix
     """Network admittance (per unit), sorted indices: the row-major order of datakit's table."""
     lu: spla.SuperLU
@@ -386,6 +450,11 @@ class PosSeqView:
         self._xf = {j: g for j, g in enumerate(bb.groups) if g.kind == "transformer"}
         initial = {j: transformer_params(ix, g, self.v_ln) for j, g in self._xf.items()}
         self.shift_deg = self._zone_shifts({j: p.phi_deg for j, p in initial.items()})
+        self._phi = np.array(
+            [initial[j].phi_deg if j in initial else 0.0 for j in range(len(bb.groups))]
+        )
+        self._from = np.array([self._index[g.from_bus] for g in bb.groups], dtype=np.int64)
+        self._to = np.array([self._index[g.to_bus] for g in bb.groups], dtype=np.int64)
         self.rate_mva = np.array([self._rating(g) for g in bb.groups])
         self._realised = {e for g in bb.groups for e in g.elements}
         self._realised |= {e for _, es in bb.shunts for e in es}
@@ -402,8 +471,6 @@ class PosSeqView:
                 raise PosSeqError(f"{bb.groups[j].from_bus}-{bb.groups[j].to_bus}: a line between "
                                   f"voltage bases {vf:g} V and {vt:g} V")  # fmt: skip
         self._exports: dict[str, Export] = {}
-        self._unit_states: set[str] = set()
-        self._initial = initial
 
     # ---------------------------------------------------------------------------- set-up
 
@@ -546,8 +613,7 @@ class PosSeqView:
             k = self._index[bus]
             gs[k] += y.real
             bs[k] += y.imag
-        f = np.array([self._index[g.from_bus] for g in bb.groups], dtype=np.int64)
-        t_ = np.array([self._index[g.to_bus] for g in bb.groups], dtype=np.int64)
+        f, t_ = self._from, self._to
         ybus = sp.csr_matrix(
             (
                 np.concatenate([yff, yft, ytf, ytt, gs + 1j * bs]),
@@ -561,7 +627,12 @@ class PosSeqView:
         ybus.sort_indices()
         lu = spla.splu(sp.csc_matrix(ybus[1:, 1:]))
         y_l0 = np.asarray(ybus[1:, 0].toarray(), dtype=np.complex128).ravel()
-        return Export(r, x, b, tap, (yff, yft, ytf, ytt), gs, bs, ybus, lu, y_l0)
+        coo = ybus.tocoo()
+        model = StateModel(
+            r, x, b, tap, (yff, yft, ytf, ytt), gs, bs, coo.row.astype(np.int64),
+            coo.col.astype(np.int64), coo.data.real, coo.data.imag,
+        )  # fmt: skip
+        return Export(model, ybus, lu, y_l0)
 
     # ------------------------------------------------------------------------------ per scenario
 
@@ -597,7 +668,6 @@ class PosSeqView:
             v = _solve_pf(export, float(abs(truth[0])), demand, self.source.tolerance)
             if v is None:
                 return PosSeqOutcome("not_converged", truth=truth, demand_va=demand)
-            self._unit_states.add(outcome.state_id)
             # power into the network at each bus (VA): minus the demand, the source's at bus 0
             s = v * np.conj(export.ybus @ v) * BASE_MVA * 1e6
             mismatch = np.abs(s[1:] + demand[1:])
@@ -628,103 +698,26 @@ class PosSeqView:
             schema=schema.POSSEQ_MAPPING,
         )
 
-    def generators_table(self) -> pa.Table:
-        """``views/posseq/generators``: the source, the only generator (its power is the slack's
-        ``Pg``, ``Qg`` at bus 0 of each scenario)."""
-        s_mva = self.s_base_va / 1e6
-        return pa.Table.from_pylist(
-            [
-                {
-                    "variant_id": self.variant_id, "idx": 0, "bus": 0,
-                    "min_p_mw": -s_mva, "max_p_mw": s_mva,
-                    "min_q_mvar": -s_mva, "max_q_mvar": s_mva,
-                    "cp0_eur": 0.0, "cp1_eur_per_mw": 0.0, "cp2_eur_per_mw2": 0.0,
-                    "in_service": 1, "is_slack_gen": 1,
-                }
-            ],
-            schema=schema.POSSEQ_GENERATORS,
-        )  # fmt: skip
+    def static_data(self) -> VariantStatic:
+        """The variant's buses and branches, and the model of every state solved so far."""
+        return VariantStatic(
+            variant_id=self.variant_id,
+            n_buses=len(self.backbone.buses),
+            from_bus=self._from,
+            to_bus=self._to,
+            v_ll_kv=self.v_ll / 1e3,
+            min_vm_pu=self.vm_limits[0],
+            max_vm_pu=self.vm_limits[1],
+            rate_mva=self.rate_mva,
+            phi_deg=self._phi,
+            s_base_mva=self.s_base_va / 1e6,
+            states={sid: e.model for sid, e in self._exports.items()},
+        )
 
-    def begin_unit(self) -> None:
-        """Start a work unit: :meth:`state_tables` then covers every state the unit meets."""
-        self._unit_states = set()
-
-    def state_tables(self) -> dict[str, pa.Table]:
-        """``views/posseq/{buses,branches,ybus}`` of the states met since :meth:`begin_unit`."""
-        parts: dict[str, list[pa.Table]] = defaultdict(list)
-        n, m = len(self.backbone.buses), len(self.backbone.groups)
-        types = np.zeros((n, 3), dtype=np.int8)
-        types[1:, 0], types[0, 2] = 1, 1
-        f = np.array([self._index[g.from_bus] for g in self.backbone.groups], dtype=np.int64)
-        t = np.array([self._index[g.to_bus] for g in self.backbone.groups], dtype=np.int64)
-        phi = np.array([self._initial[j].phi_deg if j in self._initial else 0.0 for j in range(m)])
-        for sid in sorted(self._unit_states):
-            ex = self._exports[sid]
-            yff, yft, ytf, ytt = ex.y
-            parts["views/posseq/buses"].append(
-                pa.table(
-                    {
-                        "state_id": [sid] * n,
-                        "bus": np.arange(n, dtype=np.int64),
-                        "PQ": types[:, 0],
-                        "PV": types[:, 1],
-                        "REF": types[:, 2],
-                        "vn_kv": self.v_ll / 1e3,
-                        "min_vm_pu": self.vm_limits[0],
-                        "max_vm_pu": self.vm_limits[1],
-                        "GS": ex.gs,
-                        "BS": ex.bs,
-                    },
-                    schema=schema.POSSEQ_BUSES,
-                )
-            )
-            parts["views/posseq/branches"].append(
-                pa.table(
-                    {
-                        "state_id": [sid] * m,
-                        "idx": np.arange(m, dtype=np.int64),
-                        "from_bus": f,
-                        "to_bus": t,
-                        "r": ex.r,
-                        "x": ex.x,
-                        "b": ex.b,
-                        "Yff_r": yff.real,
-                        "Yff_i": yff.imag,
-                        "Yft_r": yft.real,
-                        "Yft_i": yft.imag,
-                        "Ytf_r": ytf.real,
-                        "Ytf_i": ytf.imag,
-                        "Ytt_r": ytt.real,
-                        "Ytt_i": ytt.imag,
-                        "tap": ex.tap,
-                        "shift": np.zeros(m),
-                        "ang_min": np.full(m, -ANGLE_LIMIT_DEG),
-                        "ang_max": np.full(m, ANGLE_LIMIT_DEG),
-                        "rate_a": self.rate_mva,
-                        "br_status": np.ones(m, dtype=np.int8),
-                        "x_vector_shift_deg": phi,
-                    },
-                    schema=schema.POSSEQ_BRANCHES,
-                )
-            )
-            y = ex.ybus.tocoo()
-            parts["views/posseq/ybus"].append(
-                pa.table(
-                    {
-                        "state_id": [sid] * y.nnz,
-                        "index1": y.row.astype(np.int64),
-                        "index2": y.col.astype(np.int64),
-                        "G": y.data.real,
-                        "B": y.data.imag,
-                    },
-                    schema=schema.POSSEQ_YBUS,
-                )
-            )
-        return {name: pa.concat_tables(tables) for name, tables in parts.items()}
-
-    def tables(self, pairs: Sequence[tuple[StoredScenario, PosSeqOutcome]]) -> dict[str, pa.Table]:
-        """``views/posseq/{bus_results,scenarios}`` of a chunk: what changes per scenario for the
-        converged views, and the status of every view attempted."""
+    def solve_batch(self, scenarios: Sequence[StoredScenario]) -> tuple[SolvedBatch, pa.Table]:
+        """The views of ``scenarios`` (in order): the converged ones, and the status of each
+        (``posseq_scenarios``)."""
+        pairs = [(o, self.solve(o)) for o in scenarios]
         status = pa.table(
             {
                 "scenario_id": np.array([o.scenario_id for o, _ in pairs], dtype=np.int64),
@@ -734,46 +727,30 @@ class PosSeqView:
             },
             schema=schema.POSSEQ_SCENARIOS,
         )
-        parts = [self._bus_results(o, p) for o, p in pairs if p.status == "converged"]
-        results = pa.concat_tables(parts) if parts else schema.POSSEQ_BUS_RESULTS.empty_table()
-        return {"views/posseq/bus_results": results, "views/posseq/scenarios": status}
+        done = [(o, p) for o, p in pairs if p.status == "converged"]
+        shape = (len(done), len(self.backbone.buses))
+        der = np.zeros((3, *shape))
+        for k, (o, _) in enumerate(done):
+            if o.pv_p_w is not None and o.pv_q_var is not None and o.pv_p_avail_w is not None:
+                np.add.at(der[0, k], self._der, o.pv_p_w / 1e6)
+                np.add.at(der[1, k], self._der, o.pv_q_var / 1e6)
+                np.add.at(der[2, k], self._der, o.pv_p_avail_w / 1e6)
 
-    def _bus_results(self, o: StoredScenario, p: PosSeqOutcome) -> pa.Table:
-        assert p.v is not None
-        assert p.truth is not None
-        assert p.demand_va is not None
-        assert p.slack_va is not None
-        n = len(self.backbone.buses)
-        der_p, der_q, der_avail = (np.zeros(n) for _ in range(3))
-        if o.pv_p_w is not None and o.pv_q_var is not None and o.pv_p_avail_w is not None:
-            np.add.at(der_p, self._der, o.pv_p_w / 1e6)
-            np.add.at(der_q, self._der, o.pv_q_var / 1e6)
-            np.add.at(der_avail, self._der, o.pv_p_avail_w / 1e6)
-        pg, qg = np.zeros(n), np.zeros(n)
-        pg[0], qg[0] = p.slack_va.real / 1e6, p.slack_va.imag / 1e6
-        return pa.table(
-            {
-                "scenario_id": np.full(n, o.scenario_id, dtype=np.int64),
-                "bus": np.arange(n, dtype=np.int64),
-                "Pd": p.demand_va.real / 1e6,
-                "Qd": p.demand_va.imag / 1e6,
-                "Pg": pg,
-                "Qg": qg,
-                "Vm": np.abs(p.v),
-                "Va": _wrap_deg(np.degrees(np.angle(p.v))),
-                "x_truth_Vm": np.abs(p.truth),
-                "x_truth_Va": _wrap_deg(np.degrees(np.angle(p.truth))),
-                "x_der_p_mw": der_p,
-                "x_der_q_mvar": der_q,
-                "x_der_p_avail_mw": der_avail,
-            },
-            schema=schema.POSSEQ_BUS_RESULTS,
+        def rows(values: list[NDArray[np.complex128] | None]) -> NDArray[np.complex128]:
+            return np.array(values, dtype=np.complex128).reshape(shape)
+
+        batch = SolvedBatch(
+            scenario_id=np.array([o.scenario_id for o, _ in done], dtype=np.int64),
+            state_id=tuple(o.state_id for o, _ in done),
+            v=rows([p.v for _, p in done]),
+            truth=rows([p.truth for _, p in done]),
+            demand_va=rows([p.demand_va for _, p in done]),
+            slack_va=np.array([p.slack_va for _, p in done], dtype=np.complex128),
+            der_p_mw=der[0],
+            der_q_mvar=der[1],
+            der_p_avail_mw=der[2],
         )
-
-
-def _wrap_deg(a: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Angles in [-180, 180) degrees, as datakit."""
-    return np.asarray((a + 180.0) % 360.0 - 180.0, dtype=np.float64)
+        return batch, status
 
 
 def _solve_pf(

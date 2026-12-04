@@ -27,7 +27,7 @@ from gridfm_datakit_distr.validate.balance import power_balance
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.targets import collect_targets
 from gridfm_datakit_distr.views import posseq
-from gridfm_datakit_distr.views.datakit_layout import ViewNetwork, compose
+from gridfm_datakit_distr.views.datakit_layout import compose_batch
 from gridfm_datakit_distr.views.posseq import (
     A1,
     ModelIndex,
@@ -252,26 +252,21 @@ def solved(
 
 def datakit_of(view: PosSeqView, pairs: list[tuple[Any, Any]]) -> dict[str, Any]:
     """datakit's tables of the view's scenarios, as the export composes them."""
-    states = view.state_tables()
-    static = ViewNetwork.of(
-        states["views/posseq/buses"], states["views/posseq/branches"],
-        states["views/posseq/ybus"], view.generators_table(),
-    )  # fmt: skip
-    done = [o for o, p in pairs if p.status == "converged"]
-    state_of = {o.scenario_id: o.state_id for o in done}
-    variant_of = {o.scenario_id: o.variant_id for o in done}
-    index = {sid: k for k, sid in enumerate(sorted(state_of))}
-    results = view.tables(pairs)["views/posseq/bus_results"]
-    return compose(results, static, state_of, variant_of, index)
+    batch, _ = view.solve_batch([o for o, _ in pairs])
+    indices = np.arange(batch.scenario_id.size, dtype=np.int64)
+    return compose_batch(view.static_data(), batch, indices)
 
 
 @pytest.mark.parametrize("circuit", [VARIANT_FEEDER, BANK], ids=["variant_feeder", "bank"])
 def test_the_view_satisfies_datakits_power_balance(tmp_path: Path, circuit: dict[str, str]) -> None:
     view, pairs = solved(tmp_path, circuit, der={"pv": {"penetration": 1.0}})
     assert [p.status for _, p in pairs] == ["converged"] * len(pairs)
-    for name, table in {**view.tables(pairs), **view.state_tables()}.items():
-        schema.check_schema(table, schema.POSSEQ_TABLES[name], name)
+    _, statuses = view.solve_batch([o for o, _ in pairs])
+    schema.check_schema(statuses, schema.POSSEQ_SCENARIOS, "posseq_scenarios")
     tables = datakit_of(view, pairs)
+    for kind, table in tables.items():
+        key = pa.field(datakit.SCENARIO_COLUMN, pa.int64(), nullable=False)
+        schema.check_schema(table, pa.schema([key, *schema.DATAKIT_TABLES[kind]]), kind)
     bus, branch = tables["bus"], tables["branch"]
     mismatch_mw = power_balance(bus, branch)
     assert mismatch_mw.max() < 1e-6 * view.s_base_va / 1e6  # AC; measured <= 1e-8
@@ -298,7 +293,7 @@ def test_a_resistive_and_inductive_shunt(tmp_path: Path) -> None:
     assert [p.status for _, p in pairs] == ["converged"] * len(pairs), pairs[0][1].message
     k = view.backbone.index()["a"]
     export = view._export_at(pairs[0][0].state_id)
-    assert export.gs[k] > 0  # the reactor's resistance (no other conductance at the bus)
+    assert export.model.gs[k] > 0  # the reactor's resistance (no other conductance at the bus)
     tables = datakit_of(view, pairs)
     mismatch_mw = power_balance(tables["bus"], tables["branch"])
     assert mismatch_mw.max() < 1e-6 * view.s_base_va / 1e6
@@ -318,7 +313,7 @@ def test_the_view_needs_no_engine() -> None:
 
 def test_der_enter_the_net_demand(tmp_path: Path) -> None:
     view, pairs = solved(tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 1.0}})
-    bus = view.tables(pairs)["views/posseq/bus_results"]
+    bus = datakit_of(view, pairs)["bus"]
     n = len(view.backbone.buses)
     for k, (o, _) in enumerate(pairs):
         rows = slice(k * n, (k + 1) * n)
@@ -395,9 +390,9 @@ def test_failures_are_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert p.status == "off_setpoint"
     assert p.message is not None
     assert "power mismatch" in p.message
-    tables = view.tables([(o, p)])
-    assert tables["views/posseq/scenarios"].column("view_status").to_pylist() == ["off_setpoint"]
-    assert tables["views/posseq/bus_results"].num_rows == 0
+    batch, statuses = view.solve_batch([o])
+    assert statuses.column("view_status").to_pylist() == ["off_setpoint"]
+    assert batch.scenario_id.size == 0
     monkeypatch.undo()
     assert view.solve(o).status == "converged"
 

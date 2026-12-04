@@ -6,7 +6,6 @@ import copy
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.networks.catalog import Network
@@ -15,7 +14,7 @@ from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.circuits import VARIANT_FEEDER, write_circuit
-from tests.test_posseq import CONFIG, stored, view_of
+from tests.test_posseq import CONFIG, view_of
 
 
 def test_limits_on_a_nominal_voltage_other_than_the_base(tmp_path: Path) -> None:
@@ -31,15 +30,13 @@ def test_limits_on_a_nominal_voltage_other_than_the_base(tmp_path: Path) -> None
     result = generate_variant(net, targets, cfg.variants, 5, 0, options=options, root=tmp_path)
     runner = VariantRunner(net, result, cfg, 0, root=tmp_path)
     view = view_of(runner, cfg)
-    view.solve(stored(runner, runner.run(0)))
-    buses = view.state_tables()["views/posseq/buses"].to_pylist()
-    lv = [b for b in buses if b["vn_kv"] == pytest.approx(0.4)]
-    mv = [b for b in buses if b["vn_kv"] == pytest.approx(11.0)]
-    assert lv
-    assert mv
+    static = view.static_data()
+    lv, mv = np.isclose(static.v_ll_kv, 0.4), np.isclose(static.v_ll_kv, 11.0)
+    assert lv.any()
+    assert mv.any()
     vmin, vmax = cfg.networks.voltage_limits.vmin_pu, cfg.networks.voltage_limits.vmax_pu
     ratio = 230.0 / (400.0 / np.sqrt(3.0))
-    for b in lv:
-        assert (b["min_vm_pu"], b["max_vm_pu"]) == pytest.approx((vmin * ratio, vmax * ratio))
-    for b in mv:  # no nominal declared: the base
-        assert (b["min_vm_pu"], b["max_vm_pu"]) == pytest.approx((vmin, vmax))
+    np.testing.assert_allclose(static.min_vm_pu[lv], vmin * ratio, rtol=1e-12)
+    np.testing.assert_allclose(static.max_vm_pu[lv], vmax * ratio, rtol=1e-12)
+    np.testing.assert_allclose(static.min_vm_pu[mv], vmin, rtol=1e-12)  # no nominal: the base
+    np.testing.assert_allclose(static.max_vm_pu[mv], vmax, rtol=1e-12)

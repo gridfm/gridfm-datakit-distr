@@ -3,11 +3,14 @@
 The view is computed after generation from the stored truth, so that a dataset holds the
 three-phase model only. For each network:
 
-1. each variant (in parallel processes) is read back (``views/stored.py``), its view built and
-   solved for every converged scenario (``views/posseq.py``), and the view's tables written to
-   ``<out>/<network_id>/.posseq-work/`` (per scenario, per network state, per variant);
-2. ``views/datakit_layout.py`` writes ``<out>/<network_id>/raw/`` from them, one partition of
-   scenarios at a time, and the working directory is removed.
+1. each variant is read back (``views/stored.py``), its view built and solved for every
+   converged scenario (``views/posseq.py``), one chunk at a time;
+2. ``views/datakit_layout.py`` writes ``<out>/<network_id>/raw/`` from the solved chunks, in
+   ``scenario_id`` order, one partition of scenarios at a time.
+
+With one process the chunks stream straight into ``raw/``; with several, the variants are solved
+in parallel processes, each chunk kept in ``<out>/<network_id>/.posseq-work/`` until its turn, and
+the working directory is removed.
 
 Next to ``raw/`` (graphkit's ``data_path``) stay ``posseq_scenarios.parquet``, the status of the
 view of every scenario whose full model converged (a view that fails is recorded, never dropped),
@@ -18,9 +21,10 @@ the view aggregates.
 from __future__ import annotations
 
 import multiprocessing
+import pickle
 import shutil
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,10 +35,10 @@ import pyarrow.parquet as pq
 from gridfm_datakit_distr.config.load import stored_config
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
-from gridfm_datakit_distr.io.writer import COMPRESSION, DatasetWriter, part_key
+from gridfm_datakit_distr.io.writer import COMPRESSION
 from gridfm_datakit_distr.networks.catalog import safe_relative_path
-from gridfm_datakit_distr.views.datakit_layout import write_datakit_layout
-from gridfm_datakit_distr.views.posseq import PosSeqView
+from gridfm_datakit_distr.views.datakit_layout import PartitionWriter
+from gridfm_datakit_distr.views.posseq import PosSeqView, SolvedBatch, VariantStatic
 from gridfm_datakit_distr.views.stored import VariantStore
 
 WORK_DIR = ".posseq-work"
@@ -83,21 +87,40 @@ def _network(dataset: Path, out: Path, network_id: str, i: int, processes: int) 
     target = out / network_id
     work = target / WORK_DIR
     shutil.rmtree(work, ignore_errors=True)
-    tasks = [(dataset, work, i, k) for k in _variant_indices(dataset, i)]
-    if processes > 1 and len(tasks) > 1:
-        context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(min(processes, len(tasks)), mp_context=context) as pool:
-            list(pool.map(_variant_task, tasks))
-    else:
-        for task in tasks:
-            _variant_task(task)
-    raw = target / "raw"
-    n = write_datakit_layout(dataset, i, raw, work)
-    statuses = _collect(work, "views/posseq/scenarios", target / STATUS_FILE)
-    _collect(work, "views/posseq/mapping", target / MAPPING_FILE)
-    shutil.rmtree(work, ignore_errors=True)
-    counts = Counter(str(s) for s in statuses.column("view_status").to_pylist())
-    return NetworkExport(network_id, raw, n, dict(sorted(counts.items())))
+    writer = PartitionWriter(target / "raw")
+    statuses: list[pa.Table] = []
+    mappings: list[pa.Table] = []
+    variants = _variant_indices(dataset, i)
+    try:
+        if processes > 1 and len(variants) > 1:
+            work.mkdir(parents=True)
+            context = multiprocessing.get_context("spawn")
+            tasks = [(dataset, work, i, k) for k in variants]
+            with ProcessPoolExecutor(min(processes, len(tasks)), mp_context=context) as pool:
+                list(pool.map(_variant_task, tasks))
+            for k in variants:  # in variant order: scenario_id order
+                with (work / f"v{k:04d}-meta.pkl").open("rb") as f:
+                    static, status, mapping = pickle.load(f)
+                with (work / f"v{k:04d}-batches.pkl").open("rb") as f:
+                    while static is not None:
+                        try:
+                            writer.add(static, pickle.load(f))
+                        except EOFError:
+                            break
+                statuses += status
+                mappings += mapping
+        else:
+            for k in variants:
+                _, status, mapping = _solve_variant(dataset, i, k, writer.add)
+                statuses += status
+                mappings += mapping
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    n = writer.close()
+    status_table = _write(statuses, schema.POSSEQ_SCENARIOS, target / STATUS_FILE)
+    _write(mappings, schema.POSSEQ_MAPPING, target / MAPPING_FILE)
+    counts = Counter(str(s) for s in status_table.column("view_status").to_pylist())
+    return NetworkExport(network_id, writer.raw_dir, n, dict(sorted(counts.items())))
 
 
 def _variant_indices(dataset: Path, i: int) -> list[int]:
@@ -106,21 +129,22 @@ def _variant_indices(dataset: Path, i: int) -> list[int]:
     return [int(p.stem.split("-")[2]) for p in parts]
 
 
-def _variant_task(task: tuple[Path, Path, int, int]) -> None:
-    """Build and solve the view of variant ``k`` of network ``i``; write its tables to ``work``
-    (process entry point)."""
-    dataset, work, i, k = task
+def _solve_variant(
+    dataset: Path, i: int, k: int, emit: Callable[[VariantStatic, SolvedBatch], None]
+) -> tuple[VariantStatic | None, list[pa.Table], list[pa.Table]]:
+    """Build and solve the view of variant ``k`` of network ``i``, handing each chunk's converged
+    scenarios to ``emit``; returns the view's static arrays (None without a view), the status of
+    every scenario whose full model converged, per chunk, and the view's mapping."""
     config = stored_config(Manifest.load(dataset).config)
     store = VariantStore(dataset, i, k, config)
     if store.first_state() is None:
-        return  # no scenario converged: nothing to export
-    writer = DatasetWriter(work)
+        return None, [], []  # no scenario converged: nothing to export
     try:
         view = PosSeqView(store.variant(), config)
     except Exception as exc:  # e.g. no three-phase backbone: recorded per scenario
         message = f"{type(exc).__name__}: {exc}"
-        for chunk, sids in store.converged():
-            failed = pa.table(
+        failed = [
+            pa.table(
                 {
                     "scenario_id": pa.array(sids, pa.int64()),
                     "variant_id": [store.variant_id] * len(sids),
@@ -129,28 +153,30 @@ def _variant_task(task: tuple[Path, Path, int, int]) -> None:
                 },
                 schema=schema.POSSEQ_SCENARIOS,
             )
-            name = "views/posseq/scenarios"
-            writer.write_part(name, part_key(i, k, chunk), failed, schema.POSSEQ_SCENARIOS)
-        return
-    view.begin_unit()  # the state tables then cover every state of the variant, once
-    for chunk, scenarios in store.chunks():
-        pairs = [(o, view.solve(o)) for o in scenarios]
-        for name, table in view.tables(pairs).items():
-            writer.write_part(name, part_key(i, k, chunk), table, schema.POSSEQ_TABLES[name])
-    variant_key = part_key(i, k)
-    for name, table in view.state_tables().items():
-        writer.write_part(name, variant_key, table, schema.POSSEQ_TABLES[name])
-    for name, table in (
-        ("views/posseq/mapping", view.mapping_table()),
-        ("views/posseq/generators", view.generators_table()),
-    ):
-        writer.write_part(name, variant_key, table, schema.POSSEQ_TABLES[name])
+            for _, sids in store.converged()
+        ]
+        return None, failed, []
+    statuses = []
+    for _, scenarios in store.chunks():
+        batch, status = view.solve_batch(scenarios)
+        statuses.append(status)
+        if batch.scenario_id.size:
+            emit(view.static_data(), batch)
+    return view.static_data(), statuses, [view.mapping_table()]
 
 
-def _collect(work: Path, table: str, path: Path) -> pa.Table:
-    """The parts of ``table`` as one file at ``path`` (empty if no part)."""
-    data = DatasetWriter(work).read(table)
-    if data is None:
-        data = schema.POSSEQ_TABLES[table].empty_table()
+def _variant_task(task: tuple[Path, Path, int, int]) -> None:
+    """Solve variant ``k`` of network ``i`` into ``work``: its batches, then its static arrays,
+    statuses and mapping (process entry point)."""
+    dataset, work, i, k = task
+    with (work / f"v{k:04d}-batches.pkl").open("wb") as f:
+        result = _solve_variant(dataset, i, k, lambda _, batch: pickle.dump(batch, f))
+    with (work / f"v{k:04d}-meta.pkl").open("wb") as f:
+        pickle.dump(result, f)
+
+
+def _write(tables: list[pa.Table], table_schema: pa.Schema, path: Path) -> pa.Table:
+    """``tables`` as one file at ``path`` (empty if none)."""
+    data = pa.concat_tables(tables) if tables else table_schema.empty_table()
     pq.write_table(data, path, compression=COMPRESSION)
     return data

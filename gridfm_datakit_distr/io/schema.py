@@ -363,55 +363,7 @@ DATAKIT_TABLES = {
 """datakit's tables of the positive-sequence view as ``export-posseq`` writes them (not dataset
 tables)."""
 
-# The positive-sequence view's own tables, written by ``views/posseq_export`` to its working
-# directory and composed into datakit's tables: export intermediates, not dataset tables.
-
-
-def _subset(table: pa.Schema, names: list[str], key: list[pa.Field[Any]]) -> pa.Schema:
-    return pa.schema(key + [table.field(n) for n in names])
-
-
-POSSEQ_BUS_RESULTS = pa.schema(
-    [_required("scenario_id", pa.int64())]
-    + [DATAKIT_BUS.field(n) for n in ("bus", "Pd", "Qd", "Pg", "Qg", "Vm", "Va")]
-    + [
-        DATAKIT_BUS.field(n)
-        for n in DATAKIT_BUS.names
-        if n.startswith("x_") and n != "x_scenario_id"
-    ]
-)
-"""``views/posseq/bus_results``: what changes per scenario, for the converged views."""
-_STATE = [_required("state_id", pa.string())]
-POSSEQ_BUSES = _subset(
-    DATAKIT_BUS,
-    ["bus", "PQ", "PV", "REF", "vn_kv", "min_vm_pu", "max_vm_pu", "GS", "BS"],
-    _STATE,
-)
-POSSEQ_BRANCHES = _subset(
-    DATAKIT_BRANCH,
-    [
-        n
-        for n in DATAKIT_BRANCH.names
-        if n not in ("load_scenario_idx", "pf", "qf", "pt", "qt", "x_scenario_id")
-    ],
-    _STATE,
-)
-POSSEQ_YBUS = _subset(DATAKIT_YBUS, ["index1", "index2", "G", "B"], _STATE)
-POSSEQ_GENERATORS = _subset(
-    DATAKIT_GEN,
-    [
-        n
-        for n in DATAKIT_GEN.names
-        if n not in ("load_scenario_idx", "p_mw", "q_mvar", "x_scenario_id")
-    ],
-    [_required("variant_id", pa.string())],
-)
-POSSEQ_STATE_TABLES = {
-    "views/posseq/buses": POSSEQ_BUSES,
-    "views/posseq/branches": POSSEQ_BRANCHES,
-    "views/posseq/ybus": POSSEQ_YBUS,
-}
-"""The view's network per state (merged at finalisation like the other state tables)."""
+# The positive-sequence export's files next to datakit's tables (outputs.md §7.2).
 POSSEQ_SCENARIOS = pa.schema(
     [
         _required("scenario_id", pa.int64()),
@@ -420,7 +372,8 @@ POSSEQ_SCENARIOS = pa.schema(
         _nullable("view_message", pa.string()),
     ]
 )
-"""``views/posseq/scenarios``: every scenario whose full model converged and its view's status."""
+"""``posseq_scenarios.parquet``: every scenario whose full model converged and its view's
+status."""
 POSSEQ_MAPPING = pa.schema(
     [
         _required("variant_id", pa.string()),
@@ -429,13 +382,7 @@ POSSEQ_MAPPING = pa.schema(
         _required("aggregated_buses", pa.string()),
     ]
 )
-POSSEQ_TABLES = {
-    "views/posseq/bus_results": POSSEQ_BUS_RESULTS,
-    **POSSEQ_STATE_TABLES,
-    "views/posseq/generators": POSSEQ_GENERATORS,
-    "views/posseq/scenarios": POSSEQ_SCENARIOS,
-    "views/posseq/mapping": POSSEQ_MAPPING,
-}
+"""``posseq_mapping.parquet``: the buses of the full model each bus of the view aggregates."""
 
 TABLES: dict[str, pa.Schema] = {
     "catalog/networks": CATALOG_NETWORKS,
