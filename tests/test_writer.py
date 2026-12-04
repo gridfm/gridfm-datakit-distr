@@ -134,16 +134,22 @@ def test_encodings(tmp_path: Path) -> None:
     assert pq.read_table(tmp_path / "t.parquet").equals(table)
 
 
-def test_row_groups_of_sixteen_scenarios(tmp_path: Path) -> None:
+def test_row_groups_scale_with_rows_per_scenario(tmp_path: Path) -> None:
     writer = DatasetWriter(tmp_path)
-    sids = [s for s in range(40) for _ in range(3)]  # 40 scenarios of 3 rows
-    table = pa.table({"scenario_id": pa.array(sids, pa.int64()), "x": [0.5] * len(sids)})
-    writer.write_part("scenarios/t", "k", table, table.schema)
-    meta = pq.ParquetFile(tmp_path / "scenarios" / "t" / "part-k.parquet").metadata
-    assert [meta.row_group(i).num_rows for i in range(meta.num_row_groups)] == [48, 48, 24]
-    writer.write_table(
-        "states/t", table.drop_columns(["scenario_id"]), pa.schema([("x", pa.float64())])
-    )
+
+    def groups(n_scenarios: int, rows: int) -> list[int]:
+        sids = [s for s in range(n_scenarios) for _ in range(rows)]
+        table = pa.table({"scenario_id": pa.array(sids, pa.int64()), "x": [0.5] * len(sids)})
+        writer.write_part("scenarios/t", "k", table, table.schema)
+        meta = pq.ParquetFile(tmp_path / "scenarios" / "t" / "part-k.parquet").metadata
+        return [meta.row_group(i).num_rows for i in range(meta.num_row_groups)]
+
+    assert groups(50, 1) == [50]  # one row per scenario: one group
+    assert groups(40, 300) == [4800, 4800, 2400]  # 16 scenarios already exceed 4096 rows
+    assert groups(200, 50) == [4100, 4100, 1800]  # 82 scenarios to reach 4096 rows
+    assert groups(40, 3) == [120]  # the whole part is below the minimum
+    table = pa.table({"x": [0.5] * 120})
+    writer.write_table("states/t", table, pa.schema([("x", pa.float64())]))
     assert pq.ParquetFile(tmp_path / "states" / "t.parquet").metadata.num_row_groups == 1
 
 

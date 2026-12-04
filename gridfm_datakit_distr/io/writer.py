@@ -32,8 +32,11 @@ from gridfm_datakit_distr.io.manifest import atomic_write_text
 COMPRESSION: Literal["zstd"] = "zstd"
 COMPRESSION_LEVEL = 1
 SCENARIOS_PER_ROW_GROUP = 16
-"""Row groups of a scenario-level table: the rows of this many scenarios (a reader of one scenario
-decodes one group; smaller groups cost more than 1 % in bytes on CSIRO n01_f1 and EDP rural)."""
+"""Minimum scenarios per row group of a multi-row scenario table (a reader of one scenario decodes
+one group; smaller groups cost more than 1 % in bytes on CSIRO n01_f1 and EDP rural)."""
+MIN_ROWS_PER_ROW_GROUP = 4096
+"""Minimum rows per row group (rounded up to whole scenarios), so small feeders do not write many
+tiny groups."""
 STATE_TABLES = (
     "states/states",
     "states/yprim_state",
@@ -64,13 +67,18 @@ def parquet_options(table_schema: pa.Schema) -> dict[str, Any]:
 
 
 def row_group_size(data: pa.Table) -> int | None:
-    """Rows per row group: :data:`SCENARIOS_PER_ROW_GROUP` scenarios' for a table with
-    ``scenario_id`` (every scenario has as many rows); pyarrow's default (one group up to 2^20
-    rows) for the others."""
+    """Rows per row group. A table with ``scenario_id`` and several rows per scenario (every
+    scenario has as many): whole scenarios, at least :data:`SCENARIOS_PER_ROW_GROUP` of them and
+    :data:`MIN_ROWS_PER_ROW_GROUP` rows. Any other table, one-row-per-scenario tables included,
+    and a part below that minimum: pyarrow's default (one group up to 2^20 rows)."""
     if "scenario_id" not in data.column_names or data.num_rows == 0:
         return None
     scenarios = len(pc.unique(data.column("scenario_id")))
-    return SCENARIOS_PER_ROW_GROUP * (data.num_rows // scenarios)
+    rows = data.num_rows // scenarios
+    if rows <= 1:
+        return None
+    per_group = max(SCENARIOS_PER_ROW_GROUP, -(-MIN_ROWS_PER_ROW_GROUP // rows))
+    return None if per_group >= scenarios else per_group * rows
 
 
 def part_key(i: int, k: int, chunk: int | None = None) -> str:
