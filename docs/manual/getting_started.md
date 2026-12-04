@@ -263,12 +263,12 @@ the tables alone reproduce the stored voltages at all 41 nodes within 1e-6 pu
 ### The positive-sequence equivalent for gridfm-graphkit
 
 `export-posseq` builds the positive-sequence equivalent of every scenario from the stored
-solutions (the three-phase backbone and the demand each of its buses carries, re-solved in
-OpenDSS) and writes it in gridfm-datakit's format, units and layout (MW, MVAr, degrees, per unit on
-100 MVA; `bus_data.parquet`, `branch_data.parquet`, `gen_data.parquet`, `y_bus_data.parquet`,
-`n_scenarios.txt`), one directory per network: point graphkit's `data_path` at
-`<out>/<network_id>/raw`. `posseq_scenarios.parquet`, next to `raw/`, records the status of every
-scenario's view ([Outputs §7.2](outputs.md#72-positive-sequence-export-export-posseq-not-stored-in-the-dataset),
+solutions (the three-phase backbone and the demand each of its buses carries, solved directly on
+its positive-sequence admittance matrix) and writes it in gridfm-datakit's format, units and
+layout (MW, MVAr, degrees, per unit on 100 MVA; `bus_data.parquet`, `branch_data.parquet`,
+`gen_data.parquet`, `y_bus_data.parquet`, `n_scenarios.txt`), one directory per network: point
+graphkit's `data_path` at `<out>/<network_id>/raw`. `posseq_scenarios.parquet`, next to `raw/`,
+records the status of every scenario's view ([Outputs §7.2](outputs.md#72-positive-sequence-export-export-posseq-not-stored-in-the-dataset),
 [`export-posseq`](cli.md#export-posseq)).
 
 ```bash

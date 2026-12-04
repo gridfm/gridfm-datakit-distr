@@ -375,7 +375,7 @@ For networks whose `neutral_representation` is already `kron`, the view equals t
 
 ### 7.2 Positive-sequence export (`export-posseq`; not stored in the dataset)
 
-A single-phase equivalent of the three-phase backbone, **re-solved** in OpenDSS, in **gridfm-datakit's tables, column names, units and layout** (`utils/column_names.py` and `save.py` at datakit commit 1b974c0, columns identical at d1aaa48; vendored in `io/datakit_columns.py`), so that today's balanced GENCO can read it. It is not part of the dataset: `export-posseq` builds it from the stored truth after generation, one directory per network:
+A single-phase equivalent of the three-phase backbone, **solved directly** on its positive-sequence admittance matrix, in **gridfm-datakit's tables, column names, units and layout** (`utils/column_names.py` and `save.py` at datakit commit 1b974c0, columns identical at d1aaa48; vendored in `io/datakit_columns.py`), so that today's balanced GENCO can read it. It is not part of the dataset: `export-posseq` builds it from the stored truth after generation, one directory per network:
 
 ```
 <out>/<network_id>/
@@ -391,12 +391,12 @@ A single-phase equivalent of the three-phase backbone, **re-solved** in OpenDSS,
 - **Units (datakit's).** Powers in MW and MVAr (three-phase). `Vm` in pu of the bus's line-to-neutral base, `Va` in degrees in [-180, 180) relative to the source. `r`, `x`, `b`, `Y*`, `GS`, `BS`, `G`, `B` in pu on **100 MVA** (MATPOWER's and graphkit's default `baseMVA`) and the bus line-to-line base `vn_kv`. `rate_a` in MVA. `shift`, `ang_min`, `ang_max` in degrees.
 - **Demand.** `Pd`, `Qd` are the bus's equivalent demand in the full model's solution: the power that the backbone elements deliver into the bus, which covers its loads, its laterals with their losses and shunts, and earthing. It is **net of DER**, since a datakit PQ bus has no generation; the DER output is in `x_der_*`.
 - **Source.** Ideal, at |V1| of the full model's source bus. Its generator (`idx` 0, `is_slack_gen` 1) has limits ±`s_base_va` (`catalog/networks`) and zero costs.
-- **Branches.** `rate_a` is the sum of the elements' ratings (0 if none: unlimited); `br_status` 1; `ang_min`, `ang_max` ∓360. Transformers: `tap` is the no-load positive-sequence ratio at the from side, the vector-group shift is not modelled (`shift` = 0; the removed shift is in `x_vector_shift_deg`). Shunts at backbone buses (capacitors) are `GS`, `BS` at 1 pu. `min_vm_pu`, `max_vm_pu` are `networks.voltage_limits` (per unit of each bus's nominal voltage, `variants/nodes.kv_nominal_ln`) restated on the bus's `vn_kv` base, so that they bound the same voltages: on the CSIRO feeders and the European LV feeder, nominally 230 V on a 416 V base, 0.94 and 1.10 become 0.9002 and 1.0534.
+- **Branches.** `rate_a` is the sum of the elements' ratings (0 if none: unlimited); `br_status` 1; `ang_min`, `ang_max` ∓360. Transformers: `tap` is the no-load positive-sequence ratio at the from side, the vector-group shift is not modelled (`shift` = 0; the removed shift is in `x_vector_shift_deg`). Shunts at backbone buses (capacitors, reactors) are `GS`, `BS` at 1 pu. `min_vm_pu`, `max_vm_pu` are `networks.voltage_limits` (per unit of each bus's nominal voltage, `variants/nodes.kv_nominal_ln`) restated on the bus's `vn_kv` base, so that they bound the same voltages: on the CSIRO feeders and the European LV feeder, nominally 230 V on a 416 V base, 0.94 and 1.10 become 0.9002 and 1.0534.
 - **Scenarios.** `scenario` = 0 … n − 1 over the scenarios whose view converged, in the order of `scenario_id`; partition k = `scenario` // 200. The stable key is `load_scenario_idx` = `x_scenario_id` = `scenario_id`: `scenario` changes when a dataset grows. Branch flows come from the voltages and the branch admittances (`S = V conj(Y V)` on 100 MVA).
 - **Truth.** `x_truth_Vm`, `x_truth_Va` are the positive-sequence component of the full model's voltages at the bus, in the view's reference: the source at angle 0 and each zone rotated by its cumulative vector-group shift. The component is the same for phase-to-neutral and phase-to-ground voltages, because a common-mode voltage has no positive sequence; hence one pair of columns.
 - **Extra columns** (prefix `x_`, ignored by graphkit). Bus: `x_scenario_id`, `x_truth_Vm`, `x_truth_Va`, and `x_der_p_mw`, `x_der_q_mvar`, `x_der_p_avail_mw` (DER output and available power aggregated at the bus: PV, storage and dispatchable generators, a storage unit counted at its set-point in both, a DG at its set-point and its available capacity). Branch: `x_scenario_id`, `x_vector_shift_deg`. Generator and admittance: `x_scenario_id`.
 
-The export reproduces to the last bit the view that earlier versions computed during the generation (checked on IEEE 13, CSIRO n21_f3 and EDP industrial). The exception is `x_der_*`, within 3e-10 relative, because the export reads the stored float32 setpoints.
+The view's power flow is a fixed-point (Z-bus) iteration on the LU factors of its admittance matrix, with the source bus as slack and every other bus at constant power, iterated to round-off; no engine is involved.
 
 `posseq_scenarios.parquet`, every scenario whose full model converged:
 
@@ -404,7 +404,7 @@ The export reproduces to the last bit the view that earlier versions computed du
 |---|---|---|
 | `scenario_id` | int64 | |
 | `variant_id` | string | |
-| `view_status` | string | `converged`, `off_setpoint` (a bus's power mismatch above 1e-6 `s_base_va`: a load left its voltage window), `not_converged`, `error` (e.g. a network without a three-phase backbone) |
+| `view_status` | string | `converged`, `off_setpoint` (a bus's power mismatch above 1e-6 `s_base_va`), `not_converged` (the power flow does not settle), `error` (e.g. a network without a three-phase backbone) |
 | `view_message` | string, nullable | |
 
 `posseq_mapping.parquet`:

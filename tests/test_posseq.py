@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -133,12 +135,12 @@ def stored(runner: VariantRunner, o: ScenarioOutcome) -> StoredScenario:
 def test_projection_is_the_positive_sequence_self_term() -> None:
     zs, zm = 0.4 + 0.9j, 0.1 + 0.4j
     circulant = np.full((3, 3), zm) + np.eye(3) * (zs - zm)
-    assert projection(circulant)[0, 0] == pytest.approx(zs - zm, abs=1e-15)
+    assert projection(circulant) == pytest.approx(zs - zm, abs=1e-15)
     rng = np.random.default_rng(0)
     m = rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
     sym = m + m.T  # an untransposed line: mean(diag) - mean(offdiag)
     off = sym[~np.eye(3, dtype=bool)]
-    assert projection(sym)[0, 0] == pytest.approx(np.diag(sym).mean() - off.mean(), abs=1e-14)
+    assert projection(sym) == pytest.approx(np.diag(sym).mean() - off.mean(), abs=1e-14)
     # a common voltage on all phases (a neutral shift) has no positive sequence
     assert abs(A1.conj() @ np.ones(3)) < 1e-15
 
@@ -281,6 +283,37 @@ def test_the_view_satisfies_datakits_power_balance(tmp_path: Path, circuit: dict
     r, x = branch.column("r").to_numpy(), branch.column("x").to_numpy()
     b, tap = branch.column("b").to_numpy(), branch.column("tap").to_numpy()
     np.testing.assert_allclose(yff, (1 / (r + 1j * x) + 0.5j * b) / tap**2, rtol=1e-12)
+
+
+# a three-phase shunt reactor (R in series with X, to ground) on the backbone: G + jB with B < 0
+REACTOR = {
+    "master.dss": BANK["master.dss"].replace(
+        "New Load.la", "New Reactor.sh bus1=a.1.2.3 phases=3 R=400 X=300\nNew Load.la"
+    )
+}
+
+
+def test_a_resistive_and_inductive_shunt(tmp_path: Path) -> None:
+    view, pairs = solved(tmp_path, REACTOR)
+    assert [p.status for _, p in pairs] == ["converged"] * len(pairs), pairs[0][1].message
+    k = view.backbone.index()["a"]
+    export = view._export_at(pairs[0][0].state_id)
+    assert export.gs[k] > 0  # the reactor's resistance (no other conductance at the bus)
+    tables = datakit_of(view, pairs)
+    mismatch_mw = power_balance(tables["bus"], tables["branch"])
+    assert mismatch_mw.max() < 1e-6 * view.s_base_va / 1e6
+
+
+def test_the_view_needs_no_engine() -> None:
+    code = (
+        "import sys\n"
+        "import gridfm_datakit_distr.views.posseq, gridfm_datakit_distr.views.posseq_export\n"
+        "import gridfm_datakit_distr.views.datakit_layout, gridfm_datakit_distr.views.stored\n"
+        "bad = [m for m in sys.modules if m.split('.')[0] in ('opendssdirect', 'dss', 'casadi')"
+        " or m.startswith('gridfm_datakit_distr.engine')]\n"
+        "assert not bad, bad\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_der_enter_the_net_demand(tmp_path: Path) -> None:

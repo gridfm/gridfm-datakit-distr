@@ -23,17 +23,18 @@ projection ``P(M) = (1/3) a1^H M a1`` of a 3x3 block:
   and the series impedance ``h12``; the magnetising current is dropped;
 - shunt PD elements at a backbone bus (capacitors): ``P`` of their phase admittance.
 
-**Realisation.** The phase-a circuit of the balanced three-phase network, as a single-phase OpenDSS
-circuit: balanced injections excite only the positive sequence, so its solution is the view's.
-Ideal source at the source bus at ``|V1|`` of the full model, angle 0; one constant-power load
-per backbone bus with the bus's *equivalent demand* in the full model's solution: the power that
-the backbone elements deliver into the bus, i.e. everything that hangs from it (loads, DER,
-laterals with their losses and shunts, earthing).
+**Solution.** The phase-a circuit of the balanced three-phase network (balanced injections excite
+only the positive sequence), solved on the view's own per-unit admittance matrix: ideal source at
+the source bus at ``|V1|`` of the full model, angle 0; a constant-power demand at every backbone
+bus, the bus's *equivalent demand* in the full model's solution: the power that the backbone
+elements deliver into the bus, i.e. everything that hangs from it (loads, DER, laterals with their
+losses and shunts, earthing). A fixed-point iteration on the LU factors of the admittance of the
+buses but the source (the Z-bus method) gives the voltages; no engine is involved.
 
 **Export.** datakit's columns (``io/datakit_columns.py``), per unit on ``BASE_MVA`` and the bus
-line-to-line base, computed from the realised elements' admittances read back from the engine, so
-that datakit's power balance holds on the view's own solution. DER enter the net demand ``Pd`` (a
-datakit PQ bus has no generation); their output is kept in ``x_`` columns.
+line-to-line base, computed from the sequence parameters, so that datakit's power balance holds on
+the view's own solution. DER enter the net demand ``Pd`` (a datakit PQ bus has no generation);
+their output is kept in ``x_`` columns.
 """
 
 from __future__ import annotations
@@ -48,10 +49,10 @@ from typing import Literal
 import numpy as np
 import pyarrow as pa
 import scipy.sparse as sp
+import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.topology import is_open
@@ -64,18 +65,19 @@ A1 = np.array([1.0, ALPHA**2, ALPHA])
 """Positive-sequence phase vector a-b-c (b lags a by 120 degrees)."""
 PHASES = ("a", "b", "c")
 SQRT3 = math.sqrt(3.0)
-SOURCE_X_OHM = 1e-9
-"""Reactance of the realised source: |V| at the source bus equals its setpoint within 1e-9 pu."""
 ANGLE_LIMIT_DEG = 360.0
 VECTOR_GROUP_STEP_DEG = 30.0
 MAX_RESIDUAL_SHIFT_DEG = 5.0
 """Angle of a transformer group beyond its vector group (an open-delta bank with unequal taps:
 about 1.7 deg per 0.1 tap difference); more is a phase shifter, not handled."""
 READBACK_TOL = 1e-9
-"""Relative tolerance of the read-back checks of the realised elements."""
+"""Relative tolerance of the consistency checks of the sequence parameters."""
 BALANCE_TOL = 1e-6
-"""Largest power mismatch of a bus of the view's solution, relative to the network's power base:
-beyond it a load left its voltage window (its power then differs by >= 36 % of its setpoint)."""
+"""Largest power mismatch of a bus of the view's solution, relative to the network's power base."""
+PF_MAX_ITER = 200
+"""Iterations of the view's power flow before it counts as not converged."""
+PF_FLOOR_PU = 1e-10
+"""A voltage step (pu) below which an iteration that no longer shrinks it has reached round-off."""
 
 ViewStatus = Literal["converged", "off_setpoint", "not_converged", "error"]
 
@@ -84,14 +86,9 @@ class PosSeqError(RuntimeError):
     """A network the positive-sequence view does not handle."""
 
 
-def projection(m: NDArray[np.complex128]) -> NDArray[np.complex128]:
-    """Positive-sequence block ``(1/3) a1^H M_ij a1`` of every 3x3 block of a phase matrix."""
-    k = m.shape[0] // 3
-    out = np.empty((k, k), dtype=np.complex128)
-    for i in range(k):
-        for j in range(k):
-            out[i, j] = A1.conj() @ m[3 * i : 3 * i + 3, 3 * j : 3 * j + 3] @ A1 / 3
-    return out
+def projection(m: NDArray[np.complex128]) -> complex:
+    """Positive-sequence term ``(1/3) a1^H M a1`` of a 3x3 phase matrix."""
+    return complex(A1.conj() @ m @ A1 / 3)
 
 
 # ------------------------------------------------------------------------------------- backbone
@@ -284,8 +281,8 @@ class TransformerParams:
 def line_params(ix: ModelIndex, g: Group) -> LineParams:
     y = ix.block(g.elements, (g.from_bus, g.to_bus))
     ys = -y[:3, 3:]
-    z1 = complex(projection(np.asarray(np.linalg.inv(ys), dtype=np.complex128))[0, 0])
-    shunt = complex(projection(y[:3, :3] - ys)[0, 0] + projection(y[3:, 3:] - ys)[0, 0])
+    z1 = projection(np.asarray(np.linalg.inv(ys), dtype=np.complex128))
+    shunt = projection(y[:3, :3] - ys) + projection(y[3:, 3:] - ys)
     if abs(shunt.real) > READBACK_TOL * max(abs(shunt), abs(1 / z1)):
         raise PosSeqError(f"{g.from_bus}-{g.to_bus}: line shunt conductance {shunt.real:g} S")
     return LineParams(z1, shunt.imag)
@@ -325,15 +322,15 @@ def transformer_params(ix: ModelIndex, g: Group, v_ln: dict[str, float]) -> Tran
 
 def shunt_admittance(ix: ModelIndex, bus: str, elements: Sequence[int]) -> complex:
     """Positive-sequence admittance (S per phase) of shunt PD elements at a bus."""
-    return complex(projection(ix.block(elements, (bus,)))[0, 0])
+    return projection(ix.block(elements, (bus,)))
 
 
-# --------------------------------------------------------------------------------- realisation
+# --------------------------------------------------------------------------------- per unit
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Export:
-    """The per-unit model of the realised view at one network state (datakit's columns)."""
+    """The per-unit model of the view at one network state (datakit's columns)."""
 
     r: NDArray[np.float64]
     x: NDArray[np.float64]
@@ -345,6 +342,10 @@ class Export:
     bs: NDArray[np.float64]
     ybus: sp.csr_matrix
     """Network admittance (per unit), sorted indices: the row-major order of datakit's table."""
+    lu: spla.SuperLU
+    """LU factors of ``ybus[1:, 1:]``, the buses but the source (bus 0)."""
+    y_l0: NDArray[np.complex128]
+    """``ybus[1:, 0]``: the coupling of those buses to the source."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -395,10 +396,11 @@ class PosSeqView:
         phase = {(n.bus, n.conductor): n.idx for n in model.nodes}
         self._phase_idx = np.array([[phase[(b, c)] for c in PHASES] for b in bb.buses])
         self._v_ln = np.array([self.v_ln[b] for b in bb.buses])
-        self.ctx = DssContext.new()
-        self._realise(config, initial)
-        self._vidx: NDArray[np.intp] | None = None
-        self._state: str | None = None
+        for j in self._lines:  # a line in per unit is symmetric only between equal bases
+            vf, vt = self.v_ln[bb.groups[j].from_bus], self.v_ln[bb.groups[j].to_bus]
+            if abs(vf - vt) > READBACK_TOL * max(vf, vt):
+                raise PosSeqError(f"{bb.groups[j].from_bus}-{bb.groups[j].to_bus}: a line between "
+                                  f"voltage bases {vf:g} V and {vt:g} V")  # fmt: skip
         self._exports: dict[str, Export] = {}
         self._unit_states: set[str] = set()
         self._initial = initial
@@ -510,100 +512,37 @@ class PosSeqView:
             out.append(self._index[self.backbone.owner[bus]])
         return np.array(out, dtype=np.int64)
 
-    def _realise(self, config: GenerationConfig, xf: dict[int, TransformerParams]) -> None:
-        bb, ctx = self.backbone, self.ctx
-        freq = self.source.frequency_hz
-        loads = config.normalisation.loads
-        src = bb.source
-        script = [
-            f"Set DefaultBaseFrequency={freq!r}",
-            f"New Circuit.posseq bus1={src}.1 phases=1 basekv={self.v_ln[src] / 1e3!r} pu=1 "
-            f"angle=0 R1=0 X1={SOURCE_X_OHM!r} R0=0 X0={SOURCE_X_OHM!r}",
-        ]
-        for j, g in enumerate(bb.groups):
-            if g.kind == "line":
-                p = self._lines[j]
-                c_nf = p.b_s / (2 * math.pi * freq) * 1e9
-                script.append(
-                    f"New Line.pb{j} bus1={g.from_bus}.1 bus2={g.to_bus}.1 phases=1 units=none "
-                    f"length=1 rmatrix=[{p.z_ohm.real!r}] xmatrix=[{p.z_ohm.imag!r}] "
-                    f"cmatrix=[{c_nf!r}]"
-                )
-            else:
-                script.append(
-                    f"New Transformer.pb{j} phases=1 windings=2 "
-                    f"buses=[{g.from_bus}.1.0 {g.to_bus}.1.0] conns=[wye wye] "
-                    f"kVs=[{self.v_ln[g.from_bus] / 1e3!r} {self.v_ln[g.to_bus] / 1e3!r}] "
-                    f"%imag=0 %noloadloss=0 ppm_antifloat=0 " + _xf_args(xf[j])
-                )
-        for i, (bus, _) in enumerate(bb.shunts):
-            script.append(
-                f"New Capacitor.ps{i} bus1={bus}.1 phases=1 kV={self.v_ln[bus] / 1e3!r} kvar=0"
-            )
-        for i in self._loaded:
-            bus = bb.buses[i]
-            script.append(
-                f"New Load.pd{i} bus1={bus}.1 phases=1 kV={self.v_ln[bus] / 1e3!r} kW=0 kvar=0 "
-                f"model=1 vminpu={loads.vminpu!r} vmaxpu={loads.vmaxpu!r}"
-            )
-        for cmd in script:
-            ctx.command(cmd)
-        ctx.set_options(tolerance=self.source.tolerance, control_mode="OFF")
-        self._shunt_kvar(self._shunts(self._ix), force=True)
-
-    def _shunts(self, ix: ModelIndex) -> list[complex]:
-        return [shunt_admittance(ix, bus, es) for bus, es in self.backbone.shunts]
-
-    def _shunt_kvar(self, y: list[complex], *, force: bool = False) -> None:
-        for i, ((bus, _), yi) in enumerate(zip(self.backbone.shunts, y, strict=True)):
-            if abs(yi.real) > READBACK_TOL * abs(yi) or yi.imag < 0:
-                raise PosSeqError(f"{bus}: shunt {yi} S is not a capacitor")
-            kvar = yi.imag * self.v_ln[bus] ** 2 / 1e3
-            if force or kvar:
-                self.ctx.command(f"Edit Capacitor.ps{i} kvar={kvar!r}")
-
     # ------------------------------------------------------------------------------- per state
 
-    def _apply_state(self, state_id: str) -> None:
-        """Transformer and capacitor parameters of the full model at ``state_id``."""
-        if state_id == self._state:
-            return
-        self._state = None  # until every edit is applied: an error leaves the circuit mixed
-        ix = ModelIndex(self.source.state_model(state_id))
-        for j, g in self._xf.items():
-            p = transformer_params(ix, g, self.v_ln)
-            self.ctx.command(f"Edit Transformer.pb{j} " + _xf_args(p))
-        self._shunt_kvar(self._shunts(ix), force=True)
-        self._state = state_id
+    def _export_at(self, state_id: str) -> Export:
+        """The per-unit model at ``state_id`` (cached)."""
+        if state_id not in self._exports:
+            self._exports[state_id] = self._build_export(
+                ModelIndex(self.source.state_model(state_id))
+            )
+        return self._exports[state_id]
 
-    def _export(self) -> Export:
-        """Per-unit model of the realised circuit, read back from the engine (after a solve)."""
-        bb, ctx = self.backbone, self.ctx
+    def _build_export(self, ix: ModelIndex) -> Export:
+        """Per-unit model of the view at the network state of ``ix``: lines from their sequence
+        parameters (the same at every state), transformers and shunts at the state."""
+        bb = self.backbone
         n, m = len(bb.buses), len(bb.groups)
         s_phase = BASE_MVA * 1e6 / 3
         r, x, b, tap = np.empty(m), np.empty(m), np.zeros(m), np.ones(m)
         for j, g in enumerate(bb.groups):
-            cls = "Line" if g.kind == "line" else "Transformer"
-            y2 = _phase_yprim(ctx, f"{cls}.pb{j}")
-            base = np.array([self.v_ln[g.from_bus], self.v_ln[g.to_bus]])
-            yp = y2 * np.outer(base, base) / s_phase
-            if abs(yp[0, 1] - yp[1, 0]) > READBACK_TOL * abs(yp[0, 1]):
-                raise PosSeqError(f"{cls}.pb{j}: realised two-port is not reciprocal")
             if g.kind == "line":
-                ys = -yp[0, 1]
-                b[j] = (yp[0, 0] + yp[1, 1] + 2 * yp[0, 1]).imag
+                p = self._lines[j]
+                vf = self.v_ln[g.from_bus]  # = the to bus's (checked at set-up)
+                z = p.z_ohm * s_phase / vf**2
+                b[j] = p.b_s * vf**2 / s_phase
             else:
-                t = -yp[1, 1] / yp[0, 1]
-                rank = abs(yp[0, 0] * yp[1, 1] - yp[0, 1] ** 2) / abs(yp[0, 1]) ** 2
-                if abs(t.imag) > READBACK_TOL * abs(t) or rank > READBACK_TOL:
-                    raise PosSeqError(f"Transformer.pb{j}: realised two-port is not t:1 + series")
-                ys, tap[j] = yp[1, 1], t.real
-            z = 1 / ys
+                q = transformer_params(ix, g, self.v_ln)
+                z, tap[j] = q.z_own * s_phase / q.s_ref_va, q.t
             r[j], x[j] = z.real, z.imag
         yff, yft, ytf, ytt = branch_admittances(r, x, b, tap, np.zeros(m))
         gs, bs = np.zeros(n), np.zeros(n)
-        for i, (bus, _) in enumerate(bb.shunts):
-            y = _phase_yprim(ctx, f"Capacitor.ps{i}")[0, 0] * self.v_ln[bus] ** 2 / s_phase
+        for bus, es in bb.shunts:
+            y = shunt_admittance(ix, bus, es) * self.v_ln[bus] ** 2 / s_phase
             k = self._index[bus]
             gs[k] += y.real
             bs[k] += y.imag
@@ -620,7 +559,9 @@ class PosSeqView:
         ybus.sum_duplicates()
         ybus.eliminate_zeros()
         ybus.sort_indices()
-        return Export(r, x, b, tap, (yff, yft, ytf, ytt), gs, bs, ybus)
+        lu = spla.splu(sp.csc_matrix(ybus[1:, 1:]))
+        y_l0 = np.asarray(ybus[1:, 0].toarray(), dtype=np.complex128).ravel()
+        return Export(r, x, b, tap, (yff, yft, ytf, ytt), gs, bs, ybus, lu, y_l0)
 
     # ------------------------------------------------------------------------------ per scenario
 
@@ -652,26 +593,11 @@ class PosSeqView:
         try:
             truth = self.truth(outcome)
             demand = self.demand(outcome)
-            self._apply_state(outcome.state_id)
-            api = self.ctx.api
-            for i in self._loaded:
-                api.Loads.Name(f"pd{i}")
-                api.Loads.kW(float(demand[i].real) / 3e3)
-                api.Loads.kvar(float(demand[i].imag) / 3e3)
-            api.Vsources.First()
-            api.Vsources.PU(float(abs(truth[0])))
-            # the setters leave the loads' admittances at an earlier scenario's kW, and the
-            # iterations would depend on history; the command rebuilds them
-            self.ctx.command("Set LoadMult=1")
-            self.ctx.command("Set Mode=Snap")
-            status = self.ctx.solve()
-            if not status.converged:
+            export = self._export_at(outcome.state_id)
+            v = _solve_pf(export, float(abs(truth[0])), demand, self.source.tolerance)
+            if v is None:
                 return PosSeqOutcome("not_converged", truth=truth, demand_va=demand)
-            if outcome.state_id not in self._exports:
-                self._exports[outcome.state_id] = self._export()
-            export = self._exports[outcome.state_id]
             self._unit_states.add(outcome.state_id)
-            v = self._voltages()
             # power into the network at each bus (VA): minus the demand, the source's at bus 0
             s = v * np.conj(export.ybus @ v) * BASE_MVA * 1e6
             mismatch = np.abs(s[1:] + demand[1:])
@@ -683,13 +609,6 @@ class PosSeqView:
             return PosSeqOutcome("converged", v, demand, slack, truth)
         except Exception as exc:  # recorded, never dropped
             return PosSeqOutcome("error", message=f"{type(exc).__name__}: {exc}")
-
-    def _voltages(self) -> NDArray[np.complex128]:
-        """Bus voltages of the solved view (pu); the source's (OpenDSS's own power of the source
-        across its 1e-9 ohm loses ~1e-3 to cancellation: the slack comes from the network side)."""
-        if self._vidx is None:
-            self._vidx = self.ctx.ynode_positions(f"{b}.1" for b in self.backbone.buses)
-        return np.asarray(self.ctx.ynode_voltages()[self._vidx] / self._v_ln)
 
     # ---------------------------------------------------------------------------------- tables
 
@@ -857,20 +776,31 @@ def _wrap_deg(a: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.asarray((a + 180.0) % 360.0 - 180.0, dtype=np.float64)
 
 
-def _xf_args(p: TransformerParams) -> str:
-    r = p.z_own.real * 100
-    return (
-        f"kVAs=[{p.s_ref_va / 1e3!r} {p.s_ref_va / 1e3!r}] taps=[{p.t!r} 1] "
-        f"XHL={p.z_own.imag * 100!r} %Rs=[{r / 2!r} {r / 2!r}]"
-    )
-
-
-def _phase_yprim(ctx: DssContext, name: str) -> NDArray[np.complex128]:
-    """Primitive admittance (S) of a realised element without its ground positions."""
-    y = ctx.element_yprim(name)
-    ctx.activate_element(name)
-    keep = [i for i, k in enumerate(ctx.api.CktElement.NodeOrder()) if k != 0]
-    return y[np.ix_(keep, keep)]
+def _solve_pf(
+    export: Export, v0_pu: float, demand_va: NDArray[np.complex128], tol: float
+) -> NDArray[np.complex128] | None:
+    """Bus voltages (pu) of the view: bus 0 the slack at ``v0_pu``, angle 0; bus ``k`` draws
+    ``demand_va[k]`` (VA, three-phase) at constant power. Fixed point on the Z-bus,
+    ``V = V_0 + Y_ll^-1 I(V)`` with ``V_0`` the no-load voltages, until a step is within ``tol``
+    (and 1e-12) pu or stops shrinking below :data:`PF_FLOOR_PU`; None if it does not settle."""
+    s_d = demand_va[1:] / (BASE_MVA * 1e6)
+    idle = s_d == 0
+    v_no_load = np.asarray(-export.lu.solve(export.y_l0 * v0_pu), dtype=np.complex128)
+    v = v_no_load
+    stop, before = min(tol, 1e-12), math.inf
+    for _ in range(PF_MAX_ITER):
+        if not np.isfinite(v).all() or np.abs(v).min(initial=1.0) < 1e-6:
+            return None
+        i_l = np.where(idle, 0.0, -np.conj(s_d / np.where(idle, 1.0, v)))
+        v_new = v_no_load + np.asarray(export.lu.solve(i_l), dtype=np.complex128)
+        step = float(np.abs(v_new - v).max(initial=0.0))
+        v = v_new
+        if step <= stop or (step < PF_FLOOR_PU and step >= before):
+            if not np.isfinite(v).all():
+                return None
+            return np.r_[complex(v0_pu, 0.0), v]
+        before = step
+    return None
 
 
 def branch_admittances(
