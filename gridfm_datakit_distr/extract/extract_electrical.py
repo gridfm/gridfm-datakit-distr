@@ -171,9 +171,11 @@ def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float |
     api = ctx.api
     ctx.activate_element(name)
     with ctx.engine_call(f"ToJSON {name}"):
-        keys = list(json.loads(api.Element.ToJSON()))
+        data = json.loads(api.Element.ToJSON())
+        keys = list(data)
         amps = float(api.CktElement.NormalAmps())
-        code = str(api.Lines.LineCode()).lower() if "LineCode" in keys else ""
+        # Not api.Lines.LineCode(): activating the element leaves the engine's active Line as is.
+        code = str(data.get("LineCode", "")).lower()
         code_amps = None
         if code:
             api.LineCodes.Name(code)
