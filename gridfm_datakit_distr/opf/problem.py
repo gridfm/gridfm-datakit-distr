@@ -25,7 +25,10 @@ minus its power. Constraints:
   has no neutral node), per unit of the node's nominal voltage;
 - ``n |V_coil| |I_coil| <= rating`` on every coil of a transformer with a rating, ``n`` the
   phases of a winding (:func:`~gridfm_datakit_distr.opf.support.coils`): ``|S|`` into a winding
-  is only a lower bound of the loading, phases cancel.
+  is only a lower bound of the loading, phases cancel;
+- ``|I_k| <= rating_a`` on every conductor, phases and neutral, at both ends of every line and
+  switch with a declared ampacity (:func:`~gridfm_datakit_distr.opf.support.rated_lines`),
+  ``I = Y_prim V`` (:func:`_line_current_matrix`).
 
 Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units and the DG
 (:class:`Costs`),
@@ -46,6 +49,7 @@ Requires the ``opf`` extra (CasADi).
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,6 +65,7 @@ from gridfm_datakit_distr.opf.support import (
     BESS_PREFIX,
     DG_PREFIX,
     coils,
+    rated_lines,
     unsupported_reason,
     vpn_bounds,
 )
@@ -183,6 +188,9 @@ class OPFProblem:
         rated = [e for e in _devices(model, "transformer") if e.rating_va]
         self.transformer_names = tuple(e.name for e in rated)
         """Transformers whose coil loading is bounded by their rating."""
+        lines = rated_lines(model)
+        self.line_names = tuple(e.name for e in lines)
+        """Lines and switches whose conductor currents are bounded by their ampacity."""
         n, nl, ng = model.n_nodes, len(loads), len(controls)
         lb, gb = _branches(model, loads), _branches(model, controls)
         self._lb, self._gb = lb, gb
@@ -230,8 +238,9 @@ class OPFProblem:
         )  # fmt: skip
         d = _incidence(n, self.pairs, vb).T  # (V_p - V_n) / base_p per pair
 
-        # Device rows, bounds and objective in SX; KCL as one sparse constant in MX: through SX
-        # AD its Jacobian costs one colour per nonzero of the densest row (hub buses).
+        # Device rows, bounds and objective in SX; KCL and the line currents as sparse constants
+        # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
+        # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
         nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng
         x = ca.SX.sym("x", nx)
         par = ca.SX.sym("p", 3 + 2 * (1 + ng))
@@ -267,12 +276,20 @@ class OPFProblem:
             *phases,  # (n |V_coil| |I_coil| / rating)^2
         )  # fmt: skip
         self._nt = len(phases)
+        m_line = _line_current_matrix(lines, vb, n)
+        self._nl_lim = m_line.shape[0]
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
         a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
         keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
         kcl = ca.mtimes(_dm(a_kcl[keep]), xm) - pm[0] * ca.DM(b_kcl[keep])
         g = ca.vertcat(kcl - pm[1] * ca.DM(b_wr[keep]) - pm[2] * ca.DM(b_wi[keep]), h_m)
+        if self._nl_lim:  # (|I_k| / rating_a)^2
+            vrm, vim = xm[:n], xm[n : 2 * n]
+            mr, mi = _dm(m_line.real), _dm(m_line.imag)
+            irm = ca.mtimes(mr, vrm) - ca.mtimes(mi, vim)
+            iim = ca.mtimes(mi, vrm) + ca.mtimes(mr, vim)
+            g = ca.vertcat(g, irm**2 + iim**2)
         opts: dict[str, Any] = {"print_time": False, "error_on_fail": False}
         opts |= {"ipopt.print_level": 0, "ipopt.sb": "yes"}
         opts |= {f"ipopt.{key}": value for key, value in IPOPT_OPTIONS.items()}
@@ -353,11 +370,12 @@ class OPFProblem:
         lo, hi = self._vpn2
         zeros = np.zeros(2 * n - 2 * self._grounded.size)
         pv_rows = np.zeros(2 * self._ngb)
+        n_rated = self._nt + self._nl_lim  # transformer coils, then line conductors
         bounds = {
             "lbx": np.r_[-free, np.zeros(ng), q_lo],
             "ubx": np.r_[free, p_avail, q_hi],
-            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(npv + self._nt, -np.inf)],
-            "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, s_rated**2, np.ones(self._nt)],
+            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(npv + n_rated, -np.inf)],
+            "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, s_rated**2, np.ones(n_rated)],
         }
         if start is None:
             v0 = source_v_pu * self._e_node
@@ -497,6 +515,34 @@ def _phase_loadings2(element: Element, vb: FloatArray, vr: ca.SX, vi: ca.SX) -> 
         ci = w * (ii[i_from] - (ii[i_to] if i_to >= 0 else 0))
         rows.append((dr**2 + di**2) * (cr**2 + ci**2))
     return rows
+
+
+def _line_current_matrix(lines: Sequence[Element], vb: FloatArray, n: int) -> sp.csc_matrix:
+    """``(m, n)``, complex: the conductor currents of ``lines`` per unit of their ampacity,
+    ``I / rating_a``, from the node voltages per unit of their bases ``vb``. One row per conductor
+    at both ends; at one end only for a two-terminal element without shunt admittance (its ends
+    carry opposite currents: the same constraint twice would leave the constraint Jacobian
+    rank-deficient where it binds); no row where the current is zero (no coupling to a node)."""
+    rows, cols, vals = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0, complex)]
+    m = 0
+    for e in lines:
+        assert e.yprim is not None
+        assert e.rating_a
+        loc = np.array(e.local_nodes(), dtype=np.int64)
+        keep = loc >= 0  # ground: no voltage
+        nodes = loc[keep]
+        ym = e.yprim[:, keep] * (vb[nodes][None, :] / e.rating_a)
+        c = e.n_conductors
+        if e.n_terminals == 2 and np.array_equal(e.yprim[:c], -e.yprim[c:]):
+            ym = ym[:c]
+        ym = ym[np.any(ym != 0, axis=1)]
+        k = len(nodes)
+        rows.append(np.repeat(np.arange(m, m + len(ym)), k))
+        cols.append(np.tile(nodes, len(ym)))
+        vals.append(ym.ravel())
+        m += len(ym)
+    data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
+    return sp.csc_matrix(data, shape=(m, n))
 
 
 def _incidence(n: int, ends: NDArray[np.int64], vb: FloatArray) -> sp.csc_matrix:

@@ -8,8 +8,8 @@ connected wye (phases to a neutral node or to ground) or delta, on any number of
 (:func:`~gridfm_datakit_distr.model.ground.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds evaluated at given voltages (:func:`vpn_bounds`,
-:func:`transformer_loading`), which the capacity of the dispatchable generators uses without the
-OPF. No CasADi here: the check runs without the ``opf`` extra.
+:func:`transformer_loading`, :func:`line_loading`), which the capacity of the dispatchable
+generators uses without the OPF. No CasADi here: the check runs without the ``opf`` extra.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ DG_PREFIX = "generator.dg_"
 """Dispatchable generators, ``Generator.dg_<load>``: controls of the OPF, after the PV units."""
 PD_CLASSES = frozenset({"line", "switch", "transformer", "capacitor", "reactor"})
 """Power-delivery classes: they enter through their admittances at the network state."""
+LINE_CLASSES = frozenset({"line", "switch"})
+"""Classes whose declared ampacity (``rating_a``) bounds the current of every conductor."""
 MAX_NAMES = 3
 
 
@@ -150,3 +152,27 @@ def transformer_loading(element: Element, v: NDArray[np.complex128]) -> float:
     i_coil = weight * (current[idx[:, 2]] - current[idx[:, 3]])
     n = element.n_conductors - 1
     return float(n * np.max(np.abs(v_coil) * np.abs(i_coil)) / element.rating_va)
+
+
+def rated_lines(model: ElectricalModel) -> list[Element]:
+    """The enabled lines and switches with a declared ampacity (``rating_a > 0``), by name."""
+    found = [
+        e
+        for e in model.elements
+        if e.enabled
+        and e.element_class in LINE_CLASSES
+        and e.rating_a is not None
+        and e.rating_a > 0
+    ]
+    return sorted(found, key=lambda e: e.name)
+
+
+def line_loading(element: Element, v: NDArray[np.complex128]) -> float:
+    """Largest conductor loading of a rated line or switch at node voltages ``v`` (V):
+    ``max |I_k| / rating_a`` over every conductor, phases and neutral, at both ends, ``I`` (A)
+    from the Yprim; 1 at the ampacity, 0 without conductors."""
+    assert element.yprim is not None
+    assert element.rating_a
+    local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
+    current = element.yprim @ local
+    return float(np.max(np.abs(current), initial=0.0) / element.rating_a)

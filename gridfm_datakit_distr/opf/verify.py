@@ -7,8 +7,9 @@ point (:func:`setpoint_report`), node voltages equal to the OPF's within :data:`
 of each node's base (in a zone whose voltage to ground is a numerical convention, the voltages
 relative to the zone's first node: its common mode is no label), the bounded voltages
 within the OPF's bounds up to :data:`TOLERANCE_PU`, every coil of every transformer the OPF
-bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every PV unit within
-its rating, up to :data:`TOLERANCE_PU` of it (a unit rated 0 VA at zero output, up to
+bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`), every conductor of every
+line and switch it bounds (:func:`~gridfm_datakit_distr.opf.support.line_loading`) and every PV
+unit within its rating, up to :data:`TOLERANCE_PU` of it (a unit rated 0 VA at zero output, up to
 :data:`TOLERANCE_PU` of the NLP's power base). The NLP
 and OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The
 generators get back their outputs afterwards; a failed check is returned, never raised.
@@ -27,7 +28,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v
 from gridfm_datakit_distr.opf.problem import OPFResult
-from gridfm_datakit_distr.opf.support import transformer_loading
+from gridfm_datakit_distr.opf.support import line_loading, transformer_loading
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
     apply_state,
@@ -58,6 +59,8 @@ class Verifiable(Protocol):
     def conventional(self) -> Sequence[NDArray[np.int64]]: ...
     @property
     def transformer_names(self) -> tuple[str, ...]: ...
+    @property
+    def line_names(self) -> tuple[str, ...]: ...
     @property
     def s_base_va(self) -> float: ...
 
@@ -123,6 +126,11 @@ def verify(
         if e.name in bounded and e.rating_va
     }
     over = {name: x for name, x in loading.items() if not x <= 1.0 + TOLERANCE_PU}
+    bounded_lines = set(problem.line_names)
+    line_load = {
+        e.name: line_loading(e, v) for e in model.elements if e.name in bounded_lines and e.rating_a
+    }
+    over_line = {name: x for name, x in line_load.items() if not x <= 1.0 + TOLERANCE_PU}
     apparent = np.hypot(result.pv_p_w, result.pv_q_var)
     beyond: dict[str, float] = {}
     for name, s_va, rated_va in zip(problem.pv_names, apparent, result.pv_s_rated_va, strict=True):
@@ -143,6 +151,9 @@ def verify(
     if over:
         worst = max(over, key=over.__getitem__)
         failed.append(f"transformer rating exceeded: {worst} at {over[worst]:.6f} of it")
+    if over_line:
+        worst = max(over_line, key=over_line.__getitem__)
+        failed.append(f"line ampacity exceeded: {worst} at {over_line[worst]:.6f} of it")
     if beyond:
         worst = max(beyond, key=beyond.__getitem__)
         failed.append(f"inverter rating exceeded: {worst} at {beyond[worst]:.6f} of it")

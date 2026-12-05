@@ -13,8 +13,8 @@ runner's context, which still holds the scenario. Every scenario gets a row (out
 - ``error`` with the exception, if building, solving or verifying raised.
 
 ``opf_class``: ``A`` if the uncontrolled power flow keeps every phase-to-neutral voltage within the
-OPF's bounds and every rated transformer within its rating, ``B`` if not, ``C`` without a
-power-flow label. The bounds are
+OPF's bounds, every rated transformer within its rating and every conductor of every rated line
+or switch within its ampacity, ``B`` if not, ``C`` without a power-flow label. The bounds are
 ``networks.voltage_limits`` in per unit of each phase node's nominal line-to-neutral voltage.
 """
 
@@ -45,7 +45,13 @@ from gridfm_datakit_distr.opf.problem import (
     economic,
     power_base,
 )
-from gridfm_datakit_distr.opf.support import transformer_loading, unsupported_reason, vpn_bounds
+from gridfm_datakit_distr.opf.support import (
+    line_loading,
+    rated_lines,
+    transformer_loading,
+    unsupported_reason,
+    vpn_bounds,
+)
 from gridfm_datakit_distr.opf.verify import Verifiable, Verification, verify
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner
@@ -95,8 +101,8 @@ class OPFRow:
     q_max_var: FloatArray | None = None
     """The largest |q| each PV unit could dispatch (var), then each DG's capacity."""
     active: tuple[int, int, int] | None = None
-    """Limits active at the solution: voltages at their lower and upper bounds, transformers at
-    their rating (within :data:`ACTIVE_REL` of the bound)."""
+    """Limits active at the solution: voltages at their lower and upper bounds, transformers and
+    rated lines or switches at their rating (within :data:`ACTIVE_REL` of the bound)."""
     start: str | None = None
     """``flat``, or ``power_flow`` when the flat start did not solve and the label comes from a
     second solve started at the scenario's power flow."""
@@ -114,6 +120,7 @@ class _FixedBounds:
     conventional: list[NDArray[np.int64]]
     transformer_names: tuple[str, ...]
     s_base_va: float
+    line_names: tuple[str, ...]
 
 
 class OPFLabeller:
@@ -153,6 +160,7 @@ class OPFLabeller:
                 self.pairs, self.vpn_lo_v, self.vpn_hi_v,
                 [np.array(z, dtype=np.int64) for z in conventional_zones(model)],
                 tuple(sorted(e.name for e in rated)), self.s_base_va,
+                tuple(e.name for e in rated_lines(model)),
             )  # fmt: skip
             src = self.source  # without the nodes tied to ideal ground, as the NLP's source
             live = ~np.isin(src.nodes, _ideal_grounds(model))
@@ -266,8 +274,8 @@ class OPFLabeller:
     def _active(
         self, problem: Verifiable, v: NDArray[np.complex128], model: ElectricalModel
     ) -> tuple[int, int, int]:
-        """Counts of the voltage bounds and transformer ratings active at the voltages ``v`` of
-        the state ``model``."""
+        """Counts of the voltage bounds and of the ratings of transformers, lines and switches
+        active at the voltages ``v`` of the state ``model``."""
         pairs = problem.pairs
         neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
         vpn = np.abs(v[pairs[:, 0]] - neutral)
@@ -276,6 +284,12 @@ class OPFLabeller:
         names = set(problem.transformer_names)
         rated = [e for e in model.elements if e.name in names and e.rating_va]
         at_rating = sum(transformer_loading(e, v) >= 1 - ACTIVE_REL for e in rated)
+        lines = set(problem.line_names)
+        at_rating += sum(
+            line_loading(e, v) >= 1 - ACTIVE_REL
+            for e in model.elements
+            if e.name in lines and e.rating_a
+        )
         return low, high, int(at_rating)
 
     def costs_of(self, sid: int) -> Costs:
@@ -317,9 +331,11 @@ class OPFLabeller:
         return self._problems[state_id]
 
     def _class(self, v: NDArray[np.complex128], state_id: str) -> str:
-        """``A`` when the uncontrolled power flow keeps every voltage within its bounds and every
+        """``A`` when the uncontrolled power flow keeps every voltage within its bounds, every
         coil of a rated transformer within its share of the rating
-        (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`), ``B`` otherwise."""
+        (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every conductor of a
+        rated line or switch within its ampacity
+        (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise."""
         neutral = np.where(self.pairs[:, 1] == GROUND, 0.0, v[self.pairs[:, 1]])
         vpn = np.abs(v[self.pairs[:, 0]] - neutral)
         inside = bool(np.all((vpn >= self.vpn_lo_v) & (vpn <= self.vpn_hi_v)))
@@ -328,7 +344,7 @@ class OPFLabeller:
             transformer_loading(e, v) <= 1.0
             for e in model.elements
             if e.enabled and e.element_class == "transformer" and e.rating_va
-        )
+        ) and all(line_loading(e, v) <= 1.0 for e in rated_lines(model))
         return "A" if inside and rated else "B"
 
     def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:

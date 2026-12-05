@@ -1,16 +1,17 @@
 """A class-A power flow is a feasible point of its OPF (needs the ``opf`` extra).
 
-Class A says that the uncontrolled power flow keeps every bounded voltage and transformer within
-the OPF's limits; the power flow is then the OPF's fallback start and, with nothing free, its
-label. That holds only if the power flow's dispatch also lies within the units' own limits
+Class A says that the uncontrolled power flow keeps every bounded voltage, transformer and rated
+line within the OPF's limits; the power flow is then the OPF's fallback start and, with nothing
+free, its label. That holds only if the power flow's dispatch also lies within the units' own limits
 (available power, reactive range, rating, DG capacity). Each class-A scenario's power flow is
 taken as the NLP's point and checked against every variable bound and constraint row of the
-NLP the labeller builds, over the reactive modes, storage, dispatchable generators and an
-unbalanced source.
+NLP the labeller builds, over the reactive modes, storage, dispatchable generators, an
+unbalanced source and a line ampacity.
 """
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ from gridfm_datakit_distr.opf.labels import OPFLabeller, OPFRow
 from gridfm_datakit_distr.opf.problem import PowerFlowStart
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
-from tests.circuits import dg_catalog, opf_catalog
+from tests.circuits import dg_catalog, line_catalog, opf_catalog
 from tests.test_opf_labels import config
 
 TOL = 1e-6
@@ -47,6 +48,8 @@ CONFIGS: dict[str, tuple[Any, dict[str, Any]]] = {
         },
     ),
     "unbalanced_source": (opf_catalog, {"der.pv.kwp": 5.0, "scenarios.source_unbalance": 0.02}),
+    # Line.l2 at 15 A: binding in a quarter of the scenarios, class A in the others
+    "rated_line": (partial(line_catalog, amps=15.0), {"der.pv.kwp": 5.0}),
 }  # fmt: skip
 
 

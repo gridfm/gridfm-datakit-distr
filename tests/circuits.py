@@ -404,6 +404,28 @@ CalcVoltageBases
 }
 
 
+def rated_line(circuit: dict[str, str], line: str, amps: float) -> dict[str, str]:
+    """``circuit`` with ``line`` (e.g. ``Line.l2``, defined on one row of the master) declaring
+    an ampacity of ``amps`` (A), set after its linecode."""
+    head = f"New {line} "
+    rows = circuit["master.dss"].splitlines()
+    assert any(row.startswith(head) for row in rows), line
+    rated = [f"{row} normamps={amps:g}" if row.startswith(head) else row for row in rows]
+    return {**circuit, "master.dss": "\n".join(rated) + "\n"}
+
+
+def line_catalog(root: Path, amps: float) -> Catalog:
+    """A catalog of one network under ``root/src``: ``t/lv``, :data:`OPF_LOADS` with ``Line.l2``
+    rated at ``amps`` (A)."""
+    write_circuit(root / "src" / "lv", rated_line(OPF_LOADS, "Line.l2", amps))
+    source = ArchivesSource(
+        kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
+        citation="-", archives={},
+    )  # fmt: skip
+    networks = {"t/lv": Network(id="t/lv", source="src", master="lv/master.dss")}
+    return Catalog(sources={"src": source}, networks=networks)
+
+
 def opf_catalog(root: Path) -> Catalog:
     """A catalog of three networks under ``root/src``: ``t/lv`` (:data:`OPF_LOADS`) and ``t/mvlv``
     (:data:`MV_LV_RNEUT`, with a transformer) inside the OPF's scope, ``t/other``

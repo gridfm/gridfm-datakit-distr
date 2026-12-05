@@ -34,7 +34,7 @@ from gridfm_datakit_distr.variants.perturbation import (
     sample_perturbation,
 )
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
-from tests.circuits import DG_FEEDER, OPF_LOADS, write_circuit
+from tests.circuits import DG_FEEDER, OPF_LOADS, rated_line, write_circuit
 
 SEED = 5
 
@@ -219,6 +219,36 @@ def test_a_transformer_above_its_rating_without_dg_is_not_counted(tmp_path: Path
     targets = collect_targets(prepare_network(network, root=tmp_path))
     cap = dg_capacity(network, targets, 1.10, root=tmp_path)
     assert (cap.status, cap.binding, cap.ignored) == ("ok", "voltage", ("Transformer.t",))
+
+
+@pytest.mark.parametrize(
+    ("amps", "vmax_pu", "binding", "ignored"),
+    [
+        (60.0, 1.40, "Line.l1", ()),  # the first line carries every unit's export
+        (1.0, 1.10, "voltage", ("Line.l1",)),  # above its ampacity without DG
+    ],
+)
+def test_a_line_ampacity_binds_unless_exceeded_without_dg(
+    base: tuple[Network, Path, PreparedNetwork],
+    targets: VariantTargets,
+    tmp_path: Path,
+    amps: float,
+    vmax_pu: float,
+    binding: str,
+    ignored: tuple[str, ...],
+) -> None:
+    write_circuit(tmp_path / "src", rated_line(DG_FEEDER, "Line.l1", amps))
+    network = Network(id="t/rated", source="src", master="master.dss")
+    cap = dg_capacity(network, collect_targets(prepare_network(network, root=tmp_path)), vmax_pu,
+                      root=tmp_path)  # fmt: skip
+    assert (cap.status, cap.binding, cap.ignored) == ("ok", binding, ignored)
+    unrated = dg_capacity(base[0], targets, vmax_pu, root=base[1])
+    assert cap.p_max_w is not None
+    assert unrated.p_max_w is not None
+    if binding != "voltage":
+        assert cap.p_max_w < unrated.p_max_w  # tighter than the transformer
+    else:
+        assert cap.p_max_w == pytest.approx(unrated.p_max_w, rel=1e-12)  # as without the rating
 
 
 def test_a_search_that_meets_a_divergence_finds_the_capacity(

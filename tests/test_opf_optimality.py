@@ -2,10 +2,10 @@
 
 ``verify`` checks that a dispatch is feasible and that OpenDSS reproduces it, not that it is
 optimal. Here every unit's active and reactive power is stepped by a small amount either way;
-each step that stays within the unit's limits is solved in OpenDSS and, if every voltage bound
-and transformer rating holds, its objective must not be lower than the solution's. The objective
-of the solution and of each step are evaluated the same way (OpenDSS's voltages, the NLP's source
-power), so the solvers' rounding cancels in the comparison.
+each step that stays within the unit's limits is solved in OpenDSS and, if every voltage bound,
+transformer rating and line ampacity holds, its objective must not be lower than the solution's.
+The objective of the solution and of each step are evaluated the same way (OpenDSS's voltages,
+the NLP's source power), so the solvers' rounding cancels in the comparison.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.opf.labels import _source_p_w
 from gridfm_datakit_distr.opf.problem import SOLVED, Costs, OPFProblem, OPFResult, economic
-from gridfm_datakit_distr.opf.support import transformer_loading
+from gridfm_datakit_distr.opf.support import line_loading, transformer_loading
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.solve.pf_batch import (
     NEG_SEQUENCE_SOURCE,
@@ -33,7 +33,7 @@ from gridfm_datakit_distr.solve.pf_batch import (
     negative_sequence_current,
 )
 from gridfm_datakit_distr.validate.setpoints import setpoint_report
-from tests.circuits import OPF_DEVICES, OPF_FEEDER, write_circuit
+from tests.circuits import OPF_DEVICES, OPF_FEEDER, rated_line, write_circuit
 
 STEP_REL = 1e-3
 """A step: this fraction of the unit's bound (W, var)."""
@@ -116,8 +116,11 @@ def objective(case: Case, p: np.ndarray, q: np.ndarray, *, strict: bool = True) 
     pairs = problem.pairs
     vpn = np.abs(v[pairs[:, 0]] - np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]]))
     rated = [e for e in model.elements if e.name in problem.transformer_names]
-    inside = np.all((vpn >= problem.vpn_lo_v) & (vpn <= problem.vpn_hi_v)) and all(
-        transformer_loading(e, v) <= 1.0 for e in rated
+    lines = [e for e in model.elements if e.name in problem.line_names]
+    inside = (
+        np.all((vpn >= problem.vpn_lo_v) & (vpn <= problem.vpn_hi_v))
+        and all(transformer_loading(e, v) <= 1.0 for e in rated)
+        and all(line_loading(e, v) <= 1.0 for e in lines)
     )
     if strict and not inside:
         return None
@@ -183,6 +186,9 @@ CASES = {
     "unbalanced_source": {**FEEDER, "p_avail": [30e3] * 2, "s_rated": [30e3] * 2,
                           "q_max": None, "u2": 0.02, "angle": 1.7},
     "dg_pv_storage": DEVICES,
+    # Line.l2 rated 60 A: phases 2 and 3 bind there, every voltage below its bound
+    "line_ampacity": {**FEEDER, "circuit": rated_line(OPF_FEEDER, "Line.l2", 60.0),
+                      "p_avail": [30e3] * 2, "s_rated": [30e3] * 2, "q_max": None},
 }  # fmt: skip
 
 
@@ -192,6 +198,8 @@ def test_no_feasible_step_lowers_the_objective(tmp_path: Path, name: str) -> Non
     case = make_case(tmp_path, inputs.pop("circuit"), **inputs)
     result = case.solve()
     assert result.status == SOLVED
+    lines = [e for e in case.prepared.model.elements if e.name in case.problem.line_names]
+    assert all(line_loading(e, result.v) == pytest.approx(1.0, rel=1e-6) for e in lines)  # binds
     f0, changes = gains(case, result)
     assert changes  # some steps stay feasible
     assert min(changes) >= -TOL_REL * max(abs(f0), 1.0), (f0, sorted(changes)[:3])

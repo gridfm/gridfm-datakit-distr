@@ -10,12 +10,14 @@ procedure. Ours:
   its nominal loads, without PV and storage, every unit at ``p = P``, ``q = 0``, controls off
   (the taps as compiled), solved in OpenDSS;
 - *congest*: a bounded voltage of the OPF (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`)
-  reaches the OPF's upper bound, or a coil of a transformer the OPF bounds reaches its share of
-  the rating (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`, the OPF's only branch
-  limit), counting only the transformers below their rating at ``P = 0``.
+  reaches the OPF's upper bound, a coil of a transformer the OPF bounds reaches its share of
+  the rating (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`), or a conductor of a
+  line or switch with a declared ampacity reaches it
+  (:func:`~gridfm_datakit_distr.opf.support.line_loading`), the OPF's branch limits, counting
+  only the transformers, lines and switches below their rating at ``P = 0``.
 
 Search. ``r(P)``, the largest of those ratios (value over bound), is close to convex in ``P``: the
-voltages rise with ``P``, a transformer's flow falls, then rises. A convex ``r`` below 1 at
+voltages rise with ``P``, a branch's flow falls, then rises. A convex ``r`` below 1 at
 ``P = 0`` crosses 1 once, so a scan ``P = s · 2^k`` (``k = 0 … SCAN_STEPS - 1``, ``s`` the
 customers' total nominal apparent power per unit) brackets the crossing between the last point
 below every bound and the first at one, and a bisection narrows the bracket to :data:`BISECT_REL`
@@ -43,7 +45,12 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PrepareOptions, prepare_network
-from gridfm_datakit_distr.opf.support import transformer_loading, vpn_bounds
+from gridfm_datakit_distr.opf.support import (
+    line_loading,
+    rated_lines,
+    transformer_loading,
+    vpn_bounds,
+)
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.perturbation import Perturbation, dg_sites, edit_script
@@ -73,9 +80,9 @@ class DGCapacity:
     p_max_w: float | None = None
     """``P^max`` (W) with ``ok``, else None."""
     binding: str | None = None
-    """``voltage``, or the transformer whose rating binds."""
+    """``voltage``, or the transformer, line or switch whose rating binds."""
     ignored: tuple[str, ...] = ()
-    """Rated transformers above their rating at ``P = 0``, not counted."""
+    """Rated transformers, lines and switches above their rating at ``P = 0``, not counted."""
 
     @property
     def kw(self) -> float | None:
@@ -170,9 +177,11 @@ def dg_capacity(
     engine = [index[f"dg_{c.name}".lower()] for c in sites]
     positions = ctx.ynode_positions(n.opendss_node for n in model.nodes)
     pairs, _, v_hi = vpn_bounds(model, 0.0, vmax_pu)
-    rated = [
+    transformers = [
         e for e in model.elements if e.enabled and e.element_class == "transformer" and e.rating_va
     ]
+    lines = rated_lines(model)
+    rated = transformers + lines  # the order of the ratios after the voltage's
 
     diverged = False
 
@@ -190,7 +199,11 @@ def dg_capacity(
         v = ctx.ynode_voltages()[positions]
         neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
         vpn = np.abs(v[pairs[:, 0]] - neutral)
-        return np.r_[np.max(vpn / v_hi), [transformer_loading(e, v) for e in rated]]
+        return np.r_[
+            np.max(vpn / v_hi),
+            [transformer_loading(e, v) for e in transformers],
+            [line_loading(e, v) for e in lines],
+        ]
 
     at_zero = ratios(0.0)
     if at_zero is None:

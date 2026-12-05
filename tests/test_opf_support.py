@@ -9,13 +9,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.engine.context import complex_from_interleaved
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones
 from gridfm_datakit_distr.model.io_parquet import variant_level_tables
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.opf.support import (
     floating_buses,
+    line_loading,
+    rated_lines,
     transformer_loading,
     unsupported_reason,
 )
@@ -28,6 +31,7 @@ from tests.circuits import (
     MV_LV_FLOATING_CAPACITIVE,
     MV_LV_RNEUT,
     OPF_FEEDER,
+    rated_line,
     write_circuit,
 )
 
@@ -160,3 +164,42 @@ def test_a_delta_coil_is_read_on_the_coil_not_the_line(tmp_path: Path) -> None:
     (dd,) = [e for e in model.elements if e.element_class == "transformer"]
     # the primary coils carry the transformer's own losses too (XHL 2 %): 1.169
     assert transformer_loading(dd, v) == pytest.approx(2 / np.sqrt(3), rel=2e-2)
+
+
+def test_the_line_loading_is_the_engine_s_largest_conductor_current_over_the_ampacity(
+    tmp_path: Path,
+) -> None:
+    write_circuit(tmp_path / "src", rated_line(OPF_FEEDER, "Line.l2", 50.0))
+    prepared = prepare_network(Network(id="t/ln", source="src", master="master.dss"), root=tmp_path)
+    ctx, model = prepared.ctx, prepared.model
+    assert ctx.solve().converged
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    (l2,) = rated_lines(model)
+    assert l2.name == "Line.l2"
+    ctx.activate_element("Line.l2")
+    amps = np.abs(complex_from_interleaved(ctx.api.CktElement.Currents()))  # both ends
+    assert line_loading(l2, v) == pytest.approx(np.max(amps) / 50.0, rel=1e-9)
+
+
+def test_the_line_loading_reads_the_neutral_and_a_grounded_end() -> None:
+    """A phase and a neutral conductor without mutual coupling, the neutral grounded at the far
+    end: the neutral carries ``y_n V_n``, here more than the phase's ``y (V_a - V_b)``."""
+    y, yn = 1 / (0.2 + 0.1j), 1 / (0.3 + 0.1j)
+    yprim = np.array(
+        [[y, 0, -y, 0], [0, yn, 0, -yn], [-y, 0, y, 0], [0, -yn, 0, yn]], dtype=np.complex128
+    )
+    line = Element(0, "Line.x", "line", True, True, [[0, 1], [2, GROUND]], yprim, rating_a=40.0)
+    v = np.array([230.0, 12.0 - 3.0j, 228.5 - 1.0j])
+    phase, neutral = abs(y * (v[0] - v[2])), abs(yn * v[1])
+    assert neutral > phase
+    assert line_loading(line, v) == pytest.approx(neutral / 40.0, rel=1e-12)
+    unrated = Element(1, "Line.y", "line", True, True, [[0, 1], [2, GROUND]], yprim)
+    switch = Element(2, "Line.s", "switch", True, True, [[0, 1], [2, GROUND]], yprim, rating_a=5.0)
+    off = Element(3, "Line.o", "line", True, False, [[0, 1], [2, GROUND]], yprim, rating_a=5.0)
+    nodes = [
+        Node(0, "a", "a", "a.1", 0.23),
+        Node(1, "a", "n", "a.4", 0.23),
+        Node(2, "b", "a", "b.1", 0.23),
+    ]
+    model = ElectricalModel("t/x", "t/x/v", nodes, [line, unrated, switch, off])
+    assert [e.name for e in rated_lines(model)] == ["Line.s", "Line.x"]  # by name
