@@ -217,7 +217,10 @@ transformer element, node or bus is added: the source keeps its bus, base and ro
 
 Not modelled: PV and per-customer variation on the other feeders (they follow `L · g` only), the
 transformer's no-load losses and magnetising current, its taps. The DG capacity
-([above](#dispatchable-generators)) is computed at the source as loaded.
+([above](#dispatchable-generators)) is computed at the source as loaded, balanced. On five CSIRO
+feeders the substation at the median rating, with the other feeders at their nominal loads, would
+raise it by 3 to 25 % (2 to 68 % over the ratings of the table): their loads lower the source bus
+voltage. A 2 % negative sequence would move it by -37 to +19 %, depending on its angle.
 
 ## Checks and failures
 
