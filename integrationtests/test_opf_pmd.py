@@ -6,13 +6,23 @@ four-conductor source with the phase impedances repeated on the neutral; the own
 given that source. PV units at every fourth load, reactive power free within ±44 % of their peak
 power (PMD's generator bounds; no capability circle on either side), phase-to-neutral voltages
 within 216.2 to 253.0 V, cost `economic`. The objectives must agree within 1e-6 relative.
+
+The same check runs with each of three options on, then with all three: storage units at every
+eighth load at fixed set-points, half discharging and half charging (PMD: generators with
+``pmin = pmax`` and no cost); the substation behind the source (``variants.upstream`` at the
+median rating for the network's customers: the source's sequence impedances and the other
+feeders' nominal loads, given to both through the same OpenDSS commands); a negative-sequence
+source voltage (PMD: the ideal voltages of its virtual source bus set to the own
+:func:`scenario_e`).
 """
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -20,19 +30,30 @@ import pytest
 pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.source import Source, read_source
+from gridfm_datakit_distr.extract.source import Source, read_source, scenario_e
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, economic
+from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.scenarios.profiles import customers_of
+from gridfm_datakit_distr.variants.upstream import (
+    load_commands,
+    rating_pmf,
+    source_edit,
+    source_impedance,
+    upstream_of,
+)
 
 pytestmark = [pytest.mark.julia, pytest.mark.network_data, pytest.mark.slow]
 
 PV_KW = 30.0
 Q_FRACTION = 0.44
+BESS_KW = 5.0
+U2, U2_ANGLE_RAD = 0.02, 1.1
+REL_TOL = 1e-6
 JULIA = r"""
-function opf_pmd(path::String, vmin_kv::Float64, vmax_kv::Float64, qmax::Float64)
+function opf_pmd(path::String, vmin_kv::Float64, vmax_kv::Float64, qmax::Float64,
+                 bess_names, bess_kw, source_vm, source_va)
     PMD = PowerModelsDistribution
     eng = PMD.parse_file(path; transformations=[PMD.transform_loops!])
     eng["settings"]["sbase_default"] = 1.0
@@ -40,13 +61,28 @@ function opf_pmd(path::String, vmin_kv::Float64, vmax_kv::Float64, qmax::Float64
     PMD.add_bus_pn_pp_ng_vbounds!(eng, [1, 2, 3], 4;
                                   pn_lb_pu=vmin_kv / vbase, pn_ub_pu=vmax_kv / vbase)
     math = PMD.transform_data_model(eng; kron_reduce=false, phase_project=false)
+    bess = Dict(string(name) => Float64(p) for (name, p) in zip(bess_names, bess_kw))
     for (_, gen) in math["gen"]
         if startswith(gen["name"], "pv_")
             gen["cost"] = [0.0, 0.0]
             gen["qmin"] = fill(-qmax, length(gen["qmin"]))
             gen["qmax"] = fill(qmax, length(gen["qmax"]))
+        elseif haskey(bess, gen["name"])  # fixed at its set-point (kW, discharging positive)
+            gen["cost"] = [0.0, 0.0]
+            p = bess[gen["name"]] / length(gen["pmax"])
+            gen["pmin"] = fill(p, length(gen["pmax"]))
+            gen["pmax"] = fill(p, length(gen["pmax"]))
+            gen["qmin"] = zeros(length(gen["qmin"]))
+            gen["qmax"] = zeros(length(gen["qmax"]))
         else
             gen["cost"] = [1.0, 0.0]
+        end
+    end
+    if !isempty(source_vm)  # the ideal voltages of the source's phases (pu, rad)
+        bus = only(b for (_, b) in math["bus"] if b["name"] == "_virtual_bus.voltage_source.source")
+        for k in 1:3  # the reference bus is held at vm, va and bounded by vmin, vmax
+            bus["vm"][k] = bus["vmin"][k] = bus["vmax"][k] = source_vm[k]
+            bus["va"][k] = source_va[k]
         end
     end
     PMD.add_start_voltage!(math; coordinates=:rectangular, epsilon=0)
@@ -87,6 +123,104 @@ def pmd_source(source: Source, model: object) -> Source:
     )
 
 
+def substation_commands(network_id: str) -> list[str]:
+    """The substation of ``variants.upstream`` at the median rating for the network's customers,
+    the other feeders' loads at their nominal powers."""
+    catalog = load_catalog()
+    network = catalog.network(network_id)
+    site = upstream_of(network, prepare_network(network), catalog)
+    ratings, p = rating_pmf(site.customers)
+    kva = float(ratings[np.searchsorted(np.cumsum(p), 0.5)])
+    commands = source_edit(site.vsource, *source_impedance(kva, site.kv_ll)) + load_commands(site)
+    return commands + [
+        f"Edit {name} kW={p_w / 1e3!r} kvar={q_var / 1e3!r}"
+        for name, p_w, q_var in zip(site.loads, site.p_w, site.q_var, strict=True)
+    ]
+
+
+def without_short_circuit_levels(dss: str) -> str:
+    """``dss`` without the circuit's ISC3, ISC1, MVAsc3 and MVAsc1: PMD's parser lets them take
+    precedence over a later ``Edit`` of Z1, Z2 and Z0 (OpenDSS takes the last one given)."""
+    drop = re.compile(r"\s+(?:isc|mvasc)[13]=\S+", re.IGNORECASE)
+    circuit = re.compile(r"^new circuit\..*$", re.IGNORECASE | re.MULTILINE)
+    return circuit.sub(lambda m: drop.sub("", m[0]), dss)
+
+
+def cross_check(
+    julia: object,
+    master: Path,
+    network_id: str,
+    tmp_path: Path,
+    *,
+    storage: bool = False,
+    upstream: bool = False,
+    u2: float = 0.0,
+) -> tuple[float, Callable[[float], OPFResult]]:
+    """PMD's objective (W) on the feeder with the options on, and the own solve of the same
+    problem at a negative-sequence ratio of the source (``U2_ANGLE_RAD``)."""
+    loads = pv_loads(network_id)
+    commands = [
+        f"New Generator.pv_{name} Bus1={bus} Phases=1 kV=0.23 kW={PV_KW} kvar=0 Model=1 "
+        "vminpu=0.6 vmaxpu=1.5"
+        for name, bus in loads
+    ]
+    bess_kw = {}
+    if storage:  # every eighth load, alternately discharging and charging
+        for j, (name, bus) in enumerate(loads[1::2]):
+            bess_kw[f"bess_{name}"] = BESS_KW if j % 2 == 0 else -BESS_KW
+            commands.append(
+                f"New Generator.bess_{name} Bus1={bus} Phases=1 kV=0.23 kW=0 kvar=0 Model=1 "
+                "vminpu=0.6 vmaxpu=1.5"
+            )
+    dss = master.read_text()
+    if upstream:
+        commands += substation_commands(network_id)
+        dss = without_short_circuit_levels(dss)
+    copy = tmp_path / "feeder"
+    shutil.copytree(master.parent, copy)
+    (copy / "master_pv.dss").write_text(dss + "\n" + "\n".join(commands) + "\n", encoding="utf-8")
+
+    prepared = prepare_network(load_catalog().network(network_id), edits=commands)
+    model = prepared.model
+    source = read_source(prepared.ctx, model)
+    vm = va = np.zeros(0)
+    if u2:
+        e = scenario_e(source.e_v, 1.0, u2, U2_ANGLE_RAD)
+        vm, va = np.abs(e) / np.abs(source.e_v), np.angle(e)
+    pmd = julia.opf_pmd  # type: ignore[attr-defined]
+    status, objective_kw = pmd(
+        str(copy / "master_pv.dss"), 0.2162, 0.253, Q_FRACTION * PV_KW,
+        list(bess_kw), np.array(list(bess_kw.values()), dtype=np.float64), vm, va,
+    )  # fmt: skip
+    assert str(status) == "LOCALLY_SOLVED"
+
+    problem = OPFProblem(model, pmd_source(source, model), 0.94, 1.10)
+    customers = customers_of(prepared)
+    assert problem.load_names == tuple(c.element for c in customers)
+    bess_w = [bess_kw[name.split(".", 1)[1].lower()] * 1e3 for name in problem.bess_names]
+    n = len(problem.pv_names)
+
+    def own(source_u2: float) -> OPFResult:
+        return problem.solve(
+            source_v_pu=1.0,
+            load_p_w=[c.p_w for c in customers],
+            load_q_var=[c.q_var for c in customers],
+            pv_p_avail_w=[PV_KW * 1e3] * n,
+            pv_s_rated_va=[1e9] * n,  # no capability circle: PMD's IVREN generators have none
+            costs=economic(n),
+            pv_q_max_var=[Q_FRACTION * PV_KW * 1e3] * n,
+            bess_p_w=bess_w,
+            source_u2=source_u2,
+            source_u2_angle_rad=U2_ANGLE_RAD,
+        )
+
+    return float(objective_kw) * 1e3, own
+
+
+def agrees(objective: float, reference: float) -> bool:
+    return abs(objective - reference) <= REL_TOL * max(abs(reference), 1e3)
+
+
 @pytest.fixture(scope="module")
 def julia() -> object:
     from gridfm_datakit_distr.opf.julia_env import load_packages
@@ -114,37 +248,37 @@ def julia() -> object:
 def test_the_own_opf_matches_pmd_with_free_reactive_power(
     julia: object, network_master: Callable[[str], Path], network_id: str, tmp_path: Path
 ) -> None:
-    master = network_master(network_id)
-    loads = pv_loads(network_id)
-    commands = [
-        f"New Generator.pv_{name} Bus1={bus} Phases=1 kV=0.23 kW={PV_KW} kvar=0 Model=1 "
-        "vminpu=0.6 vmaxpu=1.5"
-        for name, bus in loads
-    ]
-    copy = tmp_path / "feeder"
-    shutil.copytree(master.parent, copy)
-    (copy / "master_pv.dss").write_text(
-        master.read_text() + "\n" + "\n".join(commands) + "\n", encoding="utf-8"
-    )
-    pmd = julia.opf_pmd  # type: ignore[attr-defined]
-    status, objective_kw = pmd(str(copy / "master_pv.dss"), 0.2162, 0.253, Q_FRACTION * PV_KW)
-    assert str(status) == "LOCALLY_SOLVED"
-
-    prepared = prepare_network(load_catalog().network(network_id), edits=commands)
-    model = prepared.model
-    source = pmd_source(read_source(prepared.ctx, model), model)
-    problem = OPFProblem(model, source, 0.94, 1.10)
-    customers = customers_of(prepared)
-    n = len(problem.pv_names)
-    result = problem.solve(
-        source_v_pu=1.0,
-        load_p_w=[c.p_w for c in customers],
-        load_q_var=[c.q_var for c in customers],
-        pv_p_avail_w=[PV_KW * 1e3] * n,
-        pv_s_rated_va=[1e9] * n,  # no capability circle: PMD's IVREN generators have none
-        costs=economic(n),
-        pv_q_max_var=[Q_FRACTION * PV_KW * 1e3] * n,
-    )
+    reference, own = cross_check(julia, network_master(network_id), network_id, tmp_path)
+    result = own(0.0)
     assert result.status == SOLVED
-    reference = float(objective_kw) * 1e3
-    assert abs(result.objective - reference) <= 1e-6 * max(abs(reference), 1e3)
+    assert agrees(result.objective, reference)
+
+
+OPTIONS: dict[str, dict[str, Any]] = {
+    "storage": {"storage": True},
+    "upstream": {"upstream": True},
+    "unbalance": {"u2": U2},
+    "combined": {"storage": True, "upstream": True, "u2": U2},
+}
+
+
+@pytest.mark.parametrize("case", list(OPTIONS))
+@pytest.mark.parametrize("network_id", ["csiro_enwl/n14_f6", "csiro_enwl/n05_f8"])
+def test_the_own_opf_matches_pmd_with_storage_substation_and_unbalance(
+    julia: object,
+    network_master: Callable[[str], Path],
+    network_id: str,
+    case: str,
+    tmp_path: Path,
+) -> None:
+    options = OPTIONS[case]
+    master = network_master(network_id)
+    reference, own = cross_check(julia, master, network_id, tmp_path, **options)
+    u2 = float(options.get("u2", 0.0))
+    result = own(u2)
+    assert result.status == SOLVED
+    assert agrees(result.objective, reference)
+    if u2:  # the negative sequence moves the optimum, so both solvers saw it
+        balanced = own(0.0)
+        assert balanced.status == SOLVED
+        assert not agrees(balanced.objective, reference)

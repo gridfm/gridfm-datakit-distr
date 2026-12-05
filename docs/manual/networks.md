@@ -167,6 +167,9 @@ The sample `scripts/config/pvgis.yaml` places the CSIRO feeders at Manchester (5
   general short-time rating of 12-30 kV networks. `edp/industrial` states 9 kA (343 MVA) in its
   file. The sources are used as published.
 - **PMD's own parser** differs from OpenDSS on these sources (mile = 1609.3 m, dropped grounding
-  reactors), so the conformance suite has no cross-engine check (C8). Engine agreement is checked
-  through the OPF labels: each dispatch is verified in OpenDSS ([OPF labels](opf.md)), and the OPF
-  is cross-checked against PMD on small CSIRO feeders (`integrationtests/test_opf_pmd.py`, Julia).
+  reactors; the circuit's `ISC3` and `ISC1` take precedence over a later `Edit` of the source's
+  `Z1`, `Z2` and `Z0`, where OpenDSS takes the last one given), so the conformance suite has no
+  cross-engine check (C8). Engine agreement is checked through the OPF labels: each dispatch is
+  verified in OpenDSS ([OPF labels](opf.md)), and the OPF is cross-checked against PMD on small
+  CSIRO feeders, also with storage, the upstream substation and a negative-sequence source
+  (`integrationtests/test_opf_pmd.py`, Julia).
