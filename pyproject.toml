@@ -134,6 +134,7 @@ module = [
     "gridfm_datakit_distr.io.*",
     "gridfm_datakit_distr.validate.*",
     "gridfm_datakit_distr.config.*",
+    "gridfm_datakit_distr.evaluation.*",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

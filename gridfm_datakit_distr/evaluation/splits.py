@@ -1,0 +1,228 @@
+"""Benchmark splits of a dataset's scenarios, keyed by ``(network_id, variant_idx, s)``.
+
+A scenario goes to ``train``, ``val`` or ``test`` by a hash of its key, or of the part of the key
+the regime keeps together, never by its row or by the other scenarios of the dataset: a scenario
+keeps its split when networks, variants or scenarios are added, and the splits of two datasets
+generated with the same configuration agree after merging them. The hash is SHA-256 of the JSON
+array ``[regime, *key]`` (UTF-8); its first 53 bits over ``2^53`` give a number in ``[0, 1)``
+that the fractions cut.
+
+Regimes:
+
+- ``in_distribution``: each scenario on its own, ``(network_id, variant_idx, s)``, into
+  ``fractions`` (train, val, test);
+- ``held_out_variants``: the scenarios of a variant together, ``(network_id, variant_idx)``;
+- ``held_out_feeders``: the variants and scenarios of a network together, ``(network_id,)``;
+- ``held_out_source``: the networks of the catalog source ``test_source`` (``catalog/networks``
+  ``source``) are the test set, the others split into train and val with ``val_fraction``;
+- ``wiring``: the networks whose ``neutral_representation`` is ``test_wiring`` (``explicit``:
+  four-wire, ``kron``: three-wire) are the test set, the others train and val;
+- ``der_bin``: the variants whose share of customers with PV (``scenario_meta.der_penetration``)
+  lies in ``[test_der_min, test_der_max]`` are the test set, the other variants train and val by
+  ``(network_id, variant_idx)``.
+
+In ``held_out_source`` and ``wiring`` the train/val cut keeps networks together (``val_by``
+``network``) or variants (``variant``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any, Literal, get_args
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from gridfm_datakit_distr.io.reader import _read
+from gridfm_datakit_distr.io.schema import check_schema
+from gridfm_datakit_distr.model.ids import split_scenario_id
+
+SplitRegime = Literal[
+    "in_distribution",
+    "held_out_variants",
+    "held_out_feeders",
+    "held_out_source",
+    "wiring",
+    "der_bin",
+]
+REGIMES: tuple[str, ...] = get_args(SplitRegime)
+SPLITS = ("train", "val", "test")
+DEFAULT_FRACTIONS = (0.70, 0.15, 0.15)
+DEFAULT_VAL_FRACTION = 0.15 / (0.70 + 0.15)
+"""Share of val among the scenarios outside a held-out test set: the default fractions' ratio."""
+OPF_LABEL_STATUSES = frozenset({"Solve_Succeeded", "fixed_feasible"})
+"""``opf/opf_meta.opf_status`` values that carry an OPF label."""
+PF_LABEL_STATUS = "converged"
+
+_FIELDS: list[pa.Field[Any]] = [
+    pa.field("network_id", pa.string(), nullable=False),
+    pa.field("variant_idx", pa.int32(), nullable=False),
+    pa.field("s", pa.int32(), nullable=False),
+    pa.field("scenario_id", pa.int64(), nullable=False),
+    pa.field("split", pa.string(), nullable=False),
+]
+SPLIT_SCHEMA = pa.schema(_FIELDS)
+"""A split table: one row per scenario; ``scenario_id`` is the dataset's (it changes when
+datasets are merged, the key does not)."""
+
+
+def bucket(regime: str, *key: str | int) -> float:
+    """A number in ``[0, 1)`` fixed by ``regime`` and ``key`` alone (module docstring)."""
+    text = json.dumps([regime, *key], ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    return (int.from_bytes(digest[:8], "big") >> 11) / 2**53
+
+
+def _cut(u: float, fractions: tuple[float, float, float]) -> str:
+    if u < fractions[0]:
+        return "train"
+    return "val" if u < fractions[0] + fractions[1] else "test"
+
+
+def make_splits(
+    dataset: Path,
+    regime: SplitRegime = "in_distribution",
+    *,
+    fractions: tuple[float, float, float] = DEFAULT_FRACTIONS,
+    test_source: str | None = None,
+    test_wiring: Literal["explicit", "kron"] = "explicit",
+    test_der_min: float = 0.5,
+    test_der_max: float = 1.0,
+    val_fraction: float = DEFAULT_VAL_FRACTION,
+    val_by: Literal["network", "variant"] = "network",
+    task: Literal["pf", "opf"] = "pf",
+    only_labelled: bool = True,
+) -> pa.Table:
+    """The split of every scenario of ``dataset`` under ``regime`` (:data:`SPLIT_SCHEMA`, sorted
+    by key). ``fractions`` (train, val, test) cut the first three regimes, ``val_fraction`` the
+    scenarios outside the test set of the other three. With ``only_labelled``, only the
+    scenarios with a label of ``task``: a converged power flow (``pf``), an OPF label
+    (``opf``, :data:`OPF_LABEL_STATUSES`). ``ValueError`` on an invalid argument."""
+    _check(regime, fractions, test_wiring, test_der_min, test_der_max, val_fraction, val_by, task)
+    columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
+    meta = _read(dataset / "scenarios" / "scenario_meta", columns=columns)
+    if only_labelled and task == "pf":
+        keep = [status == PF_LABEL_STATUS for status in meta.column("pf_status").to_pylist()]
+        meta = meta.filter(pa.array(keep, pa.bool_()))
+    elif only_labelled:
+        opf = _read(dataset / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
+        labelled = {
+            sid
+            for sid, status in zip(
+                opf.column("scenario_id").to_pylist(),
+                opf.column("opf_status").to_pylist(),
+                strict=True,
+            )
+            if status in OPF_LABEL_STATUSES
+        }
+        keep = [sid in labelled for sid in meta.column("scenario_id").to_pylist()]
+        meta = meta.filter(pa.array(keep, pa.bool_()))
+    catalog = pq.read_table(
+        dataset / "catalog" / "networks.parquet",
+        columns=["network_id", "source", "neutral_representation"],
+    ).to_pylist()
+    if regime == "held_out_source":
+        sources = {str(r["source"]) for r in catalog}
+        if test_source not in sources:
+            raise ValueError(f"test_source {test_source!r} is not a source of the dataset: "
+                             f"{sorted(sources)}")  # fmt: skip
+        tested = {r["network_id"] for r in catalog if r["source"] == test_source}
+    else:
+        tested = {r["network_id"] for r in catalog if r["neutral_representation"] == test_wiring}
+    # the stored share is float32: compare with the bounds rounded the same way (monotone)
+    lo, hi = np.float32(test_der_min), np.float32(test_der_max)
+
+    def split_of(network_id: str, k: int, s: int, share: float) -> str:
+        if regime == "in_distribution":
+            return _cut(bucket(regime, network_id, k, s), fractions)
+        if regime == "held_out_variants":
+            return _cut(bucket(regime, network_id, k), fractions)
+        if regime == "held_out_feeders":
+            return _cut(bucket(regime, network_id), fractions)
+        if regime == "der_bin":
+            if lo <= np.float32(share) <= hi:
+                return "test"
+            key: tuple[str | int, ...] = (network_id, k)
+        else:  # held_out_source, wiring
+            if network_id in tested:
+                return "test"
+            key = (network_id,) if val_by == "network" else (network_id, k)
+        return "val" if bucket(regime, *key) < val_fraction else "train"
+
+    rows: dict[str, list[object]] = {name: [] for name in SPLIT_SCHEMA.names}
+    for sid, network_id, share in zip(
+        meta.column("scenario_id").to_numpy().tolist(),
+        [str(x) for x in meta.column("network_id").to_pylist()],
+        meta.column("der_penetration").to_numpy().tolist(),
+        strict=True,
+    ):
+        _, k, s = split_scenario_id(sid)
+        rows["network_id"].append(network_id)
+        rows["variant_idx"].append(k)
+        rows["s"].append(s)
+        rows["scenario_id"].append(sid)
+        rows["split"].append(split_of(network_id, k, s, share))
+    table = pa.table(rows, schema=SPLIT_SCHEMA)
+    return table.sort_by([("network_id", "ascending"), ("variant_idx", "ascending"),
+                          ("s", "ascending")])  # fmt: skip
+
+
+def _check(
+    regime: str,
+    fractions: tuple[float, float, float],
+    test_wiring: str,
+    test_der_min: float,
+    test_der_max: float,
+    val_fraction: float,
+    val_by: str,
+    task: str,
+) -> None:
+    if regime not in REGIMES:
+        raise ValueError(f"unknown split regime {regime!r}: one of {REGIMES}")
+    f = np.asarray(fractions, dtype=np.float64)
+    if f.shape != (3,) or not np.all(np.isfinite(f) & (f >= 0)) or abs(f.sum() - 1.0) > 1e-9:
+        raise ValueError(f"fractions must be three non-negative numbers summing to 1: {fractions}")
+    if test_wiring not in ("explicit", "kron"):
+        raise ValueError(f"test_wiring must be 'explicit' or 'kron', not {test_wiring!r}")
+    if not 0.0 <= test_der_min <= test_der_max <= 1.0:
+        raise ValueError(
+            f"need 0 <= test_der_min <= test_der_max <= 1: {test_der_min}, {test_der_max}"
+        )
+    if not 0.0 <= val_fraction <= 1.0:
+        raise ValueError(f"val_fraction must be in [0, 1]: {val_fraction}")
+    if val_by not in ("network", "variant"):
+        raise ValueError(f"val_by must be 'network' or 'variant', not {val_by!r}")
+    if task not in ("pf", "opf"):
+        raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
+
+
+def _check_table(table: pa.Table, name: str) -> None:
+    check_schema(table, SPLIT_SCHEMA, name)
+    unknown = {str(x) for x in table.column("split").to_pylist()} - set(SPLITS)
+    if unknown:
+        raise ValueError(f"{name}: unknown split names {sorted(unknown)}")
+
+
+def write_splits(table: pa.Table, path: Path) -> Path:
+    """Write a split table (:data:`SPLIT_SCHEMA`) to the Parquet file ``path``; returns it."""
+    _check_table(table, str(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, path)
+    return path
+
+
+def read_splits(path: Path) -> pa.Table:
+    """A split table written by :func:`write_splits` (its schema checked)."""
+    table = pq.read_table(path)
+    _check_table(table, str(path))
+    return table
+
+
+def split_counts(table: pa.Table) -> dict[str, int]:
+    """Scenarios per split: ``{"train": ..., "val": ..., "test": ...}``."""
+    counts = Counter(table.column("split").to_pylist())
+    return {name: counts.get(name, 0) for name in SPLITS}

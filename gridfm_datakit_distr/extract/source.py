@@ -61,6 +61,19 @@ def scenario_e(
     return np.asarray(v_pu * (e_v + u2 * rotation * negative_sequence(e_v)), dtype=np.complex128)
 
 
+def source_active_power(
+    source: Source,
+    v: NDArray[np.complex128],
+    v_pu: float,
+    u2: float = 0.0,
+    angle_rad: float | None = None,
+) -> float:
+    """Active power (W) the voltage source delivers at node voltages ``v`` (V), the OPF's source
+    cost: ``Re(E^H Y_s (E - V_s))``, ``E`` the scenario's ideal voltages (:func:`scenario_e`)."""
+    e_v = scenario_e(source.e_v, v_pu, u2, angle_rad)
+    return float(np.real(np.vdot(e_v, source.y_s @ (e_v - v[source.nodes]))))
+
+
 def read_source(ctx: DssContext, model: ElectricalModel) -> Source:
     """The source of ``model`` from its compiled circuit in ``ctx``.
 

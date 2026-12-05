@@ -59,6 +59,15 @@ QUANTILES = (0.01, 0.05, 0.5, 0.95, 0.99)
 REPORTED = ("vm_a", "vm_b", "vm_c", "neutral_v", "vuf", "line_loading", "transformer_loading")
 
 
+def vuf(vabc: NDArray[np.complex128]) -> NDArray[np.float64]:
+    """|V2| / |V1| of three-phase voltages ``vabc`` (..., 3), phases a, b, c last; NaN where
+    ``V1 = 0`` (a bus at 0 V has no positive sequence)."""
+    v1 = vabc[..., 0] + ALPHA * vabc[..., 1] + ALPHA**2 * vabc[..., 2]
+    v2 = vabc[..., 0] + ALPHA**2 * vabc[..., 1] + ALPHA * vabc[..., 2]
+    m1 = np.abs(v1)
+    return np.divide(np.abs(v2), m1, out=np.full(m1.shape, np.nan), where=m1 > 0)
+
+
 @dataclass(slots=True)
 class Histogram:
     lo: float
@@ -346,11 +355,7 @@ def _add_chunk(
     if m.neutral.size:
         s.histogram("neutral_v").add(np.abs(v[:, m.neutral]) / m.nominal_v[m.neutral])
     if m.abc.size:
-        vabc = v[:, m.abc]  # (scenarios, buses, 3)
-        v1 = vabc[..., 0] + ALPHA * vabc[..., 1] + ALPHA**2 * vabc[..., 2]
-        v2 = vabc[..., 0] + ALPHA**2 * vabc[..., 1] + ALPHA * vabc[..., 2]
-        alive = np.abs(v1) > 0  # a bus at 0 V has no positive sequence
-        s.histogram("vuf").add(np.abs(v2[alive]) / np.abs(v1[alive]))
+        s.histogram("vuf").add(vuf(v[:, m.abc]))  # NaN (no positive sequence) not counted
     thermal = np.zeros(n_scen, dtype=bool)
     rated = False
     states = np.array([str(state_of[int(sid)]) for sid in sids])

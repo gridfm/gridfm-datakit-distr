@@ -19,11 +19,10 @@ import pytest
 
 pytest.importorskip("casadi")
 
-from gridfm_datakit_distr.extract.source import Source, read_source
+from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
-from gridfm_datakit_distr.opf.labels import _source_p_w
 from gridfm_datakit_distr.opf.problem import SOLVED, Costs, OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.opf.support import line_loading, transformer_loading
 from gridfm_datakit_distr.scenarios.profiles import customers_of
@@ -124,7 +123,7 @@ def objective(case: Case, p: np.ndarray, q: np.ndarray, *, strict: bool = True) 
     )
     if strict and not inside:
         return None
-    p_src = _source_p_w(case.source, v, 1.0, case.u2, case.angle)
+    p_src = source_active_power(case.source, v, 1.0, case.u2, case.angle)
     p_k = np.r_[p_src, p]
     return float(case.costs.c1 @ p_k + case.costs.c2 @ p_k**2)
 

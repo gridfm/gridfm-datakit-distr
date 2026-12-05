@@ -29,7 +29,7 @@ import pyarrow as pa
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.extract.source import Source, read_source, scenario_e
+from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
@@ -248,8 +248,8 @@ class OPFLabeller:
         assert self._bounds is not None
         assert self._live_source is not None
         t0 = time.perf_counter()
-        p_src = _source_p_w(self._live_source, o.v, o.source_v_pu, o.source_u2,
-                            o.source_u2_angle_rad)  # fmt: skip
+        p_src = source_active_power(self._live_source, o.v, o.source_v_pu, o.source_u2,
+                                    o.source_u2_angle_rad)  # fmt: skip
         n_pv, n_dg = len(self.units), len(self.dg_units)
         result = OPFResult(
             status=FIXED_FEASIBLE,
@@ -413,16 +413,3 @@ class OPFLabeller:
         out["opf/opf_der"] = concat_cast(der, schema.OPF_DER)
         out["opf/opf_node_results"] = concat_cast(nodes, schema.NODE_RESULTS)
         return out
-
-
-def _source_p_w(
-    source: Source,
-    v: NDArray[np.complex128],
-    source_v_pu: float,
-    source_u2: float,
-    source_u2_angle_rad: float | None,
-) -> float:
-    """Active power the voltage source delivers at node voltages ``v`` (W), as the NLP's source
-    cost: ``Re(E^H Y_s (E - V_s))``, ``E`` the scenario's ideal voltages (:func:`scenario_e`)."""
-    e_v = scenario_e(source.e_v, source_v_pu, source_u2, source_u2_angle_rad)
-    return float(np.real(np.vdot(e_v, source.y_s @ (e_v - v[source.nodes]))))
