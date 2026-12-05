@@ -588,3 +588,33 @@ def test_the_opf_is_verified_with_the_substation(dataset: Path) -> None:
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
     kron = pq.read_table(dataset / "views/kron/node_results")
     assert kron.num_rows > 0
+
+
+def test_dg_storage_and_an_unbalanced_source_with_the_substation(tmp_path: Path) -> None:
+    """Every stage-3 option with the substation: the DG sized, every unit done, every power flow
+    converged, and the stored tables reproduce the power flows and the OPF labels within
+    1e-6 pu."""
+    pytest.importorskip("casadi")
+    from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
+    from tests.test_end_to_end_combined import opf_gap, power_flow_gap
+
+    cfg = config(
+        der={"storage": {"share": 0.5}, "dg": {"enabled": True}},
+        scenarios={"source_unbalance": 0.02},
+        labels={"opf": {"enabled": True}},
+    )
+    out = tmp_path / "out"
+    generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert {u["status"] for u in manifest["units"].values()} == {"done"}
+    [entry] = manifest["networks"]
+    assert entry["dg"]["status"] == "ok"
+    der = pq.read_table(out / "scenarios/der", columns=["der_type"]).column("der_type")
+    assert set(der.to_pylist()) == {"pv", "bess", "dg"}
+    meta = pq.read_table(out / "scenarios/scenario_meta").to_pylist()
+    assert {m["pf_status"] for m in meta} == {"converged"}
+    assert all(m["source_u2"] == pytest.approx(0.02) for m in meta)
+    opf = pq.read_table(out / "opf/opf_meta").to_pylist()
+    assert all(r["opf_status"] in LABEL_STATUSES and r["verified"] for r in opf)
+    assert power_flow_gap(out) <= 1e-6
+    assert opf_gap(out) <= 1e-6
