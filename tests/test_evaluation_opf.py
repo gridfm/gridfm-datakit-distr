@@ -1,0 +1,446 @@
+"""OPF evaluation metrics: a predicted dispatch after an OpenDSS power flow.
+
+The metric functions need neither CasADi nor the engine; the OpenDSS checks need the engine; the
+tests against an OPF label need CasADi to solve it (skipped without the ``opf`` extra).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from gridfm_datakit_distr.evaluation import (
+    DispatchError,
+    OPFDispatch,
+    OPFScenarioEvaluation,
+    OPFScenarioSpec,
+    aggregate_opf,
+    dispatch_error,
+    evaluate_opf_dispatch,
+)
+from gridfm_datakit_distr.evaluation.opf import control_bound_excess, inverter_excess
+from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.ground import pair_nominal_v
+from gridfm_datakit_distr.networks.catalog import Network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.opf.support import line_loading, transformer_loading, vpn_bounds
+from gridfm_datakit_distr.scenarios.profiles import customers_of
+from tests.circuits import OPF_DEVICES, OPF_FEEDER, write_circuit
+
+VMIN_PU, VMAX_PU = 0.94, 1.10
+PV_KW = 30.0
+"""Per PV unit of the feeder: the far end rises above its upper bound uncontrolled."""
+ZERO = np.zeros(0)
+
+
+def arr(*values: float) -> np.ndarray:
+    return np.array(values, dtype=np.float64)
+
+
+def make_spec(**overrides: Any) -> OPFScenarioSpec:
+    """Two PV units (the second rated 0 VA) and two generators (the second out of service)."""
+    fields: dict[str, Any] = {
+        "pv_names": ("Generator.pv_a", "Generator.pv_b"),
+        "dg_names": ("Generator.dg_a", "Generator.dg_b"),
+        "pv_p_avail_w": arr(4e3, 0.0),
+        "pv_s_rated_va": arr(5e3, 0.0),
+        "pv_q_max_var": arr(2e3, 0.0),
+        "dg_p_max_w": arr(10e3, 0.0),
+        "source_c1": 1.0,
+        "source_c2": 0.0,
+        "der_c1": arr(0.0, 0.0, 0.1, 0.1),
+        "der_c2": np.zeros(4),
+        "source_v_pu": 1.0,
+        "vmin_pu": VMIN_PU,
+        "vmax_pu": VMAX_PU,
+        "label_objective": 0.0,
+        "label_dispatch": OPFDispatch(arr(3e3, 0.0), arr(1e3, 0.0), arr(5e3, 0.0), arr(2e3, 0.0)),
+    }
+    fields.update(overrides)
+    return OPFScenarioSpec(**fields)
+
+
+# ----------------------------------------------------------------- without engine or CasADi
+
+
+def test_dispatch_error_against_the_label() -> None:
+    label = OPFDispatch(arr(1e3, 2e3), arr(0.0, 0.0), arr(4e3), arr(1e3))
+    predicted = OPFDispatch(arr(1.5e3, 2e3), arr(300.0, -400.0), arr(3e3), arr(1e3))
+    e = dispatch_error(predicted, label)
+    assert e.p_mae_w == pytest.approx(500.0)  # |dp| = 500, 0, 1000
+    assert e.p_rmse_w == pytest.approx(math.sqrt((500.0**2 + 1000.0**2) / 3))
+    assert e.p_max_w == 1000.0
+    assert e.q_mae_var == pytest.approx(700.0 / 3)
+    assert e.q_rmse_var == pytest.approx(math.sqrt((300.0**2 + 400.0**2) / 3))
+    assert e.q_max_var == 400.0
+    assert e.p_rel_l1 == pytest.approx(1500.0 / 7000.0)
+    assert dispatch_error(label, label) == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def test_dispatch_error_edge_cases() -> None:
+    none = OPFDispatch(ZERO, ZERO)
+    assert dispatch_error(none, none) == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    night = OPFDispatch(arr(0.0, 0.0), arr(0.0, 0.0))
+    assert dispatch_error(night, night).p_rel_l1 == 0.0
+    assert math.isnan(dispatch_error(OPFDispatch(arr(1.0, 0.0), arr(0.0, 0.0)), night).p_rel_l1)
+    with pytest.raises(ValueError, match="different sizes"):
+        dispatch_error(OPFDispatch(arr(1.0), arr(0.0)), night)
+
+
+def test_inverter_and_control_bounds() -> None:
+    spec = make_spec()
+    inside = OPFDispatch(arr(4e3, 0.0), arr(-2e3, 0.0), arr(10e3, 0.0), arr(0.0, 0.0))
+    assert inverter_excess(spec, inside) == 0.0  # |S| = 4.47 kVA of 5
+    assert control_bound_excess(spec, inside) == 0.0
+    beyond_circle = replace(inside, pv_q_var=arr(3e3, 0.0))  # |S| = 5 kVA, |q| 1 kvar too much
+    assert inverter_excess(spec, beyond_circle) == pytest.approx(0.0, abs=1e-15)
+    assert control_bound_excess(spec, beyond_circle) == pytest.approx(1e3 / 5e3)
+    over = replace(inside, pv_p_w=arr(6e3, 0.0), pv_q_var=arr(0.0, 0.0))
+    assert inverter_excess(spec, over) == pytest.approx(6e3 / 5e3 - 1)
+    assert control_bound_excess(spec, over) == pytest.approx(2e3 / 5e3)  # p_avail 4 kW
+    negative = replace(inside, pv_p_w=arr(-500.0, 0.0))
+    assert control_bound_excess(spec, negative) == pytest.approx(500.0 / 5e3)
+    dg = replace(inside, dg_p_w=arr(12e3, 0.0), dg_q_var=arr(-1e3, 0.0))
+    assert control_bound_excess(spec, dg) == pytest.approx(2e3 / 10e3)
+    # a unit of scale 0 (rated 0 VA, out of service): infinite at any output, no 0/0 warning
+    zero_rated = replace(inside, pv_q_var=arr(-2e3, 1e-3))
+    assert inverter_excess(spec, zero_rated) == math.inf
+    assert control_bound_excess(spec, zero_rated) == math.inf
+    out_of_service = replace(inside, dg_q_var=arr(0.0, 1.0))
+    assert inverter_excess(spec, out_of_service) == 0.0
+    assert control_bound_excess(spec, out_of_service) == math.inf
+
+
+def evaluation(**overrides: Any) -> OPFScenarioEvaluation:
+    fields: dict[str, Any] = {
+        "converged": True,
+        "setpoints_ok": True,
+        "feasible": True,
+        "voltage_excess_pu": 0.0,
+        "transformer_excess_pu": 0.0,
+        "line_excess_pu": 0.0,
+        "inverter_excess_pu": 0.0,
+        "control_bound_excess_pu": 0.0,
+        "objective_pred": 100.0,
+        "objective_gap_abs": 0.0,
+        "objective_gap_rel": 0.0,
+        "dispatch": DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    }
+    fields.update(overrides)
+    return OPFScenarioEvaluation(**fields)
+
+
+def test_aggregate_opf() -> None:
+    nan = math.nan
+    evaluations = [
+        evaluation(objective_gap_abs=1.0, objective_gap_rel=0.01),
+        evaluation(feasible=False, voltage_excess_pu=0.02, objective_gap_abs=-3.0,
+                   objective_gap_rel=-0.03, dispatch=DispatchError(10, 10, 10, 2, 2, 2, 0.1)),
+        evaluation(converged=False, setpoints_ok=False, feasible=False, voltage_excess_pu=nan,
+                   transformer_excess_pu=nan, line_excess_pu=nan, inverter_excess_pu=0.5,
+                   objective_pred=nan, objective_gap_abs=nan, objective_gap_rel=nan),
+        evaluation(feasible=False, control_bound_excess_pu=math.inf),
+    ]  # fmt: skip
+    m = aggregate_opf(evaluations)
+    assert m.n_scenarios == 4
+    assert m.convergence_rate == 0.75
+    assert m.feasibility_rate == 0.25
+    assert m.voltage_excess_pu.count == 3  # converged only
+    assert m.voltage_excess_pu.max == 0.02
+    assert m.voltage_excess_pu.mae == pytest.approx(0.02 / 3)
+    assert m.inverter_excess_pu.count == 4  # defined without a power flow
+    assert m.inverter_excess_pu.max == 0.5
+    assert m.control_bound_excess_pu.max == math.inf
+    assert m.objective_gap_abs.count == 3
+    assert m.objective_gap_abs.max == 3.0  # absolute values
+    assert m.feasible_objective_gap_rel.count == 1
+    assert m.feasible_objective_gap_rel.max == 0.01
+    assert m.p_mae_w.count == 4
+    assert m.p_mae_w.max == 10.0
+    data = json.loads(json.dumps(m.to_dict()))
+    assert data["feasibility_rate"] == 0.25
+    assert data["voltage_excess_pu"]["count"] == 3
+    empty = aggregate_opf([])
+    assert empty.n_scenarios == 0
+    assert math.isnan(empty.convergence_rate)
+    assert empty.p_max_w.count == 0
+
+
+# ------------------------------------------------------------------------ OpenDSS, no CasADi
+
+
+@dataclass
+class Feeder:
+    prepared: PreparedNetwork
+    source: Source
+
+    @property
+    def model(self) -> ElectricalModel:
+        return self.prepared.model
+
+    def voltages(self) -> np.ndarray:
+        ctx = self.prepared.ctx
+        return ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in self.model.nodes)]
+
+    def outputs(self, names: tuple[str, ...]) -> list[tuple[float, float]]:
+        api = self.prepared.ctx.api
+        out = []
+        for name in names:
+            api.Generators.Name(name.split(".", 1)[1])
+            out.append((float(api.Generators.kW()), float(api.Generators.kvar())))
+        return out
+
+    def solve_with(self, names: tuple[str, ...], d: OPFDispatch) -> np.ndarray:
+        """The voltages (V) at dispatch ``d``, then the outputs before back."""
+        ctx = self.prepared.ctx
+        before = self.outputs(names)
+        try:
+            for name, p, q in zip(names, d.p_w.tolist(), d.q_var.tolist(), strict=True):
+                ctx.command(f"Edit {name} kW={p / 1e3!r} kvar={q / 1e3!r}")
+            ctx.command("Set ControlMode=OFF")
+            ctx.command("Set Mode=Snap")
+            assert ctx.solve().converged
+            return self.voltages()
+        finally:
+            for name, (kw, kvar) in zip(names, before, strict=True):
+                ctx.command(f"Edit {name} kW={kw!r} kvar={kvar!r}")
+
+
+def feeder(root: Path, circuit: dict[str, str]) -> Feeder:
+    write_circuit(root / "src", circuit)
+    prepared = prepare_network(Network(id="t/x", source="src", master="master.dss"), root=root)
+    return Feeder(prepared, read_source(prepared.ctx, prepared.model))
+
+
+@pytest.fixture(scope="module")
+def lv(tmp_path_factory: pytest.TempPathFactory) -> Feeder:
+    """Four-wire feeder, two PV units at its far end (``Generator.pv_h2``, ``pv_h3``)."""
+    return feeder(tmp_path_factory.mktemp("opf_eval_lv"), OPF_FEEDER)
+
+
+@pytest.fixture(scope="module")
+def devices(tmp_path_factory: pytest.TempPathFactory) -> Feeder:
+    """MV feeder, a 250 kVA transformer, a four-wire LV feeder with three PV units."""
+    return feeder(tmp_path_factory.mktemp("opf_eval_devices"), OPF_DEVICES)
+
+
+PV = ("Generator.pv_h2", "Generator.pv_h3")
+
+
+def lv_spec(**overrides: Any) -> OPFScenarioSpec:
+    """The feeder's spec with a placeholder label (zero dispatch, objective 0)."""
+    n = len(PV)
+    fields: dict[str, Any] = {
+        "pv_names": PV,
+        "dg_names": (),
+        "pv_p_avail_w": np.full(n, PV_KW * 1e3),
+        "pv_s_rated_va": np.full(n, PV_KW * 1e3),
+        "pv_q_max_var": np.full(n, PV_KW * 1e3),
+        "dg_p_max_w": ZERO,
+        "source_c1": 1.0,
+        "source_c2": 0.0,
+        "der_c1": np.zeros(n),
+        "der_c2": np.zeros(n),
+        "source_v_pu": 1.0,
+        "vmin_pu": VMIN_PU,
+        "vmax_pu": VMAX_PU,
+        "label_objective": 0.0,
+        "label_dispatch": OPFDispatch(np.zeros(n), np.zeros(n)),
+    }
+    fields.update(overrides)
+    return OPFScenarioSpec(**fields)
+
+
+def rated(model: ElectricalModel, name: str, **rating: float) -> ElectricalModel:
+    elements = [replace(e, **rating) if e.name == name else e for e in model.elements]
+    return ElectricalModel(model.network_id, model.variant_id, model.nodes, elements)
+
+
+def voltage_excess(model: ElectricalModel, v: np.ndarray) -> float:
+    pairs, lo, hi = vpn_bounds(model, VMIN_PU, VMAX_PU)
+    to = np.where(pairs[:, 1] == GROUND, 0.0, v[np.maximum(pairs[:, 1], 0)])
+    vpn = np.abs(v[pairs[:, 0]] - to)
+    return max(float(np.max(np.maximum(vpn - hi, lo - vpn) / pair_nominal_v(model, pairs))), 0.0)
+
+
+def test_a_line_above_its_ampacity(lv: Feeder) -> None:
+    low = OPFDispatch(np.full(2, 2e3), np.zeros(2))
+    v = lv.solve_with(PV, low)
+    line = next(e for e in lv.model.elements if e.name == "Line.l2")
+    amps = line_loading(replace(line, rating_a=1.0), v)  # the largest conductor current (A)
+    model = rated(lv.model, "Line.l2", rating_a=amps / 1.25)
+    e = evaluate_opf_dispatch(lv.prepared.ctx, model, lv.source, lv_spec(), low)
+    assert e.converged
+    assert e.setpoints_ok
+    assert not e.feasible
+    assert e.line_excess_pu == pytest.approx(0.25, rel=1e-9)
+    assert e.transformer_excess_pu == 0.0
+    assert e.voltage_excess_pu == 0.0
+    fine = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, lv_spec(), low)
+    assert fine.feasible
+    assert fine.line_excess_pu == 0.0
+
+
+def test_a_transformer_above_its_rating(devices: Feeder) -> None:
+    names = ("Generator.pv_delta3", "Generator.pv_house", "Generator.pv_wye3")
+    model = devices.model
+    pv = [e.name for e in model.elements if e.name.lower().startswith("generator.pv_")]
+    assert sorted(pv) == list(names)
+    outputs = devices.outputs(names)
+    d = OPFDispatch(arr(*(1e3 * kw for kw, _ in outputs)), arr(*(1e3 * kv for _, kv in outputs)))
+    v = devices.solve_with(names, d)
+    t = next(e for e in model.elements if e.name == "Transformer.t")
+    assert t.rating_va == 250e3
+    loading = transformer_loading(t, v)
+    small = rated(model, "Transformer.t", rating_va=250e3 * loading / 1.5)  # 1.5 of it
+    n = len(names)
+    spec = replace(
+        lv_spec(), pv_names=names, pv_p_avail_w=np.full(n, 20e3), pv_s_rated_va=np.full(n, 20e3),
+        pv_q_max_var=np.full(n, 20e3), der_c1=np.zeros(n), der_c2=np.zeros(n),
+        label_dispatch=OPFDispatch(np.zeros(n), np.zeros(n)),
+    )  # fmt: skip
+    e = evaluate_opf_dispatch(devices.prepared.ctx, small, devices.source, spec, d)
+    assert e.converged
+    assert not e.feasible
+    assert e.transformer_excess_pu == pytest.approx(0.5, rel=1e-9)
+    assert e.voltage_excess_pu == pytest.approx(voltage_excess(model, v), abs=1e-12)
+    ok = evaluate_opf_dispatch(devices.prepared.ctx, model, devices.source, spec, d)
+    assert ok.transformer_excess_pu == 0.0
+    assert ok.objective_pred == pytest.approx(source_active_power(devices.source, v, 1.0))
+
+
+def test_inverter_and_control_bounds_after_the_power_flow(lv: Feeder) -> None:
+    spec = lv_spec(pv_p_avail_w=arr(2e3, 2e3), pv_s_rated_va=arr(2.5e3, 0.0))
+    d = OPFDispatch(arr(3e3, 0.0), arr(0.0, 0.0))  # 3 kW on a 2.5 kVA unit, 2 kW available
+    e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, d)
+    assert e.converged
+    assert not e.feasible
+    assert e.inverter_excess_pu == pytest.approx(0.2)
+    assert e.control_bound_excess_pu == pytest.approx(1e3 / 2.5e3)
+    zero_rated = OPFDispatch(arr(1e3, 0.0), arr(0.0, 1.0))  # 1 var on the unit rated 0 VA
+    e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, zero_rated)
+    assert e.inverter_excess_pu == math.inf
+    assert e.control_bound_excess_pu == 0.0  # |q| within its 30 kvar limit: the circle fails
+    assert not e.feasible
+    no_q = replace(spec, pv_q_max_var=arr(30e3, 0.0))
+    e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, no_q, zero_rated)
+    assert e.control_bound_excess_pu == math.inf  # and now the box (scale: the 0 VA rating)
+
+
+def test_the_outputs_come_back_also_without_convergence(lv: Feeder) -> None:
+    ctx = lv.prepared.ctx
+    before = lv.outputs(PV)
+    ctx.command("Set Mode=Snap")
+    assert ctx.solve().converged
+    v_before = lv.voltages()
+    d = OPFDispatch(arr(25e3, 25e3), arr(1e3, -1e3))
+    e = evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), d)
+    assert e.converged
+    assert lv.outputs(PV) == before
+    iterations = int(ctx.api.Solution.MaxIterations())
+    ctx.command("Set MaxIterations=1")
+    try:
+        failed = evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), d)
+    finally:
+        ctx.command(f"Set MaxIterations={iterations}")
+    assert not failed.converged
+    assert not failed.setpoints_ok
+    assert not failed.feasible
+    undefined = ("voltage_excess_pu", "transformer_excess_pu", "line_excess_pu",
+                 "objective_pred", "objective_gap_abs", "objective_gap_rel")  # fmt: skip
+    assert all(math.isnan(getattr(failed, name)) for name in undefined)
+    assert failed.inverter_excess_pu == 0.0
+    assert failed.dispatch.p_max_w == 25e3
+    assert lv.outputs(PV) == before
+    ctx.command("Set Mode=Snap")
+    assert ctx.solve().converged
+    np.testing.assert_allclose(lv.voltages(), v_before, rtol=0, atol=1e-9)
+
+
+def test_dispatches_of_the_wrong_size_are_refused(lv: Feeder) -> None:
+    ctx = lv.prepared.ctx
+    with pytest.raises(ValueError, match=r"predicted\.pv_p_w"):
+        evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), OPFDispatch(arr(1.0), arr(0.0)))
+    extra_dg = OPFDispatch(arr(1.0, 1.0), arr(0.0, 0.0), arr(1.0), arr(0.0))
+    with pytest.raises(ValueError, match=r"predicted\.dg_p_w"):
+        evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), extra_dg)
+    fine = OPFDispatch(arr(1.0, 1.0), arr(0.0, 0.0))
+    with pytest.raises(ValueError, match=r"spec\.der_c1"):
+        evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(der_c1=np.zeros(3)), fine)
+
+
+# ----------------------------------------------------------------- against an OPF label (CasADi)
+
+
+@dataclass
+class Labelled:
+    spec: OPFScenarioSpec
+    uncontrolled: OPFDispatch
+
+
+@pytest.fixture(scope="module")
+def labelled(lv: Feeder) -> Labelled:
+    """The OPF label of the feeder with 30 kW available on each PV unit."""
+    pytest.importorskip("casadi")
+    from gridfm_datakit_distr.opf.problem import OPFProblem, economic
+
+    problem = OPFProblem(lv.model, lv.source, VMIN_PU, VMAX_PU)
+    assert problem.pv_names == PV
+    customers = customers_of(lv.prepared)
+    available = np.full(2, PV_KW * 1e3)
+    result = problem.solve(
+        source_v_pu=1.0,
+        load_p_w=[c.p_w for c in customers],
+        load_q_var=[c.q_var for c in customers],
+        pv_p_avail_w=available,
+        pv_s_rated_va=available,
+        costs=economic(2),
+    )
+    assert result.solved
+    spec = lv_spec(
+        label_objective=result.objective,
+        label_dispatch=OPFDispatch(result.pv_p_w, result.pv_q_var),
+    )
+    return Labelled(spec, OPFDispatch(available, np.zeros(2)))
+
+
+def test_the_label_is_feasible_at_its_objective(lv: Feeder, labelled: Labelled) -> None:
+    spec = labelled.spec
+    e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, spec.label_dispatch)
+    assert e.converged
+    assert e.setpoints_ok
+    assert e.feasible
+    for x in (e.voltage_excess_pu, e.transformer_excess_pu, e.line_excess_pu,
+              e.inverter_excess_pu, e.control_bound_excess_pu):  # fmt: skip
+        assert x <= 1e-6
+    assert abs(e.objective_gap_rel) <= 1e-6
+    assert e.dispatch == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert np.sum(spec.label_dispatch.pv_p_w) < 2 * PV_KW * 1e3 - 1.0  # curtailed: a real test
+
+
+def test_the_uncontrolled_dispatch_is_infeasible(lv: Feeder, labelled: Labelled) -> None:
+    spec, d = labelled.spec, labelled.uncontrolled
+    v = lv.solve_with(PV, d)
+    e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, d)
+    assert e.converged
+    assert not e.feasible
+    expected = voltage_excess(lv.model, v)
+    assert expected > 1e-3
+    assert e.voltage_excess_pu == pytest.approx(expected, rel=1e-9)
+    assert e.objective_pred == pytest.approx(source_active_power(lv.source, v, 1.0), rel=1e-12)
+    assert e.objective_gap_abs == pytest.approx(e.objective_pred - spec.label_objective)
+    assert e.objective_gap_abs < 0  # more PV, less import: cheaper than the label, infeasible
+    assert e.objective_gap_rel == pytest.approx(e.objective_gap_abs / abs(spec.label_objective))
+    assert e.dispatch.p_max_w > 0
+    metrics = aggregate_opf(
+        [e, evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, spec.label_dispatch)]
+    )
+    assert metrics.feasibility_rate == 0.5
+    assert metrics.feasible_objective_gap_rel.count == 1

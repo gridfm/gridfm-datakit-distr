@@ -1,0 +1,162 @@
+# Evaluation
+
+How to split a dataset for a benchmark and score predictions against its labels:
+`gridfm_datakit_distr.evaluation`. The splits and the power-flow metrics read the stored tables
+and import neither OpenDSS nor CasADi; the OPF metrics solve a power flow in OpenDSS. Baseline
+models are out of scope for this repository: it provides the protocol, not the models.
+
+## Splits
+
+A split assigns each scenario to `train`, `val` or `test`. Scenarios are identified by the stable
+key `(network_id, variant_idx, s)`: the network's catalog id, the variant's index and the
+scenario's index within the variant. `scenario_id` is not used as a key, because it encodes the
+network's position in the dataset and changes when datasets are merged.
+
+The split of a scenario is decided by a hash of its key, or of the part of the key the regime
+keeps together, salted with the regime's name: SHA-256 of the JSON array `[regime, *key]`, the
+first 53 bits of the digest divided by 2^53, a number in [0, 1) that the fractions cut. The
+split therefore does not depend on row order, on the number of networks or scenarios, or on a
+random generator. Adding networks, variants or scenarios to a dataset, or merging two datasets
+generated with the same configuration, leaves the split of every existing scenario unchanged.
+
+| Regime | Test set | Kept together |
+|---|---|---|
+| `in_distribution` | `fractions` of the scenarios (default 0.70 / 0.15 / 0.15) | nothing: each scenario on its own |
+| `held_out_variants` | `fractions` of the variants | the scenarios of a variant |
+| `held_out_feeders` | `fractions` of the networks | the variants and scenarios of a network |
+| `held_out_source` | every network whose catalog `source` is `test_source` (`csiro_enwl`, `edp`, `epri_ieee`) | train/val: networks (`val_by="network"`) or variants (`val_by="variant"`) |
+| `wiring` | every network whose `neutral_representation` is `test_wiring`: `explicit` (four-wire) or `kron` (three-wire) | as `held_out_source` |
+| `der_bin` | every variant whose share of customers with PV (`scenario_meta.der_penetration`) is in `[test_der_min, test_der_max]` (default [0.5, 1.0]) | train/val: variants |
+
+In the last three regimes, `val_fraction` (default 0.15 / 0.85, the default fractions' ratio)
+splits the scenarios outside the test set into train and val. Networks with a `mixed` neutral
+representation are never the test set of `wiring`. A held-out regime on a few networks can leave
+a split empty: check `split_counts`.
+
+`task="pf"` (the default) keeps the scenarios with a converged power flow, `task="opf"` those
+with an OPF label (`opf/opf_meta.opf_status` `Solve_Succeeded` or `fixed_feasible`), and
+`only_labelled=False` keeps every scenario. The filter removes scenarios but never moves one to
+another split, so the OPF splits are the PF splits restricted to the OPF labels.
+
+```python
+from pathlib import Path
+
+import pyarrow.compute as pc
+
+from gridfm_datakit_distr.evaluation import make_splits, read_splits, split_counts, write_splits
+
+root = Path("data/ieee13_small")
+splits = make_splits(root, "held_out_variants")
+print(split_counts(splits))  # {'train': ..., 'val': ..., 'test': ...}
+path = write_splits(splits, root / "splits" / "held_out_variants.parquet")
+
+splits = read_splits(path)
+test = splits.filter(pc.equal(splits["split"], "test"))["scenario_id"].to_pylist()
+opf_splits = make_splits(root, "der_bin", task="opf")  # needs a dataset with OPF labels
+```
+
+A split table has one row per scenario, sorted by key:
+
+| Column | Type | Description |
+|---|---|---|
+| `network_id` | string | catalog id of the network |
+| `variant_idx` | int32 | index of the variant |
+| `s` | int32 | index of the scenario within the variant |
+| `scenario_id` | int64 | the scenario's id in this dataset, for `DatasetReader.scenarios` |
+| `split` | string | `train`, `val` or `test` |
+
+`write_splits` and `read_splits` check this schema.
+
+## Power-flow metrics
+
+`evaluate_pf_scenario` compares predicted node voltages (complex, V, in the order of the
+variant's nodes) with a scenario's label; `aggregate_pf` pools the scenarios. The quantities are
+those of the dataset statistics (`stats/stats.json`):
+
+- **Phase-to-neutral voltage error**, per unit of each pair's nominal voltage: the magnitude
+  error `||V_pred| - |V_true|| / V_nom` and the complex error `|V_pred - V_true| / V_nom` of
+  `V_p - V_n`, each phase node to its bus's neutral (to ground at a bus without one;
+  phase-to-phase in a zone whose voltage to ground is a numerical convention). Reported on every
+  pair (`all_*`) and on the customers' pairs (`customer_*`): the pairs whose phase node is a node of
+  an enabled load, without the loads standing for the substation's other feeders.
+- **Per-phase error**: the magnitude error of the pairs of phases `a`, `b` and `c` (`phase_vm_pu`).
+- **Neutral voltage error**: `||V_n_pred| - |V_n_true||` and `|V_n_pred - V_n_true|` of every
+  neutral node to ground, per unit of its nominal line-to-neutral voltage. A three-wire network has
+  no neutral node: the summary then has `count` 0 and NaN values.
+- **VUF error**: `|VUF_pred - VUF_true|` of every bus with phases a, b and c, with
+  `VUF = |V2| / |V1|` (dimensionless).
+- **Violation detection**: per scenario, whether the predicted and the true voltages show a
+  violation; `TP`, `FP`, `FN`, `TN`, precision, recall and F1 over the scenarios. `voltage`: a pair
+  outside `[vmin_pu, vmax_pu]` of its nominal voltage (pass `networks.voltage_limits`); `thermal`:
+  a rated transformer above its rating (largest coil loading) or a phase conductor of a line or
+  switch with a declared ampacity above it; `neutral`: a neutral conductor of such a line above its
+  ampacity; `any`: one of them. Currents are `Yprim · V`. `thermal` and `neutral` count only in the
+  scenarios of networks where something is rated. Precision, recall and F1 are NaN without the
+  positives they divide by.
+
+Each summary has `count`, `mae`, `rmse`, `p99` (the smallest error with 99 % of the errors at or
+below it) and `max` of the absolute errors, pooled over every pair, node or bus of every scenario.
+
+The variant's model (`VariantData.model`) has no Yprim for tap-dependent elements (regulated
+transformers): their currents and the grounding they provide depend on the network state. For
+such a variant pass the model at the scenario's state; `evaluate_pf_scenario` raises
+`ValueError` if a Yprim is missing.
+
+```python
+import json
+
+from gridfm_datakit_distr.evaluation import aggregate_pf, evaluate_pf_scenario
+from gridfm_datakit_distr.io.reader import DatasetReader, VariantTables
+from gridfm_datakit_distr.io.writer import read_states
+
+reader = DatasetReader(root)
+evaluations, tables = [], {}
+for sc in reader.scenarios(test):
+    key = sc.variant.part_key
+    if key not in tables:  # one per variant: the models at its network states
+        states = read_states(root, "states/yprim_state", key=key)
+        tables[key] = VariantTables(root, key, sc.variant.variant_id, states)
+    v_pred = predict(sc)  # your model: complex node voltages (V), the variant's node order
+    evaluations.append(
+        evaluate_pf_scenario(sc, v_pred, 0.94, 1.10, model_at_state=tables[key].model(sc.state_id))
+    )
+print(json.dumps(aggregate_pf(evaluations).to_dict(), indent=1))
+```
+
+## OPF metrics
+
+A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit and dispatchable
+generator, W and var) is checked by an OpenDSS power flow, as the labels are
+([OPF labels](opf.md)). `evaluate_opf_dispatch` sets the dispatch on an engine context that holds
+the scenario (loads, storage set-points and source voltage set, controls frozen, the label
+tolerance), solves with the controls off, measures the solution, and gives the generators back
+their outputs. `OPFScenarioSpec` holds what the scenario's OPF needs, all of it stored in the
+dataset: the units' names, available power, rating and reactive limit (`scenarios/der`,
+`opf/opf_der.q_max_var`; a generator's available capacity is the bound of its `p` and `q`), the
+costs (`opf/opf_meta.source_c1`, `source_c2`, `opf/opf_der.c1`, `c2`), the source voltage
+(`scenario_meta`), the voltage bounds, and the label's objective and dispatch
+(`opf/opf_meta.objective`, `opf/opf_der.p_w`, `q_var`).
+
+Per scenario (`OPFScenarioEvaluation`):
+
+- `converged`, `setpoints_ok` (every load and generator at its set-point) and `feasible`
+  (converged, set-points met and every excess below `tol_pu`, default 1e-6);
+- the size of each violation, an excess per unit, 0 within the bound: voltage
+  (`|V_p - V_n|` beyond its bounds, per unit of the pair's nominal voltage), transformers
+  (largest coil loading above 1), lines and switches with a declared ampacity (largest conductor
+  current above it, per unit of it), inverters (`|p + jq|` above the rating, per unit of it), and
+  control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV unit per unit of its rating;
+  `0 ≤ p ≤ p_max`, `0 ≤ q ≤ p_max` of a generator per unit of `p_max`). A unit rated 0 (or a
+  generator out of service) has an infinite excess at any nonzero output. The voltage,
+  transformer and line excesses are NaN when the power flow does not converge;
+- the objective `Σ c2 p² + c1 p` over the source (the active power it delivers at the solved
+  voltages), the PV units and the generators, and its gap to the label's objective, absolute and
+  relative (`gap / max(|objective_label|, 1)`);
+- the dispatch error against the label: MAE, RMSE and maximum of `p` (W) and `q` (var), and
+  `p_rel_l1 = Σ |Δp| / Σ |p_label|`. It needs no power flow (`dispatch_error`).
+
+`aggregate_opf` gives the convergence and feasibility rates over every scenario, summaries of
+the excesses and objective gaps over the scenarios where they are defined, the relative gap over
+the feasible scenarios alone (`feasible_objective_gap_rel`: an infeasible dispatch can undercut
+the label's objective), and the distribution over scenarios of each dispatch error. Score OPF
+predictions on the splits made with `task="opf"`.

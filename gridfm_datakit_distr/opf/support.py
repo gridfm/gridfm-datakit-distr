@@ -38,6 +38,9 @@ PD_CLASSES = frozenset({"line", "switch", "transformer", "capacitor", "reactor"}
 LINE_CLASSES = frozenset({"line", "switch"})
 """Classes whose declared ampacity (``rating_a``) bounds the current of every conductor."""
 MAX_NAMES = 3
+TOLERANCE_PU = 1e-6
+"""Largest voltage difference and bound excess accepted in the OpenDSS verification of a dispatch,
+per unit (:mod:`gridfm_datakit_distr.opf.verify`, :mod:`gridfm_datakit_distr.evaluation.opf`)."""
 
 
 def unsupported_reason(model: ElectricalModel) -> str | None:

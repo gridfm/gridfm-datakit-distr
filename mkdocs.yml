@@ -26,5 +26,6 @@ nav:
       - Scenarios: manual/scenarios.md
       - OPF labels: manual/opf.md
       - Outputs: manual/outputs.md
+      - Evaluation: manual/evaluation.md
       - Configuration reference: manual/config.md
       - Command-line reference: manual/cli.md

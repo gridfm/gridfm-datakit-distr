@@ -28,7 +28,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v
 from gridfm_datakit_distr.opf.problem import OPFResult
-from gridfm_datakit_distr.opf.support import line_loading, transformer_loading
+from gridfm_datakit_distr.opf.support import TOLERANCE_PU, line_loading, transformer_loading
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
     apply_state,
@@ -36,9 +36,6 @@ from gridfm_datakit_distr.scenarios.controls import (
     read_state,
 )
 from gridfm_datakit_distr.validate.setpoints import setpoint_report
-
-TOLERANCE_PU = 1e-6
-"""Largest voltage difference and bound excess accepted, per unit of the node's base."""
 
 
 class Verifiable(Protocol):
