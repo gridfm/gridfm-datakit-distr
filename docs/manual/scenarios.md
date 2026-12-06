@@ -111,7 +111,7 @@ with far more PV than today's. Hence frequent reverse flow: at the default confi
 of most of the catalog's CSIRO networks, all feeders summed as at their substation, is negative at
 its 10th percentile over scenarios,
 against 0.7 % of the substations Electricity North West monitors (SP Electricity North West open
-data, LV load duration curves). The dataset card states this when the penetration is the default.
+data, LV load duration curves).
 
 ### Synthetic clear sky
 
@@ -167,11 +167,18 @@ no cloud cover is drawn (`cloudiness` must keep its default).
   that does not exist, or occurs twice, takes the offset in force before the change). Without
   one, the record is drawn uniformly among all hours of the series, night included. The hour
   drawn is stored as `scenario_meta.pv_time_utc_s`.
-- **Attribution.** The data are free to use if the source is acknowledged: "PVGIS © European
-  Communities, 2001-2026". Each network's request, the databases and angles PVGIS used and the
-  series' SHA-256 are recorded in `manifest.json` (`networks[].pvgis`) and in its passport
-  (`pv_series`), with `orientation` one record per class; the dataset card carries the
-  attribution.
+- **Attribution.** PVGIS outputs are distributed under CC BY 4.0 (European Commission, Joint
+  Research Centre): "PVGIS © European Communities, 2001-2026". They are computed from
+  PVGIS-SARAH3, from EUMETSAT's Satellite Application Facility on Climate Monitoring (CM SAF;
+  SARAH-3, https://doi.org/10.5676/EUM_SAF_CM/SARAH/V003; free use with acknowledgement of
+  EUMETSAT/CM SAF), and from ERA5 of ECMWF for the Copernicus Climate Change Service (radiation in
+  PVGIS-ERA5, and the meteorology; Copernicus Products Licence: free use, commercial included, with
+  attribution to Copernicus and ECMWF and no suggestion of endorsement). Each network's request,
+  the databases and angles PVGIS used and the series' SHA-256 are recorded in `manifest.json`
+  (`networks[].pvgis`) and in its passport (`pv_series`), with `orientation` one record per class;
+  the dataset card carries the PVGIS attribution, and `croissant.json` adds CC BY 4.0 to its
+  licences and the PVGIS, CM SAF and Copernicus acknowledgements of the databases the series used
+  to its citations.
 - **Limits.** One point per network and, without `orientation`, one system orientation for
   every unit; the series of
   a location is the same for all its networks, so two feeders placed at one point see the same
