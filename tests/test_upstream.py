@@ -403,8 +403,8 @@ def test_the_lumped_loads_follow_the_load_level(tmp_path: Path) -> None:
 
 
 def test_the_negative_sequence_source_sees_the_substation(tmp_path: Path) -> None:
-    """With Z0 != Z1 the source admittance stays circulant: B2's current source realises the drawn
-    ideal voltages behind the substation's impedance."""
+    """With Z0 != Z1 the source admittance stays circulant: the negative-sequence current source
+    realises the drawn ideal voltages behind the substation's impedance."""
     cfg = config(scenarios={"source_unbalance": {"distribution": "uniform", "low": 0.005,
                                                  "high": 0.02}})  # fmt: skip
     network, result = variant(tmp_path, cfg)

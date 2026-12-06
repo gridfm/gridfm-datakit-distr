@@ -133,7 +133,7 @@ def test_the_search_reports_divergence_and_no_bound() -> None:
 class Engine:
     """A power flow that diverges from ``diverge_at`` on and binds at ``bind_at``; after a
     divergence only a solve at the last converged point converges again (the strictest restart
-    the search allows: OpenDSS warm-started from a diverged state, spike s54)."""
+    the search allows: OpenDSS warm-started from a diverged state)."""
 
     def __init__(self, bind_at: float, diverge_at: float) -> None:
         self.bind_at, self.diverge_at = bind_at, diverge_at

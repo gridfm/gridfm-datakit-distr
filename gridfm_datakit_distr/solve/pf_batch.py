@@ -113,7 +113,7 @@ def add_negative_sequence_source(ctx: DssContext, model: ElectricalModel) -> Sou
 
     A Thevenin source ``E_1 + E_2`` behind ``Y_s`` injects ``Y_s (E_1 + E_2 - V)``; the Vsource
     injects ``Y_s (E_1 - V)``, so an ideal current source at the same nodes injecting
-    ``I_2 = Y_s E_2`` completes it, with no node and no admittance added (spike s58). For a
+    ``I_2 = Y_s E_2`` completes it, with no node and no admittance added. For a
     negative-sequence ``E_2`` and a source built from sequence impedances ``I_2`` is a balanced
     negative-sequence set: one ``Isource ... sequence=neg``, zero until
     :func:`negative_sequence_current` sets it. Added after the extraction, which does not take

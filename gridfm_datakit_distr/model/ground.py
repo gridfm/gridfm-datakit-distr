@@ -5,7 +5,7 @@ capacitor whole, each end of an open one, each terminal of a transformer (windin
 magnetically, not galvanically). It is grounded when it holds a source node, a grounded neutral,
 or an element position tied to node 0. In a floating zone the
 common-mode voltage hangs on shunt admittances alone, weak against the series ones. Two kinds are
-told apart by where that shunt comes from (spike s43):
+told apart by where that shunt comes from:
 
 - *conventional*: no modelled element but the transformers has a shunt to ground in the zone; what
   remains is OpenDSS's anti-float admittance of the windings, a numerical convention (IEEE 123's
@@ -123,7 +123,7 @@ def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, i
 
     One terminal of ``c`` conductors (OpenDSS ``NodeOrder``): wye when the last conductor is a
     neutral node or ground, one branch from each other conductor to it (P/n per phase, checked in
-    spike s39); delta on three phases, ``(a, b), (b, c), (c, a)``; one branch between two phases.
+    OpenDSS); delta on three phases, ``(a, b), (b, c), (c, a)``; one branch between two phases.
     """
     if element.n_terminals != 1:
         return None

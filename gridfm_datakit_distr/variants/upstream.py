@@ -17,7 +17,7 @@ the MV/LV transformer, the MV network or the other feeders of their substation. 
 
 The Vsource gets ``Z1 = Z2 = Z_T + Z_MV`` and ``Z0 = Z_T`` (ohm at its base voltage): with the
 feeder's neutral bonded at the source this is the Thevenin equivalent of a Dyn transformer at
-every node (spike s69). No node, element or base is added for it; the slack stays the source.
+every node. No node, element or base is added for it; the slack stays the source.
 The per-unit impedances are converted to ohm at the source's compiled base voltage ``kv_ll``
 (0.416 kV in the CSIRO masters), the base of the feeder's other impedances, not at the 433 V
 (250 V line-to-neutral) no-load secondary voltage of standard UK 11 kV/LV distribution

@@ -62,7 +62,7 @@ def test_the_drawn_unbalance_is_the_catalog_source_s(
         assert np.abs(got - e).max() <= READBACK_REL * np.abs(e).max()
         _, pos, neg = sequences(got)
         assert abs(neg / pos) == pytest.approx(o.source_u2, abs=READBACK_REL)
-        # at the source bus the ratio moves by the drop across the source impedance (s58: up to
+        # at the source bus the ratio moves by the drop across the source impedance (up to
         # about 2e-4 on the CSIRO sources, 5e-5 on IEEE 13)
         _, pos, neg = sequences(r.ctx.ynode_voltages()[bus])
         assert abs(abs(neg / pos) - o.source_u2) <= 5e-4

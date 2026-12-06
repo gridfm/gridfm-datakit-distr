@@ -239,7 +239,7 @@ def julia() -> object:
         "csiro_enwl/n05_f8",
         # with the reactive power free the two solvers stop at different local optima here: the
         # own objective is 2.2 kW (6.0e-3 relative) below PMD's, curtailing 21.1 kW against 24.0
-        # (measured 2026-11-17; with the reactive power at zero they agreed to 1.6e-9, s36)
+        # (measured 2026-11-17; with the reactive power at zero they agreed to 1.6e-9)
         pytest.param(
             "csiro_enwl/n21_f3", marks=pytest.mark.xfail(strict=True, reason="local optima")
         ),

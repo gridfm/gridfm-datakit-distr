@@ -49,7 +49,7 @@ CalcVoltageBases
 }
 READBACK_REL = 1e-9
 """The engine realises a phase angle to about 1.1e-10 rad per 120 degrees (its Vsource as its
-Isource, spike s58): the floor of every readback of the source."""
+Isource): the floor of every readback of the source."""
 
 
 def sequences(v: np.ndarray) -> tuple[complex, complex, complex]:

@@ -160,7 +160,7 @@ def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float |
     """The ampacity (A) of a line or switch where the source declares one, else None.
 
     ``NormalAmps()`` is 400 A when nothing is declared, so the provenance is read from the JSON
-    of the line, which lists the properties that were set, in order (notes/opendss_api.md X3b):
+    of the line, which lists the properties that were set, in order (confirmed in OpenDSS):
     with a LineCode, the linecode declares it or the line sets it after the linecode, which
     moves ``NormAmps`` out of the block ``Ratings, NormAmps, EmergAmps`` the copy puts right after
     ``LineCode`` (behind ``EmergAmps`` or another property), unless the line then sets
