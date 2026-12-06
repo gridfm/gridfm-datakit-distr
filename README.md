@@ -47,6 +47,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 * **OPF labels**: optionally, the minimum-cost unbalanced AC OPF of every scenario, with the PV
   units and the dispatchable generators as controls, solved with Ipopt (through CasADi) on the stored admittances; each dispatch
   is verified in OpenDSS.
+* **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
+  splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
+  penetration) and power-flow and OPF metrics ([Evaluation](docs/manual/evaluation.md)).
 * **Compact, reproducible outputs**: Parquet tables per variant, network state and scenario, with
   Croissant metadata. On one machine the same config, seed and versions give the same tables,
   whatever the number of processes, but for the measured wall times. 10⁶ snapshots of CSIRO LV
@@ -221,7 +224,7 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 - **states/**: per network state (taps, capacitor steps), the network admittance matrix and the
   state-dependent primitive admittances.
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER
-  setpoints (and, if asked, every element's current).
+  setpoints.
 - **views/kron/**: if asked, the network without its neutral, re-solved per scenario.
 - **opf/**: with `labels.opf.enabled`, per scenario the OPF status, the dispatch of the PV units
   and dispatchable generators, and the node voltages.
@@ -236,8 +239,6 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
   (`variants.upstream`), voltage-dependent (ZIP) loads, a factor shared by the line lengths of a
   feeder, inverter volt-var and volt-watt.
 - [ ] OPF on IEEE 37, the one catalog network it does not cover.
-- [ ] Evaluation protocol for power flow and OPF: metrics and data splits (held-out variants,
-  feeders and sources).
 
 # Related Work
 

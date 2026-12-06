@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 0.7.0` · Status: in progress for v0.3. Any change gets a new `schema_version` and a migration note.
+`schema_version: 0.7.0` · Status: in progress for v1.0. Any change gets a new `schema_version` and a migration note.
 
 This document is the contract between the generator and its consumers (models, baselines, benchmark users).
 
@@ -85,8 +85,18 @@ This document is the contract between the generator and its consumers (models, b
     opf_meta/part-*.parquet
     opf_der/part-*.parquet
     opf_node_results/part-*.parquet
-  stats/
+  stats/                           # written by the stats command, not by generate
 ```
+
+`stats/stats.json` ([`stats`](cli.md#stats)): `voltage_limits_pu`; `ranges`, the low, high and
+bin count of each quantity's histogram; `networks`, per network with converged scenarios: their
+number, the violation rates and, per quantity, a summary (`n`, `mean`, `min`, `max`, `p01`, `p05`,
+`p50`, `p95`, `p99`) and the histogram's counts (the bins, then below and above the range); with
+OPF labels, `opf`, per network with rows in `opf/opf_meta`: scenarios by `statuses` and
+`classes`, `verified` and `controls_hold` (`true`/`false` counts), `solve_ms` (median and 95th
+percentile of `t_solve_s` with `Solve_Succeeded`, null without), `curtailment` (scenarios above
+1 W, total and largest `curtailment_w`) and `active_constraints` (scenarios with `vmin`, `vmax`
+or `rating` bounds active). `--plots` adds PNG figures.
 
 ---
 
@@ -367,7 +377,7 @@ Network with the neutral eliminated by Kron reduction and neutral nodes merged i
 
 - `nodes`: `variant_id`, `node_idx_kron`, `bus`, `conductor` (no `n`), `node_idx_full` (mapping to the full model).
 - `ybus`: `state_id`, `row`, `col`, `g`, `b` (Kron-view admittance).
-- `node_results`: `scenario_id`, `node_idx_kron`, `v_re`, `v_im` (view's own solution), `view_status`. The truth, the full model's phase-to-ground voltage of the same node, is `scenarios/node_results` at `node_idx_full` (not repeated).
+- `node_results`: `scenario_id`, `node_idx_kron`, `v_re`, `v_im` (view's own solution; null when the view did not converge at its set points), `view_status`. The truth, the full model's phase-to-ground voltage of the same node, is `scenarios/node_results` at `node_idx_full` (not repeated).
 
 The Kron view is off by default (`views.kron`): it costs about as much storage per phase node as the full model's voltages.
 

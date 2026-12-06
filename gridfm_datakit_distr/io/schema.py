@@ -285,7 +285,8 @@ OPF_DER = pa.schema(
         _required("c2", pa.float64()),
     ]
 )
-"""``opf/opf_der``: the dispatch of each PV unit, for the solved scenarios."""
+"""``opf/opf_der``: the dispatch of each controllable DER unit (the PV units, then the dispatchable
+generators; storage keeps its set-points and has no rows), for the scenarios with an OPF label."""
 
 SCENARIO_TABLES = {
     "scenarios/scenario_meta": SCENARIO_META,
