@@ -205,12 +205,15 @@ transformer element, node or bus is added: the source keeps its bus, base and ro
 - **Other feeders.** Three single-phase loads at the source bus, `Load.upstream_feeders_a`, `_b`
   and `_c`, each from a phase to the neutral (to ground in a model without one). In every scenario
   each draws `L · g` times the sum of the nominal P and Q of the other feeders' loads on its
-  phase, `L` the variant's load level (`scenarios.profiles.synthetic.variant_scale`) and `g` the
+  phase (a third of a three-phase load's on each phase, as OpenDSS draws a three-phase wye
+  load), `L` the variant's load level (`scenarios.profiles.synthetic.variant_scale`) and `g` the
   scenario's global load factor (`scenarios.profiles.synthetic.global_scale`,
   [Scenarios](scenarios.md#loads)). They are
   not customers: no PV, storage, DG, phase move or per-customer factor, and `der_penetration`
   does not count them. The other feeders are compiled once per dataset in OpenDSS; their names,
   the customer count and the per-phase sums are in `manifest.json` (`networks[].upstream`).
+  `generate` refuses a substation with a delta or phase-to-phase load before any work (the
+  catalog has none).
 - **Record.** `variants/variants.perturbation`, key `upstream`: `rating_kva`, `z1_ohm` and
   `z0_ohm` (`[R, X]`, Ω) and `loads` (each lumped load's nominal `[P (W), Q (var)]`); the lumped
   loads' set-points are rows of `scenarios/loads` ([Outputs §6](outputs.md#scenariosloads)).

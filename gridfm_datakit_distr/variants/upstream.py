@@ -210,7 +210,8 @@ def upstream_issues(networks: Sequence[Network]) -> list[str]:
 
 
 FeederLoads = tuple[int, NDArray[np.float64], NDArray[np.float64], set[float]]
-"""A feeder's enabled loads: count, nominal P (W) and Q (var) per phase 1-3, rated voltages (kV)."""
+"""A feeder's enabled loads: count, nominal P (W) and Q (var) per phase 1-3 (a third of a
+three-phase load's on each), rated voltages of the single-phase loads (kV)."""
 
 
 def substation_loads(
@@ -218,7 +219,7 @@ def substation_loads(
 ) -> dict[str, FeederLoads]:
     """The loads of every feeder of the substations of ``network_ids`` (those in scope), each
     feeder compiled once in its own context; ``ValueError`` naming every load that is not
-    single-phase wye, which ``variants.upstream`` cannot lump."""
+    single-phase or three-phase wye, which ``variants.upstream`` cannot lump."""
     nets = {m["net"] for nid in network_ids if (m := _ID.fullmatch(nid))}
     feeders = sorted(n for n in catalog.networks if (m := _ID.fullmatch(n)) and m["net"] in nets)
     loads, refused = {}, []
@@ -244,7 +245,7 @@ def upstream_of(
     """The substation of ``network`` (``prepared``: its unperturbed model); the siblings' loads
     from ``loads`` (:func:`substation_loads`), else each sibling compiled in its own context.
     ``ValueError`` outside the scope, for a source that is not three-phase, or for a load that
-    is not single-phase wye."""
+    is not single-phase or three-phase wye."""
     found = _ID.fullmatch(network.id)
     if found is None:
         raise ValueError(f"{network.id}: variants.upstream applies to csiro_enwl feeders only")
@@ -299,15 +300,19 @@ def _loads(ctx: DssContext, network_id: str) -> FeederLoads:
         while i:
             if api.CktElement.Enabled():
                 phases = [k for k in api.CktElement.NodeOrder() if k in (1, 2, 3)]
-                if len(phases) != 1 or api.Loads.IsDelta():
+                if len(set(phases)) not in (1, 3) or len(phases) > 3 or api.Loads.IsDelta():
                     refused.append(f"Load.{api.Loads.Name()}")
-                else:
-                    p[phases[0] - 1] += float(api.Loads.kW()) * 1e3
-                    q[phases[0] - 1] += float(api.Loads.kvar()) * 1e3
-                    kvs.add(float(api.Loads.kV()))
+                else:  # a three-phase wye load draws a third of its power on each phase
+                    for k in phases:
+                        p[k - 1] += float(api.Loads.kW()) * 1e3 / len(phases)
+                        q[k - 1] += float(api.Loads.kvar()) * 1e3 / len(phases)
+                    if len(phases) == 1:  # rated phase to neutral, as the lumped loads
+                        kvs.add(float(api.Loads.kV()))
                     n += 1
             i = api.Loads.Next()
     if refused:
         verb = "is" if len(refused) == 1 else "are"
-        raise ValueError(f"{network_id}: {', '.join(refused)} {verb} not single-phase wye")
+        raise ValueError(
+            f"{network_id}: {', '.join(refused)} {verb} not single-phase or three-phase wye"
+        )
     return n, p, q, kvs

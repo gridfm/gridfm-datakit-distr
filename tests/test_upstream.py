@@ -226,18 +226,20 @@ def test_generate_refuses_networks_outside_the_scope(tmp_path: Path) -> None:
     assert f"variants.upstream.enabled: {expected}" in result.output
 
 
-def test_a_load_that_is_not_single_phase_is_refused_before_the_manifest(tmp_path: Path) -> None:
+def test_a_load_that_is_not_single_or_three_phase_wye_is_refused_before_the_manifest(
+    tmp_path: Path,
+) -> None:
     """Every such load of the substation is named, and nothing is written."""
     from gridfm_datakit_distr.io.manifest import MANIFEST
     from gridfm_datakit_distr.solve.executor import GenerationError
 
     cat = catalog(tmp_path)
-    three = SIBLING.replace(
+    refused = SIBLING.replace(
         _TAIL,
-        "New Load.m bus1=b2.1.2.3 phases=3 kV=0.416 kW=5\n"
+        "New Load.m bus1=b2.1.2.3 phases=3 kV=0.416 kW=5 conn=delta\n"
         "New Load.d bus1=b2.1.2 phases=1 kV=0.416 kW=1\n" + _TAIL,  # phase to phase
     )
-    write_circuit(tmp_path / "src" / "f2", {"master.dss": three})
+    write_circuit(tmp_path / "src" / "f2", {"master.dss": refused})
     with pytest.raises(ValueError, match=r"csiro_enwl/n01_f2: Load\.m, Load\.d are not single"):
         up.substation_loads(["csiro_enwl/n01_f1"], cat, tmp_path)
     out = tmp_path / "out"
@@ -246,8 +248,33 @@ def test_a_load_that_is_not_single_phase_is_refused_before_the_manifest(tmp_path
     assert not (out / MANIFEST).exists()
 
 
+def test_a_three_phase_wye_load_counts_a_third_on_each_phase(tmp_path: Path) -> None:
+    """As the CSIRO models' three-phase customers (rated line to line, neutral at the star
+    point): OpenDSS draws a third of their power phase to neutral on each phase, so a sibling's
+    adds a third to each lumped load; one on the feeder itself is a customer like the others."""
+    from gridfm_datakit_distr.io.manifest import Manifest
+
+    cat = catalog(tmp_path)
+    three = "New Load.t bus1=b2.1.2.3.4 phases=3 kV=0.412 kW=6 PF=0.9\n"
+    write_circuit(tmp_path / "src" / "f1", {"master.dss": FEEDER.replace(_TAIL, three + _TAIL)})
+    write_circuit(tmp_path / "src" / "f2", {"master.dss": SIBLING.replace(_TAIL, three + _TAIL)})
+    loads = up.substation_loads(["csiro_enwl/n01_f1"], cat, tmp_path)
+    n, p, q, kvs = loads["csiro_enwl/n01_f2"]
+    assert (n, kvs) == (5, {0.23})
+    np.testing.assert_allclose(p, np.array(SIBLING_P_W) + 2e3, rtol=1e-12)
+    np.testing.assert_allclose(q, (np.array(SIBLING_P_W) + 2e3) * TAN_SIBLING, rtol=1e-9)
+    network = cat.network("csiro_enwl/n01_f1")
+    s = up.upstream_of(network, prepare_network(network, root=tmp_path), cat, tmp_path)
+    assert (s.customers, s.kv) == (10, 0.23)
+    np.testing.assert_allclose(s.p_w, np.array(SIBLING_P_W) + 2e3, rtol=1e-12)
+    out = tmp_path / "out"
+    generate(config(scenarios={"n_scenarios_per_variant": 2}), out, catalog=cat, root=tmp_path)
+    assert {u.status for u in Manifest.load(out).units.values()} == {"done"}
+
+
 @pytest.mark.network_data
-def test_a_dry_run_reports_a_substation_with_three_phase_loads(tmp_path: Path) -> None:
+def test_a_dry_run_serves_a_substation_with_three_phase_loads(tmp_path: Path) -> None:
+    """Feeder 3 of CSIRO network 12 has seven three-phase customers."""
     from typer.testing import CliRunner
 
     from gridfm_datakit_distr.cli import app
@@ -258,8 +285,7 @@ def test_a_dry_run_reports_a_substation_with_three_phase_loads(tmp_path: Path) -
         "variants: {upstream: {enabled: true}}\nnetworks: {include: [csiro_enwl/n12_f1]}\n"
     )
     result = CliRunner().invoke(app, ["generate", str(config_path), "--dry-run"])
-    assert result.exit_code == 1, result.output
-    assert "are not single-phase wye" in result.output
+    assert result.exit_code == 0, result.output
 
 
 def test_the_substation_reuses_the_loads_read_once(tmp_path: Path) -> None:
