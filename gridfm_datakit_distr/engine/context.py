@@ -247,7 +247,8 @@ class DssContext:
         """The system admittance matrix (S) the solver used in the last solve, ``YNodeOrder``.
 
         Read with ``YMatrix.getYsparse(factor=False)``; it includes PC elements and sources
-        (confirmed by experiment). Never call ``BuildYMatrix`` on a labelling context.
+        (confirmed by experiment). Never build the series-only matrix (``BuildYMatrix(1, …)``)
+        on a labelling context: the next solve would use it.
         """
         with self.engine_call("YMatrix.getYsparse"):
             raw = self._dss.YMatrix.getYsparse(factor=False)

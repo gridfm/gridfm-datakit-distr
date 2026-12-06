@@ -117,8 +117,12 @@ def add_negative_sequence_source(ctx: DssContext, model: ElectricalModel) -> Sou
     negative-sequence ``E_2`` and a source built from sequence impedances ``I_2`` is a balanced
     negative-sequence set: one ``Isource ... sequence=neg``, zero until
     :func:`negative_sequence_current` sets it. Added after the extraction, which does not take
-    it: the model keeps one source. ``ValueError`` unless the source has three conductors and an
-    admittance that keeps the sequences apart."""
+    it: the model keeps one source. The system Y is rebuilt right away, as compiled: a new element
+    makes the next solve rebuild it with the generators' admittances at that solve's setpoints,
+    and every later solve would iterate on that matrix (OpenDSS rebuilds them only then), so the
+    iterations would depend on the scenario solved first and diverge after one at high PV output.
+    ``ValueError`` unless the source has three conductors and an admittance that keeps the
+    sequences apart."""
     source = read_source(ctx, model)
     i = source.y_s @ negative_sequence(source.e_v)
     neg = (i[0] + A**2 * i[1] + A * i[2]) / 3
@@ -130,6 +134,8 @@ def add_negative_sequence_source(ctx: DssContext, model: ElectricalModel) -> Sou
         bus1 = str(ctx.api.CktElement.BusNames()[0])
     name = f"Isource.{NEG_SEQUENCE_SOURCE}"
     ctx.command(f"New {name} bus1={bus1} phases=3 amps=0 angle=0 sequence=neg")
+    with ctx.engine_call("Solution.BuildYMatrix"):
+        ctx.api.Solution.BuildYMatrix(2, True)  # the whole matrix, arrays resized
     return source
 
 

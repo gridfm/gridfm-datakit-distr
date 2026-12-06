@@ -115,6 +115,32 @@ def test_the_default_adds_nothing(tmp_path: Path) -> None:
     assert (o.pf_status, o.source_u2, o.source_u2_angle_rad) == ("converged", 0.0, None)
 
 
+ZERO_UNBALANCE = {"distribution": "choice", "values": [0.0, 0.02], "weights": [1.0, 0.0]}
+"""A spec whose support reaches 0.02 (so the circuit holds the current source) but draws 0."""
+
+
+@pytest.mark.parametrize(
+    "circuit", [CONTROLLED, FOUR_WIRE, VARIANT_FEEDER], ids=["regulator", "four_wire", "feeder"]
+)
+def test_a_zero_negative_sequence_changes_nothing(tmp_path: Path, circuit: dict[str, str]) -> None:
+    """With the current source at zero, every scenario is the one without it: status,
+    iterations and voltages. Adding the source must not change the state the engine solves
+    from, whatever the setpoints of the scenario solved first (PV units at full output here)."""
+    pv = {"pv": {"penetration": 1.0, "kwp": 10.0}}
+    balanced = runner(tmp_path / "a", circuit, config(der=pv))
+    r = runner(
+        tmp_path / "b", circuit, config(der=pv, scenarios={"source_unbalance": ZERO_UNBALANCE})
+    )
+    assert r.unbalance is not None
+    for s in range(4):
+        a, b = balanced.run(s), r.run(s)
+        assert b.source_u2 == 0.0
+        assert (b.pf_status, b.pf_iterations) == (a.pf_status, a.pf_iterations), s
+        assert a.v is not None
+        assert b.v is not None
+        np.testing.assert_allclose(b.v, a.v, rtol=0, atol=1e-9 * np.abs(a.v).max())
+
+
 @pytest.mark.parametrize("circuit", [CONTROLLED, FOUR_WIRE], ids=["regulator", "four_wire"])
 def test_the_drawn_unbalance_is_the_source_s(tmp_path: Path, circuit: dict[str, str]) -> None:
     """Each scenario's ideal source voltages, read back from the engine's solution, are
