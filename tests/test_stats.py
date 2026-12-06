@@ -290,3 +290,179 @@ def test_the_statistics_read_a_delta_transformer_on_its_coils(tmp_path: Path) ->
     assert stats.histograms["transformer_loading"].maximum == pytest.approx(
         transformer_loading(dd, v)
     )
+
+
+# ---------------------------------------------------------------------- OPF summary
+
+STATUS = ["Solve_Succeeded"] * 4 + ["fixed_feasible"] * 2 + ["no_free_variable"] * 2
+STATUS += ["Infeasible_Problem_Detected"] * 2
+OPF_ROWS = {  # per network, in scenario order
+    "opf_status": STATUS,
+    "opf_class": ["A", "A", "B", "B", "A", "A", "B", "B", "B", "B"],
+    "verified": [True, True, True, False, True, True, None, None, None, None],
+    "controls_hold": [True, False, True, None, True, True, None, None, None, None],
+    "t_solve_s": [0.1, 0.2, 0.3, 0.4, 0.01, 0.01, None, None, 5.0, 5.0],
+    "curtailment_w": [0.0, 1500.0, 6.4e-4, 2500.0, 0.0, 0.0, None, None, None, None],  # round-off
+    "n_vmin_active": [0, 1, 0, 0, 0, 0, None, None, None, None],
+    "n_vmax_active": [2, 0, 1, 3, 0, 0, None, None, None, None],
+    "n_rating_active": [0, 0, 0, 1, 0, 0, None, None, None, None],
+}
+OPF_SUMMARY = {
+    "statuses": {
+        "Infeasible_Problem_Detected": 2, "Solve_Succeeded": 4, "fixed_feasible": 2,
+        "no_free_variable": 2,
+    },
+    "classes": {"A": 4, "B": 6},
+    "verified": {"true": 5, "false": 1},
+    "controls_hold": {"true": 4, "false": 1},
+    "solve_ms": {"median": pytest.approx(250.0), "p95": pytest.approx(385.0)},
+    "curtailment": {"n_scenarios": 2, "total_w": pytest.approx(4000.0), "max_w": 2500.0},
+    "active_constraints": {"vmin": 1, "vmax": 3, "rating": 1},
+}  # fmt: skip
+OPF_LINE = (
+    "Infeasible_Problem_Detected 2, Solve_Succeeded 4, fixed_feasible 2, no_free_variable 2; "
+    "class A 4, B 6; verified 5 true, 1 false; active vmin 1, vmax 3, rating 1; curtailed 2 "
+    "(4.0 kW total, 2.5 kW max); solve 250.0 ms median, 385.0 ms p95"
+)
+
+
+def opf_meta(dataset: Path) -> pa.Table:
+    """``opf/opf_meta`` rows for the scenarios of ``dataset``: :data:`OPF_ROWS` per network."""
+    from gridfm_datakit_distr.io import schema
+
+    meta = pq.read_table(dataset / "scenarios" / "scenario_meta").to_pylist()
+    rows = []
+    for network_id in sorted({m["network_id"] for m in meta}):
+        ids = sorted(m["scenario_id"] for m in meta if m["network_id"] == network_id)
+        assert len(ids) == len(STATUS)
+        for i, sid in enumerate(ids):
+            rows.append({
+                "scenario_id": sid, "cost_preset": "economic", "source_c1": 1.0,
+                "source_c2": 0.0, **{k: v[i] for k, v in OPF_ROWS.items()},
+            })  # fmt: skip
+    return pa.Table.from_pylist(rows, schema=schema.OPF_META)
+
+
+def with_opf(dataset: Path, out: Path, table: pa.Table) -> Path:
+    """A copy of ``dataset`` with ``table`` as its ``opf/opf_meta``."""
+    import shutil
+
+    shutil.copytree(dataset, out)
+    (out / "opf" / "opf_meta").mkdir(parents=True)
+    pq.write_table(table, out / "opf" / "opf_meta" / "part-00000-0000.parquet")
+    return out
+
+
+def test_a_dataset_without_opf_labels_has_no_opf_summary(dataset: Path, tmp_path: Path) -> None:
+    from collections import Counter
+
+    from gridfm_datakit_distr.stats.compute import Summary, summary, summary_text
+
+    assert summary(dataset).opf == {}
+    s = Summary(
+        name="d", schema_version="0.7.0", units=Counter(done=2),
+        scenarios={"t/a": Counter(converged=3, not_converged=1)}, views={"kron": Counter(ok=3)},
+        solve_ms={"t/a": (1.25, 2.5)}, bytes_by_dir={"scenarios": 2_000_000, "variants": 500_000},
+    )  # fmt: skip
+    assert summary_text(s) == (  # the text of a dataset without OPF labels, as before them
+        "dataset d (schema 0.7.0)\nunits: done 2\nscenarios: 4 (converged 3, not_converged 1)\n"
+        "  t/a: converged 3, not_converged 1; solve 1.2 ms median, 2.5 ms p95\nview kron: ok 3\n"
+        "size: 2.5 MB (scenarios 2.0, variants 0.5)\n"
+    )
+    out = tmp_path / "copy"
+    import shutil
+
+    shutil.copytree(dataset, out)
+    path = write_report(out, physics(out, 0.94, 1.10), 0.94, 1.10)
+    assert "opf" not in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_opf_summary_of_a_synthetic_opf_meta(dataset: Path, tmp_path: Path) -> None:
+    """Statuses, classes, verification, active bounds, curtailment and Ipopt's solve times per
+    network, from ``opf/opf_meta`` alone: no CasADi in the process."""
+    import subprocess
+    import sys
+
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+    from gridfm_datakit_distr.stats.compute import summary, summary_text
+
+    out = with_opf(dataset, tmp_path / "opf", opf_meta(dataset))
+    s = summary(out)
+    assert set(s.opf) == {"t/feeder", "t/reg"}
+    assert all(o.to_dict() == OPF_SUMMARY for o in s.opf.values())
+    text = summary_text(s)
+    assert (
+        "opf: 20 (Infeasible_Problem_Detected 4, Solve_Succeeded 8, fixed_feasible 4, "
+        "no_free_variable 4)\n"
+    ) in text
+    assert f"  t/feeder: {OPF_LINE}\n" in text
+    assert f"  t/reg: {OPF_LINE}\n" in text
+
+    result = CliRunner().invoke(app, ["stats", str(out)])
+    assert result.exit_code == 0, result.output
+    assert f"  t/reg: {OPF_LINE}\n" in result.output
+    report = json.loads((out / "stats" / "stats.json").read_text(encoding="utf-8"))
+    assert report["opf"] == {"t/feeder": OPF_SUMMARY, "t/reg": OPF_SUMMARY}
+
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from gridfm_datakit_distr.stats.compute import summary\n"
+        "from gridfm_datakit_distr.stats.physics import write_report\n"
+        "assert summary(Path(sys.argv[1])).opf\n"
+        "print('casadi' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(out)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "False"
+
+
+def test_an_earlier_opf_meta_without_optional_columns(dataset: Path, tmp_path: Path) -> None:
+    """A column an earlier dataset lacks counts as null."""
+    from gridfm_datakit_distr.stats.compute import summary
+
+    dropped = ["opf_class", "controls_hold", "n_vmax_active", "n_rating_active"]
+    out = with_opf(dataset, tmp_path / "old", opf_meta(dataset).drop_columns(dropped))
+    o = summary(out).opf["t/feeder"].to_dict()
+    assert o["classes"] == {}
+    assert o["controls_hold"] == {"true": 0, "false": 0}
+    assert o["active_constraints"] == {"vmin": 1, "vmax": 0, "rating": 0}
+    assert o["verified"] == OPF_SUMMARY["verified"]
+
+
+def test_the_opf_summary_of_a_generated_dataset(tmp_path: Path) -> None:
+    """``stats`` on a dataset with OPF labels: the summary counts ``opf/opf_meta``'s rows."""
+    from collections import Counter
+
+    pytest.importorskip("casadi")
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+    from tests.circuits import opf_catalog
+    from tests.test_opf_labels import config as opf_config
+
+    out = tmp_path / "out"
+    cfg = opf_config(**{"scenarios.n_scenarios_per_variant": 4})
+    generate(cfg, out, catalog=opf_catalog(tmp_path), root=tmp_path)
+    result = CliRunner().invoke(app, ["stats", str(out)])
+    assert result.exit_code == 0, result.output
+    rows = pq.read_table(out / "opf" / "opf_meta").to_pylist()
+    meta = pq.read_table(out / "scenarios" / "scenario_meta").to_pylist()
+    network_of = {m["scenario_id"]: m["network_id"] for m in meta}
+    total = Counter(r["opf_status"] for r in rows)
+    expected = ", ".join(f"{k} {v}" for k, v in sorted(total.items()))
+    assert f"opf: {len(rows)} ({expected})\n" in result.output
+    report = json.loads((out / "stats" / "stats.json").read_text(encoding="utf-8"))
+    assert set(report["opf"]) == set(network_of.values()) == {"t/lv", "t/mvlv", "t/other"}
+    for network_id, o in report["opf"].items():
+        mine = [r for r in rows if network_of[r["scenario_id"]] == network_id]
+        assert o["statuses"] == dict(sorted(Counter(r["opf_status"] for r in mine).items()))
+        assert o["verified"]["true"] == sum(r["verified"] is True for r in mine)
+    assert report["opf"]["t/other"]["statuses"] == {"not_supported": 4}
+    for network_id, o in report["opf"].items():  # Ipopt's times, when it solved
+        assert (o["solve_ms"] is None) == ("Solve_Succeeded" not in o["statuses"]), network_id
+    assert any(o["solve_ms"] is not None for o in report["opf"].values())

@@ -447,7 +447,8 @@ def stats(
     ] = False,
 ) -> None:
     """Statistics of a generated dataset: summary, voltages, neutral voltage, unbalance (VUF),
-    loadings and violation rates; writes <dataset>/stats/stats.json."""
+    loadings and violation rates, and the OPF labels' statuses if any; writes
+    <dataset>/stats/stats.json."""
     from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
     from gridfm_datakit_distr.stats import plots as figures
     from gridfm_datakit_distr.stats.compute import summary, summary_text
@@ -459,12 +460,13 @@ def stats(
     if plots and not figures.available():
         typer.echo("error: --plots needs matplotlib: install the 'plots' extra", err=True)
         raise typer.Exit(2)
-    typer.echo(summary_text(summary(dataset)), nl=False)
+    s = summary(dataset)
+    typer.echo(summary_text(s), nl=False)
     limits = Manifest.load(dataset).config["networks"]["voltage_limits"]
     vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
     found = physics(dataset, vmin, vmax)
     typer.echo(report_text(found), nl=False)
-    typer.echo(f"statistics: {write_report(dataset, found, vmin, vmax)}")
+    typer.echo(f"statistics: {write_report(dataset, found, vmin, vmax, opf=s.opf or None)}")
     if plots:
         for path in figures.write_plots(dataset, found):
             typer.echo(f"figure: {path}")

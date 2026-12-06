@@ -130,6 +130,13 @@ loadings. It writes them to `<dataset>/stats/stats.json`; `--plots` (needs the `
 writes one PNG per quantity to `<dataset>/stats/`. Voltage limits are the dataset's
 `networks.voltage_limits`. Only converged scenarios count.
 
+With OPF labels (`opf/opf_meta` present), it also prints, per network, the scenarios by
+`opf_status` and `opf_class`, how many were verified in OpenDSS, how many have a lower voltage, upper
+voltage or rating bound active, the PV curtailment (total, largest, and how many scenarios curtail
+more than 1 W: `curtailment_w` has a round-off of about 1e-3 W) and the median and 95th percentile
+of Ipopt's solve time; `stats/stats.json` holds them in a top-level `opf` map (network id to summary), for
+every network with OPF rows. It reads `opf/opf_meta` only, so it works without the `opf` extra.
+
 ## `croissant`
 
 `croissant DATASET [--validate/--no-validate]` rewrites `<dataset>/croissant.json` (MLCommons

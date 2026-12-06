@@ -28,6 +28,7 @@ and mean), so a dataset of any size is read in one pass with bounded memory.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
 from gridfm_datakit_distr.opf.support import coils
 from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
+from gridfm_datakit_distr.stats.compute import OPFSummary
 
 ALPHA = np.exp(2j * np.pi / 3)
 PHASE_LABELS = ("a", "b", "c", "s1", "s2")
@@ -406,12 +408,20 @@ def _loadings(
     return thermal
 
 
-def write_report(root: Path, stats: dict[str, NetworkStats], vmin: float, vmax: float) -> Path:
+def write_report(
+    root: Path,
+    stats: dict[str, NetworkStats],
+    vmin: float,
+    vmax: float,
+    *,
+    opf: Mapping[str, OPFSummary] | None = None,
+) -> Path:
     """``stats/stats.json`` (per network: violation rates, distribution summaries and the
-    histograms' counts); returns its path."""
+    histograms' counts; with ``opf``, a top-level ``opf`` map: network -> its OPF summary, for
+    every network with OPF rows, converged or not); returns its path."""
     out = root / "stats"
     out.mkdir(exist_ok=True)
-    data = {
+    data: dict[str, Any] = {
         "voltage_limits_pu": [vmin, vmax],
         "ranges": {k: list(v) for k, v in RANGES.items()},
         "networks": {
@@ -422,6 +432,8 @@ def write_report(root: Path, stats: dict[str, NetworkStats], vmin: float, vmax: 
             for nid, s in sorted(stats.items())
         },
     }
+    if opf:
+        data["opf"] = {nid: o.to_dict() for nid, o in sorted(opf.items())}
     path = out / "stats.json"
     path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
     return path

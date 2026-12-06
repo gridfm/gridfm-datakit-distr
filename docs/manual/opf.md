@@ -51,6 +51,9 @@ The OPF covers networks of lines, switches, transformers, capacitors and reactor
 
 `opf_class` says what the OPF had to do: `A` when the uncontrolled power flow already keeps the voltages within the limits, every coil of the transformers within its share of the rating and every conductor of the rated lines and switches within its ampacity (with `economic` the OPF then keeps the PV at its available power and moves the reactive power to reduce the losses), `B` when it does not, `C` without a power-flow label.
 
+[`stats`](cli.md#stats) summarises `opf_meta` per network: statuses, classes, verification,
+active bounds, curtailment and solve times, printed and in `stats/stats.json` (`opf`).
+
 A class-A scenario has a feasible point by construction (its power flow), yet a few end unsolved:
 in the campaign on the default configuration (before generator 0.3.0.dev3, with the load scale
 U(0.2, 1.2)), 6 of 6 986 class-A scenarios ended at the iteration
