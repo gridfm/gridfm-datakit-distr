@@ -803,3 +803,70 @@ def test_a_pvgis_dataset_records_its_series(tmp_path: Path, http: Callable[..., 
     pvgis._cached.cache_clear()
     with pytest.raises(GenerationError, match="not the one this dataset started with"):
         generate(config, out, catalog=test_catalog(tmp_path), root=tmp_path)
+
+
+def test_a_pvgis_dataset_on_loadshapes_holds_the_load_hour(
+    tmp_path: Path, http: Callable[..., FakeHTTP]
+) -> None:
+    """Loadshape profiles with PVGIS, end to end: each scenario's PV hour is its load profile's
+    time of day in the location's local time (the profile start taken as midnight), the
+    available power is kWp times P of that hour, and the stored tables reproduce every power
+    flow."""
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.config.schema import GenerationConfig
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.networks.catalog import ArchivesSource, Network
+    from gridfm_datakit_distr.solve.executor import generate
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop
+    from tests.circuits import PROFILED, write_circuit
+
+    write_circuit(tmp_path / "src" / "prof", PROFILED)
+    source = ArchivesSource(
+        kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
+        citation="-", archives={},
+    )  # fmt: skip
+    network = Network(id="t/prof", source="src", master="prof/master.dss")
+    catalog = Catalog(sources={"src": source}, networks={network.id: network})
+    config = GenerationConfig.model_validate(
+        {
+            "dataset_name": "d",
+            "networks": {"include": [network.id]},
+            "variants": {"n_variants": 2},
+            "der": {"pv": {"penetration": 1.0}},
+            "scenarios": {
+                "n_scenarios_per_variant": 6,
+                "profiles": {"provider": "network_loadshapes"},
+                "pv_profile": {
+                    "provider": "pvgis",
+                    "pvgis": {"startyear": 2020, "endyear": 2020, "locations": {"t/*": LONDON}},
+                },
+            },
+            "settings": {"seed": 3, "num_processes": 1},
+        }
+    )
+    http([], encode(document(p=lambda i: float(i % 997))))
+    _, s, _ = fetch_series(config.scenarios.pv_profile.pvgis, MANCHESTER, tmp_path)
+    out = tmp_path / "out"
+    generate(config, out, catalog=catalog, root=tmp_path)
+
+    meta = pq.read_table(out / "scenarios" / "scenario_meta").to_pylist()
+    assert {m["pf_status"] for m in meta} == {"converged"}
+    kwp = {
+        v["variant_id"]: [kw for _, kw in sorted(json.loads(v["perturbation"])["pv_kwp"].items())]
+        for v in pq.read_table(out / "variants" / "variants").to_pylist()
+    }
+    der = pq.read_table(out / "scenarios" / "der").to_pylist()
+    tz = ZoneInfo(LONDON["timezone"])
+    for m in meta:
+        local = datetime.fromtimestamp(m["pv_time_utc_s"], UTC).astimezone(tz)
+        hour = m["profile_time_s"] // 3600 % 24
+        assert local.hour == hour or (local.dst() and local.hour == hour + 1)  # spring skip
+        p = float(((m["pv_time_utc_s"] - s.start_s) // 3600) % 997)
+        rows = [r for r in der if r["scenario_id"] == m["scenario_id"] and r["der_type"] == "pv"]
+        assert [r["p_avail_w"] for r in rows] == np.float32(
+            [k * p for k in kwp[m["variant_id"]]]
+        ).tolist()
+    reader = DatasetReader(out)
+    ids = [m["scenario_id"] for m in meta]
+    assert max(closed_loop(sc).max_dv_pu for sc in reader.scenarios(ids)) <= 1e-6
