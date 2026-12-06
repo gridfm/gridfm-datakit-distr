@@ -72,6 +72,10 @@ MAX_RESIDUAL_SHIFT_DEG = 5.0
 about 1.7 deg per 0.1 tap difference); more is a phase shifter, not handled."""
 READBACK_TOL = 1e-9
 """Relative tolerance of the consistency checks of the sequence parameters."""
+ACTIVE_R_TOL = 1e-6
+"""A transformer's series resistance below ``-ACTIVE_R_TOL · |z|`` is active (an error); above,
+round-off: a lossless transformer gives either sign, measured up to 4e-9 · |z| through delta
+windings."""
 BALANCE_TOL = 1e-6
 """Largest power mismatch of a bus of the view's solution, relative to the network's power base."""
 PF_MAX_ITER = 200
@@ -315,7 +319,7 @@ def transformer_params(ix: ModelIndex, g: Group, v_ln: dict[str, float]) -> Tran
     )
     s_ref = max(rating / 3, 1e3)
     z_own = h12 * s_ref / vt**2
-    if z_own.real < 0:
+    if z_own.real < -ACTIVE_R_TOL * abs(z_own):
         raise PosSeqError(f"{g.from_bus}-{g.to_bus}: active series impedance {z_own} pu")
     return TransformerParams(float(abs(ratio)), z_own, s_ref, (phi + 180.0) % 360.0 - 180.0)
 

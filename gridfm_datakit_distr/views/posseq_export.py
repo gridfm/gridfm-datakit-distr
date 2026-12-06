@@ -117,6 +117,7 @@ def _network(dataset: Path, out: Path, network_id: str, i: int, processes: int) 
     finally:
         shutil.rmtree(work, ignore_errors=True)
     n = writer.close()
+    target.mkdir(parents=True, exist_ok=True)  # the writer makes it only with a partition
     status_table = _write(statuses, schema.POSSEQ_SCENARIOS, target / STATUS_FILE)
     _write(mappings, schema.POSSEQ_MAPPING, target / MAPPING_FILE)
     counts = Counter(str(s) for s in status_table.column("view_status").to_pylist())

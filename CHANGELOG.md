@@ -88,6 +88,9 @@ the resolved config, its hash and the generator version all differ.
   of a line; the positive-sequence backbone leaves out open switches.
 - Datasets of v0.1.0 and v0.2.0, and interrupted or resumed runs, open and read as before.
 - A worker process that dies is reported with its cause.
+- `export-posseq` writes the status file of a network none of whose scenarios has a view (it
+  crashed when the variants were solved in one process), and accepts a lossless transformer,
+  whose series resistance comes out as round-off of either sign.
 
 ### Removed
 

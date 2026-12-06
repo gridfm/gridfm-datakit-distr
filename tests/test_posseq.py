@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
@@ -235,6 +236,23 @@ def test_transformer_parameters(tmp_path: Path) -> None:
     assert q.z_own == pytest.approx(0.01 + 0.04j, rel=1e-4)
 
 
+def test_a_lossless_transformer_is_no_active_impedance(tmp_path: Path) -> None:
+    """Without losses the series resistance is round-off of either sign (here about -4e-9 of
+    |z| through the delta windings' pseudo-inverse): not an active impedance."""
+    master = (
+        "Clear\nNew Circuit.c basekv=12.47 pu=1.0 phases=3 bus1=src MVAsc3=200 MVAsc1=200\n"
+        "New Transformer.t1 phases=3 windings=2 buses=[src lv] conns=[delta delta] "
+        "kvs=[12.47 0.4] kvas=[20000 20000] xhl=0.5 %loadloss=0 %noloadloss=0 %imag=0\n"
+        "New Load.l bus1=lv.1.2.3 phases=3 kV=0.4 kW=10 kvar=3 model=1\n"
+        "Set VoltageBases=[12.47 0.4]\nCalcVoltageBases\n"
+    )
+    model = prepare_network(network(tmp_path, {"master.dss": master}), root=tmp_path).model
+    v_ln = {n.bus: n.kv_base_ln * 1e3 for n in model.nodes}
+    p = transformer_params(ModelIndex(model), find_backbone(model).groups[0], v_ln)
+    assert p.z_own.imag == pytest.approx(0.005, rel=1e-6)
+    assert abs(p.z_own.real) <= 1e-8 * abs(p.z_own)
+
+
 # --------------------------------------------------------------------------------- the view
 
 
@@ -395,6 +413,43 @@ def test_failures_are_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert batch.scenario_id.size == 0
     monkeypatch.undo()
     assert view.solve(o).status == "converged"
+
+
+def test_a_network_without_backbone_is_exported_as_errors(tmp_path: Path) -> None:
+    """No three-phase backbone: no scenario in datakit's tables, every one recorded as an error
+    in the status file, also when the variants are solved in this process."""
+    from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog
+    from gridfm_datakit_distr.solve.executor import generate
+    from gridfm_datakit_distr.views.posseq_export import STATUS_FILE, export_posseq
+
+    write_circuit(tmp_path / "src" / "single", {"master.dss": (
+        "Clear\nNew Circuit.s basekv=12.47 pu=1.0 phases=3 bus1=src MVAsc3=200 MVAsc1=200\n"
+        "New Line.l1 bus1=src.1 bus2=a.1 phases=1 r1=0.3 x1=0.4 r0=0.6 x0=1.2 c1=0 c0=0 "
+        "length=1 units=km\n"
+        "New Load.la bus1=a.1 phases=1 kV=7.2 kW=200 kvar=50 model=1\n"
+        "Set VoltageBases=[12.47]\nCalcVoltageBases\n"
+    )})  # fmt: skip
+    source = ArchivesSource(
+        kind="archives",
+        id="src",
+        title="t",
+        homepage="-",
+        license="CC0-1.0",
+        citation="-",
+        archives={},
+    )
+    single = Network(id="t/single", source="src", master="single/master.dss")
+    cfg = GenerationConfig.model_validate({
+        "dataset_name": "d", "networks": {"include": ["t/*"]}, "variants": {"n_variants": 1},
+        "scenarios": {"n_scenarios_per_variant": 3}, "settings": {"seed": 1, "num_processes": 1},
+    })  # fmt: skip
+    out = tmp_path / "out"
+    generate(cfg, out, catalog=Catalog(sources={"src": source}, networks={"t/single": single}),
+             root=tmp_path)  # fmt: skip
+    (result,) = export_posseq(out, tmp_path / "export", processes=1)
+    assert (result.scenarios, result.statuses) == (0, {"error": 3})
+    status = pq.read_table(tmp_path / "export" / "t" / "single" / STATUS_FILE).to_pylist()
+    assert all("no three-phase backbone" in str(r["view_message"]) for r in status)
 
 
 def test_mapping_table(tmp_path: Path) -> None:
