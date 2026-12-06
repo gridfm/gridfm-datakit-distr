@@ -11,13 +11,17 @@ the MV/LV transformer, the MV network or the other feeders of their substation. 
   (:data:`IEC_60076_5_MIN_Z`); its resistance ``P_k / S_r`` from the Tier 2 maximum load losses of
   Regulation (EU) 548/2014 Annex I Table I.1 (:data:`EU_548_TIER2_PK_W`, linear between rows as
   the Regulation's footnote says); its reactance ``sqrt(z_k² - r²)``;
-- the MV network: :data:`MV_FAULT_VA` at the MV bus with the transformer's X/R (both
-  assumptions), in the positive and negative sequences only (a Dyn transformer blocks the
+- the MV network: :data:`MV_FAULT_VA` at the MV bus with the transformer's X/R (an
+  assumption), in the positive and negative sequences only (a Dyn transformer blocks the
   upstream zero sequence).
 
 The Vsource gets ``Z1 = Z2 = Z_T + Z_MV`` and ``Z0 = Z_T`` (ohm at its base voltage): with the
 feeder's neutral bonded at the source this is the Thevenin equivalent of a Dyn transformer at
 every node (spike s69). No node, element or base is added for it; the slack stays the source.
+The per-unit impedances are converted to ohm at the source's compiled base voltage ``kv_ll``
+(0.416 kV in the CSIRO masters), the base of the feeder's other impedances, not at the 433 V
+(250 V line-to-neutral) no-load secondary voltage of standard UK 11 kV/LV distribution
+transformers (ENA TS 35-1).
 The other feeders of the substation become three single-phase constant-power loads at the source
 bus, ``Load.upstream_feeders_<a|b|c>``, each the scenario's global load factor times the sum of
 the nominal loads on that phase of the sibling feeders (read through the engine). They are not
@@ -83,8 +87,9 @@ EU_548_TIER2_PK_W = (
 at each rating (kVA), Tier 2 (from 1 July 2021): Regulation (EU) 548/2014 Annex I Table I.1."""
 
 MV_FAULT_VA = 250e6
-"""Three-phase fault level of the MV network (VA), an assumption: the design fault level of ENWL's
-11 kV networks as a search engine summarised its specifications (not read in the documents)."""
+"""Three-phase fault level of the MV network (VA): the design fault level of Electricity North
+West's 11 kV networks, 250 MVA (13.1 kA at 11 kV), in its design standards EPD282 and ES281. A
+design level: the fault level at a given substation is at or below it."""
 
 LOAD_PREFIX = "upstream_feeders_"
 PHASES = ("a", "b", "c")

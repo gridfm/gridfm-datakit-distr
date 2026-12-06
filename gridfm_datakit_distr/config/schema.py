@@ -386,9 +386,10 @@ class PV(_Config):
         default=Uniform(0.0, 0.8),
         description="Share of customers with PV, drawn per variant: each customer gets a unit "
         "with that probability, so the realised share (`scenario_meta.der_penetration`) varies "
-        "around the draw. `0`: no PV. The default put a voltage violation in about 6 % of the "
-        "scenarios of a dataset of the whole catalog when PV units were 2-6 kWp; not yet "
-        "measured at the current sizes.",
+        "around the draw. `0`: no PV. With every default, 16.1 % of the converged scenarios of "
+        "a dataset of the whole catalog (2 variants of 200 scenarios per network, all but "
+        "`csiro_enwl/n13_f4`) have a voltage violation, a phase node outside "
+        "`networks.voltage_limits`.",
     )
     kwp: PositiveSpec = Field(
         default=Uniform(0.5, 10.0),

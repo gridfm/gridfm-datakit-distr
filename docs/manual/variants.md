@@ -191,17 +191,19 @@ transformer element, node or bus is added: the source keeps its bus, base and ro
     | 800 | 5.0 % | 0.75 % | 4.94 % | 6.6 |
     | 1000 | 5.0 % | 0.76 % | 4.94 % | 6.5 |
 
-- **MV network.** 250 MVA at the MV bus with the transformer's X/R, both assumptions: 250 MVA is
-  the design fault level ENWL's specifications give for its 11 kV networks as summarised by a
-  search engine (the documents were not reachable). Second order: 0.32 % on the base of an
-  800 kVA unit, against its 5 %.
-- **The source.** The Vsource gets `Z1 = Z2 = Z_T + Z_MV` and `Z0 = Z_T` (Ω at its base voltage):
-  a Dyn transformer blocks the MV network's zero sequence. With the neutral bonded to the source's
-  star point, as in the CSIRO models, this equals a Dyn transformer fed by the MV network at every
-  node, neutrals included, to 3e-8 pu (measured on CSIRO network 13, feeder 1, with the other
-  feeders' loads). `variants/source_yprim` holds the resulting admittance; the slack, the bases,
-  the source unbalance ([Scenarios](scenarios.md#source-voltage)) and the OPF act on it as on any
-  source. There is no transformer element, so no transformer loading among the labels.
+- **MV network.** 250 MVA at the MV bus with the transformer's X/R: 250 MVA (13.1 kA at 11 kV)
+  is the design fault level of ENWL's 11 kV networks in its design standards EPD282 and ES281, a
+  level the fault level at a given substation does not exceed; the X/R is an assumption. Second
+  order: 0.32 % on the base of an 800 kVA unit, against its 5 %.
+- **The source.** The Vsource gets `Z1 = Z2 = Z_T + Z_MV` and `Z0 = Z_T` (Ω at its base voltage,
+  0.416 kV, the base of the feeder's other impedances, not the 433 V no-load secondary voltage of
+  standard UK 11 kV/LV transformers, ENA TS 35-1): a Dyn transformer blocks the MV network's zero
+  sequence. With the neutral bonded to the source's star point, as in the CSIRO models, this
+  equals a Dyn transformer fed by the MV network at every node, neutrals included, to 3e-8 pu
+  (measured on CSIRO network 13, feeder 1, with the other feeders' loads).
+  `variants/source_yprim` holds the resulting admittance; the slack, the bases, the source
+  unbalance ([Scenarios](scenarios.md#source-voltage)) and the OPF act on it as on any source.
+  There is no transformer element, so no transformer loading among the labels.
 - **Other feeders.** Three single-phase loads at the source bus, `Load.upstream_feeders_a`, `_b`
   and `_c`, each from a phase to the neutral (to ground in a model without one). In every scenario
   each draws `L · g` times the sum of the nominal P and Q of the other feeders' loads on its
