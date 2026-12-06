@@ -1,0 +1,164 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[PEP 440](https://peps.python.org/pep-0440/). The data contract is
+[docs/manual/outputs.md](docs/manual/outputs.md); each dataset records its `schema_version`.
+
+## [Unreleased]
+
+Schema 0.7.0 (from 0.5.0 in 0.2.0). Datasets begun with an earlier generator do not resume:
+the resolved config, its hash and the generator version all differ.
+
+### Added
+
+- Evaluation protocol, `gridfm_datakit_distr.evaluation`: deterministic train/val/test splits
+  keyed on `(network_id, variant_idx, s)` in six regimes (in distribution, held-out variants,
+  held-out feeders, held-out source, wiring, PV-penetration bin), stable when datasets grow or
+  merge; power-flow metrics (phase-to-neutral, per-phase and neutral voltage errors, VUF error,
+  voltage and thermal violation detection) and OPF metrics (feasibility of a predicted dispatch in
+  an OpenDSS power flow, constraint excesses, objective gap, dispatch error). See
+  [Evaluation](docs/manual/evaluation.md).
+- OPF: line and switch ampacity constraints where the source declares a rating (`rating_a`);
+  transformer ratings bound per coil, delta windings included; source rows in impedance form;
+  the label status `fixed_feasible` for class-A scenarios with nothing free to dispatch (the
+  power flow is the label, verified in OpenDSS, without an Ipopt solve).
+- `stats` and `stats/stats.json` summarise the OPF labels per network when `opf/opf_meta` is
+  present: statuses, classes, verification, active bounds, curtailment and solve times.
+- PV options: per-unit availability drawn per scenario (`scenarios.pv_profile.availability`);
+  hourly output from PVGIS 5.3 series (`scenarios.pv_profile.provider: pvgis`, downloaded by
+  `fetch --config` with checksums), with an optional orientation class per unit; reactive power
+  drawn per scenario (`der.pv.reactive_mode: uniform`); over- and under-voltage trip of the
+  inverters (`der.pv.trip`), with national settings for Spain (RD 1699/2011).
+- Storage units at a signed set-point per scenario (`der.storage`), rated from their PV size,
+  held fixed in the OPF.
+- Dispatchable generators (`der.dg`), sized to congest the network, with a per-scenario
+  availability; OPF controls with linear costs.
+- Source voltage unbalance: a negative-sequence ratio and angle drawn per scenario
+  (`scenarios.source_unbalance`).
+- Upstream substation for the CSIRO feeders (`variants.upstream`): the transformer, the MV network
+  and the other feeders of their substation.
+- Load level drawn per variant for synthetic loads (`scenarios.profiles.synthetic.variant_scale`,
+  log-uniform on [1/2.64, 2.64] by default); networks with measured or spot nominal loads (EDP,
+  the IEEE MV feeders) draw none (catalog `load_level`).
+- Each network's country in the passport and `manifest.json`.
+- `croissant.json` declares the PVGIS licence (CC BY 4.0) and the attribution of PVGIS and of the
+  databases it used (EUMETSAT CM SAF SARAH-3, Copernicus ERA5).
+- `THIRD_PARTY_NOTICES.md` lists the external data fetched at runtime; this changelog ships in
+  the source distribution.
+
+### Changed
+
+- Default synthetic load scale `global_scale` U(0.1, 1.2) per scenario (was U(0.2, 1.2)).
+- Default PV size `der.pv.kwp` U(0.5, 10) kWp (was U(2, 6)).
+- EDP base loads at the network's coincident peak (catalog `base_loads:
+  loadshape_coincident_peak`, was `loadshape_mean`).
+- `der.pv.reactive_mode: power_factor` caps |q| at the OPF's reactive limit, so a class-A power
+  flow stays feasible for the OPF.
+- Storage: state tables are merged per variant into `states/*/part-*.parquet`; the network
+  admittance is stored once per variant (`variants/ybus`) and per state only its changes
+  (`states/ybus`); one-row-per-scenario tables are written in one row group per part, others in
+  row groups of whole scenarios (at least 16 scenarios and 4096 rows); floats without
+  dictionaries, integer keys delta-encoded; current, power and set-point columns float32.
+- `export-posseq` solves the positive-sequence view with SciPy (`splu`) instead of OpenDSS and
+  streams it into gridfm-datakit's layout; its voltage limits are restated on each bus's own
+  voltage base.
+- Statistics take phase voltages to the bus's neutral (phase to phase where the voltage to ground
+  is a numerical convention), as the OPF bounds them.
+- `opf_meta.verified` also checks transformer ratings and declared line ampacities;
+  `opf_meta.opf_message` records the flat start's status when the second start fails too; a flat
+  start that runs out of time is not retried.
+- `fetch` downloads over https only and re-checks cached network files against the pinned
+  checksums before each use.
+- Python 3.11 and 3.12 are supported; 3.10 is dropped.
+
+### Fixed
+
+- Line ampacities read from the right linecode on networks that mix rated and unrated linecodes
+  (IEEE 8500 lines were rated 400 A by mistake), and kept through a variant's admittance edit.
+- Grounding read within each galvanic group; neutral islands kept apart across an open switch.
+- The upstream substation lumps three-phase wye loads of the other feeders, and names every load
+  it cannot lump.
+- The system admittance is rebuilt after the negative-sequence source is added.
+- OPF verification of PV units rated at 0 VA no longer divides by zero.
+- A configured `normalisation.s_base_va` applies to the whole dataset.
+- Controls that do not settle are reported as a non-converged solve; a diverged jittered
+  settling keeps the settled state.
+- The Kron view keeps open switches open, drops series neutrals and keeps only what it can model
+  of a line; the positive-sequence backbone leaves out open switches.
+- Datasets of v0.1.0 and v0.2.0, and interrupted or resumed runs, open and read as before.
+- A worker process that dies is reported with its cause.
+
+### Removed
+
+- The PMD-aligned semantic layer (`variants/semantic/*.json`).
+- `labels.pf` (it did nothing) and `labels.element_currents` with `scenarios/element_results`
+  (currents are `Yprim · V` of the stored tables).
+- `scenarios/loads.zip` (never filled) and `states/states.n_scenarios` (derivable from
+  `scenarios/scenario_meta`).
+- `settings.float_precision`, `normalisation.loads.model` (including `as_is`, under which every
+  scenario failed), `networks.voltage_limits.preset` (give `vmin_pu`, `vmax_pu`), the profile
+  provider alias `edp_smart_meter` (use `network_loadshapes`) and the value `as_is` of
+  `networks.neutral_representation` (use `explicit`).
+- Reserved config keys and packages that were never built (reconfiguration, linearised baselines,
+  measurements).
+
+A YAML that names a removed key or value is refused; the stored config of an earlier dataset is
+still read.
+
+### Migration from schema 0.5.0 to 0.7.0
+
+- New table `variants/ybus` (`variant_id`, `row`, `col`, `g`, `b`): the variant's network
+  admittance as compiled. `states/ybus` keeps its columns but holds only the entries that differ
+  from the variant's matrix (a vanished entry as zero); a state equal to its variant has no rows.
+  `gridfm_datakit_distr.io.reader` rebuilds each state's matrix; `views/kron/ybus` is unchanged.
+- State tables (`states/states`, `states/yprim_state`, `states/ybus`, `views/kron/ybus`) are
+  files per variant, `<table>/part-{network_idx:05d}-{variant_idx:04d}.parquet`, instead of one
+  `<table>.parquet`; the reader still opens the single files of earlier datasets.
+- New nullable columns in `scenarios/scenario_meta`: `pv_time_utc_s` (PVGIS hour), `source_u2` and
+  `source_u2_angle_rad` (source unbalance), `n_pv_tripped`; in `scenarios/der`: `tripped`.
+  `source_v_pu` is the positive-sequence magnitude: rebuild the ideal source voltages as
+  `source_v_pu · (E + u2 · exp(j θ) · N)` when `source_u2` is not 0.
+- `scenarios/der` may hold storage rows (`der_type = bess`, signed `p_w`) and dispatchable
+  generator rows after the PV rows: filter on `der_type`. `opf/opf_der` holds the PV units, then
+  the dispatchable generators.
+- `opf_meta.opf_status` may be `fixed_feasible`, a label like `Solve_Succeeded`.
+  `opf_meta.opf_class`, `verified`, `verify_reason` and `n_rating_active` also cover rated lines
+  and switches.
+- Removed: `scenarios/element_results`, `variants/semantic/`, `scenarios/loads.zip`,
+  `states/states.n_scenarios`. Current, power and set-point columns are float32.
+- Readers that select columns by name are unaffected by the added columns; readers that compare
+  whole schemas must accept them.
+
+## [0.2.0] - 2026-11-19
+
+Schema 0.5.0.
+
+### Added
+
+- OPF labels (`labels.opf.enabled`, extra `opf`): the minimum-cost unbalanced AC OPF of every
+  scenario, with the PV units as controls, solved with Ipopt through CasADi on the stored
+  admittances and verified in OpenDSS; tables `opf/opf_meta`, `opf/opf_der`,
+  `opf/opf_node_results`, one row per scenario with its status and class, nothing dropped.
+- Regulators and capacitors reached by a load ramp when they do not settle at the variant's
+  initial taps (`scenario_meta.origin` `static_settle+ramp`).
+- A sample dataset.
+
+## [0.1.0] - 2026-11-10
+
+Schema 0.1.0.
+
+### Added
+
+- Power-flow dataset generator for three-phase unbalanced distribution networks: networks
+  compiled by OpenDSS and read back from the engine, structural variants and operating scenarios
+  from a seeded tree, labels from OpenDSS with set-point checks, Parquet tables per variant,
+  network state and scenario, a dataset card and Croissant metadata.
+- Network catalog (IEEE test feeders, the IEEE European LV feeder, the CSIRO ENWL feeders, EDP's
+  networks) downloaded with checksums, each with a passport.
+- Conformance suite (`validate`) with golden files for a reference set of networks.
+- Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
+
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/gridfm/gridfm-datakit-distr/releases/tag/v0.1.0
