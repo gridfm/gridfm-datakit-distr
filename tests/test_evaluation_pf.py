@@ -275,6 +275,20 @@ def test_transformer_overloads_are_counted(dataset: Path) -> None:
     assert all(e.predicted["neutral"] is None for e in evaluations)
 
 
+def test_a_non_finite_prediction_counts_as_a_violation(dataset: Path) -> None:
+    """A NaN voltage is within no limit and a NaN loading within no rating: a model that emits
+    NaN cannot score true negatives."""
+    sc = scenarios(dataset, "t/feeder")[0]
+    assert sc.v is not None
+    model = state_model(dataset, sc)  # the transformer is rated
+    nan = np.full(sc.v.shape, complex(np.nan, np.nan))
+    e = evaluate(dataset, sc, nan, WIDE, model)
+    assert e.predicted["voltage"] is True
+    assert e.predicted["thermal"] is True
+    assert e.predicted["any"] is True
+    assert e.actual["voltage"] is False  # the label, within the wide limits
+
+
 def test_line_and_neutral_overloads_are_counted(dataset: Path) -> None:
     """The switch has no mutual impedance: a voltage added at one node of its far end raises
     the current of that conductor alone."""

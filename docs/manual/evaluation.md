@@ -13,7 +13,8 @@ scenario's index within the variant. `scenario_id` is not used as a key, because
 network's position in the dataset and changes when datasets are merged.
 
 The split of a scenario is decided by a hash of its key, or of the part of the key the regime
-keeps together, salted with the regime's name: SHA-256 of the JSON array `[regime, *key]`, the
+keeps together, salted with the regime's name: SHA-256 of the compact JSON array
+`[regime, *key]` (UTF-8, `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`), the
 first 53 bits of the digest divided by 2^53, a number in [0, 1) that the fractions cut. The
 split therefore does not depend on row order, on the number of networks or scenarios, or on a
 random generator. Adding networks, variants or scenarios to a dataset, or merging two datasets
@@ -91,8 +92,9 @@ those of the dataset statistics (`stats/stats.json`):
   a rated transformer above its rating (largest coil loading) or a phase conductor of a line or
   switch with a declared ampacity above it; `neutral`: a neutral conductor of such a line above its
   ampacity; `any`: one of them. Currents are `Yprim · V`. `thermal` and `neutral` count only in the
-  scenarios of networks where something is rated. Precision, recall and F1 are NaN without the
-  positives they divide by.
+  scenarios of networks where something is rated. A non-finite predicted voltage, or the loading
+  it gives, is within no limit: it counts as a predicted violation. Precision, recall and F1 are
+  NaN without the positives they divide by.
 
 Each summary has `count`, `mae`, `rmse`, `p99` (the smallest error with 99 % of the errors at or
 below it) and `max` of the absolute errors, pooled over every pair, node or bus of every scenario.
@@ -147,7 +149,8 @@ Per scenario (`OPFScenarioEvaluation`):
   current above it, per unit of it), inverters (`|p + jq|` above the rating, per unit of it), and
   control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV unit per unit of its rating;
   `0 ≤ p ≤ p_max`, `0 ≤ q ≤ p_max` of a generator per unit of `p_max`). A unit rated 0 (or a
-  generator out of service) has an infinite excess at any nonzero output. The voltage,
+  generator out of service) has an infinite excess at any nonzero output, and a non-finite
+  control an infinite excess. The voltage,
   transformer and line excesses are NaN when the power flow does not converge;
 - the objective `Σ c2 p² + c1 p` over the source (the active power it delivers at the solved
   voltages), the PV units and the generators, and its gap to the label's objective, absolute and
@@ -158,5 +161,6 @@ Per scenario (`OPFScenarioEvaluation`):
 `aggregate_opf` gives the convergence and feasibility rates over every scenario, summaries of
 the excesses and objective gaps over the scenarios where they are defined, the relative gap over
 the feasible scenarios alone (`feasible_objective_gap_rel`: an infeasible dispatch can undercut
-the label's objective), and the distribution over scenarios of each dispatch error. Score OPF
+the label's objective), and the distribution over scenarios of each dispatch error (NaN when a
+prediction is not finite; `p_rel_l1` over the scenarios where it is defined). Score OPF
 predictions on the splits made with `task="opf"`.

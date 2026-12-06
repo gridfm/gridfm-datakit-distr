@@ -116,6 +116,10 @@ def test_inverter_and_control_bounds() -> None:
     out_of_service = replace(inside, dg_q_var=arr(0.0, 1.0))
     assert inverter_excess(spec, out_of_service) == 0.0
     assert control_bound_excess(spec, out_of_service) == math.inf
+    # a non-finite control is within no bound: infinite, as the bounds are always defined
+    not_finite = replace(inside, pv_p_w=arr(math.nan, 0.0))
+    assert inverter_excess(spec, not_finite) == math.inf
+    assert control_bound_excess(spec, not_finite) == math.inf
 
 
 def evaluation(**overrides: Any) -> OPFScenarioEvaluation:
@@ -167,6 +171,14 @@ def test_aggregate_opf() -> None:
     data = json.loads(json.dumps(m.to_dict()))
     assert data["feasibility_rate"] == 0.25
     assert data["voltage_excess_pu"]["count"] == 3
+    assert m.p_rel_l1.count == 4
+    assert m.p_rel_l1.max == 0.1
+    # a non-finite prediction: dispatch errors NaN, not dropped; p_rel_l1 over the defined ones
+    nan_dispatch = DispatchError(nan, nan, nan, nan, nan, nan, nan)
+    m = aggregate_opf([*evaluations, evaluation(feasible=False, dispatch=nan_dispatch)])
+    assert m.p_mae_w.count == 5
+    assert math.isnan(m.p_mae_w.mae)
+    assert m.p_rel_l1.count == 4
     empty = aggregate_opf([])
     assert empty.n_scenarios == 0
     assert math.isnan(empty.convergence_rate)

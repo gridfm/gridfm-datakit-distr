@@ -200,17 +200,18 @@ def _pair_v(v: NDArray[np.complex128], pairs: NDArray[np.int64]) -> NDArray[np.c
 def _violations(
     layout: _Layout, v: NDArray[np.complex128], vmin_pu: float, vmax_pu: float
 ) -> dict[str, bool | None]:
+    # within: a NaN (a non-finite prediction) is within no limit and no rating
     vm = np.abs(_pair_v(v, layout.pairs)) / layout.nominal
-    found: dict[str, bool | None] = {"voltage": bool(np.any((vm < vmin_pu) | (vm > vmax_pu)))}
-    thermal = any(transformer_loading(e, v) > 1.0 for e in layout.transformers)
+    found: dict[str, bool | None] = {"voltage": bool(np.any(~((vm >= vmin_pu) & (vm <= vmax_pu))))}
+    thermal = any(not transformer_loading(e, v) <= 1.0 for e in layout.transformers)
     neutral = False
     for e, phase, nn in layout.lines:
         assert e.yprim is not None
         assert e.rating_a
         local = np.array([0.0 if n == GROUND else v[n] for n in e.local_nodes()])
         amps = np.abs(e.yprim @ local) / e.rating_a
-        thermal |= bool(np.any(amps[phase] > 1.0))
-        neutral |= bool(np.any(amps[nn] > 1.0))
+        thermal |= bool(np.any(~(amps[phase] <= 1.0)))
+        neutral |= bool(np.any(~(amps[nn] <= 1.0)))
     has_phase = bool(layout.transformers) or any(p.any() for _, p, _ in layout.lines)
     found["thermal"] = thermal if has_phase else None
     found["neutral"] = neutral if any(nn.any() for _, _, nn in layout.lines) else None

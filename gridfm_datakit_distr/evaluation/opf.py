@@ -176,9 +176,10 @@ def dispatch_error(predicted: OPFDispatch, label: OPFDispatch) -> DispatchError:
 
 
 def _relative(excess: FloatArray, scale: FloatArray) -> float:
-    """Largest ``excess / scale`` (0 within bounds); an excess on a unit of scale 0 is
-    infinite."""
-    excess = np.maximum(np.asarray(excess, dtype=np.float64), 0.0)
+    """Largest ``excess / scale`` (0 within bounds); an excess on a unit of scale 0, or of a
+    non-finite control, is infinite."""
+    excess = np.asarray(excess, dtype=np.float64)
+    excess = np.where(np.isnan(excess), np.inf, np.maximum(excess, 0.0))
     scale = np.asarray(scale, dtype=np.float64)
     ratio = np.divide(excess, scale, out=np.where(excess > 0, np.inf, 0.0), where=scale > 0)
     return float(np.max(ratio, initial=0.0))
@@ -342,6 +343,8 @@ class OPFMetrics:
     q_mae_var: ErrorSummary
     q_rmse_var: ErrorSummary
     q_max_var: ErrorSummary
+    p_rel_l1: ErrorSummary
+    """Over the scenarios where it is defined (:class:`DispatchError`)."""
 
     def to_dict(self) -> dict[str, Any]:
         """Plain Python values (``json.dumps`` writes them; NaN where undefined)."""
@@ -364,8 +367,8 @@ def aggregate_opf(evaluations: Sequence[OPFScenarioEvaluation]) -> OPFMetrics:
     def summary(name: str) -> ErrorSummary:
         return _defined([float(getattr(e, name)) for e in evaluations])
 
-    def dispatch(name: str) -> ErrorSummary:
-        return _defined([float(getattr(e.dispatch, name)) for e in evaluations])
+    def dispatch(name: str) -> ErrorSummary:  # NaN only from a non-finite prediction: kept
+        return ErrorSummary.of([float(getattr(e.dispatch, name)) for e in evaluations])
 
     return OPFMetrics(
         n_scenarios=n,
@@ -387,4 +390,5 @@ def aggregate_opf(evaluations: Sequence[OPFScenarioEvaluation]) -> OPFMetrics:
         q_mae_var=dispatch("q_mae_var"),
         q_rmse_var=dispatch("q_rmse_var"),
         q_max_var=dispatch("q_max_var"),
+        p_rel_l1=_defined([e.dispatch.p_rel_l1 for e in evaluations]),
     )
