@@ -566,9 +566,11 @@ class PVGISLocation(_Config):
     @field_validator("timezone")
     @classmethod
     def _known_zone(cls, name: str) -> str:
+        if name == "localtime":  # a file of the system's zone folder, not an IANA name
+            raise ValueError("'localtime' is the machine's own time zone: give an IANA name")
         try:
             zoneinfo.ZoneInfo(name)
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a folder name
             raise ValueError(f"unknown IANA time zone {name!r}") from None
         return name
 

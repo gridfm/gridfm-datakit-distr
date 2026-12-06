@@ -639,6 +639,8 @@ def test_a_location_must_match_a_catalog_network(catalog: Catalog) -> None:
         ({"pvtechchoice": "mono"}, "'crystSi'"),
         ({"mountingplace": "roof"}, "'free' or 'building'"),
         ({"locations": {"ieee13": {**LONDON, "timezone": "Europe/Manchester"}}}, "unknown IANA"),
+        ({"locations": {"ieee13": {**LONDON, "timezone": "Europe"}}}, "unknown IANA"),  # a folder
+        ({"locations": {"ieee13": {**LONDON, "timezone": "localtime"}}}, "the machine's own"),
         ({"locations": {"ieee13": {**LONDON, "lat": 91}}}, "less than or equal to 90"),
     ],
 )
