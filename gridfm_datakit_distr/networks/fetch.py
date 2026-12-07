@@ -40,7 +40,7 @@ from gridfm_datakit_distr.networks.catalog import (
     CatalogError,
     CsiroDapSource,
     GithubSource,
-    SourceT,
+    Source,
     format_manifest,
     parse_manifest,
     safe_relative_path,
@@ -174,7 +174,7 @@ def _list_archives(source: ArchivesSource) -> list[RemoteFile]:
     return [RemoteFile(name, url) for name, url in source.archives.items()]
 
 
-def list_remote(source: SourceT, discover: bool = False) -> list[RemoteFile]:
+def list_remote(source: Source, discover: bool = False) -> list[RemoteFile]:
     """Files to download for ``source``.
 
     With ``discover`` (or an empty manifest) GitHub sources are listed through the API, which
@@ -231,7 +231,7 @@ def _tree_sha256(directory: Path, base: Path) -> dict[str, str]:
     }
 
 
-def verify_cached(source: SourceT, root: Path | None = None) -> None:
+def verify_cached(source: Source, root: Path | None = None) -> None:
     """Raise :class:`ChecksumError` if a file that ``fetch`` installed for ``source`` is missing
     or changed since: the files of the packaged manifest against its pinned hashes, the others
     (extracted from archives) against the list ``fetch`` recorded, which must be readable. A copy
@@ -266,7 +266,7 @@ def verify_cached(source: SourceT, root: Path | None = None) -> None:
         )
 
 
-def ensure_cached(source: SourceT, root: Path | None = None) -> None:
+def ensure_cached(source: Source, root: Path | None = None) -> None:
     """Raise :class:`FetchError` if ``source`` was not fetched (and verified against the current
     manifest), :class:`ChecksumError` if a file installed then changed since."""
     if not is_fetched(source, root):
@@ -282,7 +282,7 @@ def _write(path: Path, data: bytes) -> None:
 
 
 def _download(
-    source: SourceT, staging: Path, allow_unverified: bool, workers: int
+    source: Source, staging: Path, allow_unverified: bool, workers: int
 ) -> dict[str, str]:
     """Download and verify the files of ``source`` into ``staging``; return their SHA-256."""
     files = list_remote(source, discover=allow_unverified)
@@ -316,7 +316,7 @@ def _download(
     return {item.path: digest for item, (_, digest) in zip(files, results, strict=True)}
 
 
-def _install_local(source: SourceT, local: Path, staging: Path) -> dict[str, str]:
+def _install_local(source: Source, local: Path, staging: Path) -> dict[str, str]:
     """Verify the manifest's files in ``local`` and copy them into ``staging``; return their
     SHA-256."""
     if not source.manifest:
@@ -381,7 +381,7 @@ def _extract(archive: Path, dest: Path) -> None:
 
 
 def fetch_source(
-    source: SourceT,
+    source: Source,
     *,
     root: Path | None = None,
     from_path: Path | None = None,

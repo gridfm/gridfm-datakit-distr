@@ -96,8 +96,21 @@ def test_source_for_resolves_sources_and_networks() -> None:
     catalog = build_catalog(raw_catalog(), {"src": MANIFEST})
     assert catalog.source_for("src").id == "src"
     assert catalog.source_for("src/n03_f1").id == "src"
-    with pytest.raises(KeyError, match="neither a source nor a network"):
+    with pytest.raises(CatalogError, match="neither a source nor a network"):
         catalog.source_for("nope")
+    with pytest.raises(CatalogError, match="unknown network 'nope'"):
+        catalog.network("nope")
+    with pytest.raises(CatalogError, match="unknown source 'nope'"):
+        catalog.source("nope")
+
+
+def test_with_representation() -> None:
+    feeder = build_catalog(raw_catalog(), {"src": MANIFEST}).network("src/n03_f1")
+    kron = feeder.with_representation("kron")
+    assert (kron.master, kron.neutral) == ("Kron/Network_3/Feeder_1/Master.dss", "kron")
+    assert feeder.with_representation("four_wire") == feeder
+    with pytest.raises(CatalogError, match="no representation 'odd'"):
+        feeder.with_representation("odd")
 
 
 def test_master_must_be_in_the_manifest() -> None:
@@ -117,6 +130,10 @@ def test_duplicate_ids_unknown_sources_and_folders_are_rejected() -> None:
         build_catalog(unknown, {"src": MANIFEST})
     with pytest.raises(CatalogError, match="unknown representation folder"):
         build_catalog(raw_catalog(), {"src": {**MANIFEST, "Odd/network_1/Feeder_1/Master.dss": H1}})
+    stray = raw_catalog()
+    stray["collections"][0]["source"] = "nope"
+    with pytest.raises(CatalogError, match="unknown source 'nope'"):
+        build_catalog(stray, {"src": MANIFEST})
 
 
 def test_unknown_fields_are_rejected() -> None:

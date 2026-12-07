@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from gridfm_datakit_distr.networks.catalog import Network, SourceT
+from gridfm_datakit_distr.networks.catalog import Network, Source
 
 CACHE_ENV = "GRIDFM_DISTR_CACHE"
 MARKER = ".fetch.json"
@@ -44,7 +44,7 @@ def read_marker(source_id: str, root: Path | None = None) -> dict[str, Any] | No
     return data
 
 
-def is_fetched(source: SourceT, root: Path | None = None) -> bool:
+def is_fetched(source: Source, root: Path | None = None) -> bool:
     """True if the cached copy was verified against the current manifest."""
     marker = read_marker(source.id, root)
     return marker is not None and marker.get("manifest_sha256") == source.manifest_sha256

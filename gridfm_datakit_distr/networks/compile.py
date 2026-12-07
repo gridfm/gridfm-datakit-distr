@@ -9,14 +9,13 @@ at an exact line, before the commands that run simulations and write files.
 from __future__ import annotations
 
 import errno
-import hashlib
 import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.networks.cache import master_path
+from gridfm_datakit_distr.networks.cache import file_sha256, master_path
 from gridfm_datakit_distr.networks.catalog import CatalogError, Network
 from gridfm_datakit_distr.normalize.loads import BaseLoads, loads_at_coincident_peak
 
@@ -31,11 +30,15 @@ class CompileRecord:
     network_id: str
     master: Path
     """The file given to ``Redirect``: the master or its cut."""
-    master_sha256: str
     extra_commands: tuple[str, ...]
     load_actions: tuple[str, ...]
     """Actions of ``DssContext.load`` (``CalcVoltageBases`` if some bus had no base)."""
     base_loads: BaseLoads | None
+
+    @property
+    def master_sha256(self) -> str:
+        """SHA-256 of :attr:`master`, read when asked (passports), not at every compile."""
+        return file_sha256(self.master)
 
 
 def master_prefix(master: Path, stop_before: str) -> Path:
@@ -80,7 +83,6 @@ def compile_network(ctx: DssContext, network: Network, root: Path | None = None)
     return CompileRecord(
         network_id=network.id,
         master=master,
-        master_sha256=hashlib.sha256(master.read_bytes()).hexdigest(),
         extra_commands=tuple(network.extra_commands),
         load_actions=load_actions,
         base_loads=base_loads,

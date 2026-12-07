@@ -11,7 +11,7 @@ from gridfm_datakit_distr import __version__
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.config.schema import GenerationConfig
-    from gridfm_datakit_distr.networks.catalog import SourceT
+    from gridfm_datakit_distr.networks.catalog import Source
     from gridfm_datakit_distr.solve.executor import Job
 
 app = typer.Typer(
@@ -73,7 +73,7 @@ def fetch(
 ) -> None:
     """Download catalog sources (and a config's PVGIS series) into the cache and verify their
     checksums."""
-    from gridfm_datakit_distr.networks.catalog import load_catalog
+    from gridfm_datakit_distr.networks.catalog import CatalogError, load_catalog
     from gridfm_datakit_distr.networks.fetch import FetchError, fetch_source
 
     if not idents and config_path is None:
@@ -82,8 +82,8 @@ def fetch(
     catalog = load_catalog()
     try:
         sources = {src.id: src for src in (catalog.source_for(i) for i in idents or [])}
-    except KeyError as exc:
-        typer.echo(f"error: {exc.args[0]}", err=True)
+    except CatalogError as exc:
+        typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     if from_file is not None and len(sources) != 1:
         typer.echo("error: --from-file needs exactly one source", err=True)
@@ -169,15 +169,15 @@ def inspect(
     ] = None,
 ) -> None:
     """Prepare a network (recipe, normalisation, base case) and print its summary."""
-    from gridfm_datakit_distr.networks.catalog import load_catalog
+    from gridfm_datakit_distr.networks.catalog import CatalogError, load_catalog
     from gridfm_datakit_distr.networks.passport import build_passport, inspect_text, write_passport
     from gridfm_datakit_distr.networks.prepare import prepare_network
 
     catalog = load_catalog()
     try:
         network = catalog.network(network_id)
-    except KeyError as exc:
-        typer.echo(f"error: {exc.args[0]}", err=True)
+    except CatalogError as exc:
+        typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     _ensure_cached([catalog.source(network.source)], cache)
     passport = build_passport(prepare_network(network, root=cache), catalog)
@@ -252,7 +252,7 @@ def validate(
         raise typer.Exit(1)
 
 
-def _ensure_cached(sources: list[SourceT], cache: Path | None) -> None:
+def _ensure_cached(sources: list[Source], cache: Path | None) -> None:
     """Exit 1 unless every one of ``sources`` is fetched, its files unchanged since."""
     from gridfm_datakit_distr.networks.fetch import FetchError, ensure_cached
 

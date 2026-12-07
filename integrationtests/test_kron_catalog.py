@@ -35,7 +35,7 @@ def test_the_view_equals_csiros_kron_files(
     script = kron_script(full.ctx, full.model)
     assert script is not None
     view = prepare_network(network, variant_id=f"{network_id}/v0000", edits=script)
-    theirs = prepare_network(network.model_copy(update={"master": network.representations["kron"]}))
+    theirs = prepare_network(network.with_representation("kron"))
     assert sorted(n.opendss_node for n in view.model.nodes) == sorted(
         n.opendss_node for n in theirs.model.nodes
     )

@@ -83,7 +83,9 @@ class _SourceBase(_Model):
 
 
 class GithubSource(_SourceBase):
-    """Files of a GitHub repository at a pinned commit (verified against git blob SHA-1 too)."""
+    """Files of a GitHub repository at a pinned commit, verified against the manifest's SHA-256;
+    a listing through the GitHub API (``fetch --allow-unverified``, or an empty manifest) also
+    checks each file's git blob SHA-1 and size."""
 
     kind: Literal["github"]
     repo: str
@@ -112,8 +114,7 @@ class ArchivesSource(_SourceBase):
     """Archive file name -> download URL."""
 
 
-Source = Annotated[GithubSource | CsiroDapSource | ArchivesSource, Field(discriminator="kind")]
-SourceT = GithubSource | CsiroDapSource | ArchivesSource
+Source = GithubSource | CsiroDapSource | ArchivesSource
 
 
 class Network(_Model):
@@ -149,6 +150,17 @@ class Network(_Model):
     measured nominal loads (EDP) and for MV feeders, whose loads are spot or aggregate loads over
     many substation areas while ``L`` is measured on LV feeders of one area each (IEEE MV)."""
 
+    def with_representation(self, name: str) -> Network:
+        """This network compiled from its ``name`` master. The catalog's neutral expectation is
+        the default master's: another master expects none, a Kron model expects ``kron``."""
+        if name not in self.representations:
+            raise CatalogError(
+                f"{self.id}: no representation {name!r}; known: {sorted(self.representations)}"
+            )
+        master = self.representations[name]
+        neutral = "kron" if name == "kron" else (self.neutral if master == self.master else None)
+        return self.model_copy(update={"master": master, "neutral": neutral})
+
 
 class Collection(_Model):
     """A rule that expands the master files of a source manifest into networks."""
@@ -170,7 +182,7 @@ class Collection(_Model):
 
 
 class _CatalogFile(_Model):
-    sources: dict[str, Source]
+    sources: dict[str, Annotated[Source, Field(discriminator="kind")]]
     networks: list[Network] = Field(default_factory=list)
     collections: list[Collection] = Field(default_factory=list)
 
@@ -179,36 +191,34 @@ class _CatalogFile(_Model):
 class Catalog:
     """Sources and networks, validated and with collections expanded."""
 
-    sources: dict[str, SourceT]
+    sources: dict[str, Source]
     networks: dict[str, Network]
 
-    def source(self, source_id: str) -> SourceT:
-        """The source with id ``source_id``."""
-        try:
-            return self.sources[source_id]
-        except KeyError:
-            raise KeyError(f"unknown source {source_id!r}; known: {sorted(self.sources)}") from None
+    def source(self, source_id: str) -> Source:
+        """The source with id ``source_id`` (:class:`CatalogError` if none)."""
+        if source_id not in self.sources:
+            raise CatalogError(f"unknown source {source_id!r}; known: {sorted(self.sources)}")
+        return self.sources[source_id]
 
     def network(self, network_id: str) -> Network:
-        """The network with id ``network_id``."""
-        try:
-            return self.networks[network_id]
-        except KeyError:
-            raise KeyError(f"unknown network {network_id!r}") from None
+        """The network with id ``network_id`` (:class:`CatalogError` if none)."""
+        if network_id not in self.networks:
+            raise CatalogError(f"unknown network {network_id!r}")
+        return self.networks[network_id]
 
-    def source_for(self, ident: str) -> SourceT:
-        """Resolve a source id or a network id to its source."""
+    def source_for(self, ident: str) -> Source:
+        """Resolve a source id or a network id to its source (:class:`CatalogError` if neither)."""
         if ident in self.sources:
             return self.sources[ident]
         if ident in self.networks:
             return self.sources[self.networks[ident].source]
-        raise KeyError(
+        raise CatalogError(
             f"{ident!r} is neither a source nor a network; sources: {sorted(self.sources)}; "
             f"networks e.g. {sorted(self.networks)[:6]}"
         )
 
 
-def _expand(collection: Collection, source: SourceT) -> list[Network]:
+def _expand(collection: Collection, source: Source) -> list[Network]:
     pattern = re.compile(collection.match)
     feeders: dict[tuple[tuple[str, Any], ...], dict[str, str]] = {}
     for path in sorted(source.manifest):
@@ -263,8 +273,11 @@ def build_catalog(raw: Mapping[str, Any], manifests: Mapping[str, dict[str, str]
     except ValidationError as exc:
         raise CatalogError(str(exc)) from exc
 
-    sources: dict[str, SourceT] = dict(parsed.sources)
+    sources: dict[str, Source] = dict(parsed.sources)
     networks: dict[str, Network] = {}
+    for c in parsed.collections:
+        if c.source not in sources:
+            raise CatalogError(f"collection {c.id!r}: unknown source {c.source!r}")
     expanded = [n for c in parsed.collections for n in _expand(c, sources[c.source])]
     for network in [*parsed.networks, *expanded]:
         if network.id in networks:
