@@ -172,8 +172,9 @@ def with_changes(base: sp.csr_matrix, changes: pa.Table) -> sp.csr_matrix:
     return y
 
 
-def _read(path: Path, filters: Any = None, columns: list[str] | None = None) -> pa.Table:
-    """A table stored as one file, as parts, or both (before finalisation)."""
+def read_table(path: Path, filters: Any = None, columns: list[str] | None = None) -> pa.Table:
+    """A dataset table at ``path`` (without suffix), stored as one file, as parts, or both
+    (before finalisation); ``filters`` and ``columns`` as for :func:`pyarrow.parquet.read_table`."""
     parts = []
     if path.with_suffix(".parquet").exists():
         parts.append(pq.read_table(path.with_suffix(".parquet"), filters=filters, columns=columns))
@@ -191,7 +192,7 @@ class DatasetReader:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        meta = _read(root / "scenarios" / "scenario_meta")
+        meta = read_table(root / "scenarios" / "scenario_meta")
         for name in META_COLUMNS:  # nullable columns added after the dataset was written: null
             if name not in meta.column_names:
                 field = schema.SCENARIO_META.field(name)

@@ -43,12 +43,12 @@ from gridfm_datakit_distr.opf.problem import (
     OPFProblem,
     OPFResult,
     PowerFlowStart,
-    _ideal_grounds,
     economic,
     power_base,
 )
 from gridfm_datakit_distr.opf.support import (
     line_loading,
+    live_source,
     rated_lines,
     transformer_loading,
     unsupported_reason,
@@ -154,6 +154,7 @@ class OPFLabeller:
         self._problems: dict[str, OPFProblem] = {}
         self._bounds: _FixedBounds | None = None
         self._live_source: Source | None = None
+        """The source without its nodes tied to ideal ground, as the NLP's (:func:`live_source`)."""
         if self.source is not None:
             rated = [e for e in model.elements
                      if e.enabled and e.element_class == "transformer" and e.rating_va]  # fmt: skip
@@ -164,9 +165,6 @@ class OPFLabeller:
                 tuple(sorted(e.name for e in rated)), self.s_base_va,
                 tuple(e.name for e in rated_lines(model)),
             )  # fmt: skip
-            src = self.source  # without the nodes tied to ideal ground, as the NLP's source
-            live = ~np.isin(src.nodes, _ideal_grounds(model))
-            self._live_source = Source(src.nodes[live], src.y_s[np.ix_(live, live)], src.e_v[live])
 
     def label(self, o: ScenarioOutcome) -> OPFRow:
         """The OPF row of scenario ``o``, run right after ``runner.run`` returned it."""
@@ -248,7 +246,9 @@ class OPFLabeller:
         """The :data:`FIXED_FEASIBLE` row of ``o``: its power flow, every control at zero."""
         assert o.v is not None
         assert self._bounds is not None
-        assert self._live_source is not None
+        assert self.source is not None
+        if self._live_source is None:  # inside label's try: a bad source is recorded per scenario
+            self._live_source = live_source(self.runner.model, self.source)
         t0 = time.perf_counter()
         p_src = source_active_power(self._live_source, o.v, o.source_v_pu, o.source_u2,
                                     o.source_u2_angle_rad)  # fmt: skip

@@ -18,7 +18,7 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
-from gridfm_datakit_distr.opf import problem as opf_problem
+from gridfm_datakit_distr.opf import support as opf_support
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     Costs,
@@ -323,7 +323,7 @@ def test_a_near_zero_grounding_reactor_is_an_ideal_ground(
     ideal = solve(c, pv_kw=10.0, kva_per_kwp=1.1)
     assert ideal.solved
     assert ideal.v[neutral] == 0
-    monkeypatch.setattr(opf_problem, "GROUND_OHM", 1e-12)  # the reactor stays an admittance
+    monkeypatch.setattr(opf_support, "GROUND_OHM", 1e-12)  # the reactor stays an admittance
     stiff = grounded_case(tmp_path / "stiff", reactor, four_wire)
     assert stiff.problem._grounded.size == 0
     kept = solve(stiff, pv_kw=10.0, kva_per_kwp=1.1)
@@ -334,7 +334,7 @@ def test_a_near_zero_grounding_reactor_is_an_ideal_ground(
 def test_a_milliohm_grounding_reactor_stays_an_admittance(tmp_path: Path) -> None:
     reactor = "New Reactor.grounding phases=1 bus1=src.4 bus2=src.0 R=0 X=0.001"
     c = grounded_case(tmp_path, reactor, four_wire=True)
-    assert opf_problem._ideal_grounds(c.prepared.model).size == 0
+    assert opf_support.ideal_grounds(c.prepared.model).size == 0
     assert solve(c, pv_kw=10.0, kva_per_kwp=1.1).solved
 
 

@@ -5,8 +5,9 @@ storage unit, PV unit and dispatchable generator (DG), and the active and reacti
 PV unit and DG (the controls, PV units first). A storage unit is fixed at its set-point: a load of
 minus its power. Constraints:
 
-- Kirchhoff's current law at every node but an ideal ground (:func:`_ideal_grounds`, voltage
-  0), ``(Y_state + Y_s) V - Y_s E = C_g I_g - C_l I_l``, linear, entered as one constant sparse
+- Kirchhoff's current law at every node but an ideal ground
+  (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0),
+  ``(Y_state + Y_s) V - Y_s E = C_g I_g - C_l I_l``, linear, entered as one constant sparse
   matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines, switches, transformers at their
   taps, capacitors, reactors), ``Y_s`` and ``E`` the source's
   admittance and ideal voltages (:class:`Source`). The rows of the source nodes are multiplied by
@@ -66,6 +67,8 @@ from gridfm_datakit_distr.opf.support import (
     BESS_UNIT,
     DG_UNIT,
     coils,
+    ideal_grounds,
+    live_source,
     rated_lines,
     unsupported_reason,
     vpn_bounds,
@@ -81,10 +84,7 @@ power base (5.6e-4 on ``|S|`` for 30 kVA under 10 MVA). Writing the circle per u
 instead cost EDP rural 11 of its 139 solved labels; unrelaxed, 153 of 200 solve (job 130114)."""
 SOLVED = "Solve_Succeeded"
 """The only Ipopt status that counts as solved."""
-GROUND_OHM = 1e-8
-"""Impedance (ohm) at or below which a one-conductor element from a node to ground is an ideal
-ground (:func:`_ideal_grounds`): PowerModelsDistribution's ``transform_loops!`` treats a series
-impedance at or below the same 1e-8 ohm as a short circuit."""
+
 
 FloatArray = NDArray[np.float64]
 
@@ -204,12 +204,9 @@ class OPFProblem:
         # diagonal of the bases; a device's current is per unit of its first node's base.
         vb = model.base_v()
         self._vb = vb
-        grounded = _ideal_grounds(model)
+        grounded = ideal_grounds(model)
         self._grounded = grounded
-        on = np.isin(source.nodes, grounded)
-        if np.any(source.e_v[on] != 0):
-            raise ValueError("a source node tied to ideal ground has a nonzero ideal voltage")
-        source = Source(source.nodes[~on], source.y_s[np.ix_(~on, ~on)], source.e_v[~on])
+        source = live_source(model, source)
         src = source.nodes
         e = source.e_v / vb[src]  # pu at 1 pu
         three_phase = source.e_v.shape == (3,)
@@ -580,22 +577,6 @@ def _incidence(n: int, ends: NDArray[np.int64], vb: FloatArray) -> sp.csc_matrix
     cols = np.r_[np.arange(m), np.arange(m)[keep]]
     vals = np.r_[np.ones(m), -vb[b[keep]] / vb[a[keep]]]
     return sp.csc_matrix((vals, (rows, cols)), shape=(n, m))
-
-
-def _ideal_grounds(model: ElectricalModel) -> NDArray[np.int64]:
-    """Nodes tied to ground by a one-conductor, two-terminal element of at most
-    :data:`GROUND_OHM`, such as the near-zero reactor OpenDSS needs to ground an explicit neutral.
-    Each becomes an ideal ground, as OpenDSS's node 0: its voltage is 0, it has no KCL row (ground
-    takes whatever flows in) and the element itself, whose admittance enters only that row,
-    drops out. A stiff admittance in a KCL row turns rounding into residuals far above the
-    solver's tolerance."""
-    nodes = []
-    for e in model.pd_elements():
-        if e.n_terminals == 2 and e.n_conductors == 1 and e.yprim is not None:
-            (a,), (b,) = e.terminals
-            if (a == GROUND) != (b == GROUND) and abs(e.yprim[0, 1]) * GROUND_OHM >= 1.0:
-                nodes.append(b if a == GROUND else a)
-    return np.unique(np.array(nodes, dtype=np.int64))
 
 
 def _flat_start(

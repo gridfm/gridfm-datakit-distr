@@ -37,7 +37,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from gridfm_datakit_distr.io.reader import _read
+from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.model.ids import split_scenario_id
 
@@ -104,12 +104,12 @@ def make_splits(
     (``opf``, :data:`OPF_LABEL_STATUSES`). ``ValueError`` on an invalid argument."""
     _check(regime, fractions, test_wiring, test_der_min, test_der_max, val_fraction, val_by, task)
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
-    meta = _read(dataset / "scenarios" / "scenario_meta", columns=columns)
+    meta = read_table(dataset / "scenarios" / "scenario_meta", columns=columns)
     if only_labelled and task == "pf":
         keep = [status == PF_LABEL_STATUS for status in meta.column("pf_status").to_pylist()]
         meta = meta.filter(pa.array(keep, pa.bool_()))
     elif only_labelled:
-        opf = _read(dataset / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
+        opf = read_table(dataset / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
         labelled = {
             sid
             for sid, status in zip(

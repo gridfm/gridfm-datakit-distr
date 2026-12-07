@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, _plain
+from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, to_plain
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.support import (
@@ -337,7 +337,7 @@ class OPFMetrics:
 
     def to_dict(self) -> dict[str, Any]:
         """Plain Python values (``json.dumps`` writes them; NaN where undefined)."""
-        out = _plain(self)
+        out = to_plain(self)
         assert isinstance(out, dict)
         return out
 

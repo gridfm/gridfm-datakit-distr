@@ -323,19 +323,21 @@ class PFMetrics:
     def to_dict(self) -> dict[str, Any]:
         """Plain Python values (``json.dumps`` writes them; NaN where undefined), counts with
         their precision, recall and F1."""
-        out = _plain(self)
+        out = to_plain(self)
         assert isinstance(out, dict)
         return out
 
 
-def _plain(x: Any) -> Any:
+def to_plain(x: Any) -> Any:
+    """``x`` as plain dicts and values (JSON-ready): dataclasses as dicts of their fields, confusion
+    counts with their precision, recall and F1."""
     if isinstance(x, ConfusionCounts):
         counts = {f.name: getattr(x, f.name) for f in fields(x)}
         return {**counts, "precision": x.precision, "recall": x.recall, "f1": x.f1}
     if is_dataclass(x) and not isinstance(x, type):
-        return {f.name: _plain(getattr(x, f.name)) for f in fields(x)}
+        return {f.name: to_plain(getattr(x, f.name)) for f in fields(x)}
     if isinstance(x, dict):
-        return {k: _plain(v) for k, v in x.items()}
+        return {k: to_plain(v) for k, v in x.items()}
     return x
 
 

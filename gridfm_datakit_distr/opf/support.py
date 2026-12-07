@@ -28,6 +28,7 @@ from gridfm_datakit_distr.model.pairs import (
     phase_neutral_pairs,
     unit_branches,
 )
+from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX
 
 FloatArray = NDArray[np.float64]
@@ -35,6 +36,10 @@ PV_UNIT, BESS_UNIT, DG_UNIT = (f"generator.{p}_" for p in (PV_PREFIX, BESS_PREFI
 """Lower-case name prefixes of the generators the variants place (:func:`generator_name`): PV
 units; storage units, fixed injections in the OPF; dispatchable generators, controls of the OPF
 after the PV units."""
+GROUND_OHM = 1e-8
+"""Impedance (ohm) at or below which a one-conductor element from a node to ground is an ideal
+ground (:func:`ideal_grounds`): PowerModelsDistribution's ``transform_loops!`` treats a series
+impedance at or below the same 1e-8 ohm as a short circuit."""
 MAX_NAMES = 3
 TOLERANCE_PU = 1e-6
 """Largest voltage difference and bound excess accepted in the OpenDSS verification of a dispatch,
@@ -202,3 +207,28 @@ def line_loading(element: Element, v: NDArray[np.complex128]) -> float:
     local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
     current = element.yprim @ local
     return float(np.max(np.abs(current), initial=0.0) / element.rating_a)
+
+
+def ideal_grounds(model: ElectricalModel) -> NDArray[np.int64]:
+    """Nodes tied to ground by a one-conductor, two-terminal element of at most
+    :data:`GROUND_OHM`, such as the near-zero reactor OpenDSS needs to ground an explicit neutral.
+    Each becomes an ideal ground, as OpenDSS's node 0: its voltage is 0, it has no KCL row (ground
+    takes whatever flows in) and the element itself, whose admittance enters only that row,
+    drops out. A stiff admittance in a KCL row turns rounding into residuals far above the
+    solver's tolerance."""
+    nodes = []
+    for e in model.pd_elements():
+        if e.n_terminals == 2 and e.n_conductors == 1 and e.yprim is not None:
+            (a,), (b,) = e.terminals
+            if (a == GROUND) != (b == GROUND) and abs(e.yprim[0, 1]) * GROUND_OHM >= 1.0:
+                nodes.append(b if a == GROUND else a)
+    return np.unique(np.array(nodes, dtype=np.int64))
+
+
+def live_source(model: ElectricalModel, source: Source) -> Source:
+    """``source`` without its nodes tied to ideal ground (:func:`ideal_grounds`), the source the
+    OPF sees; ``ValueError`` if such a node has a nonzero ideal voltage."""
+    on = np.isin(source.nodes, ideal_grounds(model))
+    if np.any(source.e_v[on] != 0):
+        raise ValueError("a source node tied to ideal ground has a nonzero ideal voltage")
+    return Source(source.nodes[~on], source.y_s[np.ix_(~on, ~on)], source.e_v[~on])

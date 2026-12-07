@@ -22,7 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.card import _records
+from gridfm_datakit_distr.io.card import records
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 
 CONFORMS_TO = "http://mlcommons.org/croissant/1.0"
@@ -132,11 +132,11 @@ def _pvgis_terms(networks: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """Licences and citations of the PVGIS series of ``networks`` (``manifest.networks``): none
     without a series; else CC BY 4.0, the PVGIS attribution(s), then the upstream databases'
     acknowledgements, in :data:`UPSTREAM`'s order."""
-    records = [r for n in networks for r in _records(n.get("pvgis", []))]
-    if not records:
+    found = [r for n in networks for r in records(n.get("pvgis", []))]
+    if not found:
         return [], []
-    databases = " ".join(f"{r['radiation_db']} {r['meteo_db']}" for r in records)
-    citations = sorted({f"{r['attribution']} ({r['source_url']})" for r in records})
+    databases = " ".join(f"{r['radiation_db']} {r['meteo_db']}" for r in found)
+    citations = sorted({f"{r['attribution']} ({r['source_url']})" for r in found})
     citations += [text for name, text in UPSTREAM.items() if name in databases]
     return [_license(PVGIS_LICENSE)], citations
 
