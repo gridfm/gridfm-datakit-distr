@@ -30,12 +30,15 @@ from gridfm_datakit_distr.io.model_parquet import (
     NODES,
     TERMINALS,
     YPRIM,
+    YPRIM_STATE,
     from_tables,
     source_from_tables,
     with_state_yprims,
 )
 from gridfm_datakit_distr.io.writer import part_key, read_states
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import scenario_e
@@ -45,7 +48,6 @@ VARIANT_TABLES = (NODES, ELEMENTS, TERMINALS, YPRIM)
 UNIT_CLASSES = ("load", "generator")
 MAX_CACHED_VARIANTS = 8
 """Variants a reader keeps (the most recently read); network states: ``MAX_CACHED_STATES``."""
-MAX_CACHED_STATES = 64
 OPF_TABLES = ("opf/opf_meta", "opf/opf_der", "opf/opf_node_results")
 META_COLUMNS = (
     "scenario_id", "variant_id", "state_id", "pf_status", "source_v_pu", "source_u2",
@@ -101,17 +103,22 @@ class ScenarioData:
         return scenario_e(self.variant.e_v, self.source_v_pu, u2, self.source_u2_angle_rad)
 
 
-def rows_by_key(table: pa.Table, key: str) -> dict[str, pa.Table]:
-    """The rows of each value of ``key`` (one sort, then slices; rows keep their order)."""
+def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
+    """The rows of each value of ``key`` (one sort, then slices; rows keep their order); integer
+    keys as ``int``, any other as ``str``."""
     if table.num_rows == 0:
         return {}
-    keys = np.array([str(k) for k in table.column(key).to_pylist()])
+    column = table.column(key)
+    if pa.types.is_integer(column.type):
+        keys = column.to_numpy()
+    else:
+        keys = np.array([str(k) for k in column.to_pylist()])
     order = np.argsort(keys, kind="stable")
     table, keys = table.take(order), keys[order]
     values, starts = np.unique(keys, return_index=True)
     stops = np.r_[starts[1:], keys.size]
     return {
-        str(v): table.slice(int(a), int(b - a))
+        v: table.slice(int(a), int(b - a))
         for v, a, b in zip(values.tolist(), starts.tolist(), stops.tolist(), strict=True)
     }
 
@@ -125,9 +132,7 @@ class VariantTables:
         """``key``: the variant's part key (:func:`part_key`); ``yprim_state``: the variant's
         ``states/yprim_state`` (:func:`read_states`), None to rebuild without states."""
         self.variant_id = variant_id
-        self.tables = {
-            name: pq.read_table(root / name / f"part-{key}.parquet") for name in VARIANT_TABLES
-        }
+        self.tables = {name: _part(root, name, key) for name in VARIANT_TABLES}
         self._base: ElectricalModel | None = None
         self._state_rows: dict[str, pa.Table] | None = None
         if yprim_state is not None:  # cut once per variant: filtering per state is quadratic
@@ -143,6 +148,32 @@ class VariantTables:
         if state_id is None or self._state_rows is None:
             return self._base
         return with_state_yprims(self._base, self._state_rows.get(state_id), state_id)
+
+
+class StatePlanCache:
+    """A variant's model and extraction plan at its network states, the most recent
+    :data:`MAX_CACHED_STATES`: the plan is built once, then given each state's tap-dependent
+    blocks (its rows and other blocks are the same at every state)."""
+
+    def __init__(self, stored: VariantTables) -> None:
+        self.stored = stored
+        self._first: ExtractionPlan | None = None
+        self._cache: BoundedCache[str, tuple[ElectricalModel, ExtractionPlan]] = BoundedCache(
+            MAX_CACHED_STATES
+        )
+
+    def __len__(self) -> int:
+        return len(self._cache)
+
+    def at_state(self, state_id: str) -> tuple[ElectricalModel, ExtractionPlan]:
+        return self._cache.get_or_set(state_id, lambda: self._build(state_id))
+
+    def _build(self, state_id: str) -> tuple[ElectricalModel, ExtractionPlan]:
+        model = self.stored.model(state_id)
+        if self._first is None:
+            self._first = build_plan(model)
+            return model, self._first
+        return model, self._first.at_state(model)
 
 
 def admittance(table: pa.Table, n: int) -> sp.csr_matrix:
@@ -172,17 +203,41 @@ def with_changes(base: sp.csr_matrix, changes: pa.Table) -> sp.csr_matrix:
     return y
 
 
+def _sources(path: Path) -> list[Path]:
+    """The files of the dataset table at ``path`` (without suffix): its single file, then its
+    directory of parts if it holds one."""
+    single = path.with_suffix(".parquet")
+    found = [single] if single.exists() else []
+    if path.is_dir() and any(path.glob("*.parquet")):
+        found.append(path)
+    return found
+
+
 def read_table(path: Path, filters: Any = None, columns: list[str] | None = None) -> pa.Table:
     """A dataset table at ``path`` (without suffix), stored as one file, as parts, or both
-    (before finalisation); ``filters`` and ``columns`` as for :func:`pyarrow.parquet.read_table`."""
-    parts = []
-    if path.with_suffix(".parquet").exists():
-        parts.append(pq.read_table(path.with_suffix(".parquet"), filters=filters, columns=columns))
-    if path.is_dir():
-        parts.append(pq.read_table(path, filters=filters, columns=columns))
-    if not parts:
+    (before finalisation); ``filters`` and ``columns`` as for :func:`pyarrow.parquet.read_table`.
+    Reads only: creates nothing."""
+    sources = _sources(path)
+    if not sources:
         raise FileNotFoundError(path)
-    return pa.concat_tables(parts)
+    return pa.concat_tables([pq.read_table(p, filters=filters, columns=columns) for p in sources])
+
+
+def read_table_or_none(path: Path, columns: list[str] | None = None) -> pa.Table | None:
+    """:func:`read_table`, None if the table has no file."""
+    return read_table(path, columns=columns) if _sources(path) else None
+
+
+def table_schema(path: Path) -> pa.Schema:
+    """The schema of the dataset table at ``path`` as :func:`read_table` reads it: of its single
+    file, else of its first part."""
+    single = path.with_suffix(".parquet")
+    if single.exists():
+        return pq.read_schema(single)
+    first = min(path.glob("*.parquet"), default=None) if path.is_dir() else None
+    if first is None:
+        raise FileNotFoundError(path)
+    return pq.read_schema(first)
 
 
 class DatasetReader:
@@ -192,14 +247,16 @@ class DatasetReader:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        meta = read_table(root / "scenarios" / "scenario_meta")
+        path = root / "scenarios" / "scenario_meta"
+        stored = set(table_schema(path).names)
+        meta = read_table(path, columns=[c for c in META_COLUMNS if c in stored])
         for name in META_COLUMNS:  # nullable columns added after the dataset was written: null
             if name not in meta.column_names:
                 field = schema.SCENARIO_META.field(name)
                 assert field.nullable, name
                 meta = meta.append_column(field, pa.nulls(meta.num_rows, field.type))
         self.meta = meta.select(list(META_COLUMNS))
-        manifest = Manifest.load(root)
+        self.manifest = manifest = Manifest.load(root)
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
         version = tuple(int(x) for x in manifest.schema_version.split("-")[0].split(".")[:3])
         self._no_source = version < (0, 3, 0)
@@ -208,25 +265,39 @@ class DatasetReader:
         self._whole_states = version < (0, 6, 0)
         """Before schema 0.6.0 ``states/ybus`` held each state's whole admittance and there was no
         ``variants/ybus``."""
-        self._variants: dict[str, VariantData] = {}
-        self._states: dict[str, sp.csr_matrix] = {}
+        self._variants: BoundedCache[str, VariantData] = BoundedCache(MAX_CACHED_VARIANTS)
+        self._states: BoundedCache[str, sp.csr_matrix] = BoundedCache(MAX_CACHED_STATES)
+        self._tables: BoundedCache[str, VariantTables] = BoundedCache(MAX_CACHED_VARIANTS)
+        self._models: BoundedCache[tuple[str, str], ElectricalModel] = BoundedCache(
+            MAX_CACHED_STATES
+        )
 
     def variant(self, variant_id: str) -> VariantData:
-        found = self._variants.pop(variant_id, None)
-        if found is None:
-            found = self._variant(variant_id)
-            while len(self._variants) >= MAX_CACHED_VARIANTS:
-                self._variants.pop(next(iter(self._variants)))  # the least recently read
-        self._variants[variant_id] = found
-        return found
+        return self._variants.get_or_set(variant_id, lambda: self._variant(variant_id))
+
+    def state_model(self, scenario: ScenarioData) -> ElectricalModel:
+        """The model of a scenario at its network state, with the tap-dependent Yprims of that
+        state (the variant's model, :attr:`VariantData.model`, has none); the variant's model
+        without a state. Cached as the variants and states are."""
+        variant, state_id = scenario.variant, scenario.state_id
+        if state_id is None:
+            return variant.model
+
+        def tables() -> VariantTables:
+            states = read_states(self.root, YPRIM_STATE, key=variant.part_key)
+            return VariantTables(self.root, variant.part_key, variant.variant_id, states)
+
+        stored = self._tables.get_or_set(variant.variant_id, tables)
+        return self._models.get_or_set(
+            (variant.variant_id, state_id), lambda: stored.model(state_id)
+        )
 
     def _variant(self, variant_id: str) -> VariantData:
         if self._no_source:
             raise ValueError(
-                f"{self.root}: a dataset of schema {Manifest.load(self.root).schema_version} "
+                f"{self.root}: a dataset of schema {self.manifest.schema_version} "
                 "stores no source (variants/source, from 0.3.0): its scenarios cannot be rebuilt"
             )
-        where = [("variant_id", "=", variant_id)]
         mine = self.meta.filter(pc.equal(self.meta["variant_id"], pa.scalar(variant_id)))
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
@@ -234,11 +305,10 @@ class DatasetReader:
         y_base = (
             schema.VARIANT_YBUS.empty_table()
             if self._whole_states
-            else pq.read_table(self.root / "variants" / "ybus" / f"part-{key}.parquet")
+            else _part(self.root, "variants/ybus", key)
         )
         source = source_from_tables(
-            _part(self.root, "variants/source", key, where),
-            _part(self.root, "variants/source_yprim", key, where),
+            _part(self.root, "variants/source", key), _part(self.root, "variants/source_yprim", key)
         )
         branches = {}
         for e in model.elements:
@@ -260,17 +330,14 @@ class DatasetReader:
         )
 
     def _state(self, state_id: str, variant: VariantData) -> sp.csr_matrix:
-        found = self._states.pop(state_id, None)
-        if found is None:
+        def read() -> sp.csr_matrix:
             where = [("state_id", "=", state_id)]
             t = read_states(self.root, "states/ybus", where, key=variant.part_key)
             if t is None:
                 raise FileNotFoundError(self.root / "states" / "ybus")
-            found = with_changes(variant.y_base, t)
-            while len(self._states) >= MAX_CACHED_STATES:
-                self._states.pop(next(iter(self._states)))
-        self._states[state_id] = found
-        return found
+            return with_changes(variant.y_base, t)
+
+        return self._states.get_or_set(state_id, read)
 
     def _rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
@@ -298,7 +365,8 @@ class DatasetReader:
 
     def scenarios(self, ids: Sequence[int]) -> Iterator[ScenarioData]:
         """The scenarios ``ids`` (in that order)."""
-        meta = {r["scenario_id"]: r for r in self.meta.filter(_mask(self.meta, ids)).to_pylist()}
+        wanted = pc.is_in(self.meta["scenario_id"], pa.array([int(i) for i in ids], pa.int64()))
+        meta = {r["scenario_id"]: r for r in self.meta.filter(wanted).to_pylist()}
         drawn: dict[int, dict[int, complex]] = {}
         for name, sign in (("scenarios/loads", 1.0), ("scenarios/der", -1.0)):
             t = self._rows(name, ids, ["scenario_id", "element_idx", "p_w", "q_var"])
@@ -331,10 +399,7 @@ class DatasetReader:
             )
 
 
-def _part(root: Path, table: str, key: str, filters: Any) -> pa.Table:
-    """A variant-level table's part ``key`` (written by its variant's first chunk)."""
-    return pq.read_table(root / table / f"part-{key}.parquet", filters=filters)
-
-
-def _mask(table: pa.Table, ids: Sequence[int]) -> pa.Array[Any]:
-    return pc.is_in(table.column("scenario_id"), pa.array([int(i) for i in ids], pa.int64()))
+def _part(root: Path, table: str, key: str) -> pa.Table:
+    """A variant-level table's part ``key``: the rows of that variant alone (written by its
+    first chunk)."""
+    return pq.read_table(root / table / f"part-{key}.parquet")

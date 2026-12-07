@@ -85,6 +85,11 @@ def part_key(i: int, k: int, chunk: int | None = None) -> str:
     return f"{i:05d}-{k:04d}" if chunk is None else f"{i:05d}-{k:04d}-{chunk:05d}"
 
 
+def parse_part_key(path: Path) -> tuple[int, ...]:
+    """The indices of a part's name (:func:`part_key`): ``(i, k)`` or ``(i, k, chunk)``."""
+    return tuple(int(x) for x in path.stem.removeprefix("part-").split("-"))
+
+
 class DatasetWriter:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -97,20 +102,16 @@ class DatasetWriter:
         self._write(rel, data)
         return rel
 
-    def write_table(self, table: str, data: pa.Table, expected: pa.Schema) -> str:
+    def write_table(self, table: str, data: pa.Table, expected: pa.Schema) -> None:
         """Write a single-file table ``<table>.parquet``."""
         schema.check_schema(data, expected, table)
-        rel = f"{table}.parquet"
-        self._write(rel, data)
-        return rel
+        self._write(f"{table}.parquet", data)
 
-    def write_json(self, rel: str, obj: Any) -> str:
+    def write_json(self, rel: str, obj: Any) -> None:
         atomic_write_text(self.root / rel, json.dumps(obj, indent=1, sort_keys=True) + "\n")
-        return rel
 
-    def write_text(self, rel: str, text: str) -> str:
+    def write_text(self, rel: str, text: str) -> None:
         atomic_write_text(self.root / rel, text)
-        return rel
 
     def _write(self, rel: str, data: pa.Table) -> None:
         path = self.root / rel
@@ -124,17 +125,6 @@ class DatasetWriter:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def read(self, table: str, columns: list[str] | None = None) -> pa.Table | None:
-        """All parts of a table (or its single file), None if absent; only ``columns`` if
-        given (a dataset's scenario tables can be far larger than memory)."""
-        single = self.root / f"{table}.parquet"
-        if single.exists():
-            return pq.read_table(single, columns=columns)
-        parts = sorted((self.root / table).glob("part-*.parquet"))
-        if not parts:
-            return None
-        return pa.concat_tables([pq.read_table(p, columns=columns) for p in parts])
-
     def consolidate_states(self) -> None:
         """Merge the chunk parts of each variant's states into its part
         ``<table>/part-{i:05d}-{k:04d}.parquet`` (:func:`read_states`: one row set per state, that
@@ -146,8 +136,8 @@ class DatasetWriter:
                 continue
             chunks: dict[str, list[Path]] = {}
             for path in directory.glob("part-*-*-*.parquet"):
-                _, i, k, _ = path.stem.split("-")
-                chunks.setdefault(f"{i}-{k}", []).append(path)
+                i, k, _ = parse_part_key(path)
+                chunks.setdefault(part_key(i, k), []).append(path)
             for key, paths in sorted(chunks.items()):
                 data = read_states(self.root, table, key=key)
                 assert data is not None

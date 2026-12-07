@@ -17,7 +17,7 @@ pytest.importorskip("casadi")
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.writer import DatasetWriter
+from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.opf.labels import FIXED_FEASIBLE, LABEL_STATUSES
 from gridfm_datakit_distr.opf.problem import SOLVED
 from gridfm_datakit_distr.solve.executor import generate
@@ -41,11 +41,8 @@ CONFIG: dict[str, Any] = {
 
 
 def rows_of(out: Path, network_id: str) -> tuple[list[dict[str, Any]], set[int]]:
-    writer = DatasetWriter(out)
-    meta = writer.read("scenarios/scenario_meta")
-    opf = writer.read("opf/opf_meta")
-    assert meta is not None
-    assert opf is not None
+    meta = read_table(out / "scenarios" / "scenario_meta")
+    opf = read_table(out / "opf" / "opf_meta")
     ids = set(pc.filter(meta, pc.equal(meta["network_id"], network_id))["scenario_id"].to_pylist())
     return [r for r in opf.to_pylist() if r["scenario_id"] in ids], ids
 
@@ -84,7 +81,7 @@ def test_generate_writes_verified_opf_labels(
     # scenarios the power flow overloads it already, and the OPF, shedding no load, cannot clear it
     assert all(r["opf_class"] == "B" for r in rows if r["opf_status"] not in LABEL_STATUSES)
     assert sum(r["opf_status"] in LABEL_STATUSES for r in rows) >= 3
-    nodes = DatasetWriter(out).read("scenarios/node_results", columns=["scenario_id"])
+    nodes = read_table(out / "scenarios" / "node_results", columns=["scenario_id"])
     assert nodes is not None
     assert ids <= set(nodes.column("scenario_id").to_pylist())  # power-flow labels kept
 
@@ -101,9 +98,7 @@ def test_storage_on_the_small_opf_config(
     data["settings"]["num_processes"] = 1
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out)
-    writer = DatasetWriter(out)
-    der = writer.read("scenarios/der")
-    assert der is not None
+    der = read_table(out / "scenarios" / "der")
     bess = pc.filter(der, pc.equal(der["der_type"], "bess"))
     assert bess.num_rows > 0
     assert pc.max(pc.abs(bess["p_w"])).as_py() > 1e3
@@ -127,9 +122,7 @@ def test_dg_on_the_small_opf_config(network_master: Callable[[str], Path], tmp_p
     generate(GenerationConfig.model_validate(data), out)
     (network,) = Manifest.load(out).networks
     assert (network["dg"]["status"], network["dg"]["binding"]) == ("ok", "voltage")
-    writer = DatasetWriter(out)
-    der = writer.read("scenarios/der")
-    assert der is not None
+    der = read_table(out / "scenarios" / "der")
     dg = pc.filter(der, pc.equal(der["der_type"], "dg"))
     assert dg.num_rows == 5 * 10  # every 4th of the 23 loads, ten scenarios
     dg_idx = set(dg["element_idx"].to_pylist())
@@ -138,8 +131,7 @@ def test_dg_on_the_small_opf_config(network_master: Callable[[str], Path], tmp_p
     solved = [r for r in rows if r["opf_status"] in LABEL_STATUSES]
     assert solved
     assert all(r["verified"] for r in solved)
-    dispatch = writer.read("opf/opf_der")
-    assert dispatch is not None
+    dispatch = read_table(out / "opf" / "opf_der")
     mine = pc.filter(dispatch, pc.is_in(dispatch["element_idx"], pa.array(sorted(dg_idx))))
     assert mine.num_rows == 5 * len(solved)
     assert pc.max(mine["p_w"]).as_py() > 0

@@ -18,7 +18,7 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.writer import DatasetWriter
+from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.opf.support import SOLVED
 
 ACTIVE_COUNTS = {"vmin": "n_vmin_active", "vmax": "n_vmax_active", "rating": "n_rating_active"}
@@ -129,13 +129,13 @@ def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
 def summary(dataset: Path) -> Summary:
     """The summary of the dataset in ``dataset``."""
     manifest = Manifest.load(dataset)
-    writer = DatasetWriter(dataset)
     units: Counter[str] = Counter(str(u.status) for u in manifest.units.values())
     scenarios: dict[str, Counter[str]] = {}
     solve_ms: dict[str, tuple[float, float]] = {}
     opf: dict[str, OPFSummary] = {}
-    meta = writer.read(
-        "scenarios/scenario_meta", columns=["scenario_id", "network_id", "pf_status", "t_solve_s"]
+    meta = read_table_or_none(
+        dataset / "scenarios" / "scenario_meta",
+        columns=["scenario_id", "network_id", "pf_status", "t_solve_s"],
     )
     if meta is not None:
         networks = np.array([str(n) for n in meta.column("network_id").to_pylist()])
@@ -147,7 +147,8 @@ def summary(dataset: Path) -> Summary:
             t = seconds[mine & (status == "converged")] * 1e3
             if t.size:
                 solve_ms[network_id] = (float(np.median(t)), float(np.percentile(t, 95)))
-        opf_meta = writer.read("opf/opf_meta")  # one row per scenario: every column fits
+        # one row per scenario: every column fits
+        opf_meta = read_table_or_none(dataset / "opf" / "opf_meta")
         if opf_meta is not None:
             sids = meta.column("scenario_id").to_numpy().tolist()
             opf = _opf(opf_meta, dict(zip(sids, networks.tolist(), strict=True)))

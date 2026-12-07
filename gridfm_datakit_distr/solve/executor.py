@@ -50,6 +50,7 @@ from gridfm_datakit_distr.io.card import dataset_card, networks_table
 from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
 from gridfm_datakit_distr.io.model_parquet import source_tables
+from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
@@ -396,11 +397,11 @@ def finalise(
     """State tables merged, dataset card, Croissant metadata."""
     writer = DatasetWriter(out)
     writer.consolidate_states()
-    meta = writer.read("scenarios/scenario_meta", columns=["pf_status"])
+    meta = read_table_or_none(out / "scenarios" / "scenario_meta", columns=["pf_status"])
     statuses: Counter[str] = Counter()
     if meta is not None:
         statuses.update(str(s) for s in meta.column("pf_status").to_pylist())
-    opf = writer.read("opf/opf_meta", columns=["opf_status"])
+    opf = read_table_or_none(out / "opf" / "opf_meta", columns=["opf_status"])
     opf_statuses = (
         None if opf is None else Counter(str(s) for s in opf.column("opf_status").to_pylist())
     )

@@ -113,9 +113,6 @@ INT_COLUMNS = {
         "index1": "int64",
         "index2": "int64",
     },
-    "runtime": {
-        "load_scenario_idx": "int64",
-    },
 }
 """Integer columns and their types; every other column is float64."""
 

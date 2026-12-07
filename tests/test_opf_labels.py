@@ -21,7 +21,7 @@ pytest.importorskip("casadi")
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.writer import DatasetWriter
+from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.opf.labels import (
     FIXED_FEASIBLE,
     LABEL_STATUSES,
@@ -107,9 +107,7 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def read(out: Path, table: str) -> Any:
-    data = DatasetWriter(out).read(table)
-    assert data is not None, table
-    return data
+    return read_table(out / table)
 
 
 def test_every_scenario_has_an_opf_row(dataset: Path) -> None:

@@ -153,6 +153,7 @@ def croissant(root: Path) -> dict[str, Any]:
     record_sets: list[dict[str, Any]] = []
     for name in {**schema.SCENARIO_TABLES, **schema.TABLES}:
         single, parts = root / f"{name}.parquet", root / name
+        first = min(parts.glob("*.parquet"), default=None) if parts.is_dir() else None
         file_id = f"{name}-files"
         if single.is_file():
             distribution.append({
@@ -162,13 +163,13 @@ def croissant(root: Path) -> dict[str, Any]:
             })  # fmt: skip
             reference = {"fileObject": {"@id": file_id}}
             stored = pq.read_schema(single)
-        elif parts.is_dir() and any(parts.glob("*.parquet")):
+        elif first is not None:
             distribution.append({
                 "@type": "cr:FileSet", "@id": file_id, "name": file_id,
                 "encodingFormat": PARQUET, "includes": f"{name}/*.parquet",
             })  # fmt: skip
             reference = {"fileSet": {"@id": file_id}}
-            stored = pq.read_schema(min(parts.glob("*.parquet")))
+            stored = pq.read_schema(first)
         else:
             continue
         record_sets.append(

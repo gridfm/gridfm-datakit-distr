@@ -37,6 +37,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import compile_network
@@ -118,7 +119,7 @@ class LoadshapeSeries:
         return self.interval_s * np.arange(1, self.p_w.shape[1] + 1, dtype=np.int64)
 
 
-_SERIES: dict[tuple[str, str], LoadshapeSeries] = {}
+_SERIES: BoundedCache[tuple[str, str], LoadshapeSeries] = BoundedCache(MAX_CACHED_SERIES)
 """The series this process read, by network and cache root: compiling EDP urban takes 30 s, and
 every variant's runner reads the same series (providers only index into them)."""
 _SERIES_LOCK = threading.Lock()
@@ -139,9 +140,7 @@ def read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
         if cached is None:
             cached = _read_series(network, root)
             with _SERIES_LOCK:
-                if len(_SERIES) >= MAX_CACHED_SERIES:
-                    _SERIES.pop(next(iter(_SERIES)))  # the oldest
-                _SERIES[key] = cached
+                _SERIES.set(key, cached)
     return cached
 
 

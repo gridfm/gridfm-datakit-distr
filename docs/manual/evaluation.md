@@ -101,27 +101,21 @@ below it) and `max` of the absolute errors, pooled over every pair, node or bus 
 
 The variant's model (`VariantData.model`) has no Yprim for tap-dependent elements (regulated
 transformers): their currents and the grounding they provide depend on the network state. For
-such a variant pass the model at the scenario's state; `evaluate_pf_scenario` raises
-`ValueError` if a Yprim is missing.
+such a variant pass the model at the scenario's state, `DatasetReader.state_model`;
+`evaluate_pf_scenario` raises `ValueError` if a Yprim is missing.
 
 ```python
 import json
 
 from gridfm_datakit_distr.evaluation import aggregate_pf, evaluate_pf_scenario
-from gridfm_datakit_distr.io.reader import DatasetReader, VariantTables
-from gridfm_datakit_distr.io.writer import read_states
+from gridfm_datakit_distr.io.reader import DatasetReader
 
 reader = DatasetReader(root)
-evaluations, tables = [], {}
+evaluations = []
 for sc in reader.scenarios(test):
-    key = sc.variant.part_key
-    if key not in tables:  # one per variant: the models at its network states
-        states = read_states(root, "states/yprim_state", key=key)
-        tables[key] = VariantTables(root, key, sc.variant.variant_id, states)
     v_pred = predict(sc)  # your model: complex node voltages (V), the variant's node order
-    evaluations.append(
-        evaluate_pf_scenario(sc, v_pred, 0.94, 1.10, model_at_state=tables[key].model(sc.state_id))
-    )
+    model = reader.state_model(sc)  # with the Yprims of the scenario's network state
+    evaluations.append(evaluate_pf_scenario(sc, v_pred, 0.94, 1.10, model_at_state=model))
 print(json.dumps(aggregate_pf(evaluations).to_dict(), indent=1))
 ```
 

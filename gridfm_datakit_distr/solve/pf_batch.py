@@ -39,6 +39,7 @@ from gridfm_datakit_distr.engine.context import DssContext, SolveStatus, engine_
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ids import scenario_id
@@ -321,7 +322,7 @@ class VariantRunner:
         self.y_base = self.model.ybus()
         """Network admittance of the variant as compiled (S): ``variants/ybus``, the base of the
         entries stored per state."""
-        self._states: dict[str, ElectricalModel] = {}
+        self._states: BoundedCache[str, ElectricalModel] = BoundedCache(MAX_CACHED_STATES)
         self._met: set[str] = set()
         self._new: dict[str, ElectricalModel] = {}
         self._to_model = self.ctx.ynode_positions(n.opendss_node for n in self.model.nodes)
@@ -441,14 +442,11 @@ class VariantRunner:
     def _at_state(self, state_id: str) -> ElectricalModel:
         """The model at the current (frozen, solved) state, kept for the last states; a state met
         for the first time since :meth:`begin_unit` is also kept for :meth:`new_states`."""
-        if state_id not in self._states:
-            if len(self._states) >= MAX_CACHED_STATES:
-                self._states.pop(next(iter(self._states)))
-            self._states[state_id] = model_at_state(self.model, self.ctx)
+        model = self._states.get_or_set(state_id, lambda: model_at_state(self.model, self.ctx))
         if state_id not in self._met:
             self._met.add(state_id)
-            self._new[state_id] = self._states[state_id]
-        return self._states[state_id]
+            self._new[state_id] = model
+        return model
 
     def state_model(self, state_id: str) -> ElectricalModel:
         """The model at a state met by a recent scenario (the last one's is always kept)."""

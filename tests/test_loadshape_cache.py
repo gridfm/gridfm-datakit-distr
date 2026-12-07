@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
 from gridfm_datakit_distr.scenarios import profiles
 from gridfm_datakit_distr.solve.executor import generate
@@ -47,7 +48,7 @@ def test_threads_read_a_network_once_and_other_networks_meanwhile(
 ) -> None:
     """Threads asking for one network wait for the one read; a read of another network does
     not wait for it."""
-    monkeypatch.setattr(profiles, "_SERIES", {})
+    monkeypatch.setattr(profiles, "_SERIES", BoundedCache(profiles.MAX_CACHED_SERIES))
     other_started = threading.Event()
     reads: list[str] = []
 

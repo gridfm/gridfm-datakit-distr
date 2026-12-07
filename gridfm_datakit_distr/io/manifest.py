@@ -24,9 +24,10 @@ EXECUTION_ONLY = ("data_dir", "num_processes", "contexts_per_process", "overwrit
 
 def config_hash(config: dict[str, Any]) -> str:
     """SHA-256 of the resolved config without its execution-only settings."""
-    data = json.loads(json.dumps(config))
-    for key in EXECUTION_ONLY:
-        data.get("settings", {}).pop(key, None)
+    data = config
+    if "settings" in config:
+        kept = {k: v for k, v in config["settings"].items() if k not in EXECUTION_ONLY}
+        data = {**config, "settings": kept}
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
 
 

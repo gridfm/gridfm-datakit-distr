@@ -32,6 +32,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import pair_voltages
@@ -129,7 +130,7 @@ class OPFLabeller:
         """Power base of the NLP's scaling, from the customers' nominal loads."""
         self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va)
         """The OPF's bounds on the variant: each scenario's class, the check of a fixed one."""
-        self._problems: dict[str, OPFProblem] = {}
+        self._problems: BoundedCache[str, OPFProblem] = BoundedCache(MAX_CACHED_PROBLEMS)
         self._live_source: Source | None = None
         """The source without its nodes tied to ideal ground, as the NLP's (:func:`live_source`)."""
 
@@ -279,25 +280,22 @@ class OPFLabeller:
         return Costs(c1=np.array([source[0], *c1]), c2=np.array([source[1], *c2]))
 
     def _problem(self, state_id: str) -> OPFProblem:
-        if state_id not in self._problems:
-            assert self.source is not None
-            model = self.runner.state_model(state_id)
-            problem = OPFProblem(
-                model, self.source, *self.limits_pu, self.time_limit_s, self.s_base_va
-            )
-            runner = self.runner
-            loads = runner.load_elements
-            pv = tuple(u.generator for u in (runner.pv.units if runner.pv is not None else ()))
-            bess = tuple(u.generator for u in (runner.storage.units if runner.storage else ()))
-            dg = tuple(u.generator for u in self.dg_units)
-            if (problem.load_names, problem.pv_names, problem.bess_names, problem.dg_names) != (
-                loads, pv, bess, dg,
-            ):  # fmt: skip
-                raise ValueError("the OPF's loads or DER units differ from the scenario's")
-            if len(self._problems) >= MAX_CACHED_PROBLEMS:
-                self._problems.pop(next(iter(self._problems)))  # the oldest
-            self._problems[state_id] = problem
-        return self._problems[state_id]
+        return self._problems.get_or_set(state_id, lambda: self._new_problem(state_id))
+
+    def _new_problem(self, state_id: str) -> OPFProblem:
+        assert self.source is not None
+        model = self.runner.state_model(state_id)
+        problem = OPFProblem(model, self.source, *self.limits_pu, self.time_limit_s, self.s_base_va)
+        runner = self.runner
+        loads = runner.load_elements
+        pv = tuple(u.generator for u in (runner.pv.units if runner.pv is not None else ()))
+        bess = tuple(u.generator for u in (runner.storage.units if runner.storage else ()))
+        dg = tuple(u.generator for u in self.dg_units)
+        if (problem.load_names, problem.pv_names, problem.bess_names, problem.dg_names) != (
+            loads, pv, bess, dg,
+        ):  # fmt: skip
+            raise ValueError("the OPF's loads or DER units differ from the scenario's")
+        return problem
 
     def _class(self, v: NDArray[np.complex128], model: ElectricalModel) -> str:
         """``A`` when the uncontrolled power flow keeps every voltage within its bounds, every

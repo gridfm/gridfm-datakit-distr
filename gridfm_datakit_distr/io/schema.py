@@ -288,17 +288,6 @@ OPF_DER = pa.schema(
 """``opf/opf_der``: the dispatch of each controllable DER unit (the PV units, then the dispatchable
 generators; storage keeps its set-points and has no rows), for the scenarios with an OPF label."""
 
-SCENARIO_TABLES = {
-    "scenarios/scenario_meta": SCENARIO_META,
-    "scenarios/node_results": NODE_RESULTS,
-    "scenarios/loads": LOADS,
-    "scenarios/der": DER,
-    "opf/opf_meta": OPF_META,
-    "opf/opf_der": OPF_DER,
-    "opf/opf_node_results": NODE_RESULTS,
-}
-"""Scenario-level tables (one part per chunk) -> schema."""
-
 # ---------------------------------------------------------------- Kron view (outputs.md §7.1)
 
 KRON_NODES = pa.schema(
@@ -385,11 +374,22 @@ POSSEQ_MAPPING = pa.schema(
 )
 """``posseq_mapping.parquet``: the buses of the full model each bus of the view aggregates."""
 
+SCENARIO_TABLES = {
+    "scenarios/scenario_meta": SCENARIO_META,
+    "scenarios/node_results": NODE_RESULTS,
+    "scenarios/loads": LOADS,
+    "scenarios/der": DER,
+    "opf/opf_meta": OPF_META,
+    "opf/opf_der": OPF_DER,
+    "opf/opf_node_results": NODE_RESULTS,
+    "views/kron/node_results": KRON_NODE_RESULTS,
+}
+"""Scenario-level tables (one part per chunk) -> schema."""
+
 TABLES: dict[str, pa.Schema] = {
     "catalog/networks": CATALOG_NETWORKS,
     "views/kron/nodes": KRON_NODES,
     "views/kron/ybus": YBUS_STATE,
-    "views/kron/node_results": KRON_NODE_RESULTS,
     "states/ybus": YBUS_STATE,
     "variants/variants": VARIANTS,
     "variants/nodes": NODES,
@@ -402,7 +402,8 @@ TABLES: dict[str, pa.Schema] = {
     "states/yprim_state": YPRIM_STATE,
     "states/states": STATES,
 }
-"""Table path (relative to the dataset root, without extension) -> schema."""
+"""Every other dataset table (network, variant and state level): its path (relative to the dataset
+root, without extension) -> schema."""
 
 
 def check_schema(table: pa.Table, schema: pa.Schema, name: str) -> None:

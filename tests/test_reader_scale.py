@@ -8,8 +8,15 @@ import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.io import reader as reader_module
-from gridfm_datakit_distr.io.reader import DatasetReader
-from gridfm_datakit_distr.io.writer import part_key
+from gridfm_datakit_distr.io.model_parquet import YPRIM_STATE
+from gridfm_datakit_distr.io.reader import (
+    DatasetReader,
+    VariantTables,
+    read_table,
+    read_table_or_none,
+)
+from gridfm_datakit_distr.io.writer import parse_part_key, part_key, read_states
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.solve.executor import generate
 from tests.test_executor import catalog, config
@@ -51,6 +58,58 @@ def test_the_caches_are_bounded(dataset: Path, monkeypatch: pytest.MonkeyPatch) 
     assert len(variants) > 2
     for _ in r.scenarios(ids):
         assert len(r._variants) <= 2
+
+
+def test_a_bounded_cache_drops_the_least_recently_used() -> None:
+    cache: BoundedCache[str, int] = BoundedCache(2)
+    made: list[str] = []
+
+    def make(key: str) -> int:
+        made.append(key)
+        return len(made)
+
+    assert cache.get_or_set("a", lambda: make("a")) == 1
+    assert cache.get_or_set("b", lambda: make("b")) == 2
+    assert cache.get_or_set("a", lambda: make("a")) == 1  # held: not made again, now recent
+    cache.set("c", 3)  # drops b, the least recently used
+    assert "b" not in cache
+    assert len(cache) == 2
+    assert cache.get("b") is None
+    assert cache["a"] == 1
+    assert made == ["a", "b"]
+    with pytest.raises(KeyError):
+        cache["b"]
+
+
+def test_part_keys_round_trip() -> None:
+    assert parse_part_key(Path(f"x/part-{part_key(3, 12)}.parquet")) == (3, 12)
+    assert parse_part_key(Path(f"part-{part_key(0, 1, 42)}.parquet")) == (0, 1, 42)
+
+
+def test_a_missing_table_reads_as_none_and_creates_nothing(tmp_path: Path) -> None:
+    assert read_table_or_none(tmp_path / "scenarios" / "scenario_meta") is None
+    with pytest.raises(FileNotFoundError):
+        read_table(tmp_path / "scenarios" / "scenario_meta")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_model_of_a_scenario_at_its_state(dataset: Path) -> None:
+    """The reader's model at a scenario's state is the one rebuilt from the stored tables, the
+    same object for every scenario of that state."""
+    r = DatasetReader(dataset)
+    ids = [m["scenario_id"] for m in r.meta.to_pylist() if m["state_id"] is not None]
+    seen = 0
+    for sc in r.scenarios(ids):
+        key = sc.variant.part_key
+        states = read_states(dataset, YPRIM_STATE, key=key)
+        expected = VariantTables(dataset, key, sc.variant.variant_id, states).model(sc.state_id)
+        model = r.state_model(sc)
+        assert model == expected
+        assert r.state_model(sc) is model
+        if states is not None:
+            assert all(e.yprim is not None for e in model.elements if e.enabled and e.is_pd)
+            seen += 1
+    assert seen  # a variant with tap-dependent elements was checked
 
 
 def test_the_opf_tables_of_some_scenarios(tmp_path: Path) -> None:

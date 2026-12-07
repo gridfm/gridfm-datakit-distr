@@ -254,8 +254,9 @@ def evaluate_pf_scenario(
     (:attr:`~gridfm_datakit_distr.io.reader.VariantData.model`). The variant's has no Yprim
     for the tap-dependent elements (regulated transformers): their currents and the grounding
     they provide are known only at a network state, so for such a variant pass the model at the
-    scenario's state, ``VariantTables(root, key, variant_id, read_states(root,
-    "states/yprim_state", key=key)).model(state_id)``. ``ValueError`` if an enabled
+    scenario's state,
+    :meth:`DatasetReader.state_model <gridfm_datakit_distr.io.reader.DatasetReader.state_model>`.
+    ``ValueError`` if an enabled
     power-delivery element of the model has no Yprim, if the scenario has no power-flow label
     or if the shapes differ."""
     if scenario.v is None:
