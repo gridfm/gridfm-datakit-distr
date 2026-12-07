@@ -44,11 +44,12 @@ from gridfm_datakit_distr.config.load import select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.config.value_spec import ValueSpec
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.source import read_source, source_tables
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card, networks_table
 from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
+from gridfm_datakit_distr.io.model_parquet import source_tables
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
@@ -566,12 +567,10 @@ def _unit_tables(
         if ybus is not None:
             out["views/kron/ybus"] = (chunk_key, ybus, schema.YBUS_STATE)
     if unit.chunk == 0:  # the variant's own tables, once
-        found_v = variant_tables(slot.variant)
+        found_v = variant_tables(slot.variant, slot.backbone_owner)
         found_v.update(source_tables(runner.model, read_source(runner.ctx, runner.model)))
         found_v["variants/ybus"] = variant_ybus_table(runner.variant_id, runner.y_base)
         for name, table in found_v.items():
-            if name == "variants/nodes":
-                table = _with_backbone(table, slot.backbone_owner)
             out[name] = (variant_key, table, schema.TABLES[name])
         if slot.kron is not None:
             out["views/kron/nodes"] = (variant_key, slot.kron.nodes_table(), schema.KRON_NODES)
@@ -585,15 +584,6 @@ def _backbone_owner(model: ElectricalModel) -> dict[str, str]:
         return find_backbone(model).owner
     except PosSeqError:
         return {}
-
-
-def _with_backbone(nodes: pa.Table, owner: dict[str, str]) -> pa.Table:
-    """``variants/nodes`` with ``backbone_bus``: the bus each node aggregates to in the
-    positive-sequence view (null outside the source's network)."""
-    buses = nodes.column("bus").to_pylist()
-    column = pa.array([owner.get(str(b)) for b in buses], pa.string())
-    i = nodes.schema.get_field_index("backbone_bus")
-    return nodes.set_column(i, schema.NODES.field("backbone_bus"), column)
 
 
 def versions_of(runner: VariantRunner) -> dict[str, str]:

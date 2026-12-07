@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.extract.source import read_source, scenario_e
+from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.model.source import scenario_e
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options

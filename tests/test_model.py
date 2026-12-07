@@ -13,11 +13,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io import model_parquet, schema
 from gridfm_datakit_distr.io.writer import DatasetWriter
-from gridfm_datakit_distr.model import io_parquet
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ids import base_variant_id, split_variant_id, variant_id
+from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.solve.extraction import build_plan
 
 Y_LINE = np.array([[2 - 4j, -(2 - 4j)], [-(2 - 4j), 2 - 4j]])  # 1-conductor series branch
@@ -41,6 +41,14 @@ def small_model(variant: str = "net/v0000") -> ElectricalModel:
         Element(4, "Line.spare", "line", True, [[1], [2]], enabled=False),
     ]  # fmt: skip
     return ElectricalModel("net", variant, nodes, elements)
+
+
+def tables_of(model: ElectricalModel, state_id: str) -> dict[str, pa.Table]:
+    """The variant-level tables of ``model`` and the ``states/yprim_state`` rows of its state."""
+    tables = model_parquet.variant_level_tables(model)
+    state = model_parquet.state_table(model, state_id)
+    assert state is not None
+    return {**tables, model_parquet.YPRIM_STATE: state}
 
 
 # ---------------------------------------------------------------- ids
@@ -135,25 +143,26 @@ def test_ybus_equals_dense_assembly(model: ElectricalModel) -> None:
 
 def test_parquet_round_trip(tmp_path: Path) -> None:
     model = small_model()
-    tables = io_parquet.to_tables(model, state_id="s1")
-    names = (io_parquet.NODES, io_parquet.ELEMENTS, io_parquet.TERMINALS, io_parquet.YPRIM)
-    assert set(tables) == {*names, io_parquet.YPRIM_STATE}  # a subset of the dataset's tables
+    tables = tables_of(model, state_id="s1")
+    names = (
+        model_parquet.NODES,
+        model_parquet.ELEMENTS,
+        model_parquet.TERMINALS,
+        model_parquet.YPRIM,
+    )
+    assert set(tables) == {*names, model_parquet.YPRIM_STATE}  # a subset of the dataset's tables
     writer = DatasetWriter(tmp_path)
     for name, table in tables.items():
         writer.write_table(name, table, schema.TABLES[name])  # schemas checked
     read = {name: pq.read_table(tmp_path / f"{name}.parquet") for name in tables}
-    back = io_parquet.from_tables(read, model.variant_id, state_id="s1")
+    back = model_parquet.from_tables(read, model.variant_id, state_id="s1")
     assert back == model
     np.testing.assert_array_equal(back.ybus().toarray(), model.ybus().toarray())
 
 
 def test_tap_dependent_yprim_needs_its_state(tmp_path: Path) -> None:
     model = small_model()
-    with pytest.raises(ValueError, match="state_id is required"):
-        io_parquet.to_tables(model)
-    tables = io_parquet.to_tables(model, state_id="s1")
-    variant_only = {k: v for k, v in tables.items() if k != io_parquet.YPRIM_STATE}
-    back = io_parquet.from_tables(variant_only, model.variant_id)
+    back = model_parquet.from_tables(model_parquet.variant_level_tables(model), model.variant_id)
     assert back.elements[2].yprim is None
     with pytest.raises(ValueError, match="without Yprim"):
         back.ybus()
@@ -166,9 +175,9 @@ def test_a_state_yprim_of_zeros_reads_back_as_zeros() -> None:
     model.elements[2] = replace(
         model.elements[2], element_class="capacitor", yprim=np.zeros_like(Y_TR)
     )
-    tables = io_parquet.to_tables(model, state_id="s1")
-    assert tables[io_parquet.YPRIM_STATE].num_rows == 0
-    back = io_parquet.from_tables(tables, model.variant_id, "s1")
+    tables = tables_of(model, state_id="s1")
+    assert tables[model_parquet.YPRIM_STATE].num_rows == 0
+    back = model_parquet.from_tables(tables, model.variant_id, "s1")
     np.testing.assert_array_equal(back.elements[2].yprim, model.elements[2].yprim)
     back.ybus()  # no element without Yprim
 
@@ -176,46 +185,46 @@ def test_a_state_yprim_of_zeros_reads_back_as_zeros() -> None:
 def test_an_unknown_state_is_an_error() -> None:
     """A transformer's Yprim is never all zero: no rows for the state means it is not there."""
     model = small_model()
-    tables = io_parquet.to_tables(model, state_id="s1")
-    io_parquet.from_tables(tables, model.variant_id, "s1")
+    tables = tables_of(model, state_id="s1")
+    model_parquet.from_tables(tables, model.variant_id, "s1")
     with pytest.raises(ValueError, match="no stored Yprim for state 's2'"):
-        io_parquet.from_tables(tables, model.variant_id, "s2")
+        model_parquet.from_tables(tables, model.variant_id, "s2")
 
 
 def test_a_state_onto_the_base_model_equals_the_rebuilt_model() -> None:
     """:func:`with_state_yprims` on the model rebuilt without a state gives the model rebuilt at
     the state."""
     model = small_model()
-    tables = io_parquet.to_tables(model, state_id="s1")
-    state = tables.pop(io_parquet.YPRIM_STATE)
-    base = io_parquet.from_tables(tables, model.variant_id)
-    assert io_parquet.with_state_yprims(base, state, "s1") == model
+    tables = tables_of(model, state_id="s1")
+    state = tables.pop(model_parquet.YPRIM_STATE)
+    base = model_parquet.from_tables(tables, model.variant_id)
+    assert model_parquet.with_state_yprims(base, state, "s1") == model
     with pytest.raises(ValueError, match="no stored Yprim"):
-        io_parquet.with_state_yprims(base, state.slice(0, 0), "s2")
+        model_parquet.with_state_yprims(base, state.slice(0, 0), "s2")
     with pytest.raises(ValueError, match="no stored Yprim"):
-        io_parquet.with_state_yprims(base, None, "s2")
+        model_parquet.with_state_yprims(base, None, "s2")
     # all zero at a state: no rows, zeros
     model.elements[2] = replace(
         model.elements[2], element_class="capacitor", yprim=np.zeros_like(Y_TR)
     )
-    tables = io_parquet.to_tables(model, state_id="s1")
-    state = tables.pop(io_parquet.YPRIM_STATE)
+    tables = tables_of(model, state_id="s1")
+    state = tables.pop(model_parquet.YPRIM_STATE)
     assert state.num_rows == 0
-    base = io_parquet.from_tables(tables, model.variant_id)
-    assert io_parquet.with_state_yprims(base, None, "s1") == model
+    base = model_parquet.from_tables(tables, model.variant_id)
+    assert model_parquet.with_state_yprims(base, None, "s1") == model
 
 
 def test_tables_with_several_variants(tmp_path: Path) -> None:
     a, b = small_model("net/v0000"), small_model("net/v0001")
     b.elements[0] = replace(b.elements[0], yprim=2 * Y_LINE)
-    ta, tb = io_parquet.to_tables(a, "sa"), io_parquet.to_tables(b, "sb")
+    ta, tb = tables_of(a, "sa"), tables_of(b, "sb")
     merged = {name: pa.concat_tables([ta[name], tb[name]]) for name in ta}
-    assert io_parquet.from_tables(merged, "net/v0001", "sb") == b
-    assert io_parquet.from_tables(merged, "net/v0000", "sa") == a
+    assert model_parquet.from_tables(merged, "net/v0001", "sb") == b
+    assert model_parquet.from_tables(merged, "net/v0000", "sa") == a
 
 
 def test_tables_match_their_schemas() -> None:
-    for name, table in io_parquet.to_tables(small_model(), state_id="s1").items():
+    for name, table in tables_of(small_model(), state_id="s1").items():
         schema.check_schema(table, schema.TABLES[name], name)
     with pytest.raises(ValueError, match="does not match"):
         schema.check_schema(pa.table({"x": [1]}), schema.NODES, "variants/nodes")
@@ -224,7 +233,7 @@ def test_tables_match_their_schemas() -> None:
 def test_the_nominal_voltage_round_trips() -> None:
     model = small_model()
     model.nodes[1] = replace(model.nodes[1], kv_nominal_ln=0.22)
-    back = io_parquet.from_tables(io_parquet.to_tables(model, "s1"), model.variant_id, "s1")
+    back = model_parquet.from_tables(tables_of(model, "s1"), model.variant_id, "s1")
     assert [n.kv_nominal_ln for n in back.nodes] == [None, 0.22, None]
     assert back.nodes[1].nominal_v_ln == 220.0
     assert back.nodes[0].nominal_v_ln == back.nodes[0].kv_base_ln * 1e3
@@ -233,7 +242,7 @@ def test_the_nominal_voltage_round_trips() -> None:
 def test_ratings_are_stored_as_float32() -> None:
     model = small_model()
     model.elements[0] = replace(model.elements[0], rating_a=400.1)
-    back = io_parquet.from_tables(io_parquet.to_tables(model, "s1"), model.variant_id, "s1")
+    back = model_parquet.from_tables(tables_of(model, "s1"), model.variant_id, "s1")
     assert back.elements[0].rating_a == float(np.float32(400.1))
 
 
@@ -241,14 +250,43 @@ def test_tables_are_referentially_consistent() -> None:
     from tests.integrity import check_variant_tables
 
     a, b = small_model("net/v0000"), small_model("net/v0001")
-    ta, tb = io_parquet.to_tables(a, "sa"), io_parquet.to_tables(b, "sb")
+    ta, tb = tables_of(a, "sa"), tables_of(b, "sb")
     merged = {name: pa.concat_tables([ta[name], tb[name]]) for name in ta}
     assert check_variant_tables(merged) == []
     broken = dict(merged)
-    terms = merged[io_parquet.TERMINALS]
-    broken[io_parquet.TERMINALS] = terms.set_column(
+    terms = merged[model_parquet.TERMINALS]
+    broken[model_parquet.TERMINALS] = terms.set_column(
         terms.schema.get_field_index("node_idx"),
         "node_idx",
         pa.array([7] * terms.num_rows, pa.int32()),
     )
     assert any("node_idx outside" in p for p in check_variant_tables(broken))
+
+
+def test_from_tables_reads_only_the_model_tables() -> None:
+    model = small_model()
+    tables = {**tables_of(model, "s1"), "other/table": pa.table({"x": [1]})}
+    assert model_parquet.from_tables(tables, model.variant_id, "s1") == model
+
+
+def test_the_backbone_bus_is_written_with_the_nodes() -> None:
+    model = small_model()
+    nodes = model_parquet.variant_level_tables(model, {"n1": "src"})[model_parquet.NODES]
+    assert nodes.column("backbone_bus").to_pylist() == [None, "src", None]
+    nodes = model_parquet.variant_level_tables(model)[model_parquet.NODES]
+    assert nodes.column("backbone_bus").null_count == model.n_nodes
+
+
+def test_the_source_round_trips() -> None:
+    nodes = [Node(k, "src", c, f"src.{k + 1}", 0.23, is_source=True) for k, c in enumerate("abc")]
+    vsource = Element(0, "Vsource.source", "vsource", False, [[0, 1, 2], [GROUND] * 3])
+    model = ElectricalModel("net", "net/v0000", nodes, [vsource])
+    y_s = np.array([[3 - 9j, 1 + 1j, 0], [1 + 1j, 3 - 9j, 0], [0, 0, 2 - 5j]])
+    source = Source(np.arange(3), y_s, 230.0 * np.exp(-2j * np.pi / 3 * np.arange(3)))
+    tables = model_parquet.source_tables(model, source)
+    back = model_parquet.source_from_tables(
+        tables["variants/source"], tables["variants/source_yprim"]
+    )
+    np.testing.assert_array_equal(back.nodes, source.nodes)
+    np.testing.assert_array_equal(back.y_s, source.y_s)
+    np.testing.assert_array_equal(back.e_v, source.e_v)

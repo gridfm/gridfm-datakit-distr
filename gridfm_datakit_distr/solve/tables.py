@@ -11,7 +11,7 @@ scenario with draws; ``node_results`` for converged scenarios only.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -19,20 +19,23 @@ import pyarrow as pa
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.model import io_parquet
+from gridfm_datakit_distr.io import model_parquet, schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, der_setpoints
 from gridfm_datakit_distr.variants.generate import VariantResult, variants_table
 
 
-def variant_tables(result: VariantResult) -> dict[str, pa.Table]:
-    """``variants/variants`` and the variant's model tables."""
+def variant_tables(
+    result: VariantResult, backbone_owner: Mapping[str, str] | None = None
+) -> dict[str, pa.Table]:
+    """``variants/variants`` and the variant's model tables; ``backbone_owner``: the backbone bus
+    of each bus (``variants/nodes.backbone_bus``)."""
     if result.model is None:
         raise ValueError(f"{result.variant_id} failed: no tables")
     tables = {"variants/variants": variants_table([result])}
-    tables.update(io_parquet.variant_level_tables(result.model))  # tap-dependent: per state
+    # tap-dependent Yprims: per state
+    tables.update(model_parquet.variant_level_tables(result.model, backbone_owner))
     return tables
 
 
@@ -81,7 +84,7 @@ def state_tables(
                 "capacitor_states": state.capacitors_json(),
             }
         )
-        yprim = io_parquet.state_table(model, sid)
+        yprim = model_parquet.state_table(model, sid)
         if yprim is not None:
             yprims.append(yprim)
         rows_y, cols_y, values = ybus_changes(model.ybus(), base)

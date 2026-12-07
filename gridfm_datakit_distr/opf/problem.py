@@ -36,7 +36,7 @@ Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units and t
 ``Re sum E conj(Y_s (E - V_s))``. The model is built once per network state; the source voltage
 and the costs are CasADi parameters, the loads, PV limits and ratings enter as the bounds of the
 call, so each scenario is one Ipopt solve from a flat start. ``E`` is the scenario's
-(:func:`~gridfm_datakit_distr.extract.source.scenario_e`): ``v_pu e + w n``, ``e`` the ideal
+(:func:`~gridfm_datakit_distr.model.source.scenario_e`): ``v_pu e + w n``, ``e`` the ideal
 voltages at 1 pu, ``n`` their negative sequence and ``w = v_pu u2 exp(j angle)``, so its
 parameters are ``v_pu`` and the real and imaginary parts of ``w`` (exact zeros for a balanced
 source, which then gives the problem it gave before the negative sequence existed). The NLP is
@@ -58,10 +58,10 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
-from gridfm_datakit_distr.extract.source import Source, negative_sequence
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.pairs import unit_branches
+from gridfm_datakit_distr.model.source import Source, negative_sequence
 from gridfm_datakit_distr.opf.support import (
     BESS_UNIT,
     DG_UNIT,
@@ -367,7 +367,7 @@ class OPFProblem:
     ) -> OPFResult:
         """Solve one scenario from a flat start (source voltages ``source_v_pu · E``, neutral 0),
         or from ``start``, a power-flow solution of the same scenario. The source's ideal
-        voltages are :func:`~gridfm_datakit_distr.extract.source.scenario_e` of ``source_v_pu``,
+        voltages are :func:`~gridfm_datakit_distr.model.source.scenario_e` of ``source_v_pu``,
         ``source_u2`` and ``source_u2_angle_rad`` (the flat start stays balanced).
 
         Loads in :attr:`load_names` order, PV units in :attr:`pv_names` order (W, var, VA), each

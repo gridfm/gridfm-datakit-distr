@@ -37,16 +37,12 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
 from gridfm_datakit_distr.extract.injections import injections
-from gridfm_datakit_distr.extract.source import (
-    A,
-    Source,
-    negative_sequence,
-    read_source,
-    vsource_of,
-)
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import scenario_id
+from gridfm_datakit_distr.model.source import Source, negative_sequence, vsource_of
 from gridfm_datakit_distr.model.state import NetworkState, Origin
+from gridfm_datakit_distr.model.units import ALPHA
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
 from gridfm_datakit_distr.scenarios.controls import (
@@ -125,8 +121,8 @@ def add_negative_sequence_source(ctx: DssContext, model: ElectricalModel) -> Sou
     sequences apart."""
     source = read_source(ctx, model)
     i = source.y_s @ negative_sequence(source.e_v)
-    neg = (i[0] + A**2 * i[1] + A * i[2]) / 3
-    if max(abs(i.sum()) / 3, abs(i[0] + A * i[1] + A**2 * i[2]) / 3) > 1e-9 * abs(neg):
+    neg = (i[0] + ALPHA**2 * i[1] + ALPHA * i[2]) / 3
+    if max(abs(i.sum()) / 3, abs(i[0] + ALPHA * i[1] + ALPHA**2 * i[2]) / 3) > 1e-9 * abs(neg):
         raise ValueError(f"{model.variant_id}: the source admittance couples the sequences")
     vs = vsource_of(model)
     ctx.activate_element(vs.name)

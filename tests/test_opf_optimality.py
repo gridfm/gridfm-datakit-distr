@@ -19,8 +19,9 @@ import pytest
 
 pytest.importorskip("casadi")
 
-from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.opf.problem import SOLVED, Costs, OPFProblem, OPFResult, economic

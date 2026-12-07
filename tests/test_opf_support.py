@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
+from gridfm_datakit_distr.io.model_parquet import variant_level_tables
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones
-from gridfm_datakit_distr.model.io_parquet import variant_level_tables
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.opf.support import (

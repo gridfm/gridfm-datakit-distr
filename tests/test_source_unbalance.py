@@ -14,17 +14,12 @@ import pytest
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
 from gridfm_datakit_distr.extract.injections import pc_source_admittance
-from gridfm_datakit_distr.extract.source import (
-    A,
-    Source,
-    negative_sequence,
-    read_source,
-    scenario_e,
-    vsource_of,
-)
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import datakit_columns as datakit
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.source import Source, negative_sequence, scenario_e, vsource_of
+from gridfm_datakit_distr.model.units import ALPHA as A
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.executor import generate

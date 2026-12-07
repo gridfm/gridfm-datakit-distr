@@ -42,8 +42,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.source import vsource_of
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.source import vsource_of
 from gridfm_datakit_distr.model.units import PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.networks.catalog import Catalog, Network
 from gridfm_datakit_distr.networks.compile import compile_network

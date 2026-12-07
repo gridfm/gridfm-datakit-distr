@@ -29,12 +29,13 @@ import pyarrow as pa
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import pair_voltages
+from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     Costs,

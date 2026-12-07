@@ -3,7 +3,7 @@
 The positive-sequence view is built from a dataset, not during generation, so everything it needs
 comes from the stored tables:
 
-- :class:`StoredVariant`: the variant's model (rebuilt with ``model.io_parquet.from_tables``) and
+- :class:`StoredVariant`: the variant's model (rebuilt with ``io.model_parquet.from_tables``) and
   its extraction plan, the customers and DER units (PV and storage) in the order of
   ``scenarios/loads`` and ``scenarios/der``, the network's frequency and power base
   (``catalog/networks``, or the configured ``normalisation.s_base_va``), the solver tolerance of
@@ -28,10 +28,10 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.io.model_parquet import NODES, YPRIM_STATE
 from gridfm_datakit_distr.io.reader import VariantTables
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.io_parquet import NODES, YPRIM_STATE
 from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 
 

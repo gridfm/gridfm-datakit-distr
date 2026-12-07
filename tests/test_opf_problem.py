@@ -14,7 +14,8 @@ pytest.importorskip("casadi")
 import casadi as ca
 
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
-from gridfm_datakit_distr.extract.source import Source, read_source
+from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.opf import problem as opf_problem

@@ -6,7 +6,9 @@ their Yprims (``states/yprim_state``, keyed by ``state_id``). Yprims are stored 
 non-zero entries; ratings are stored as float32 (outputs.md §4), so they round-trip exactly only
 when representable in float32. When reading, an enabled PD element without stored entries gets
 an all-zero Yprim (a tap-dependent one when its state is given); PC elements, disabled PD
-elements and tap-dependent elements read without their state get ``None``.
+elements and tap-dependent elements read without their state get ``None``. The voltage source
+(:class:`~gridfm_datakit_distr.model.source.Source`) has its own tables, ``variants/source`` and
+``variants/source_yprim``.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.ids import split_variant_id
+from gridfm_datakit_distr.model.source import Source, vsource_of
 
 NODES = "variants/nodes"
 ELEMENTS = "variants/elements"
@@ -31,8 +34,11 @@ YPRIM = "variants/yprim"
 YPRIM_STATE = "states/yprim_state"
 
 
-def _nodes_table(model: ElectricalModel) -> pa.Table:
+def _nodes_table(
+    model: ElectricalModel, backbone_owner: Mapping[str, str] | None = None
+) -> pa.Table:
     nodes = model.nodes
+    owner = backbone_owner or {}
     convention = {i for zone in conventional_zones(model) for i in zone}
     return pa.table(
         {
@@ -48,7 +54,7 @@ def _nodes_table(model: ElectricalModel) -> pa.Table:
             "x_ground_ohm": [n.x_ground_ohm for n in nodes],
             "is_source": [n.is_source for n in nodes],
             "ground_by_convention": [n.idx in convention for n in nodes],
-            "backbone_bus": [None] * len(nodes),
+            "backbone_bus": [owner.get(n.bus) for n in nodes],
         },
         schema=schema.NODES,
     )
@@ -120,12 +126,16 @@ def _yprim_columns(variant_id: str, elements: list[Element]) -> dict[str, np.nda
     }
 
 
-def variant_level_tables(model: ElectricalModel) -> dict[str, pa.Table]:
+def variant_level_tables(
+    model: ElectricalModel, backbone_owner: Mapping[str, str] | None = None
+) -> dict[str, pa.Table]:
     """Nodes, elements, terminals and the tap-independent Yprims of ``model``; the tap-dependent
-    Yprims belong to network states (:func:`to_tables` with a ``state_id``)."""
+    Yprims belong to network states (:func:`state_table`). ``backbone_owner``: the bus each bus
+    aggregates to in the positive-sequence view (``variants/nodes.backbone_bus``; null for a bus
+    it does not name, or for all without it)."""
     pd = [e for e in model.elements if e.is_pd]
     return {
-        NODES: _nodes_table(model),
+        NODES: _nodes_table(model, backbone_owner),
         ELEMENTS: _elements_table(model),
         TERMINALS: _terminals_table(model),
         YPRIM: pa.table(
@@ -145,18 +155,6 @@ def state_table(model: ElectricalModel, state_id: str) -> pa.Table | None:
     return pa.table(
         {"state_id": [state_id] * len(columns["g"]), **columns}, schema=schema.YPRIM_STATE
     )
-
-
-def to_tables(model: ElectricalModel, state_id: str | None = None) -> dict[str, pa.Table]:
-    """Variant-level tables of ``model``, plus ``states/yprim_state`` if it has tap-dependent
-    elements (then ``state_id`` is required)."""
-    tables = variant_level_tables(model)
-    state = state_table(model, "" if state_id is None else state_id)
-    if state is not None:
-        if state_id is None:
-            raise ValueError("the model has tap-dependent elements: a state_id is required")
-        tables[YPRIM_STATE] = state
-    return tables
 
 
 def _select(table: pa.Table, column: str, value: str) -> pa.Table:
@@ -185,9 +183,11 @@ def from_tables(
     tables: Mapping[str, pa.Table], variant_id: str, state_id: str | None = None
 ) -> ElectricalModel:
     """Rebuild the model of ``variant_id`` (and ``state_id`` for tap-dependent Yprims; a state
-    without stored rows is an error unless all its tap-dependent Yprims can be zero)."""
-    for name, table in tables.items():
-        schema.check_schema(table, schema.TABLES[name], name)
+    without stored rows is an error unless all its tap-dependent Yprims can be zero). ``tables``
+    holds the variant-level tables (:func:`variant_level_tables`) and optionally
+    ``states/yprim_state``; other tables are ignored."""
+    for name in (NODES, ELEMENTS, TERMINALS, YPRIM):
+        schema.check_schema(tables[name], schema.TABLES[name], name)
     nodes_t = _select(tables[NODES], "variant_id", variant_id).sort_by("node_idx")
     elements_t = _select(tables[ELEMENTS], "variant_id", variant_id).sort_by("element_idx")
     terms_t = _select(tables[TERMINALS], "variant_id", variant_id).sort_by(
@@ -217,27 +217,15 @@ def from_tables(
     rows = elements_t.to_pylist()
     sizes = {r["element_idx"]: r["n_terminals"] * r["n_conductors"] for r in rows}
     yprims = _yprims(_select(tables[YPRIM], "variant_id", variant_id), sizes)
-    with_state = YPRIM_STATE in tables
-    if with_state:
-        if state_id is None:
-            raise ValueError("state-level Yprims given without a state_id")
-        state = _select(tables[YPRIM_STATE], "state_id", state_id)
-        state = _select(state, "variant_id", variant_id)
-        yprims.update(_yprims(state, sizes))
-        if not state.num_rows and any(
-            r["element_class"] == "transformer" and r["is_tap_dependent"] and r["enabled"]
-            for r in rows
-        ):  # a transformer's Yprim is never all zero: the state is not in the tables
-            raise ValueError(f"{variant_id}: no stored Yprim for state {state_id!r}")
 
     def yprim_of(r: dict[str, Any]) -> ComplexMatrix | None:
         k = r["element_idx"]
         if k in yprims:
             return yprims[k]
-        if r["is_pd"] and r["enabled"] and (not r["is_tap_dependent"] or with_state):
+        if r["is_pd"] and r["enabled"] and not r["is_tap_dependent"]:
             # all entries were zero: e.g. a switched capacitor with every step open (IEEE 8500)
             return np.zeros((sizes[k], sizes[k]), dtype=np.complex128)
-        return None  # PC element, disabled PD element, or state not given
+        return None  # PC element, disabled PD element, or tap-dependent (set by its state)
 
     elements = [
         Element(
@@ -255,9 +243,15 @@ def from_tables(
         for r in rows
     ]
     network_id, _ = split_variant_id(variant_id)
-    return ElectricalModel(
+    base = ElectricalModel(
         network_id=network_id, variant_id=variant_id, nodes=nodes, elements=elements
     )
+    if YPRIM_STATE not in tables:
+        return base
+    if state_id is None:
+        raise ValueError("state-level Yprims given without a state_id")
+    state = _select(_select(tables[YPRIM_STATE], "state_id", state_id), "variant_id", variant_id)
+    return with_state_yprims(base, state, state_id)
 
 
 def with_state_yprims(
@@ -283,4 +277,51 @@ def with_state_yprims(
 
     return ElectricalModel(
         base.network_id, base.variant_id, list(base.nodes), [at_state(e) for e in base.elements]
+    )
+
+
+def source_tables(model: ElectricalModel, source: Source) -> dict[str, pa.Table]:
+    """``variants/source`` and ``variants/source_yprim`` rows of ``source`` (outputs.md §4)."""
+    vs = vsource_of(model)
+    positions = np.array([vs.terminals[0].index(int(n)) for n in source.nodes], dtype=np.int8)
+    n = positions.size
+    rows, cols = np.nonzero(source.y_s)
+    vid = model.variant_id
+    return {
+        "variants/source": pa.table(
+            {
+                "variant_id": [vid] * n,
+                "element_idx": np.full(n, vs.idx, dtype=np.int32),
+                "position": positions,
+                "node_idx": source.nodes.astype(np.int32),
+                "e_re": source.e_v.real,
+                "e_im": source.e_v.imag,
+            },
+            schema=schema.SOURCE,
+        ),
+        "variants/source_yprim": pa.table(
+            {
+                "variant_id": [vid] * rows.size,
+                "row": positions[rows].astype(np.int16),
+                "col": positions[cols].astype(np.int16),
+                "g": source.y_s[rows, cols].real,
+                "b": source.y_s[rows, cols].imag,
+            },
+            schema=schema.SOURCE_YPRIM,
+        ),
+    }
+
+
+def source_from_tables(source: pa.Table, source_yprim: pa.Table) -> Source:
+    """The :class:`Source` of one variant from its ``variants/source`` and
+    ``variants/source_yprim`` rows (:func:`source_tables`)."""
+    source = source.sort_by("position")
+    position = {p: k for k, p in enumerate(source.column("position").to_pylist())}
+    y_s = np.zeros((len(position), len(position)), dtype=np.complex128)
+    for r in source_yprim.to_pylist():
+        y_s[position[r["row"]], position[r["col"]]] = complex(r["g"], r["b"])
+    return Source(
+        nodes=np.asarray(source.column("node_idx").to_numpy(), dtype=np.int64),
+        y_s=y_s,
+        e_v=source.column("e_re").to_numpy() + 1j * source.column("e_im").to_numpy(),
     )

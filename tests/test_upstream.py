@@ -16,8 +16,9 @@ from pydantic import ValidationError
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.source import read_source, scenario_e
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.model.source import scenario_e
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network

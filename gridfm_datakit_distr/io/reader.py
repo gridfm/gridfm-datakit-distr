@@ -23,21 +23,22 @@ import pyarrow.parquet as pq
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.extract.source import scenario_e
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.writer import part_key, read_states
-from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.ids import split_scenario_id
-from gridfm_datakit_distr.model.io_parquet import (
+from gridfm_datakit_distr.io.model_parquet import (
     ELEMENTS,
     NODES,
     TERMINALS,
     YPRIM,
     from_tables,
+    source_from_tables,
     with_state_yprims,
 )
+from gridfm_datakit_distr.io.writer import part_key, read_states
+from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import unit_branches
+from gridfm_datakit_distr.model.source import scenario_e
 
 VARIANT_TABLES = (NODES, ELEMENTS, TERMINALS, YPRIM)
 """The tables of a variant's model (Yprims of the tap-independent elements)."""
@@ -234,13 +235,10 @@ class DatasetReader:
             if self._whole_states
             else pq.read_table(self.root / "variants" / "ybus" / f"part-{key}.parquet")
         )
-        source = _part(self.root, "variants/source", key, where).sort_by("position")
-        y_rows = _part(self.root, "variants/source_yprim", key, where)
-        position = {p: k for k, p in enumerate(source.column("position").to_pylist())}
-        n = len(position)
-        y_s = np.zeros((n, n), dtype=np.complex128)
-        for r in y_rows.to_pylist():
-            y_s[position[r["row"]], position[r["col"]]] = complex(r["g"], r["b"])
+        source = source_from_tables(
+            _part(self.root, "variants/source", key, where),
+            _part(self.root, "variants/source_yprim", key, where),
+        )
         branches = {}
         for e in model.elements:
             if e.enabled and e.element_class in UNIT_CLASSES:
@@ -254,9 +252,9 @@ class DatasetReader:
             model=model,
             base_v=model.base_v(),
             y_base=admittance(y_base, model.n_nodes),
-            source_nodes=np.asarray(source.column("node_idx").to_numpy(), dtype=np.int64),
-            y_s=y_s,
-            e_v=source.column("e_re").to_numpy() + 1j * source.column("e_im").to_numpy(),
+            source_nodes=source.nodes,
+            y_s=source.y_s,
+            e_v=source.e_v,
             branches=branches,
         )
 

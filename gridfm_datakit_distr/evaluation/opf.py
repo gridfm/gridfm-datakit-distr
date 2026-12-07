@@ -24,7 +24,7 @@ dispatch is feasible when the power flow converges, every load and generator mee
 (:func:`~gridfm_datakit_distr.validate.setpoints.setpoint_report`) and every excess is within
 the tolerance. Its objective is the OPF's, ``sum c2 p^2 + c1 p`` over the source (the active power
 it delivers at the solved voltages,
-:func:`~gridfm_datakit_distr.extract.source.source_active_power`), the PV units and the
+:func:`~gridfm_datakit_distr.model.source.source_active_power`), the PV units and the
 generators, compared with the label's: gaps are signed, negative when the prediction is cheaper.
 The dispatch error needs no power flow (:func:`dispatch_error`).
 
@@ -43,8 +43,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, _plain
-from gridfm_datakit_distr.extract.source import Source, source_active_power
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
     line_loading,
