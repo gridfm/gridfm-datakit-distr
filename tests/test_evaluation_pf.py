@@ -20,7 +20,7 @@ from gridfm_datakit_distr.evaluation import (
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, VariantTables
 from gridfm_datakit_distr.io.writer import read_states
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
-from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
+from gridfm_datakit_distr.model.pairs import pair_nominal_v, phase_neutral_pairs
 from gridfm_datakit_distr.opf.support import transformer_loading
 from gridfm_datakit_distr.solve.executor import generate
 from tests.test_executor import catalog, config

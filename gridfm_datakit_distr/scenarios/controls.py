@@ -132,7 +132,7 @@ def settle(
             if again_status.converged:
                 status = again_status
                 again = read_state(ctx, variant_id, "static_settle+jitter")
-                if again.state_id != state.state_id:
+                if again != state:
                     state = again
     ctx.command("Set ControlMode=OFF")
     apply_state(ctx, state)

@@ -31,9 +31,10 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.ids import split_scenario_id
+from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     Costs,
@@ -277,8 +278,7 @@ class OPFLabeller:
         """Counts of the voltage bounds and of the ratings of transformers, lines and switches
         active at the voltages ``v`` of the state ``model``."""
         pairs = problem.pairs
-        neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
-        vpn = np.abs(v[pairs[:, 0]] - neutral)
+        vpn = np.abs(pair_voltages(v, pairs))
         low = int(np.sum(vpn <= problem.vpn_lo_v * (1 + ACTIVE_REL)))
         high = int(np.sum(vpn >= problem.vpn_hi_v * (1 - ACTIVE_REL)))
         names = set(problem.transformer_names)
@@ -336,8 +336,7 @@ class OPFLabeller:
         (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every conductor of a
         rated line or switch within its ampacity
         (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise."""
-        neutral = np.where(self.pairs[:, 1] == GROUND, 0.0, v[self.pairs[:, 1]])
-        vpn = np.abs(v[self.pairs[:, 0]] - neutral)
+        vpn = np.abs(pair_voltages(v, self.pairs))
         inside = bool(np.all((vpn >= self.vpn_lo_v) & (vpn <= self.vpn_hi_v)))
         model = self.runner.state_model(state_id)
         rated = all(

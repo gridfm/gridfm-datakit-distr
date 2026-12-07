@@ -18,6 +18,7 @@ from gridfm_datakit_distr.io.writer import DatasetWriter
 from gridfm_datakit_distr.model import io_parquet
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ids import base_variant_id, split_variant_id, variant_id
+from gridfm_datakit_distr.solve.extraction import build_plan
 
 Y_LINE = np.array([[2 - 4j, -(2 - 4j)], [-(2 - 4j), 2 - 4j]])  # 1-conductor series branch
 Y_CAP = np.array([[0.5j, -0.5j], [-0.5j, 0.5j]])  # capacitor: terminal 2 grounded
@@ -32,12 +33,12 @@ def small_model(variant: str = "net/v0000") -> ElectricalModel:
         Node(2, "n2", "a", "n2.1", 0.23, is_grounded=True, r_ground_ohm=5.0, x_ground_ohm=0.0),
     ]
     elements = [
-        Element(0, "Line.l1", "line", True, True, [[0], [1]], Y_LINE.copy(), rating_a=400.0),
-        Element(1, "Capacitor.c1", "capacitor", True, True, [[1], [GROUND]], Y_CAP.copy()),
-        Element(2, "Transformer.t1", "transformer", True, True, [[1], [2]], Y_TR.copy(),
+        Element(0, "Line.l1", "line", True, [[0], [1]], Y_LINE.copy(), rating_a=400.0),
+        Element(1, "Capacitor.c1", "capacitor", True, [[1], [GROUND]], Y_CAP.copy()),
+        Element(2, "Transformer.t1", "transformer", True, [[1], [2]], Y_TR.copy(),
                 is_tap_dependent=True, rating_va=250e3),
-        Element(3, "Load.ld", "load", False, True, [[2, GROUND]]),
-        Element(4, "Line.spare", "line", True, False, [[1], [2]]),
+        Element(3, "Load.ld", "load", False, [[2, GROUND]]),
+        Element(4, "Line.spare", "line", True, [[1], [2]], enabled=False),
     ]  # fmt: skip
     return ElectricalModel("net", variant, nodes, elements)
 
@@ -69,29 +70,30 @@ def test_ybus_of_a_small_model() -> None:
     np.testing.assert_array_equal(model.source_nodes(), [0])
 
 
-def test_element_blocks_give_element_currents() -> None:
+def test_the_plan_gives_element_currents_that_sum_to_ybus_v() -> None:
     model = small_model()
-    yblk, selection = model.element_blocks()
+    plan = build_plan(model)
     v = np.array([230 + 0j, 228 - 2j, 226 - 4j])
-    currents = yblk @ (selection @ v)
+    currents = plan.currents(v)
     expected = np.concatenate([Y_LINE @ v[[0, 1]], Y_CAP @ np.array([v[1], 0]), Y_TR @ v[[1, 2]]])
     np.testing.assert_allclose(currents, expected, rtol=1e-15)
-    assert selection.shape == (6, 3)
-    assert selection[3].nnz == 0  # the grounded capacitor terminal
+    assert plan.select.shape == (6, 3)
+    assert plan.select[3].nnz == 0  # the grounded capacitor terminal
+    np.testing.assert_allclose(plan.select.T @ currents, model.ybus() @ v, rtol=1e-15)
 
 
 def test_model_validation() -> None:
     node = Node(0, "a", "a", "a.1", 0.23)
     with pytest.raises(ValueError, match="expected 0"):
         ElectricalModel("n", "n/base", [Node(1, "a", "a", "a.1", 0.23)], [])
-    bad = Element(0, "Line.x", "line", True, True, [[0], [3]], Y_LINE)
+    bad = Element(0, "Line.x", "line", True, [[0], [3]], Y_LINE)
     with pytest.raises(ValueError, match="out of range"):
         ElectricalModel("n", "n/base", [node], [bad])
     with pytest.raises(ValueError, match="complex128"):
-        Element(0, "Line.x", "line", True, True, [[0], [0]], np.eye(3, dtype=complex))
+        Element(0, "Line.x", "line", True, [[0], [0]], np.eye(3, dtype=complex))
     with pytest.raises(ValueError, match="different numbers"):
-        Element(0, "Line.x", "line", True, True, [[0], [0, 0]])
-    no_yprim = Element(0, "Line.x", "line", True, True, [[0], [0]])
+        Element(0, "Line.x", "line", True, [[0], [0, 0]])
+    no_yprim = Element(0, "Line.x", "line", True, [[0], [0]])
     model = ElectricalModel("n", "n/base", [node], [no_yprim])
     with pytest.raises(ValueError, match="without Yprim"):
         model.ybus()
@@ -109,7 +111,7 @@ def random_models(draw: st.DrawFn) -> ElectricalModel:
         re = draw(arrays(np.float64, shape, elements=values))
         im = draw(arrays(np.float64, shape, elements=values))
         y = re + 1j * im
-        elements.append(Element(k, f"Line.l{k}", "line", True, True, terminals, y))
+        elements.append(Element(k, f"Line.l{k}", "line", True, terminals, y))
     nodes = [Node(i, f"b{i}", "a", f"b{i}.1", 0.23) for i in range(n)]
     return ElectricalModel("net", "net/v0000", nodes, elements)
 
@@ -161,8 +163,9 @@ def test_a_state_yprim_of_zeros_reads_back_as_zeros() -> None:
     """An element whose Yprim at the state is all zero (a switched capacitor with every step
     open) has no stored entries: with its state given it reads back as zeros, not as missing."""
     model = small_model()
-    model.elements[2].element_class = "capacitor"
-    model.elements[2].yprim = np.zeros_like(model.elements[2].yprim)
+    model.elements[2] = replace(
+        model.elements[2], element_class="capacitor", yprim=np.zeros_like(Y_TR)
+    )
     tables = io_parquet.to_tables(model, state_id="s1")
     assert tables[io_parquet.YPRIM_STATE].num_rows == 0
     back = io_parquet.from_tables(tables, model.variant_id, "s1")
@@ -191,8 +194,10 @@ def test_a_state_onto_the_base_model_equals_the_rebuilt_model() -> None:
         io_parquet.with_state_yprims(base, state.slice(0, 0), "s2")
     with pytest.raises(ValueError, match="no stored Yprim"):
         io_parquet.with_state_yprims(base, None, "s2")
-    model.elements[2].element_class = "capacitor"  # all zero at a state: no rows, zeros
-    model.elements[2].yprim = np.zeros_like(model.elements[2].yprim)
+    # all zero at a state: no rows, zeros
+    model.elements[2] = replace(
+        model.elements[2], element_class="capacitor", yprim=np.zeros_like(Y_TR)
+    )
     tables = io_parquet.to_tables(model, state_id="s1")
     state = tables.pop(io_parquet.YPRIM_STATE)
     assert state.num_rows == 0
@@ -202,7 +207,7 @@ def test_a_state_onto_the_base_model_equals_the_rebuilt_model() -> None:
 
 def test_tables_with_several_variants(tmp_path: Path) -> None:
     a, b = small_model("net/v0000"), small_model("net/v0001")
-    b.elements[0].yprim = 2 * Y_LINE
+    b.elements[0] = replace(b.elements[0], yprim=2 * Y_LINE)
     ta, tb = io_parquet.to_tables(a, "sa"), io_parquet.to_tables(b, "sb")
     merged = {name: pa.concat_tables([ta[name], tb[name]]) for name in ta}
     assert io_parquet.from_tables(merged, "net/v0001", "sb") == b
@@ -227,7 +232,7 @@ def test_the_nominal_voltage_round_trips() -> None:
 
 def test_ratings_are_stored_as_float32() -> None:
     model = small_model()
-    model.elements[0].rating_a = 400.1
+    model.elements[0] = replace(model.elements[0], rating_a=400.1)
     back = io_parquet.from_tables(io_parquet.to_tables(model, "s1"), model.variant_id, "s1")
     assert back.elements[0].rating_a == float(np.float32(400.1))
 

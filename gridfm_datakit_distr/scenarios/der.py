@@ -58,7 +58,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import PV, DGProfile, PVProfile, StorageProfile
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import pair_base_v, unit_branches
+from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
 from gridfm_datakit_distr.scenarios.pvgis import PVSeries, draw_record
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
@@ -253,29 +253,27 @@ def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int
 
 class VoltageTrip:
     """Over- and under-voltage disconnection of a variant's PV units: a unit trips when any
-    voltage of :func:`protection_pairs`, per unit of :func:`pair_base_v`, is above ``ov_pu`` or
+    voltage of :func:`protection_pairs`, per unit of :func:`branch_nominal_v`, is above ``ov_pu`` or
     below ``uv_pu`` (snapshot thresholds: no delay)."""
 
     def __init__(
         self, model: ElectricalModel, units: Sequence[PVUnit], ov_pu: float, uv_pu: float
     ) -> None:
         elements = {e.name.lower(): e for e in model.elements}
-        n, rows = len(model.nodes), []
-        for i, u in enumerate(units):
-            for p, q in protection_pairs(model, elements[u.generator.lower()]):
-                rows.append((p, n if q == GROUND else q, i, pair_base_v(model, p, q)))
+        rows = [
+            (p, q, i)
+            for i, u in enumerate(units)
+            for p, q in protection_pairs(model, elements[u.generator.lower()])
+        ]
         self.ov_pu, self.uv_pu, self.n_units = ov_pu, uv_pu, len(units)
-        self._p = np.array([r[0] for r in rows], dtype=np.int64)
-        self._q = np.array([r[1] for r in rows], dtype=np.int64)
-        """Second node of each pair; ``n`` (one past the nodes) is ground, at 0 V."""
+        self._pairs = np.array([r[:2] for r in rows], dtype=np.int64).reshape(-1, 2)
         self._unit = np.array([r[2] for r in rows], dtype=np.int64)
-        self._base = np.array([r[3] for r in rows], dtype=np.float64)
+        self._base = np.array([branch_nominal_v(model, p, q) for p, q, _ in rows], dtype=np.float64)
 
     def beyond(self, v: NDArray[np.complex128]) -> NDArray[np.bool_]:
         """Per unit: whether a voltage it reads is beyond a threshold; ``v`` the node voltages
         (V) in the model's node order."""
-        vg = np.append(v, 0.0)
-        pu = np.abs(vg[self._p] - vg[self._q]) / self._base
+        pu = np.abs(pair_voltages(v, self._pairs)) / self._base
         out = (pu > self.ov_pu) | (pu < self.uv_pu)
         return np.bincount(self._unit[out], minlength=self.n_units) > 0
 

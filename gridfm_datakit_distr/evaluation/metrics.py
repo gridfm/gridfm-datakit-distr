@@ -2,10 +2,10 @@
 
 The quantities are those of :mod:`gridfm_datakit_distr.stats.physics`:
 
-- phase-to-neutral voltages ``V_p - V_n`` of :func:`~gridfm_datakit_distr.model.ground.
+- phase-to-neutral voltages ``V_p - V_n`` of :func:`~gridfm_datakit_distr.model.pairs.
   phase_neutral_pairs` (to ground at a bus without neutral; phase-to-phase in a zone whose voltage
   to ground is a numerical convention), per unit of each pair's nominal voltage
-  (:func:`~gridfm_datakit_distr.model.ground.pair_nominal_v`). The errors are
+  (:func:`~gridfm_datakit_distr.model.pairs.pair_nominal_v`). The errors are
   ``||V_pred| - |V_true|| / V_nom`` (magnitude) and ``|V_pred - V_true| / V_nom`` (complex), on
   every pair and on the customers' pairs: those whose phase node is a node of an enabled customer
   load (every load but the substation's other feeders, ``Load.upstream_feeders_*``);
@@ -36,7 +36,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.io.reader import ScenarioData
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
+from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.opf.support import rated_lines, transformer_loading
 from gridfm_datakit_distr.stats.physics import vuf
@@ -220,16 +220,11 @@ def _layout(model: ElectricalModel) -> _Layout:
     )
 
 
-def _pair_v(v: NDArray[np.complex128], pairs: NDArray[np.int64]) -> NDArray[np.complex128]:
-    q = pairs[:, 1]
-    return v[pairs[:, 0]] - np.where(q == GROUND, 0.0, v[np.maximum(q, 0)])
-
-
 def _violations(
     layout: _Layout, v: NDArray[np.complex128], vmin_pu: float, vmax_pu: float
 ) -> dict[str, bool | None]:
     # within: a NaN (a non-finite prediction) is within no limit and no rating
-    vm = np.abs(_pair_v(v, layout.pairs)) / layout.nominal
+    vm = np.abs(pair_voltages(v, layout.pairs)) / layout.nominal
     found: dict[str, bool | None] = {"voltage": bool(np.any(~((vm >= vmin_pu) & (vm <= vmax_pu))))}
     thermal = any(not transformer_loading(e, v) <= 1.0 for e in layout.transformers)
     neutral = False
@@ -285,7 +280,7 @@ def evaluate_pf_scenario(
             "scenario's network state"
         )
     layout = _layout(model)
-    vp, vt = _pair_v(v_pred, layout.pairs), _pair_v(v_true, layout.pairs)
+    vp, vt = pair_voltages(v_pred, layout.pairs), pair_voltages(v_true, layout.pairs)
     vm = np.abs(np.abs(vp) - np.abs(vt)) / layout.nominal
     vc = np.abs(vp - vt) / layout.nominal
     n = layout.neutral

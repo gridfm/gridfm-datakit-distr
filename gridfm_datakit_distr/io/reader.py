@@ -28,7 +28,6 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.ground import unit_branches
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.io_parquet import (
     ELEMENTS,
@@ -38,6 +37,7 @@ from gridfm_datakit_distr.model.io_parquet import (
     from_tables,
     with_state_yprims,
 )
+from gridfm_datakit_distr.model.pairs import unit_branches
 
 VARIANT_TABLES = (NODES, ELEMENTS, TERMINALS, YPRIM)
 """The tables of a variant's model (Yprims of the tap-independent elements)."""
@@ -252,7 +252,7 @@ class DatasetReader:
             variant_id=variant_id,
             part_key=key,
             model=model,
-            base_v=np.array([x.kv_base_ln for x in model.nodes]) * 1e3,
+            base_v=model.base_v(),
             y_base=admittance(y_base, model.n_nodes),
             source_nodes=np.asarray(source.column("node_idx").to_numpy(), dtype=np.int64),
             y_s=y_s,

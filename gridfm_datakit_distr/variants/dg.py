@@ -42,7 +42,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.model.units import DG_PREFIX
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PrepareOptions, prepare_network
@@ -198,8 +198,7 @@ def dg_capacity(
         if diverged:
             return None
         v = ctx.ynode_voltages()[positions]
-        neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
-        vpn = np.abs(v[pairs[:, 0]] - neutral)
+        vpn = np.abs(pair_voltages(v, pairs))
         return np.r_[
             np.max(vpn / v_hi),
             [transformer_loading(e, v) for e in transformers],

@@ -26,10 +26,11 @@ from gridfm_datakit_distr.config.schema import (
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.engine.context import SolveStatus
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.pairs import branch_nominal_v
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios.controls import MAX_CONTROL_ITER, read_state
-from gridfm_datakit_distr.scenarios.der import VoltageTrip, pair_base_v, protection_pairs
+from gridfm_datakit_distr.scenarios.der import VoltageTrip, protection_pairs
 from gridfm_datakit_distr.solve.executor import GenerationError, generate, jobs_of
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
@@ -111,7 +112,7 @@ def test_a_unit_reads_its_own_terminal_voltages(tmp_path: Path) -> None:
         pairs = protection_pairs(model, by_name[name])
         conductor = [model.nodes[p].conductor for p, _ in pairs]
         other = ["g" if q == GROUND else model.nodes[q].conductor for _, q in pairs]
-        ratio = [pair_base_v(model, p, q) / model.nodes[p].nominal_v_ln for p, q in pairs]
+        ratio = [branch_nominal_v(model, p, q) / model.nodes[p].nominal_v_ln for p, q in pairs]
         return [(a, b, round(r, 12)) for a, b, r in zip(conductor, other, ratio, strict=True)]
 
     r3 = round(math.sqrt(3.0), 12)
@@ -126,7 +127,7 @@ def test_a_unit_reads_its_own_terminal_voltages(tmp_path: Path) -> None:
     load = next(e for e in split.model.elements if e.name.lower() == "load.l240")
     ((p, q),) = protection_pairs(split.model, load)
     assert {split.model.nodes[p].conductor, split.model.nodes[q].conductor} == {"s1", "s2"}
-    assert pair_base_v(split.model, p, q) == pytest.approx(240.0)
+    assert branch_nominal_v(split.model, p, q) == pytest.approx(240.0)
 
 
 def test_a_unit_trips_beyond_either_threshold_on_any_pair(tmp_path: Path) -> None:

@@ -54,6 +54,8 @@ def test_state_ids_are_content_hashes() -> None:
     a = NetworkState(VID, (("reg", (1.0, 1.0125)),), (("cap", (1,)),), "static_settle")
     same = NetworkState(VID, (("reg", (1.0, 1.0125 + 1e-13)),), (("cap", (1,)),), "as_is")
     assert a.state_id == same.state_id  # rounded taps; the origin is not content
+    assert a == same
+    assert hash(a) == hash(same)
     assert (
         a.state_id
         != NetworkState(VID, (("reg", (1.0, 1.01875)),), (("cap", (1,)),), "as_is").state_id

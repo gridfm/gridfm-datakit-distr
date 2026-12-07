@@ -44,8 +44,7 @@ def structure_sha256(model: ElectricalModel) -> str:
 
 
 def voltages_pu(model: ElectricalModel, voltages: NDArray[np.complex128]) -> NDArray[np.complex128]:
-    bases = np.array([n.kv_base_ln * 1e3 for n in model.nodes])
-    return np.asarray(voltages / bases, dtype=np.complex128)
+    return np.asarray(voltages / model.base_v(), dtype=np.complex128)
 
 
 def golden_record(model: ElectricalModel, voltages: NDArray[np.complex128]) -> dict[str, Any]:

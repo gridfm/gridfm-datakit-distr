@@ -5,7 +5,7 @@ elements (lines, switches, transformers, capacitors, reactors) enter through the
 the network state, with one voltage source grounded at its second terminal, loads, PV units
 (``Generator.pv_<load>``) and storage units (``Generator.bess_<load>``, fixed at their set-point)
 connected wye (phases to a neutral node or to ground) or delta, on any number of phases
-(:func:`~gridfm_datakit_distr.model.ground.unit_branches`), and dispatchable generators
+(:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds evaluated at given voltages (:func:`vpn_bounds`,
 :func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`) and on a unit's
@@ -21,10 +21,10 @@ from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import (
-    floating_zones,
-    is_conventional,
+from gridfm_datakit_distr.model.ground import floating_zones, is_conventional
+from gridfm_datakit_distr.model.pairs import (
     pair_nominal_v,
+    pair_voltages,
     phase_neutral_pairs,
     unit_branches,
 )
@@ -119,8 +119,7 @@ def voltage_excess(
     """Largest excess of ``|V_p - V_n|`` of the ``pairs`` (:func:`vpn_bounds`) over their bounds
     ``[lo_v, hi_v]`` (V) at node voltages ``v`` (V), per unit of each pair's nominal voltage
     (:func:`pair_nominal_v`); 0 within the bounds."""
-    neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[np.maximum(pairs[:, 1], 0)])
-    vpn = np.abs(v[pairs[:, 0]] - neutral)
+    vpn = np.abs(pair_voltages(v, pairs))
     over = np.maximum(vpn - hi_v, lo_v - vpn) / pair_nominal_v(model, pairs)
     return max(float(np.max(over, initial=0.0)), 0.0)
 

@@ -13,7 +13,7 @@ Pure data and linear algebra, no OpenDSS. Conventions (outputs.md §1, §4):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 import scipy.sparse as sp
@@ -44,15 +44,22 @@ class Node:
     from the base; None: the base. Voltage limits are per unit of it."""
 
     @property
+    def base_v_ln(self) -> float:
+        """Line-to-neutral base voltage (V)."""
+        return self.kv_base_ln * 1e3
+
+    @property
     def nominal_v_ln(self) -> float:
         """Nominal line-to-neutral voltage (V): :attr:`kv_nominal_ln`, else the base."""
-        kv = self.kv_base_ln if self.kv_nominal_ln is None else self.kv_nominal_ln
-        return kv * 1e3
+        return self.base_v_ln if self.kv_nominal_ln is None else self.kv_nominal_ln * 1e3
 
 
-@dataclass(eq=False, slots=True)
+@dataclass(frozen=True, eq=False, slots=True)
 class Element:
-    """A circuit element: its terminal map and, for PD elements, its primitive admittance."""
+    """A circuit element: its terminal map and, for PD elements, its primitive admittance.
+
+    Extracted models hold enabled elements only; ``enabled`` is False only for disabled elements
+    read back from tables that store them."""
 
     idx: int
     name: str
@@ -60,7 +67,6 @@ class Element:
     element_class: str
     """Lower-case class: ``line``, ``transformer``, ``load``, ... (outputs.md §4)."""
     is_pd: bool
-    enabled: bool
     terminals: list[list[int]]
     """Node index per terminal and conductor position; :data:`GROUND` for ground."""
     yprim: ComplexMatrix | None = None
@@ -70,6 +76,7 @@ class Element:
     """Normal ampacity per conductor (A); stored as float32."""
     rating_va: float | None = None
     """Apparent-power rating (VA); stored as float32."""
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         if not self.terminals or not self.terminals[0]:
@@ -105,31 +112,13 @@ class Element:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Element):
             return NotImplemented
-        if self.yprim is None or other.yprim is None:
-            same_yprim = self.yprim is None and other.yprim is None
-        else:
-            same_yprim = bool(np.array_equal(self.yprim, other.yprim))
-        return same_yprim and (
-            self.idx,
-            self.name,
-            self.element_class,
-            self.is_pd,
-            self.enabled,
-            self.terminals,
-            self.is_tap_dependent,
-            self.rating_a,
-            self.rating_va,
-        ) == (
-            other.idx,
-            other.name,
-            other.element_class,
-            other.is_pd,
-            other.enabled,
-            other.terminals,
-            other.is_tap_dependent,
-            other.rating_a,
-            other.rating_va,
-        )
+        return all(_same(getattr(self, f.name), getattr(other, f.name)) for f in fields(self))
+
+
+def _same(a: object, b: object) -> bool:
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and np.array_equal(a, b)
+    return bool(a == b)
 
 
 @dataclass(slots=True)
@@ -157,6 +146,10 @@ class ElectricalModel:
     @property
     def n_nodes(self) -> int:
         return len(self.nodes)
+
+    def base_v(self) -> NDArray[np.float64]:
+        """Line-to-neutral base voltage of each node (V)."""
+        return np.array([node.base_v_ln for node in self.nodes], dtype=np.float64)
 
     def source_nodes(self) -> NDArray[np.int64]:
         """Indices of the source (slack) nodes."""
@@ -188,35 +181,25 @@ class ElectricalModel:
             shape=(offset, self.n_nodes),
         )
 
-    def element_blocks(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
-        """``(Yblk, S)``: block diagonal of the PD Yprims and :meth:`selection`. Element currents
-        are ``Yblk @ (S @ v)`` and the network admittance is ``Sᵀ Yblk S``."""
-        elements = self.pd_elements()
-        selection = self.selection()
-        if not elements:
-            return sp.csr_matrix(np.zeros((0, 0), dtype=np.complex128)), selection
-        # one CSR from every block's non-zeros (row-major, as a COO of each block would list them)
-        rows, cols, values = [], [], []
-        offset = 0
-        for element in elements:
-            y = element.yprim
-            assert y is not None  # pd_elements checked it
-            r, c = np.nonzero(y)
-            rows.append(r + offset)
-            cols.append(c + offset)
-            values.append(y[r, c])
-            offset += y.shape[0]
-        yblk = sp.csr_matrix(
-            (np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))),
-            shape=(offset, offset),
-        )
-        return yblk, selection
-
     def ybus(self) -> sp.csr_matrix:
         """Network admittance ``Y_state`` (S): Σ over enabled PD elements of ``Sᵀ Yprim S``.
 
         Includes lines, transformers, switches, reactors and capacitors at the current state;
         excludes power-conversion elements and the source impedance.
         """
-        yblk, selection = self.element_blocks()
-        return sp.csr_matrix(selection.T @ yblk @ selection)
+        empty = np.zeros(0, dtype=np.int64)
+        rows, cols, values = [empty], [empty], [np.zeros(0, dtype=np.complex128)]
+        for element in self.pd_elements():
+            y = element.yprim
+            assert y is not None  # pd_elements checked it
+            local = np.array(element.local_nodes(), dtype=np.int64)
+            r, c = np.nonzero(y)
+            keep = (local[r] != GROUND) & (local[c] != GROUND)
+            r, c = r[keep], c[keep]
+            rows.append(local[r])
+            cols.append(local[c])
+            values.append(y[r, c])
+        return sp.csr_matrix(
+            (np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))),
+            shape=(self.n_nodes, self.n_nodes),
+        )

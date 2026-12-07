@@ -139,7 +139,7 @@ def verify(
             return Verification(False, "power flow not converged", False, np.nan, np.nan, None)
         v, report = solved
         hold = _controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
-    base_v = np.array([n.kv_base_ln for n in model.nodes]) * 1e3
+    base_v = model.base_v()
     dv = voltage_gap(v, result.v, base_v, problem.conventional)
     excess_max = voltage_excess(model, v, problem.pairs, problem.vpn_lo_v, problem.vpn_hi_v)
     bounded = set(problem.transformer_names)
@@ -210,4 +210,4 @@ def _controls_hold(ctx: DssContext, variant_id: str) -> bool:
     finally:
         apply_state(ctx, frozen)
         ctx.command("Set ControlMode=OFF")
-    return status.converged and moved.state_id == frozen.state_id
+    return status.converged and moved == frozen

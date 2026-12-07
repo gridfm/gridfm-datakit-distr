@@ -7,17 +7,20 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterable, Sequence
+from typing import Generic, TypeVar
 
 from gridfm_datakit_distr.model.electrical import GROUND, Element
 
+T = TypeVar("T", str, int)
 
-class UnionFind:
-    """Disjoint sets over hashable string keys."""
 
-    def __init__(self, items: Iterable[str]) -> None:
-        self.parent = {item: item for item in items}
+class UnionFind(Generic[T]):
+    """Disjoint sets over bus names or node indices."""
 
-    def find(self, item: str) -> str:
+    def __init__(self, items: Iterable[T]) -> None:
+        self.parent: dict[T, T] = {item: item for item in items}
+
+    def find(self, item: T) -> T:
         root = item
         while self.parent[root] != root:
             root = self.parent[root]
@@ -25,12 +28,12 @@ class UnionFind:
             self.parent[item], item = root, self.parent[item]
         return root
 
-    def union(self, a: str, b: str) -> None:
+    def union(self, a: T, b: T) -> None:
         self.parent[self.find(a)] = self.find(b)
 
-    def groups(self) -> list[list[str]]:
+    def groups(self) -> list[list[T]]:
         """Sorted groups, sorted by their first member."""
-        out: dict[str, list[str]] = {}
+        out: dict[T, list[T]] = {}
         for item in self.parent:
             out.setdefault(self.find(item), []).append(item)
         return sorted(sorted(group) for group in out.values())
@@ -64,7 +67,7 @@ def galvanic_groups(element: Element) -> list[list[int]]:
 
 def galvanic_zones(bus_of_node: Sequence[str], elements: Iterable[Element]) -> list[list[str]]:
     """Buses joined by the :func:`galvanic_groups` of enabled PD elements (sorted groups)."""
-    zones = UnionFind(sorted(set(bus_of_node)))
+    zones = UnionFind[str](sorted(set(bus_of_node)))
     for element in elements:
         if not element.is_pd or not element.enabled:
             continue

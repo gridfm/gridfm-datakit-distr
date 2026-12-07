@@ -6,7 +6,7 @@ Per network, over the converged scenarios:
   of the nominal line-to-neutral voltage, ``variants/nodes.kv_nominal_ln``, else the base), phases
   a, b, c and the split-phase halves s1, s2; in a zone whose voltage to ground is a numerical
   convention (``variants/nodes.ground_by_convention``) the phase-to-phase voltages, pu of √3 times
-  it: the voltages the OPF bounds and verifies (``model.ground.phase_neutral_pairs``);
+  it: the voltages the OPF bounds and verifies (``model.pairs.phase_neutral_pairs``);
 - ``neutral_v``: |V| of the neutral nodes to ground (pu of the same voltage);
 - ``vuf``: |V2| / |V1| of every bus with phases a, b and c and a positive sequence. The ratio is
   the same for phase-to-ground, phase-to-neutral and line-to-line voltages (a common-mode voltage
@@ -41,8 +41,8 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.io.reader import VariantTables
 from gridfm_datakit_distr.io.writer import read_states
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
-from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
+from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
 from gridfm_datakit_distr.opf.support import coils
 from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
@@ -344,9 +344,7 @@ def _add_chunk(
     v = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
     v = v.reshape(n_scen, n_nodes)
     sids = nodes.column("scenario_id").to_numpy().reshape(n_scen, n_nodes)[:, 0]
-    p, q = m.pairs[:, 0], m.pairs[:, 1]
-    to = np.where(q == GROUND, 0.0, v[:, np.maximum(q, 0)])
-    vm = np.abs(v[:, p] - to) / m.pair_nominal
+    vm = np.abs(pair_voltages(v, m.pairs)) / m.pair_nominal
     s.scenarios += n_scen
     out_of_band = np.zeros(n_scen, dtype=bool)
     for c, cols in m.phase.items():

@@ -188,14 +188,16 @@ def test_the_line_loading_reads_the_neutral_and_a_grounded_end() -> None:
     yprim = np.array(
         [[y, 0, -y, 0], [0, yn, 0, -yn], [-y, 0, y, 0], [0, -yn, 0, yn]], dtype=np.complex128
     )
-    line = Element(0, "Line.x", "line", True, True, [[0, 1], [2, GROUND]], yprim, rating_a=40.0)
+    line = Element(0, "Line.x", "line", True, [[0, 1], [2, GROUND]], yprim, rating_a=40.0)
     v = np.array([230.0, 12.0 - 3.0j, 228.5 - 1.0j])
     phase, neutral = abs(y * (v[0] - v[2])), abs(yn * v[1])
     assert neutral > phase
     assert line_loading(line, v) == pytest.approx(neutral / 40.0, rel=1e-12)
-    unrated = Element(1, "Line.y", "line", True, True, [[0, 1], [2, GROUND]], yprim)
-    switch = Element(2, "Line.s", "switch", True, True, [[0, 1], [2, GROUND]], yprim, rating_a=5.0)
-    off = Element(3, "Line.o", "line", True, False, [[0, 1], [2, GROUND]], yprim, rating_a=5.0)
+    unrated = Element(1, "Line.y", "line", True, [[0, 1], [2, GROUND]], yprim)
+    switch = Element(2, "Line.s", "switch", True, [[0, 1], [2, GROUND]], yprim, rating_a=5.0)
+    off = Element(
+        3, "Line.o", "line", True, [[0, 1], [2, GROUND]], yprim, rating_a=5.0, enabled=False
+    )
     nodes = [
         Node(0, "a", "a", "a.1", 0.23),
         Node(1, "a", "n", "a.4", 0.23),

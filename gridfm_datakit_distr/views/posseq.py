@@ -437,7 +437,7 @@ class PosSeqView:
         model = source.model
         self.backbone = bb = find_backbone(model)
         self._index = bb.index()
-        self.v_ln = {n.bus: n.kv_base_ln * 1e3 for n in model.nodes}
+        self.v_ln = {n.bus: n.base_v_ln for n in model.nodes}
         self.v_ll = np.array([self.v_ln[b] * SQRT3 for b in bb.buses])
         limits = config.networks.voltage_limits
         nominal = {n.bus: n.nominal_v_ln for n in model.nodes if n.conductor != "n"}

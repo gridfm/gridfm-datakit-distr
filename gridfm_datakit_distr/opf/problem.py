@@ -13,7 +13,7 @@ minus its power. Constraints:
   ``Z_s = Y_s^-1`` (:func:`_impedance_rows`): ``E - V - Z_s I = 0``, the same equations with
   coefficients of order 1, where a stiff ``Y_s`` would turn a power-flow solution's rounding into
   residuals far above the solver's tolerance;
-- each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.ground.unit_branches`:
+- each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
   wye, delta, one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
   constant power (a storage unit's: minus its set-point), the control's ``p + jq``;
 - PV units: ``0 <= p <= p_avail``, ``p^2 + q^2 <= s_rated^2``, ``|q| <= q_max``
@@ -60,7 +60,8 @@ from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.extract.source import Source, negative_sequence
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import conventional_zones, unit_branches
+from gridfm_datakit_distr.model.ground import conventional_zones
+from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.opf.support import (
     BESS_UNIT,
     DG_UNIT,
@@ -201,7 +202,7 @@ class OPFProblem:
         """Power base of the NLP's scaling (VA)."""
         # Per unit on each node's own base voltage and s_base: Y_pu = D Y D / s_base, D the
         # diagonal of the bases; a device's current is per unit of its first node's base.
-        vb = np.array([node.kv_base_ln * 1e3 for node in model.nodes], dtype=np.float64)
+        vb = model.base_v()
         self._vb = vb
         grounded = _ideal_grounds(model)
         self._grounded = grounded

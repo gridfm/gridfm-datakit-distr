@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Origin = Literal[
@@ -33,7 +33,7 @@ class NetworkState:
     """Regulated transformer -> tap of each winding (pu ratio), ordered by transformer."""
     capacitors: tuple[tuple[str, tuple[int, ...]], ...]
     """Controlled capacitor -> state of each step (0/1), ordered by capacitor."""
-    origin: Origin
+    origin: Origin = field(compare=False)
 
     def __post_init__(self) -> None:
         # routes to one tap position differ by an ulp (lo + n*step vs OpenDSS's own increments)

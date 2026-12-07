@@ -30,7 +30,7 @@ from gridfm_datakit_distr.evaluation import (
 from gridfm_datakit_distr.evaluation.opf import control_bound_excess, inverter_excess
 from gridfm_datakit_distr.extract.source import Source, read_source, source_active_power
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
-from gridfm_datakit_distr.model.ground import pair_nominal_v
+from gridfm_datakit_distr.model.pairs import pair_nominal_v
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.opf.support import line_loading, transformer_loading, vpn_bounds

@@ -1,0 +1,89 @@
+"""Node pairs whose voltage differences the labels, bounds and checks read: the branches a unit
+draws its power through, each phase to its neutral (or phase to phase where the voltage to ground
+is a numerical convention), and their nominal voltages."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+
+import numpy as np
+from numpy.typing import NDArray
+
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.ground import conventional_zones
+from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
+
+
+def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, int]] | None:
+    """The branches (node pairs, :data:`GROUND` allowed in second place) a load or PV unit draws
+    its power through, each an equal share of it; None for a connection not covered.
+
+    One terminal of ``c`` conductors (OpenDSS ``NodeOrder``): wye when the last conductor is a
+    neutral node or ground, one branch from each other conductor to it (P/n per phase, checked in
+    OpenDSS); delta on three phases, ``(a, b), (b, c), (c, a)``; one branch between two phases.
+    """
+    if element.n_terminals != 1:
+        return None
+    nodes = element.local_nodes()
+
+    def ref(node: int) -> bool:
+        return node == GROUND or model.nodes[node].conductor == "n"
+
+    if len(nodes) >= 2 and ref(nodes[-1]) and not any(ref(n) for n in nodes[:-1]):
+        return [(n, nodes[-1]) for n in nodes[:-1]]
+    if any(ref(n) for n in nodes):
+        return None
+    if len(nodes) == 3:
+        return [(nodes[0], nodes[1]), (nodes[1], nodes[2]), (nodes[2], nodes[0])]
+    if len(nodes) == 2:
+        return [(nodes[0], nodes[1])]
+    return None
+
+
+def branch_nominal_v(model: ElectricalModel, p: int, q: int) -> float:
+    """Nominal voltage (V) of a pair: the phase node's nominal line-to-neutral voltage to a
+    neutral or ground; between two phases √3 times it, across the two halves of a split-phase
+    service (s1, s2) 2 times it."""
+    ln = model.nodes[p].nominal_v_ln
+    if q == GROUND or model.nodes[q].conductor == "n":
+        return ln
+    if {model.nodes[p].conductor, model.nodes[q].conductor} == {"s1", "s2"}:
+        return 2.0 * ln
+    return SQRT3 * ln
+
+
+def pair_nominal_v(model: ElectricalModel, pairs: NDArray[np.int64]) -> NDArray[np.float64]:
+    """:func:`branch_nominal_v` of each row of ``pairs``."""
+    return np.array([branch_nominal_v(model, int(p), int(q)) for p, q in pairs], dtype=np.float64)
+
+
+def phase_neutral_pairs(
+    model: ElectricalModel, conventional: Collection[int] | None = None
+) -> NDArray[np.int64]:
+    """``(k, 2)``: each phase node and its bus's neutral node (:data:`GROUND` if none). At a bus
+    without neutral in a zone whose voltage to ground is a numerical convention
+    (:func:`conventional_zones`, or the node indices ``conventional``, e.g. a dataset's
+    ``variants/nodes.ground_by_convention``), the bus's phase-to-phase pairs instead of pairs to
+    ground: ``(a, b), (b, c), (c, a)``, or the one pair of two phases. Phases follow the canonical
+    order :data:`PHASE_LABELS`, whatever the order of the nodes."""
+    if conventional is None:
+        conventional = {i for z in conventional_zones(model) for i in z}
+    by_bus: dict[str, dict[str, int]] = {}
+    for node in model.nodes:
+        by_bus.setdefault(node.bus, {})[node.conductor] = node.idx
+    pairs: list[tuple[int, int]] = []
+    for nodes in by_bus.values():
+        phases = [nodes[c] for c in PHASE_LABELS if c in nodes]
+        if phases and "n" not in nodes and phases[0] in conventional:
+            ring = list(zip(phases, phases[1:] + phases[:1], strict=True))
+            pairs += ring if len(phases) > 2 else ring[:1] if len(phases) == 2 else []
+        else:
+            pairs += [(idx, nodes.get("n", GROUND)) for idx in phases]
+    return np.array(pairs, dtype=np.int64).reshape(-1, 2)
+
+
+def pair_voltages(v: NDArray[np.complex128], pairs: NDArray[np.int64]) -> NDArray[np.complex128]:
+    """``V_p - V_q`` (V) of each row ``(p, q)`` of ``pairs`` (:data:`GROUND` at 0 V) from node
+    voltages ``v``, ``(n_nodes,)`` or ``(n_scenarios, n_nodes)``: pairs along the last axis."""
+    p, q = pairs[:, 0], pairs[:, 1]
+    return np.asarray(v[..., p] - np.where(q == GROUND, 0.0, v[..., np.maximum(q, 0)]))
