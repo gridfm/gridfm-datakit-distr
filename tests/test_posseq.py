@@ -237,8 +237,9 @@ def test_transformer_parameters(tmp_path: Path) -> None:
 
 
 def test_a_lossless_transformer_is_no_active_impedance(tmp_path: Path) -> None:
-    """Without losses the series resistance is round-off of either sign (here about -4e-9 of
-    |z| through the delta windings' pseudo-inverse): not an active impedance."""
+    """Without losses the series resistance is round-off of either sign (around 1e-8 of |z|
+    through the delta windings' pseudo-inverse, depending on the BLAS kernel): not an active
+    impedance."""
     master = (
         "Clear\nNew Circuit.c basekv=12.47 pu=1.0 phases=3 bus1=src MVAsc3=200 MVAsc1=200\n"
         "New Transformer.t1 phases=3 windings=2 buses=[src lv] conns=[delta delta] "
@@ -250,7 +251,7 @@ def test_a_lossless_transformer_is_no_active_impedance(tmp_path: Path) -> None:
     v_ln = {n.bus: n.kv_base_ln * 1e3 for n in model.nodes}
     p = transformer_params(ModelIndex(model), find_backbone(model).groups[0], v_ln)
     assert p.z_own.imag == pytest.approx(0.005, rel=1e-6)
-    assert abs(p.z_own.real) <= 1e-8 * abs(p.z_own)
+    assert abs(p.z_own.real) <= posseq.ACTIVE_R_TOL * abs(p.z_own)
 
 
 # --------------------------------------------------------------------------------- the view
