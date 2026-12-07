@@ -20,9 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 
-from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
+from gridfm_datakit_distr.engine.context import DssContext
 
 TOLERANCE_MARGIN = 100.0
 """``rel_tol`` must exceed the solver tolerance by this factor."""
@@ -66,50 +65,11 @@ def _check_preconditions(ctx: DssContext, rel_tol: float) -> None:
         )
 
 
-def _enabled(ctx: DssContext, cls: str) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
-    """Setpoint ``kW + j kvar`` and delivered power (kW + j kvar, summed over the conductors) of
-    every enabled element of class ``cls``, in the order of its ``First``/``Next`` walk. One batch
-    call of the engine's C-API per quantity, which DSS-Python does not wrap, instead of a few
-    calls per element: the same values, bit for bit, 2 (CSIRO n21_f3) to 5 (EDP rural) times
-    faster."""
-    util = ctx.api._api_util
-    lib, ffi = util.lib_unpatched, util.ffi
-    ptr, dims = ffi.new("void***"), ffi.new("int32_t[4]")
-    lib.Batch_CreateByInt32PropertyS(util.ctx, ptr, dims, cls.encode(), b"enabled", 1)
-    batch, n = ptr[0], dims[0]
-    try:
-        util._check_for_error()
-        kw = util.get_float64_array(lib.Batch_GetFloat64S, batch, n, b"kW")
-        kvar = util.get_float64_array(lib.Batch_GetFloat64S, batch, n, b"kvar")
-        powers = util.get_float64_array(lib.Alt_CEBatch_Get_Powers, batch, n)  # P, Q per conductor
-        util._check_for_error()
-        sizes = np.array(
-            [
-                2 * lib.Alt_CE_Get_NumTerminals(e) * lib.Alt_CE_Get_NumConductors(e)
-                for e in batch[0:n]
-            ],
-            dtype=np.intp,
-        )
-    finally:
-        lib.Batch_Dispose(batch)
-    s_set = np.empty(n, dtype=np.complex128)
-    s_set.real, s_set.imag = kw, kvar
-    delivered = np.empty(n, dtype=np.complex128)
-    first = np.cumsum(sizes) - sizes
-    for size in np.unique(sizes):  # rows of one length, each summed as numpy sums one element
-        rows = np.flatnonzero(sizes == size)
-        block = complex_from_interleaved(powers[first[rows, None] + np.arange(size)].ravel())
-        delivered[rows] = block.reshape(rows.size, -1).sum(axis=1)
-    return s_set, delivered
-
-
 def setpoint_report(ctx: DssContext, *, rel_tol: float = 1e-6) -> SetpointReport:
     """Check that every enabled load and generator of the solved circuit meets its setpoint."""
     _check_preconditions(ctx, rel_tol)
-    api = ctx.api
-    classes = ((api.Loads, "Load"), (api.Generators, "Generator"))
-    with ctx.engine_call("Loads/Generators"):
-        loads, generators = _enabled(ctx, "Load"), _enabled(ctx, "Generator")
+    classes = ("Load", "Generator")
+    loads, generators = (ctx.enabled_setpoints(cls) for cls in classes)
     # (class, place in its First/Next walk) of each element checked
     where = [(c, j) for c, (s, _) in enumerate((loads, generators)) for j in range(s.size)]
     if not where:
@@ -122,13 +82,10 @@ def setpoint_report(ctx: DssContext, *, rel_tol: float = 1e-6) -> SetpointReport
     k = int(np.argmax(np.where(np.isnan(rel), np.inf, rel)))  # NaN is the worst
     wanted = {where[j] for j in [*off.tolist(), k]}
     names: dict[tuple[int, int], str] = {}
-    with ctx.engine_call("Loads/Generators names"):  # only those reported: a second walk
-        for c, (cls, prefix) in enumerate(classes):
-            i, place = cls.First(), 0
-            while i > 0 and len(names) < len(wanted):
-                if (c, place) in wanted:
-                    names[(c, place)] = f"{prefix}.{cls.Name()}"
-                i, place = cls.Next(), place + 1
+    for c, cls in enumerate(classes):  # only those reported
+        places = sorted(j for cc, j in wanted if cc == c)
+        if places:
+            names.update(zip([(c, j) for j in places], ctx.enabled_names(cls, places), strict=True))
     return SetpointReport(
         n_checked=len(where),
         off=tuple(names[where[j]] for j in off.tolist()),

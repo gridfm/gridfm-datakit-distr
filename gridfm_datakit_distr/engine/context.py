@@ -19,12 +19,27 @@ from numpy.typing import ArrayLike, NDArray
 from opendssdirect import DSSException
 from opendssdirect.OpenDSSDirect import OpenDSSDirect
 
-from gridfm_datakit_distr.engine.errors import DssError
-
 ControlMode = Literal["OFF", "STATIC"]
 
 MAX_CONTROL_ITERATIONS_EXCEEDED = 485
 """OpenDSS error number of a control loop that reached ``MaxControlIter``."""
+
+
+class DssError(RuntimeError):
+    """An OpenDSS command or API call failed.
+
+    Attributes:
+        command: the command text (or a description of the API call) that failed.
+        message: the engine's error message.
+        code: the OpenDSS error number, if the engine reported one.
+    """
+
+    def __init__(self, command: str, message: str, code: int | None = None) -> None:
+        self.command = command
+        self.message = message
+        self.code = code
+        prefix = f"OpenDSS error {code}: " if code is not None else ""
+        super().__init__(f"{prefix}{message} [command: {command!r}]")
 
 
 class SolveStatus(NamedTuple):
@@ -95,8 +110,6 @@ class DssContext:
     def __init__(self, engine: Any) -> None:
         """Wrap an OpenDSSDirect.py engine; use :meth:`new` to create one."""
         self._dss = engine
-        self.load_actions: list[str] = []
-        """Commands that :meth:`load` added on its own initiative (for the passport)."""
 
     def __del__(self) -> None:
         # DSS-Python (0.15) never disposes a context: without this, each dropped one keeps its
@@ -118,7 +131,8 @@ class DssContext:
 
     @property
     def api(self) -> Any:
-        """The underlying OpenDSSDirect.py instance (for read-only class interfaces)."""
+        """The underlying OpenDSSDirect.py instance: its class interfaces (``Loads``,
+        ``Generators``, ...), to read and set element properties."""
         return self._dss
 
     @contextlib.contextmanager
@@ -136,13 +150,13 @@ class DssContext:
             self._dss.Text.Command(cmd)
             return str(self._dss.Text.Result())
 
-    def load(self, master: Path, extra_commands: Sequence[str] = ()) -> None:
-        """Compile a circuit from its master file.
+    def load(self, master: Path, extra_commands: Sequence[str] = ()) -> tuple[str, ...]:
+        """Compile a circuit from its master file; return the commands added on this method's
+        own initiative (for the passport): ``("CalcVoltageBases",)`` or ``()``.
 
         Runs ``Clear``, ``Redirect "<absolute master path>"`` and ``extra_commands``; then, if
-        some bus has no voltage base, ``CalcVoltageBases`` (recorded in :attr:`load_actions`).
-        Relative includes resolve against the including file's folder; the process working
-        directory is never changed.
+        some bus has no voltage base, ``CalcVoltageBases``. Relative includes resolve against
+        the including file's folder; the process working directory is never changed.
 
         ``CalcVoltageBases`` assigns each bus the nearest base of the ``VoltageBases`` list
         (OpenDSS defaults if the model sets none), however far it is: the bases themselves
@@ -153,14 +167,14 @@ class DssContext:
             raise FileNotFoundError(path)
         if '"' in str(path):
             raise ValueError(f"the OpenDSS parser cannot read a path containing '\"': {path}")
-        self.load_actions = []
         self.command("Clear")
         self.command(f'Redirect "{path}"')
         for cmd in extra_commands:
             self.command(cmd)
-        if self.buses_without_voltage_base():
-            self.command("CalcVoltageBases")
-            self.load_actions.append("CalcVoltageBases")
+        if not self.buses_without_voltage_base():
+            return ()
+        self.command("CalcVoltageBases")
+        return ("CalcVoltageBases",)
 
     def buses_without_voltage_base(self) -> list[str]:
         """Names (lower case) of the buses whose ``kVBase`` is not positive.
@@ -242,6 +256,67 @@ class DssContext:
         self.activate_element(full_name)
         with self.engine_call(f"CktElement.YPrim {full_name}"):
             return matrix_from_yprim(self._dss.CktElement.YPrim())
+
+    @contextlib.contextmanager
+    def _enabled_batch(self, cls: str) -> Iterator[tuple[Any, int]]:
+        """The enabled elements of class ``cls`` as a batch of the engine's C-API (element
+        pointers and their count), in the order of the class's ``First``/``Next`` walk; disposed
+        on leaving the block."""
+        util = self._dss._api_util
+        lib, ffi = util.lib_unpatched, util.ffi
+        ptr, dims = ffi.new("void***"), ffi.new("int32_t[4]")
+        with self.engine_call(f"enabled {cls} elements"):
+            lib.Batch_CreateByInt32PropertyS(util.ctx, ptr, dims, cls.encode(), b"enabled", 1)
+            batch = ptr[0]
+            try:
+                util._check_for_error()
+                yield batch, int(dims[0])
+                util._check_for_error()
+            finally:
+                lib.Batch_Dispose(batch)
+
+    def enabled_setpoints(self, cls: str) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
+        """``kW + j kvar`` and the power taken (kW + j kvar, ``CktElement.Powers`` summed over
+        the element's conductors) of every enabled element of class ``cls`` (``Load`` or
+        ``Generator``), in the order of its ``First``/``Next`` walk. One batch call of the
+        engine's C-API per quantity, which DSS-Python does not wrap, instead of a few calls per
+        element: the same values, bit for bit, 2 (CSIRO n21_f3) to 5 (EDP rural) times
+        faster."""
+        util = self._dss._api_util
+        lib = util.lib_unpatched
+        with self._enabled_batch(cls) as (batch, n):
+            kw = util.get_float64_array(lib.Batch_GetFloat64S, batch, n, b"kW")
+            kvar = util.get_float64_array(lib.Batch_GetFloat64S, batch, n, b"kvar")
+            powers = util.get_float64_array(lib.Alt_CEBatch_Get_Powers, batch, n)  # P, Q each
+            sizes = np.array(
+                [
+                    2 * lib.Alt_CE_Get_NumTerminals(e) * lib.Alt_CE_Get_NumConductors(e)
+                    for e in batch[0:n]
+                ],
+                dtype=np.intp,
+            )
+        s_set = np.empty(n, dtype=np.complex128)
+        s_set.real, s_set.imag = kw, kvar
+        taken = np.empty(n, dtype=np.complex128)
+        first = np.cumsum(sizes) - sizes
+        for size in np.unique(sizes):  # rows of one length, each summed as numpy sums one element
+            rows = np.flatnonzero(sizes == size)
+            block = complex_from_interleaved(powers[first[rows, None] + np.arange(size)].ravel())
+            taken[rows] = block.reshape(rows.size, -1).sum(axis=1)
+        return s_set, taken
+
+    def enabled_names(self, cls: str, positions: Iterable[int]) -> list[str]:
+        """Full names (``Load.<name>``, in the engine's lower case) of the enabled elements of
+        class ``cls`` at ``positions`` of :meth:`enabled_setpoints`'s order: one C-API call per
+        name, none per other element."""
+        util = self._dss._api_util
+        with self._enabled_batch(cls) as (batch, n):
+            names = []
+            for j in positions:
+                if not 0 <= j < n:
+                    raise IndexError(f"{cls}: no enabled element {j} of {n}")
+                names.append(f"{cls}.{util.get_string(util.lib_unpatched.Obj_GetName(batch[j]))}")
+            return names
 
     def system_y(self) -> sp.csr_matrix:
         """The system admittance matrix (S) the solver used in the last solve, ``YNodeOrder``.

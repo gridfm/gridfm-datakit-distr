@@ -11,13 +11,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gridfm_datakit_distr import engine
 from gridfm_datakit_distr.engine.context import (
     DssContext,
+    DssError,
     SolveStatus,
     complex_from_interleaved,
     matrix_from_yprim,
 )
-from gridfm_datakit_distr.engine.errors import DssError
 from tests.circuits import LATERAL, TWO_BUS, TWO_BUS_Z_LINE_OHM, TWO_BUS_Z_LOAD_OHM, write_circuit
 
 
@@ -143,14 +144,17 @@ def test_load_runs_calcvoltagebases_only_when_needed(tmp_path: Path) -> None:
     files = dict(TWO_BUS)
     master = write_circuit(tmp_path / "with", files)
     ctx = DssContext.new()
-    ctx.load(master)
-    assert ctx.load_actions == []
+    assert ctx.load(master) == ()
 
     files["master.dss"] = files["master.dss"].replace("CalcVoltageBases\n", "")
     master = write_circuit(tmp_path / "without", files)
-    ctx.load(master)
-    assert ctx.load_actions == ["CalcVoltageBases"]
+    assert ctx.load(master) == ("CalcVoltageBases",)
     assert ctx.buses_without_voltage_base() == []
+
+
+def test_the_engine_package_exports_its_error() -> None:
+    assert engine.DssError is DssError
+    assert str(DssError("Solve", "failed", 7)) == "OpenDSS error 7: failed [command: 'Solve']"
 
 
 def test_set_options_round_trip(two_bus: Path) -> None:

@@ -74,7 +74,7 @@ def compile_network(ctx: DssContext, network: Network, root: Path | None = None)
     master = master_path(network, root)
     if network.master_stop_before is not None:
         master = master_prefix(master, network.master_stop_before)
-    ctx.load(master, network.extra_commands)
+    load_actions = ctx.load(master, network.extra_commands)
     peak = network.base_loads == "loadshape_coincident_peak"
     base_loads = loads_at_coincident_peak(ctx) if peak else None
     return CompileRecord(
@@ -82,6 +82,6 @@ def compile_network(ctx: DssContext, network: Network, root: Path | None = None)
         master=master,
         master_sha256=hashlib.sha256(master.read_bytes()).hexdigest(),
         extra_commands=tuple(network.extra_commands),
-        load_actions=tuple(ctx.load_actions),
+        load_actions=load_actions,
         base_loads=base_loads,
     )

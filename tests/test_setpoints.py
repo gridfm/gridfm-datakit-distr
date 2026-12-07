@@ -50,6 +50,26 @@ def test_a_disabled_load_is_not_checked(tmp_path: Path) -> None:
     assert report.n_checked == 1
 
 
+def test_names_are_those_of_the_checked_elements(tmp_path: Path) -> None:
+    """Only the elements off their set-point and the worst are named, as the engine names them
+    (lower case), in the engine's order, also after a disabled element."""
+    ctx = solved(tmp_path, LATERAL)
+    ctx.command("New Load.Before bus1=n1.1 phases=1 kV=6.351 kW=1 enabled=no")
+    ctx.command("New Load.MixedCase bus1=n1.1 phases=1 kV=6.351 kW=1")
+    assert ctx.solve().converged
+    ctx.api.Loads.Name("mixedcase")
+    ctx.api.Loads.kW(float("nan"))
+    report = setpoint_report(ctx)
+    assert report.n_checked == 3
+    assert report.off == ("Load.mixedcase",)
+    assert report.worst == "Load.mixedcase"
+    ctx.api.Loads.Name("l1")
+    ctx.api.Loads.kW(float("nan"))
+    report = setpoint_report(ctx)
+    assert report.off == ("Load.l1", "Load.mixedcase")
+    assert report.worst == "Load.l1"  # the first NaN
+
+
 def test_normalised_window_is_enforced(tmp_path: Path) -> None:
     # vminpu 0.9: the wye loads at bus b see 0.875 pu on phase 1; the delta load (phase to phase)
     # and the load at bus a (0.93 pu) stay inside.
