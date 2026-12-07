@@ -98,6 +98,9 @@ class Job:
     pv_trip: tuple[ValueSpec, ValueSpec] | None = None
     """(OV, UV) specs of the PV trip thresholds for the network's country (``der.pv.trip``);
     None: no trip."""
+    targets: VariantTargets | None = field(default=None, repr=False)
+    """The network's perturbation targets, collected once by :func:`generate` (a function of the
+    network and the options, so not part of a slot's key); None: collected by the worker."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +301,8 @@ def _network_tables(
     pv_profile = config.scenarios.pv_profile
     for j, job in enumerate(jobs):
         prepared = prepare_network(job.network, options, root)
+        targets = collect_targets(prepared)
+        job = replace(job, targets=targets)  # once, not per worker task
         passport = build_passport(prepared, catalog)
         manifest.networks[j]["country"] = passport["country"]
         if pv_profile.provider == "pvgis":
@@ -330,7 +335,7 @@ def _network_tables(
         if config.der.dg.enabled:
             vmax = config.networks.voltage_limits.vmax_pu
             try:
-                dg = dg_capacity(job.network, collect_targets(prepared), vmax, options, root)
+                dg = dg_capacity(job.network, targets, vmax, options, root)
             except RuntimeError as exc:  # a bracket that does not reproduce
                 raise GenerationError(str(exc)) from exc
             manifest.networks[j]["dg"] = dg.record()
@@ -394,7 +399,6 @@ class _Slot:
 
 
 _SLOTS: dict[int, _Slot] = {}
-_TARGETS: dict[tuple[str, ...], VariantTargets] = {}
 _LOCK = threading.Lock()
 
 
@@ -465,12 +469,7 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
         return slot
     slot.key, slot.runner, slot.kron, slot.opf = None, None, None, None
     slot.backbone_owner = {}
-    with _LOCK:
-        targets = _TARGETS.get(base)
-    if targets is None:
-        targets = collect_targets(prepare_network(network, options, root))
-        with _LOCK:
-            _TARGETS[base] = targets
+    targets = task.job.targets or collect_targets(prepare_network(network, options, root))
     i, seed = task.job.network_idx, config.settings.seed
     profiles = config.scenarios.profiles
     level = profiles.provider == "synthetic" and network.load_level

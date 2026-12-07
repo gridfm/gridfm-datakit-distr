@@ -325,6 +325,24 @@ def test_a_slot_is_rebuilt_for_another_job_of_the_same_network(
     assert other.variant is not variant
 
 
+def test_each_network_is_prepared_once_for_its_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The perturbation targets travel with the job: no worker task compiles the base network
+    again to collect them (each variant still compiles its own)."""
+    monkeypatch.setattr(executor, "_SLOTS", {})
+    calls: list[str] = []
+    prepare = executor.prepare_network
+
+    def counted(network: Network, *args: Any, **kwargs: Any) -> Any:
+        calls.append(network.id)
+        return prepare(network, *args, **kwargs)
+
+    monkeypatch.setattr(executor, "prepare_network", counted)
+    generate(config(), tmp_path / "out", catalog=catalog(tmp_path), root=tmp_path)
+    assert sorted(calls) == ["t/feeder", "t/reg"]
+
+
 def test_failed_units_are_recorded_without_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
