@@ -90,6 +90,40 @@ class PVSeries:
     """The location's time zone: local time of day of the draws."""
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class PVSeriesSet:
+    """A network's PVGIS series: one, or one per orientation class (one location, one set of
+    years: the classes share one clock)."""
+
+    clock: PVSeries
+    """The series whose records the draws index; the only one without orientation classes."""
+    classes: Mapping[tuple[int, int], PVSeries] | None = None
+    """(tilt, azimuth) to series, with ``pvgis.orientation``."""
+
+    def __post_init__(self) -> None:
+        if self.classes is not None and any(
+            c.start_s != self.clock.start_s or len(c.p_w) != len(self.clock.p_w)
+            for c in self.classes.values()
+        ):
+            raise ValueError("the orientation class series do not share one clock")
+
+    @classmethod
+    def per_class(cls, classes: Mapping[tuple[int, int], PVSeries]) -> PVSeriesSet:
+        """One series per orientation class, the first one the clock."""
+        return cls(next(iter(classes.values())), classes)
+
+    def for_units(self, orientations: Sequence[tuple[int, int] | None]) -> list[PVSeries] | None:
+        """The series each unit reads, given the units' orientation classes; None when they all
+        read :attr:`clock`."""
+        if self.classes is None:
+            if any(o is not None for o in orientations):
+                raise ValueError("units with an orientation class need a series per class")
+            return None
+        if None in orientations:
+            raise ValueError("a series per orientation class needs units with a class")
+        return [self.classes[o] for o in orientations if o is not None]
+
+
 # ------------------------------------------------------------------------------ locations
 
 
@@ -247,9 +281,7 @@ def _verified(path: Path) -> tuple[bytes, str]:
     return data, digest
 
 
-def series_for(
-    profile: PVProfile, network_id: str, root: Path | None = None
-) -> PVSeries | dict[tuple[int, int], PVSeries] | None:
+def series_for(profile: PVProfile, network_id: str, root: Path | None = None) -> PVSeriesSet | None:
     """The series of a network in its time zone, with ``orientation`` one per class (tilt,
     azimuth), read once per process; None with another provider."""
     if profile.provider != "pvgis":
@@ -261,8 +293,9 @@ def series_for(
         for s in class_settings(profile.pvgis)
     ]
     if not profile.pvgis.orientation.enabled:
-        return found[0]
-    return dict(zip(dict.fromkeys(profile.pvgis.orientation.pairs()), found, strict=True))
+        return PVSeriesSet(found[0])
+    classes = dict.fromkeys(profile.pvgis.orientation.pairs())
+    return PVSeriesSet.per_class(dict(zip(classes, found, strict=True)))
 
 
 def missing_series(pvgis: PVGIS, network_ids: Sequence[str], root: Path | None = None) -> list[str]:

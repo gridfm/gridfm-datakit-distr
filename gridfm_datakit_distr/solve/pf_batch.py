@@ -368,8 +368,7 @@ class VariantRunner:
                 u2 = float(self.config.scenarios.source_unbalance.sample(rng))
                 angle = float(rng.uniform(0.0, 2.0 * np.pi))
             bess = self.storage.draw(seed, net, k, s) if self.storage is not None else None
-            dg = self.dg.draw(seed, net, k, s) if self.dg is not None else None
-            dg_avail = self.dg.capacity(seed, net, k, s) if self.dg is not None else None
+            dg, dg_avail = self.dg.draw(seed, net, k, s) if self.dg is not None else (None, None)
             drawn = _Draws(p_w, q_var, pv, loads.time_s, v_src, bess, dg, dg_avail, u2, angle)
             draws = drawn
             if self._trips:

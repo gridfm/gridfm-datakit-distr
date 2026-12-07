@@ -31,6 +31,7 @@ from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios import pvgis
 from gridfm_datakit_distr.scenarios.der import PVOutputs, pv_units
+from gridfm_datakit_distr.scenarios.pvgis import PVSeriesSet
 from gridfm_datakit_distr.variants import perturbation
 from gridfm_datakit_distr.variants.perturbation import sample_perturbation
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
@@ -160,7 +161,7 @@ def test_units_with_different_orientations_peak_at_different_hours() -> None:
     east, west = series(document(p=hump(9))), series(document(p=hump(15)))
     classes = {(30, -90): east, (30, 90): west}
     oriented = [replace(u, orientation=c) for u, c in zip(units([2.0, 3.0]), classes, strict=True)]
-    fleet = PVOutputs(oriented, PV(), pvgis_profile(pvgis=ORIENTED), classes)
+    fleet = PVOutputs(oriented, PV(), pvgis_profile(pvgis=ORIENTED), PVSeriesSet.per_class(classes))
     p = np.array([fleet.draw(7, 1, 0, 0, time_s=h * 3600).p_avail_w for h in range(24)])
     assert p.argmax(axis=0).tolist() == [9, 15]
     for s in range(10):  # one hour for every unit
@@ -173,15 +174,14 @@ def test_units_with_different_orientations_peak_at_different_hours() -> None:
 def test_units_and_series_must_agree_on_orientation() -> None:
     s = series()
     with pytest.raises(ValueError, match="need a series per class"):
-        PVOutputs([replace(units([1.0])[0], orientation=(30, 0))], PV(), pvgis_profile(), s)
+        PVOutputs(
+            [replace(units([1.0])[0], orientation=(30, 0))], PV(), pvgis_profile(), PVSeriesSet(s)
+        )
     with pytest.raises(ValueError, match="needs units with a class"):
-        PVOutputs(units([1.0]), PV(), pvgis_profile(), {(30, 0): s})
+        PVOutputs(units([1.0]), PV(), pvgis_profile(), PVSeriesSet.per_class({(30, 0): s}))
     shifted = replace(s, start_s=s.start_s + 3600)
-    two = [
-        replace(u, orientation=c) for u, c in zip(units([1.0, 1.0]), [(30, 0), (0, 0)], strict=True)
-    ]
     with pytest.raises(ValueError, match="do not share one clock"):
-        PVOutputs(two, PV(), pvgis_profile(), {(30, 0): s, (0, 0): shifted})
+        PVSeriesSet.per_class({(30, 0): s, (0, 0): shifted})
 
 
 # ------------------------------------------------------------------------------ dataset

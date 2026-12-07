@@ -1,17 +1,28 @@
-"""Profiles from the loadshapes of the source model.
+"""Load profiles: what a scenario draws for the customers of a variant.
 
-``network_loadshapes`` reads the loads' loadshapes through the engine:
-the EDP masters attach each meter's file to its load (``Load.Pn daily=Pn``, ``Loadshape.Pn
-PQCSVFile=PQ_csv/Pn.csv``), so the meter data are the loadshapes.
+A provider is built for one variant and its customers (enabled loads, ordered by name:
+:func:`~gridfm_datakit_distr.networks.prepare.customers_of`) and draws each scenario's active and
+reactive powers from the scenario's own streams. Profile time is the offset from the start of the
+source's profile in seconds (``time_s``): no catalog source dates its data (European LV: one
+unnamed day at 1-minute steps; EDP meter files: rows of P and Q without timestamps).
 
-Series follow the engine, read from the network compiled by its recipe without the coincident-peak
-base loads, which replace the base kW the multipliers scale: the daily shape, else the yearly one;
-``UseActual``: multipliers are kW and kvar, else they scale the base kW and kvar; without a Q curve,
-Q keeps the base kvar/kW ratio. Point ``k`` (1-based) applies at ``k · interval``. Shapes of one
-point are constants, not profiles. The profile window is the duration of the shortest multi-point
-shape, so every mapped customer has a measured value at every time drawn; customers without a
-multi-point shape keep a constant (their one point or their nominal value) and are reported
-(:class:`Coverage`).
+``synthetic`` (:class:`SyntheticProvider`): per variant a load level ``L`` (``variant_scale``
+spec, drawn with the variant's perturbation), per scenario a global factor ``g``
+(``global_scale`` spec) and per customer a mean-one lognormal factor
+``m = exp(sigma·z - sigma²/2)``, ``z ~ N(0, 1)``, so that ``E[P] = L · E[g] · P_nominal``; per
+customer a power factor ``pf`` (spec): ``P = L · g · m · P_nominal``, ``Q = P · tan(acos(pf))``
+(lagging, the sign of ``P``). Each quantity has its own stream.
+
+``network_loadshapes`` (:class:`LoadshapeProvider`) reads the loads' loadshapes through the
+engine: the EDP masters attach each meter's file to its load (``Load.Pn daily=Pn``,
+``Loadshape.Pn PQCSVFile=PQ_csv/Pn.csv``), so the meter data are the loadshapes. Series follow the
+engine, read from the network compiled by its recipe without the coincident-peak base loads,
+which replace the base kW the multipliers scale: the daily shape, else the yearly one;
+``UseActual``: multipliers are kW and kvar, else they scale the base kW and kvar; without a Q
+curve, Q keeps the base kvar/kW ratio. Point ``k`` (1-based) applies at ``k · interval``. Shapes
+of one point are constants, not profiles. The profile window is the duration of the shortest
+multi-point shape, so every mapped customer has a measured value at every time drawn; customers
+without a multi-point shape keep a constant (their one point or their nominal value).
 """
 
 from __future__ import annotations
@@ -24,35 +35,69 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import compile_network
+from gridfm_datakit_distr.networks.prepare import Customer
 from gridfm_datakit_distr.normalize.loads import (
     LoadNormalisationError,
     profile_interval,
     read_loadshapes,
 )
-from gridfm_datakit_distr.scenarios.profiles.base import Customer, LoadDraw, ProfileError
+
+
+class ProfileError(RuntimeError):
+    """A provider cannot draw for a network (no loadshapes, unsupported shape, ...)."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LoadDraw:
+    """One scenario's setpoints, ordered as the provider's customers."""
+
+    p_w: NDArray[np.float64]
+    q_var: NDArray[np.float64]
+    time_s: int | None = None
+    """Profile time shared by all customers (``same_timestamp``); None otherwise."""
+    global_scale: float | None = None
+    """The synthetic provider's factor on all nominal loads."""
+
+
+# ------------------------------------------------------------------------------ synthetic
+
+
+class SyntheticProvider:
+    name = "synthetic"
+
+    def __init__(
+        self, customers: Sequence[Customer], spec: SyntheticProfiles, level: float = 1.0
+    ) -> None:
+        """``level``: the variant's load level ``L``."""
+        self.customers = tuple(customers)
+        self.spec = spec
+        self._p_nominal = level * np.array([c.p_w for c in self.customers], dtype=np.float64)
+
+    def draw(self, seed: int, net: int, k: int, s: int) -> LoadDraw:
+        n = len(self.customers)
+        g = float(
+            self.spec.global_scale.sample(scenario_rng(seed, net, k, s, ScenarioStream.LOAD_SCALE))
+        )
+        sigma = self.spec.local_sigma
+        z = scenario_rng(seed, net, k, s, ScenarioStream.LOAD_NOISE).standard_normal(n)
+        m = np.exp(sigma * z - sigma**2 / 2)
+        rng = scenario_rng(seed, net, k, s, ScenarioStream.POWER_FACTOR)
+        pf = np.array([float(self.spec.power_factor.sample(rng)) for _ in range(n)])
+        p = g * m * self._p_nominal
+        q = p * np.tan(np.arccos(pf))
+        return LoadDraw(p_w=p, q_var=q, global_scale=g)
+
+
+# ------------------------------------------------------------------------------ loadshapes
+
 
 MAX_CACHED_SERIES = 4
 """Networks whose series a process keeps (a dataset's tasks run one network at a time)."""
-
-
-@dataclass(frozen=True, slots=True)
-class Coverage:
-    """Which customers have a profile (multi-point loadshape)."""
-
-    n_customers: int
-    n_mapped: int
-    constant: tuple[str, ...]
-    """Customers with a one-point loadshape."""
-    unmapped: tuple[str, ...]
-    """Customers without a loadshape."""
-
-    @property
-    def share(self) -> float:
-        return self.n_mapped / self.n_customers if self.n_customers else 0.0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -71,22 +116,6 @@ class LoadshapeSeries:
     @property
     def times_s(self) -> NDArray[np.int64]:
         return self.interval_s * np.arange(1, self.p_w.shape[1] + 1, dtype=np.int64)
-
-    def at(self, time_s: int) -> dict[str, tuple[float, float]]:
-        """(P, Q) of every profiled load at a time of the window."""
-        k, rest = divmod(int(time_s), self.interval_s)
-        if rest or not 1 <= k <= self.p_w.shape[1]:
-            raise ProfileError(f"time {time_s} s is not a point of the profile window")
-        return {
-            n: (float(self.p_w[c, k - 1]), float(self.q_var[c, k - 1]))
-            for c, n in enumerate(self.names)
-        }
-
-    def coverage(self, customers: Sequence[str]) -> Coverage:
-        profiled = set(self.names)
-        constant = tuple(c for c in customers if c in self.constants)
-        unmapped = tuple(c for c in customers if c not in profiled and c not in self.constants)
-        return Coverage(len(customers), sum(c in profiled for c in customers), constant, unmapped)
 
 
 _SERIES: dict[tuple[str, str], LoadshapeSeries] = {}
@@ -158,22 +187,16 @@ def _read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
 class LoadshapeProvider:
     """Draws a profile time per scenario (or per customer) uniformly over the window."""
 
+    name = "network_loadshapes"
+
     def __init__(
-        self,
-        customers: Sequence[Customer],
-        series: LoadshapeSeries,
-        *,
-        same_timestamp: bool = True,
-        name: str = "network_loadshapes",
+        self, customers: Sequence[Customer], series: LoadshapeSeries, *, same_timestamp: bool = True
     ) -> None:
-        self.name = name
         self.customers = tuple(customers)
         self.series = series
         self.same_timestamp = same_timestamp
-        elements = [c.element for c in self.customers]
-        self.coverage = series.coverage(elements)
         row = {n: r for r, n in enumerate(series.names)}
-        self._rows = np.array([row.get(e, -1) for e in elements])
+        self._rows = np.array([row.get(c.element, -1) for c in self.customers])
         fixed = [
             series.constants.get(c.element, (c.p_w, c.q_var)) for c in self.customers
         ]  # one-point shapes, else nominal values
@@ -198,4 +221,41 @@ class LoadshapeProvider:
         ts = rng.integers(n_times, size=len(self.customers))
         p[mapped] = self.series.p_w[self._rows[mapped], ts[mapped]]
         q[mapped] = self.series.q_var[self._rows[mapped], ts[mapped]]
-        return LoadDraw(p_w=p, q_var=q, customer_times_s=self.series.times_s[ts])
+        return LoadDraw(p_w=p, q_var=q)
+
+
+# ------------------------------------------------------------------------------ providers
+
+ProfileProvider = SyntheticProvider | LoadshapeProvider
+
+
+def make_provider(
+    config: Profiles,
+    customers: Sequence[Customer],
+    network: Network,
+    root: Path | None = None,
+    level: float = 1.0,
+) -> ProfileProvider:
+    """The provider ``config.provider`` for a variant's customers; ``level``, the variant's load
+    level, scales the synthetic provider's nominal loads (drawn for it only)."""
+    if config.provider == "synthetic":
+        return SyntheticProvider(customers, config.synthetic, level)
+    return LoadshapeProvider(
+        customers, read_series(network, root), same_timestamp=config.same_timestamp
+    )
+
+
+def profile_issues(
+    config: Profiles, networks: Sequence[Network], root: Path | None = None
+) -> list[str]:
+    """Why ``config.provider`` cannot serve each network it cannot serve, before any work: a
+    loadshape provider reads each network's loadshapes as :func:`make_provider` does."""
+    if config.provider == "synthetic":
+        return []
+    issues = []
+    for network in networks:
+        try:
+            read_series(network, root)
+        except ProfileError as exc:
+            issues.append(str(exc))
+    return issues

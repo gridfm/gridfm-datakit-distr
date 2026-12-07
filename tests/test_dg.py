@@ -299,14 +299,14 @@ def test_networks_without_a_capacity_get_a_status(
 def test_setpoints_are_within_the_capacity_and_drawn_per_unit() -> None:
     p = Perturbation(0, dg_kw={"Load.a": 10.0, "Load.b": 10.0, "Load.c": 10.0})
     fleet = DGSetpoints(dg_units(p), DGProfile())
-    draws = np.array([fleet.draw(SEED, 0, 0, s) for s in range(20)])
+    draws = np.array([fleet.draw(SEED, 0, 0, s)[0] for s in range(20)])
     assert (draws >= 0).all()
     assert (draws <= 10e3).all()
-    assert np.array_equal(draws[3], fleet.draw(SEED, 0, 0, 3))  # deterministic
+    assert np.array_equal(draws[3], fleet.draw(SEED, 0, 0, 3)[0])  # deterministic
     assert len(set(draws[0].round(6))) == 3  # per unit
     assert DGProfile().setpoint != Fixed(1.0)
     fixed = DGSetpoints(fleet.units, DGProfile(setpoint=0.5))
-    assert np.array_equal(fixed.draw(SEED, 0, 0, 7), np.full(3, 5e3))
+    assert np.array_equal(fixed.draw(SEED, 0, 0, 7)[0], np.full(3, 5e3))
 
 
 def test_a_setpoint_outside_zero_to_one_is_refused() -> None:
@@ -324,10 +324,11 @@ def test_the_default_availability_draws_nothing() -> None:
     assert fleet.profile.availability == Fixed(1.0)
     spec = fleet.profile.setpoint
     for s in range(5):
-        assert np.array_equal(fleet.capacity(SEED, 0, 0, s), np.full(3, 10e3))
+        p, avail = fleet.draw(SEED, 0, 0, s)
+        assert np.array_equal(avail, np.full(3, 10e3))
         rng = scenario_rng(SEED, 0, 0, s, ScenarioStream.DG_SETPOINT)
         before = np.array([float(spec.sample(rng)) for _ in range(3)]) * 10e3
-        assert np.array_equal(fleet.draw(SEED, 0, 0, s), before)  # bit for bit as before
+        assert np.array_equal(p, before)  # bit for bit as before
 
 
 def test_a_drawn_availability_scales_the_capacity_and_the_setpoint() -> None:
@@ -336,11 +337,12 @@ def test_a_drawn_availability_scales_the_capacity_and_the_setpoint() -> None:
     derated = DGSetpoints(fleet.units, DGProfile(availability=spec))
     shares = []
     for s in range(10):
-        a = derated.capacity(SEED, 0, 0, s) / 10e3
+        p, avail = derated.draw(SEED, 0, 0, s)
+        a = avail / 10e3
         assert ((a >= 0.5) & (a < 1.0)).all()
-        assert np.array_equal(a, derated.capacity(SEED, 0, 0, s) / 10e3)  # deterministic
+        assert np.array_equal(avail, derated.draw(SEED, 0, 0, s)[1])  # deterministic
         # the set-point fractions come from their own stream: as without availability
-        assert np.allclose(derated.draw(SEED, 0, 0, s), fleet.draw(SEED, 0, 0, s) * a, rtol=1e-12)
+        assert np.allclose(p, fleet.draw(SEED, 0, 0, s)[0] * a, rtol=1e-12)
         shares.append(a)
     assert len(set(shares[0].round(9))) == 3  # per unit
     assert np.ptp(np.array(shares)[:, 0]) > 0.1  # per scenario
@@ -386,7 +388,7 @@ def test_the_engine_delivers_the_drawn_setpoints(tmp_path: Path) -> None:
         assert o.residual_rel is not None
         assert o.residual_rel < 1e-6  # Kirchhoff on the extracted admittance, DG present
         assert o.dg_p_w is not None
-        assert np.array_equal(o.dg_p_w, r.dg.draw(SEED, r.net, r.k, s))
+        assert np.array_equal(o.dg_p_w, r.dg.draw(SEED, r.net, r.k, s)[0])
         for unit, p_w in zip(r.dg.units, o.dg_p_w, strict=True):
             api.Circuit.SetActiveElement(unit.generator)
             delivered = -float(np.asarray(api.CktElement.Powers())[0::2].sum()) * 1e3
@@ -431,7 +433,7 @@ def test_a_unit_out_of_service_injects_nothing(tmp_path: Path) -> None:
         assert o.pf_status == "converged", o.message
         assert o.dg_p_w is not None
         assert o.dg_p_avail_w is not None
-        assert np.array_equal(o.dg_p_avail_w, r.dg.capacity(SEED, r.net, r.k, s))
+        assert np.array_equal(o.dg_p_avail_w, r.dg.draw(SEED, r.net, r.k, s)[1])
         assert set(o.dg_p_avail_w.tolist()) <= {0.0, 10e3}
         assert (o.dg_p_w <= o.dg_p_avail_w).all()
         for unit, p_w, avail in zip(r.dg.units, o.dg_p_w, o.dg_p_avail_w, strict=True):

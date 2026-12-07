@@ -11,7 +11,7 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
-from gridfm_datakit_distr.scenarios.profiles import network_loadshapes
+from gridfm_datakit_distr.scenarios import profiles
 from gridfm_datakit_distr.solve.executor import generate
 from tests.circuits import PROFILED, write_circuit
 
@@ -25,13 +25,13 @@ def test_the_loadshapes_are_compiled_once(tmp_path: Path, monkeypatch: pytest.Mo
     net = Network(id="t/prof", source="src", master="prof/master.dss")
     cat = Catalog(sources={"src": source}, networks={"t/prof": net})
     compiled: list[Any] = []
-    compile_network = network_loadshapes.compile_network
+    compile_network = profiles.compile_network
 
     def counting(*args: Any, **kwargs: Any) -> Any:
         compiled.append(args[1])
         return compile_network(*args, **kwargs)
 
-    monkeypatch.setattr(network_loadshapes, "compile_network", counting)
+    monkeypatch.setattr(profiles, "compile_network", counting)
     cfg = GenerationConfig.model_validate({
         "dataset_name": "d", "networks": {"include": ["t/prof"]},
         "variants": {"n_variants": 3}, "scenarios": {"n_scenarios_per_variant": 2,
@@ -47,7 +47,7 @@ def test_threads_read_a_network_once_and_other_networks_meanwhile(
 ) -> None:
     """Threads asking for one network wait for the one read; a read of another network does
     not wait for it."""
-    monkeypatch.setattr(network_loadshapes, "_SERIES", {})
+    monkeypatch.setattr(profiles, "_SERIES", {})
     other_started = threading.Event()
     reads: list[str] = []
 
@@ -60,12 +60,12 @@ def test_threads_read_a_network_once_and_other_networks_meanwhile(
             other_started.set()
         return network.id
 
-    monkeypatch.setattr(network_loadshapes, "_read_series", read)
+    monkeypatch.setattr(profiles, "_read_series", read)
     slow = Network(id="t/slow", source="s", master="m.dss")
     fast = Network(id="t/fast", source="s", master="m.dss")
     results: list[Any] = []
     threads = [
-        threading.Thread(target=lambda n=n: results.append(network_loadshapes.read_series(n)))
+        threading.Thread(target=lambda n=n: results.append(profiles.read_series(n)))
         for n in [slow] * 4 + [fast]
     ]
     for t in threads[:4]:

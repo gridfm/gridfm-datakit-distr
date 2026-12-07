@@ -180,17 +180,18 @@ def test_outputs_follow_the_profile_and_the_rating(
     rated = np.array([u.s_rated_va for u in fleet.units])
     assert rated == pytest.approx(1100 * kwp)  # 1.1 kVA per kWp, the default
     noon = fleet.draw(SEED, 0, 0, 0, time_s=12 * 3600)
-    assert noon.hour == 12.0
-    assert noon.p_avail_w == pytest.approx(1000 * kwp * cloud_factor(noon.cloudiness))
+    clouds = noon.p_avail_w / (1000 * kwp)  # clear sky 1: the cloud factor, one per scenario
+    assert np.ptp(clouds) < 1e-15
+    assert cloud_factor(1.0) <= clouds[0] <= 1.0
     assert np.array_equal(noon.p_w, noon.p_avail_w)
     assert (noon.q_var <= 0).all()  # absorbing below unit power factor
     assert (np.hypot(noon.p_w, noon.q_var) <= rated * (1 + 1e-12)).all()
     night = fleet.draw(SEED, 0, 0, 0, time_s=86400 + 2 * 3600)  # 02:00 on a later day
-    assert night.hour == 2.0
     assert not night.p_w.any()
-    free = [fleet.draw(SEED, 0, 0, s, time_s=None).hour for s in range(20)]  # synthetic loads
-    assert len(set(free)) == 20
-    assert all(0 <= h < 24 for h in free)
+    free = [fleet.draw(SEED, 0, 0, s, time_s=None).p_avail_w[0] for s in range(40)]  # any hour
+    day = [p for p in free if p > 0]
+    assert 0 < len(day) < 40  # day and night
+    assert len(set(day)) == len(day)
 
 
 def test_the_default_availability_changes_nothing(
@@ -203,8 +204,9 @@ def test_the_default_availability_changes_nothing(
         a = fleet.draw(SEED, 0, 0, s, time_s=11 * 3600)
         b = explicit.draw(SEED, 0, 0, s, time_s=11 * 3600)
         kwp = np.array([u.kwp for u in fleet.units])
-        expected = 1e3 * kwp * clear_sky(11.0) * cloud_factor(a.cloudiness)
-        assert np.array_equal(a.p_avail_w, expected)  # bit for bit as before availability
+        clouds = a.p_avail_w / (1e3 * kwp * clear_sky(11.0))
+        assert np.ptp(clouds) < 1e-15  # one cloud factor, no availability share per unit
+        assert cloud_factor(1.0) <= clouds[0] <= 1.0
         assert np.array_equal(a.p_avail_w, b.p_avail_w)
 
 
@@ -214,12 +216,10 @@ def test_a_drawn_availability_varies_per_unit(
     fleet, _ = outputs(base, targets)
     spec = {"distribution": "uniform", "low": 0.5, "high": 1.0}
     varied = PVOutputs(fleet.units, fleet.spec, PVProfile(availability=spec))
-    kwp = np.array([u.kwp for u in fleet.units])
     shares = []
     for s in range(10):
         draw = varied.draw(SEED, 0, 0, s, time_s=12 * 3600)
-        assert draw.cloudiness == fleet.draw(SEED, 0, 0, s, time_s=12 * 3600).cloudiness
-        share = draw.p_avail_w / (1e3 * kwp * cloud_factor(draw.cloudiness))
+        share = draw.p_avail_w / fleet.draw(SEED, 0, 0, s, time_s=12 * 3600).p_avail_w
         assert ((share >= 0.5) & (share < 1.0)).all()
         assert np.array_equal(draw.p_avail_w, varied.draw(SEED, 0, 0, s, 12 * 3600).p_avail_w)
         shares.append(share)
@@ -284,7 +284,6 @@ def test_a_uniform_reactive_mode_draws_q_both_ways_within_its_limits(
         rated = np.array([u.s_rated_va for u in drawn.units])
         for s in range(40):
             a, b = default.draw(SEED, 0, 0, s, time_s), drawn.draw(SEED, 0, 0, s, time_s)
-            assert (a.hour, a.cloudiness) == (b.hour, b.cloudiness)
             assert np.array_equal(a.p_avail_w, b.p_avail_w)  # the mode moves q only
             assert np.array_equal(a.p_w, b.p_w)
             assert not a.q_var.any()  # power factor 1

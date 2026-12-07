@@ -49,7 +49,7 @@ from ``DG_AVAILABILITY`` (a fixed value draws nothing); ``p_avail_w`` of a DG is
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -61,7 +61,7 @@ from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Eleme
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
 from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
-from gridfm_datakit_distr.scenarios.pvgis import PVSeries, draw_record
+from gridfm_datakit_distr.scenarios.pvgis import PVSeries, PVSeriesSet, draw_record
 from gridfm_datakit_distr.variants.perturbation import Perturbation
 
 DAY_S = 86400
@@ -137,10 +137,6 @@ def pv_units(p: Perturbation, spec: PV) -> tuple[PVUnit, ...]:
 class PVDraw:
     """One scenario's PV setpoints, ordered as the units."""
 
-    hour: float | None
-    """Time of day of the clear-sky shape (h); None with a PVGIS series."""
-    cloudiness: float | None
-    """None with a PVGIS series."""
     p_avail_w: NDArray[np.float64]
     p_w: NDArray[np.float64]
     """Injected active power (generation positive)."""
@@ -153,43 +149,35 @@ class PVDraw:
 class PVOutputs:
     """The outputs of a variant's PV units, scenario by scenario; ``series``: the network's
     PVGIS series (``provider: pvgis``), with ``orientation`` one per class (each unit reads its
-    own at the scenario's hour), None for the synthetic clear sky."""
+    own at the scenario's hour), None for the synthetic clear sky (the config refuses
+    orientation classes without PVGIS)."""
 
     def __init__(
         self,
         units: Sequence[PVUnit],
         spec: PV,
         profile: PVProfile,
-        series: PVSeries | Mapping[tuple[int, int], PVSeries] | None = None,
+        series: PVSeriesSet | None = None,
     ) -> None:
         if (series is None) != (profile.provider != "pvgis"):
             raise ValueError(f"provider {profile.provider!r} with series {series!r}")
         self.units = tuple(units)
-        self._unit_series: list[PVSeries] | None = None
-        if isinstance(series, Mapping):
-            classes = [u.orientation for u in self.units]
-            if None in classes:
-                raise ValueError("a series per orientation class needs units with a class")
-            self._unit_series = [series[c] for c in classes if c is not None]
-            series = next(iter(series.values()))  # the clock: one location, one set of years
-            if any(
-                u.start_s != series.start_s or len(u.p_w) != len(series.p_w)
-                for u in self._unit_series
-            ):
-                raise ValueError("the orientation class series do not share one clock")
-        elif any(u.orientation is not None for u in self.units):
-            raise ValueError("units with an orientation class need a series per class")
         self.spec = spec
         self.profile = profile
         self.series = series
+        self._unit_series = (
+            None if series is None else series.for_units([u.orientation for u in self.units])
+        )
         self._kwp = np.array([u.kwp for u in self.units], dtype=np.float64)
         self._rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
         self._tan = np.tan(np.arccos([u.power_factor for u in self.units]))
+        self._q_frac = np.array([u.reactive_fraction for u in self.units], dtype=np.float64)
+        self._q_thresh = np.array([u.reactive_threshold for u in self.units], dtype=np.float64)
 
     def draw(self, seed: int, net: int, k: int, s: int, time_s: int | None) -> PVDraw:
         """Setpoints of scenario ``s``; ``time_s``: the load profile's time, if it has one."""
         if self.series is not None:
-            return self._draw_series(self.series, seed, net, k, s, time_s)
+            return self._draw_series(self.series.clock, seed, net, k, s, time_s)
         if time_s is None:
             hour = float(scenario_rng(seed, net, k, s, ScenarioStream.PROFILE_TIME).uniform(0, 24))
         else:
@@ -198,35 +186,32 @@ class PVOutputs:
         cloudiness = float(self.profile.cloudiness.sample(rng))
         availability = self._availability(seed, net, k, s)
         p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
-        return PVDraw(hour, cloudiness, p_avail, *self._setpoints(p_avail, seed, net, k, s))
+        return PVDraw(p_avail, *self._setpoints(p_avail, seed, net, k, s))
 
     def _draw_series(
-        self, series: PVSeries, seed: int, net: int, k: int, s: int, time_s: int | None
+        self, clock: PVSeries, seed: int, net: int, k: int, s: int, time_s: int | None
     ) -> PVDraw:
         rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_TIME)
-        i = draw_record(series, rng, None if time_s is None else int(time_s) % DAY_S)
+        i = draw_record(clock, rng, None if time_s is None else int(time_s) % DAY_S)
         per_kwp = (
-            series.p_w[i]
+            clock.p_w[i]
             if self._unit_series is None
             else np.array([u.p_w[i] for u in self._unit_series])
         )
         p_avail = self._kwp * per_kwp * self._availability(seed, net, k, s)
-        time_utc_s = series.start_s + 3600 * i
         p, q = self._setpoints(p_avail, seed, net, k, s)
-        return PVDraw(None, None, p_avail, p, q, time_utc_s=time_utc_s)
+        return PVDraw(p_avail, p, q, time_utc_s=clock.start_s + 3600 * i)
 
     def _availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
-        spec = self.profile.availability
-        if isinstance(spec, Fixed):
-            return spec.value
-        rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_AVAILABILITY)
-        return np.array([float(spec.sample(rng)) for _ in self.units])
+        spec, n = self.profile.availability, len(self.units)
+        return _draw_factor(spec, n, seed, net, k, s, ScenarioStream.PV_AVAILABILITY)
 
     def _setpoints(
         self, p_avail: NDArray[np.float64], seed: int, net: int, k: int, s: int
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         p = np.minimum(p_avail, self._rated)  # inverter clipping when kVA < kWp
-        q_opf = [u.q_max_var(float(a)) for u, a in zip(self.units, p_avail, strict=True)]
+        # PVUnit.q_max_var, unit by unit
+        q_opf = np.where(p_avail < self._q_thresh * self._rated, 0.0, self._q_frac * self._rated)
         q_limit = np.minimum(q_opf, np.sqrt(np.maximum(self._rated**2 - p**2, 0.0)))
         if self.spec.reactive_mode == "uniform":
             rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_Q)
@@ -305,43 +290,50 @@ def dg_units(p: Perturbation) -> tuple[RatedUnit, ...]:
     return _units(DG_PREFIX, p.dg_kw)
 
 
+def _draw_factor(
+    spec: ValueSpec, n: int, seed: int, net: int, k: int, s: int, stream: ScenarioStream
+) -> float | NDArray[np.float64]:
+    """A fixed spec's value (nothing drawn), else ``n`` values, one per unit, drawn from
+    scenario ``s``'s ``stream``."""
+    if isinstance(spec, Fixed):
+        return spec.value
+    rng = scenario_rng(seed, net, k, s, stream)
+    return np.array([float(spec.sample(rng)) for _ in range(n)])
+
+
 class StorageSetpoints:
     """The set-points of a variant's storage units, scenario by scenario."""
 
-    stream = ScenarioStream.STORAGE_SETPOINT
-
-    def __init__(self, units: Sequence[RatedUnit], profile: StorageProfile | DGProfile) -> None:
+    def __init__(self, units: Sequence[RatedUnit], profile: StorageProfile) -> None:
         self.units = tuple(units)
         self.profile = profile
         self.rated_w = np.array([1e3 * u.kw for u in self.units], dtype=np.float64)
 
-    def capacity(self, seed: int, net: int, k: int, s: int) -> NDArray[np.float64]:
-        """Each unit's capacity in scenario ``s`` (W): its rating."""
-        return self.rated_w
-
     def draw(self, seed: int, net: int, k: int, s: int) -> NDArray[np.float64]:
         """Active power of each unit in scenario ``s`` (W, discharging positive): the set-point
-        times :meth:`capacity`."""
-        spec = self.profile.setpoint
-        capacity = self.capacity(seed, net, k, s)
-        if isinstance(spec, Fixed):
-            return spec.value * capacity
-        rng = scenario_rng(seed, net, k, s, self.stream)
-        return np.array([float(spec.sample(rng)) for _ in self.units]) * capacity
+        times the rating."""
+        spec, n = self.profile.setpoint, len(self.units)
+        setpoint = _draw_factor(spec, n, seed, net, k, s, ScenarioStream.STORAGE_SETPOINT)
+        return setpoint * self.rated_w
 
 
-class DGSetpoints(StorageSetpoints):
-    """The power-flow set-points of a variant's DG, scenario by scenario (W): a fraction of the
-    available capacity drawn per unit from their own stream."""
+class DGSetpoints:
+    """The power-flow set-points of a variant's DG, scenario by scenario: a fraction, drawn per
+    unit from its own stream, of the available capacity."""
 
-    stream = ScenarioStream.DG_SETPOINT
-    profile: DGProfile
+    def __init__(self, units: Sequence[RatedUnit], profile: DGProfile) -> None:
+        self.units = tuple(units)
+        self.profile = profile
+        self.rated_w = np.array([1e3 * u.kw for u in self.units], dtype=np.float64)
 
-    def capacity(self, seed: int, net: int, k: int, s: int) -> NDArray[np.float64]:
-        """Each unit's available capacity ``a · P^max`` in scenario ``s`` (W), ``a`` drawn per
-        unit from ``DG_AVAILABILITY`` (a fixed value draws nothing)."""
-        spec = self.profile.availability
-        if isinstance(spec, Fixed):
-            return spec.value * self.rated_w
-        rng = scenario_rng(seed, net, k, s, ScenarioStream.DG_AVAILABILITY)
-        return np.array([float(spec.sample(rng)) for _ in self.units]) * self.rated_w
+    def draw(
+        self, seed: int, net: int, k: int, s: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(p, p_avail)`` of each unit in scenario ``s`` (W): the available capacity ``a ·
+        P^max``, ``a`` drawn per unit from ``DG_AVAILABILITY`` (a fixed value draws nothing),
+        and the set-point ``p``, a fraction of it drawn from ``DG_SETPOINT``."""
+        n, profile = len(self.units), self.profile
+        a = _draw_factor(profile.availability, n, seed, net, k, s, ScenarioStream.DG_AVAILABILITY)
+        avail = a * self.rated_w
+        setpoint = _draw_factor(profile.setpoint, n, seed, net, k, s, ScenarioStream.DG_SETPOINT)
+        return setpoint * avail, avail

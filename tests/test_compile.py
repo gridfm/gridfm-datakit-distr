@@ -13,8 +13,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.networks.catalog import CatalogError, Network, load_catalog
 from gridfm_datakit_distr.networks.compile import PREFIX_SUFFIX, compile_network, master_prefix
 from gridfm_datakit_distr.normalize.loads import LoadNormalisationError, loads_at_coincident_peak
-from gridfm_datakit_distr.scenarios.profiles.base import ProfileError
-from gridfm_datakit_distr.scenarios.profiles.network_loadshapes import read_series
+from gridfm_datakit_distr.scenarios.profiles import ProfileError, read_series
 
 # A master in the EDP style: network, then monitors and a daily simulation that writes files.
 NETWORK = """\

@@ -29,6 +29,7 @@ from gridfm_datakit_distr.scenarios.der import PVOutputs, PVUnit
 from gridfm_datakit_distr.scenarios.pvgis import (
     PVGISError,
     PVSeries,
+    PVSeriesSet,
     draw_record,
     fetch_series,
     local_days,
@@ -270,12 +271,15 @@ def test_a_forced_download_replaces_the_series_read_before(
     )
     http([], encode(document()))
     fetch_series(profile.pvgis, MANCHESTER, tmp_path)
-    before = pvgis.series_for(profile, "t/x", tmp_path)
-    assert isinstance(before, PVSeries)
+    found = pvgis.series_for(profile, "t/x", tmp_path)
+    assert found is not None
+    assert found.classes is None
+    before = found.clock
     http([], encode(document(p=lambda i: 1.0)))
     fetch_series(profile.pvgis, MANCHESTER, tmp_path, force=True)
-    after = pvgis.series_for(profile, "t/x", tmp_path)
-    assert isinstance(after, PVSeries)
+    found = pvgis.series_for(profile, "t/x", tmp_path)
+    assert found is not None
+    after = found.clock
     assert (before.p_w[5], after.p_w[5]) == (5.0, 1.0)
     assert after.sha256 != before.sha256
 
@@ -545,15 +549,13 @@ def pvgis_profile(**changes: Any) -> PVProfile:
 
 def test_available_power_is_kwp_times_the_series_times_availability() -> None:
     s = series(document(p=lambda i: float(i % 1000)), tz="Europe/London")
-    fleet = PVOutputs(units([2.0, 4.0]), PV(), pvgis_profile(availability=0.5), s)
+    fleet = PVOutputs(units([2.0, 4.0]), PV(), pvgis_profile(availability=0.5), PVSeriesSet(s))
     for scenario in range(20):
         draw = fleet.draw(7, 1, 0, scenario, time_s=12 * 3600)
         assert draw.time_utc_s is not None
         i = (draw.time_utc_s - s.start_s) // 3600
         assert np.array_equal(draw.p_avail_w, np.array([2.0, 4.0]) * float(i % 1000) * 0.5)
         assert datetime.fromtimestamp(draw.time_utc_s, s.tz).hour == 12
-        assert draw.hour is None
-        assert draw.cloudiness is None
         assert np.array_equal(draw.p_w, draw.p_avail_w)  # 1.1 kVA per kWp: no clipping
     times = {fleet.draw(7, 1, 0, scenario, time_s=12 * 3600).time_utc_s for scenario in range(20)}
     assert len(times) == 20  # dates drawn per scenario
@@ -563,7 +565,7 @@ def test_available_power_is_kwp_times_the_series_times_availability() -> None:
 
 def test_a_draw_without_load_time_takes_any_hour() -> None:
     s = series(tz="Europe/London")
-    fleet = PVOutputs(units([3.0]), PV(), pvgis_profile(), s)
+    fleet = PVOutputs(units([3.0]), PV(), pvgis_profile(), PVSeriesSet(s))
     hours = set()
     for scenario in range(100):
         draw = fleet.draw(7, 1, 0, scenario, time_s=None)
@@ -575,8 +577,9 @@ def test_a_draw_without_load_time_takes_any_hour() -> None:
 def test_a_drawn_availability_and_an_inverter_limit_apply_as_with_the_clear_sky() -> None:
     s = series(document(p=lambda i: 1200.0), tz="Europe/London")  # a bright, cold hour
     spec = {"distribution": "uniform", "low": 0.5, "high": 1.0}
-    fleet = PVOutputs(units([2.0, 5.0], pf=0.9, kva_per_kwp=1.0), PV(), pvgis_profile(), s)
-    shaded = PVOutputs(fleet.units, PV(), pvgis_profile(availability=spec), s)
+    one = PVSeriesSet(s)
+    fleet = PVOutputs(units([2.0, 5.0], pf=0.9, kva_per_kwp=1.0), PV(), pvgis_profile(), one)
+    shaded = PVOutputs(fleet.units, PV(), pvgis_profile(availability=spec), one)
     rated = np.array([2000.0, 5000.0])
     for scenario in range(10):
         draw = fleet.draw(7, 1, 0, scenario, time_s=None)
@@ -593,7 +596,7 @@ def test_the_provider_and_the_series_go_together() -> None:
     with pytest.raises(ValueError, match="provider 'pvgis' with series None"):
         PVOutputs(units([1.0]), PV(), pvgis_profile())
     with pytest.raises(ValueError, match="provider 'synthetic_clear_sky'"):
-        PVOutputs(units([1.0]), PV(), PVProfile(), series())
+        PVOutputs(units([1.0]), PV(), PVProfile(), PVSeriesSet(series()))
 
 
 # ------------------------------------------------------------------------------ config

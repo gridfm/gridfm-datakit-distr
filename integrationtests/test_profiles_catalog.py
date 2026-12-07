@@ -11,9 +11,10 @@ import pytest
 from gridfm_datakit_distr.config.schema import Profiles
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
-from gridfm_datakit_distr.scenarios.profiles import make_provider
-from gridfm_datakit_distr.scenarios.profiles.network_loadshapes import (
+from gridfm_datakit_distr.scenarios.profiles import (
     LoadshapeProvider,
+    LoadshapeSeries,
+    make_provider,
     read_series,
 )
 
@@ -22,6 +23,14 @@ pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 ON_PEAK_S = 566 * 60
 """The on-peak snapshot of the IEEE European LV feeder: minute 566, 09:26 (pandapower's
 ``on_peak_566``; the IEEE documentation is not in the cache)."""
+
+
+def at(series: LoadshapeSeries, time_s: int) -> dict[str, tuple[float, float]]:
+    """(P, Q) of every profiled load at a time of the window (point ``k`` at ``k`` intervals)."""
+    k = time_s // series.interval_s - 1
+    return {
+        n: (float(series.p_w[c, k]), float(series.q_var[c, k])) for c, n in enumerate(series.names)
+    }
 
 
 def test_european_lv_on_peak(network_master: Callable[[str], Path]) -> None:
@@ -35,10 +44,11 @@ def test_european_lv_on_peak(network_master: Callable[[str], Path]) -> None:
         Profiles.model_validate({"provider": "network_loadshapes"}), customers, network
     )
     assert isinstance(provider, LoadshapeProvider)
-    assert provider.coverage.n_mapped == len(customers) == 55
+    assert set(provider.series.names) == {c.element for c in customers}
+    assert len(customers) == 55
     assert provider.series.interval_s == 60
     assert provider.series.times_s[-1] == 1440 * 60
-    on_peak = provider.series.at(ON_PEAK_S)
+    on_peak = at(provider.series, ON_PEAK_S)
 
     # OpenDSS's yearly simulation, one-minute steps, with the normalised (constant power) loads
     ctx, api = prepared.ctx, prepared.ctx.api
@@ -86,11 +96,15 @@ def test_edp_meter_data(
         Profiles.model_validate({"provider": "network_loadshapes"}), customers, network
     )
     assert isinstance(provider, LoadshapeProvider)
-    cov = provider.coverage
-    assert cov.n_customers == n_loads
-    assert len(cov.constant) == n_constant
-    assert cov.unmapped == ()
-    assert cov.n_mapped == n_loads - n_constant  # the unmapped ones are reported by name
+    elements = {c.element for c in customers}
+    profiled, constant = (
+        elements & set(provider.series.names),
+        elements & set(provider.series.constants),
+    )
+    assert len(elements) == n_loads
+    assert len(constant) == n_constant
+    assert profiled | constant == elements  # every customer has a loadshape
+    assert len(profiled) == n_loads - n_constant
     assert provider.series.interval_s == 3600
     assert provider.series.times_s[-1] == hours * 3600
     # The base loads add up to the measured coincident peak over the provider's window.
