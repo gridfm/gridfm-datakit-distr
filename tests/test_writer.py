@@ -80,7 +80,7 @@ def test_the_docs_state_the_schema_version() -> None:
     outputs = (REPO / "docs" / "manual" / "outputs.md").read_text(encoding="utf-8")
     assert outputs.splitlines()[2].startswith(f"`schema_version: {version}`")
     install = (REPO / "docs" / "installation.md").read_text(encoding="utf-8")
-    assert f"development version on `main` (schema {version})" in install
+    assert f"writes data schema {version}" in install
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     assert f"badge/data%20schema-{version}-blue" in readme
 

@@ -5,4 +5,4 @@ CasADi on the extracted admittances, verified in OpenDSS; cross-checks with
 PowerModelsDistribution.jl.
 """
 
-__version__ = "0.3.0.dev17"
+__version__ = "1.0.0"

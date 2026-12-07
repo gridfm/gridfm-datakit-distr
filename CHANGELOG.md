@@ -7,7 +7,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-Schema 0.7.0 (from 0.5.0 in 0.2.0). Datasets begun with an earlier generator do not resume:
+## [1.0.0] - 2026-12-07
+
+Schema 1.0.0 (from 0.5.0 in 0.2.0). Datasets begun with an earlier generator do not resume:
 the resolved config, its hash and the generator version all differ.
 
 ### Added
@@ -109,7 +111,7 @@ the resolved config, its hash and the generator version all differ.
 A YAML that names a removed key or value is refused; the stored config of an earlier dataset is
 still read.
 
-### Migration from schema 0.5.0 to 0.7.0
+### Migration from schema 0.5.0 to 1.0.0
 
 - New table `variants/ybus` (`variant_id`, `row`, `col`, `g`, `b`): the variant's network
   admittance as compiled. `states/ybus` keeps its columns but holds only the entries that differ
@@ -162,6 +164,7 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/gridfm/gridfm-datakit-distr/releases/tag/v0.1.0

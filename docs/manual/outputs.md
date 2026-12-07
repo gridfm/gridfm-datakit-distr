@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 0.7.0` · Status: in progress for v1.0. Any change gets a new `schema_version` and a migration note.
+`schema_version: 1.0.0` · Status: frozen for v1.0. Any change gets a new `schema_version` and a migration note.
 
 This document is the contract between the generator and its consumers (models, baselines, benchmark users).
 
