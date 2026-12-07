@@ -386,6 +386,31 @@ def test_the_lumped_loads_follow_the_global_factor(tmp_path: Path) -> None:
         assert np.abs(o.v[bus]).max() < np.abs(o_off.v[bus]).min()  # the substation's drop
 
 
+def test_a_customer_named_after_the_lumped_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A customer whose name sorts after the other feeders' loads: the loads stay in name order,
+    each one's draw where its name puts it, in the outcome and in the engine."""
+    monkeypatch.setitem(globals(), "FEEDER", FEEDER.replace("New Load.h4", "New Load.zz4"))
+    cfg = config()
+    network, result = variant(tmp_path, cfg)
+    r = VariantRunner(network, result, cfg, 0, root=tmp_path)
+    lumped = [f"Load.upstream_feeders_{x}" for x in "abc"]
+    assert r.load_elements == ("Load.h1", "Load.h2", "Load.h3", *lumped, "Load.zz4")
+    assert [c.element for c in r.customers] == ["Load.h1", "Load.h2", "Load.h3", "Load.zz4"]
+    api = r.ctx.api
+    for s in range(2):
+        o = r.run(s)
+        assert o.pf_status == "converged", o.message
+        draw = r.loads.draw(SEED, network_key(network.id), 0, s)
+        assert draw.global_scale is not None
+        np.testing.assert_array_equal(o.load_p_w[[0, 1, 2, 6]], draw.p_w)
+        np.testing.assert_array_equal(o.load_p_w[3:6], draw.global_scale * np.array(SIBLING_P_W))
+        for name, p_w in zip(r.load_elements, o.load_p_w, strict=True):
+            api.Loads.Name(name.split(".", 1)[1])
+            assert float(api.Loads.kW()) * 1e3 == pytest.approx(p_w, rel=1e-12)
+
+
 def test_the_lumped_loads_follow_the_load_level(tmp_path: Path) -> None:
     """With a load level ``L`` each lumped load draws ``L · g`` times its nominal sum."""
     cfg = config()
