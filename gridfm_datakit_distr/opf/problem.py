@@ -282,15 +282,37 @@ class OPFProblem:
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
         a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
         keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
-        kcl = ca.mtimes(_dm(a_kcl[keep]), xm) - pm[0] * ca.DM(b_kcl[keep])
+        a_keep = _dm(a_kcl[keep])
+        kcl = ca.mtimes(a_keep, xm) - pm[0] * ca.DM(b_kcl[keep])
         g = ca.vertcat(kcl - pm[1] * ca.DM(b_wr[keep]) - pm[2] * ca.DM(b_wi[keep]), h_m)
-        if self._nl_lim:  # (|I_k| / rating_a)^2
+        # Exact derivatives written out (KCL constant, device rows by SX AD): CasADi's MX AD of g
+        # colours the whole Jacobian, most of the build, memory and solve time (EDP rural: 16.5 s,
+        # 2.8 GiB, 387 ms a Jacobian call).
+        sig, lam_h = ca.SX.sym("sig"), ca.SX.sym("lam_h", h.numel())
+        jac_h = ca.Function("jac_h", [x, par], [ca.jacobian(h, x)])
+        hess_h = ca.Function(
+            "hess_h", [x, par, sig, lam_h], [ca.triu(ca.hessian(sig * f + ca.dot(lam_h, h), x)[0])]
+        )
+        r_h, r_line = keep.size, keep.size + h.numel()  # first rows of h and of the line block
+        sig_m, lam_m = ca.MX.sym("sig"), ca.MX.sym("lam_g", r_line + self._nl_lim)
+        jac = ca.vertcat(a_keep, jac_h(xm, pm))
+        hess = hess_h(xm, pm, sig_m, lam_m[r_h:r_line])
+        if self._nl_lim:  # (|I_k| / rating_a)^2 = (A v)^2 + (B v)^2, v = [vr; vi]
             vrm, vim = xm[:n], xm[n : 2 * n]
             mr, mi = _dm(m_line.real), _dm(m_line.imag)
             irm = ca.mtimes(mr, vrm) - ca.mtimes(mi, vim)
             iim = ca.mtimes(mi, vrm) + ca.mtimes(mr, vim)
             g = ca.vertcat(g, irm**2 + iim**2)
+            a = _dm(sp.hstack([m_line.real, -m_line.imag]))
+            b = _dm(sp.hstack([m_line.imag, m_line.real]))
+            j_line = 2 * (ca.mtimes(ca.diag(irm), a) + ca.mtimes(ca.diag(iim), b))
+            jac = ca.vertcat(jac, ca.horzcat(j_line, ca.MX(self._nl_lim, nx - 2 * n)))
+            lam = ca.diag(lam_m[r_line:])
+            h_line = 2 * (ca.mtimes([a.T, lam, a]) + ca.mtimes([b.T, lam, b]))
+            hess += ca.diagcat(ca.triu(h_line), ca.MX(nx - 2 * n, nx - 2 * n))
         opts: dict[str, Any] = {"print_time": False, "error_on_fail": False}
+        opts["jac_g"] = ca.Function("jac_g", [xm, pm], [g, jac])
+        opts["hess_lag"] = ca.Function("hess_lag", [xm, pm, sig_m, lam_m], [hess])
         opts |= {"ipopt.print_level": 0, "ipopt.sb": "yes"}
         opts |= {f"ipopt.{key}": value for key, value in IPOPT_OPTIONS.items()}
         opts["ipopt.max_wall_time"] = time_limit_s
@@ -595,7 +617,7 @@ def _vector(values: ArrayLike, n: int, name: str) -> FloatArray:
 
 def _dm(a: sp.spmatrix) -> ca.DM:
     """A SciPy sparse matrix as a CasADi sparse ``DM``."""
-    a = sp.csc_matrix(a)
+    a = sp.csc_matrix(a, copy=True)  # .real/.imag share data: eliminate_zeros would rewrite it
     a.eliminate_zeros()
     a.sort_indices()
     sparsity = ca.Sparsity(a.shape[0], a.shape[1], a.indptr.tolist(), a.indices.tolist())

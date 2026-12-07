@@ -11,6 +11,8 @@ import scipy.sparse as sp
 
 pytest.importorskip("casadi")
 
+import casadi as ca
+
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.extract.source import Source, read_source
 from gridfm_datakit_distr.networks.catalog import Network
@@ -31,7 +33,14 @@ from gridfm_datakit_distr.solve.pf_batch import (
     add_negative_sequence_source,
     negative_sequence_current,
 )
-from tests.circuits import ALL_CLASSES, OPF_FEEDER, write_circuit
+from tests.circuits import (
+    ALL_CLASSES,
+    OPF_DEVICES,
+    OPF_FEEDER,
+    OPF_LOADS,
+    rated_line,
+    write_circuit,
+)
 
 VMIN_PU, VMAX_PU = 0.94, 1.10
 """Per unit of the nominal voltage: the feeder's 0.4 kV base, 230.94 V phase-to-neutral."""
@@ -326,3 +335,56 @@ def test_a_milliohm_grounding_reactor_stays_an_admittance(tmp_path: Path) -> Non
     c = grounded_case(tmp_path, reactor, four_wire=True)
     assert opf_problem._ideal_grounds(c.prepared.model).size == 0
     assert solve(c, pv_kw=10.0, kva_per_kwp=1.1).solved
+
+
+# Every block of the NLP: the device network (a rated transformer, PV units) with its MV line
+# rated and charged (current rows at both ends), an LV line rated without shunt (rows at one end),
+# a rated switch open at one end (purely capacitive rows), a DG, a storage unit and an ideal
+# ground on an LV neutral.
+EVERY_BLOCK = {
+    "master.dss": rated_line(OPF_DEVICES, "Line.lv2", 60.0)["master.dss"]
+    .replace("c1=0 c0=0", "c1=300 c0=300 normamps=40")
+    .replace(
+        "Set VoltageBases",
+        "New Generator.dg_1 bus1=b1.1.2.3.4 phases=3 kV=0.4 kW=10 kvar=0 model=1\n"
+        "New Generator.bess_1 bus1=b2.1.4 phases=1 kV=0.23 kW=2 kvar=0 model=1\n"
+        "New Reactor.gnd phases=1 bus1=b2.4 bus2=b2.0 R=0 X=1e-10\n"
+        "New Line.tie bus1=b1.1.2.3.4 bus2=b2.1.2.3.4 phases=4 switch=yes normamps=10\n"
+        "Open Line.tie 1\n"
+        "Set VoltageBases",
+    )
+}
+
+
+@pytest.mark.parametrize(
+    "circuit", [EVERY_BLOCK, OPF_FEEDER, OPF_LOADS], ids=["every_block", "feeder", "no_units"]
+)
+def test_the_derivatives_given_to_ipopt_are_exact(tmp_path: Path, circuit: dict[str, str]) -> None:
+    """The constraint Jacobian and the Hessian of the Lagrangian Ipopt receives equal CasADi's
+    AD of the NLP's own constraints and objective at a random point, quadratic costs and a
+    negative sequence included, to round-off of the matrix's largest entry (the source's
+    ``c2 p^2`` reaches 5e9 here, one ulp 1e-6); the Hessian is the upper triangle Ipopt expects."""
+    write_circuit(tmp_path / "src", circuit)
+    prepared = prepare_network(Network(id="t/d", source="src", master="master.dss"), root=tmp_path)
+    source = read_source(prepared.ctx, prepared.model)
+    problem = OPFProblem(prepared.model, source, VMIN_PU, VMAX_PU)
+    if circuit is EVERY_BLOCK:
+        assert all((problem._nl_lim, problem._nt, problem._grounded.size))
+        assert all((problem.pv_names, problem.dg_names, problem.bess_names))
+    solver = problem._solver
+    rng = np.random.default_rng(0)
+    nc = 1 + len(problem.pv_names) + len(problem.dg_names)
+    par = problem.parameters(1.02, 0.02, 2.2, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc))
+    x = rng.uniform(-1, 1, solver.size1_in("x0"))
+    lam_g = rng.uniform(-1, 1, solver.size1_in("lam_g0"))
+    xs = ca.MX.sym("x", x.size)
+    f, g = solver.get_function("nlp_f")(xs, par), solver.get_function("nlp_g")(xs, par)
+    hess_ref = ca.triu(ca.hessian(0.7 * f + ca.dot(ca.DM(lam_g), g), xs)[0])
+    ref = ca.Function("ref", [xs], [ca.jacobian(g, xs), hess_ref])(x)
+    jac = solver.get_function("nlp_jac_g")(x, par)[1]
+    hess_l = solver.get_function("nlp_hess_l")
+    assert hess_l.sparsity_out(0).is_triu()
+    got = (jac, hess_l(x, par, 0.7, lam_g))
+    for mine, theirs in zip(got, ref, strict=True):
+        scale = np.max(np.abs(np.array(ca.densify(theirs))))
+        assert np.max(np.abs(np.array(ca.densify(mine - theirs)))) <= 1e-12 * scale
