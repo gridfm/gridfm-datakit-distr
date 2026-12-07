@@ -11,12 +11,13 @@ scenario with draws; ``node_results`` for converged scenarios only.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from typing import cast
+from collections.abc import Iterable, Sequence
+from typing import Any, cast
 
 import numpy as np
 import pyarrow as pa
 import scipy.sparse as sp
+from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model import io_parquet
@@ -155,64 +156,67 @@ def chunk_tables(
     ]
     tables = {"scenarios/scenario_meta": pa.Table.from_pylist(meta, schema=schema.SCENARIO_META)}
 
+    # one table per output, of the scenarios' arrays concatenated: a table per scenario cost a
+    # quarter of the scenario's power flow on CSIRO n21_f3
     drawn = [o for o in outcomes if o.load_p_w.size]
-    tables["scenarios/loads"] = concat_cast(
-        [
-            pa.table(
-                {
-                    "scenario_id": np.full(load_idx.size, o.scenario_id, dtype=np.int64),
-                    "element_idx": load_idx,
-                    "p_w": o.load_p_w,
-                    "q_var": o.load_q_var,
-                },
-            )
-            for o in drawn
-        ],
-        schema.LOADS,
-    )
-    der_parts = []
+    tables["scenarios/loads"] = pa.table(
+        {
+            "scenario_id": np.repeat(_ids(o.scenario_id for o in drawn), load_idx.size),
+            "element_idx": np.tile(load_idx, len(drawn)),
+            "p_w": _cat([o.load_p_w for o in drawn]),
+            "q_var": _cat([o.load_q_var for o in drawn]),
+        }
+    ).cast(schema.LOADS)
+    der: list[tuple[int, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]] = []
+    tripped: list[bool | None] = []
     for o in drawn:
         p, q = der_setpoints(o.pv_p_w, o.pv_q_var, o.bess_p_w, o.dg_p_w)
-        if p is None:
+        if p is None or q is None:
             continue
         # storage: its p; DG: its available capacity
         p_avail = [a for a in (o.pv_p_avail_w, o.bess_p_w, o.dg_p_avail_w) if a is not None]
-        tripped = [None] * der_idx.size  # null for storage, DG and without der.pv.trip
+        der.append((o.scenario_id, p, q, np.concatenate(p_avail)))
+        flags: list[bool | None] = [None] * der_idx.size  # null: storage, DG, no der.pv.trip
         if o.pv_tripped is not None:
-            tripped[: o.pv_tripped.size] = o.pv_tripped.tolist()
-        der_parts.append(
-            pa.table(
-                {
-                    "scenario_id": np.full(der_idx.size, o.scenario_id, dtype=np.int64),
-                    "element_idx": der_idx,
-                    "der_type": der_type,
-                    "p_w": p,
-                    "q_var": q,
-                    "p_avail_w": np.concatenate(p_avail),
-                    "s_rated_va": rated,
-                    "tripped": pa.array(tripped, pa.bool_()),
-                },
-            )
-        )
-    tables["scenarios/der"] = concat_cast(der_parts, schema.DER)
-    converged = [o for o in outcomes if o.pf_status == "converged"]
+            flags[: o.pv_tripped.size] = o.pv_tripped.tolist()
+        tripped += flags
+    tables["scenarios/der"] = pa.table(
+        {
+            "scenario_id": np.repeat(_ids(d[0] for d in der), der_idx.size),
+            "element_idx": np.tile(der_idx, len(der)),
+            "der_type": pa.array(der_type * len(der), pa.string()),
+            "p_w": _cat([d[1] for d in der]),
+            "q_var": _cat([d[2] for d in der]),
+            "p_avail_w": _cat([d[3] for d in der]),
+            "s_rated_va": np.tile(rated, len(der)),
+            "tripped": pa.array(tripped, pa.bool_()),
+        }
+    ).cast(schema.DER)
+    sids, voltages = [], []
+    for o in outcomes:
+        if o.pf_status == "converged":
+            assert o.v is not None
+            sids.append(o.scenario_id)
+            voltages.append(o.v)
     n_nodes = len(runner.model.nodes)
-    node_idx = np.arange(n_nodes, dtype=np.int32)
-    node_parts = []
-    for o in converged:
-        assert o.v is not None
-        node_parts.append(
-            pa.table(
-                {
-                    "scenario_id": np.full(n_nodes, o.scenario_id, dtype=np.int64),
-                    "node_idx": node_idx,
-                    "v_re": o.v.real,
-                    "v_im": o.v.imag,
-                }
-            )
-        )
-    tables["scenarios/node_results"] = concat_cast(node_parts, schema.NODE_RESULTS)
+    v = _cat(voltages)
+    tables["scenarios/node_results"] = pa.table(
+        {
+            "scenario_id": np.repeat(_ids(sids), n_nodes),
+            "node_idx": np.tile(np.arange(n_nodes, dtype=np.int32), len(sids)),
+            "v_re": v.real,
+            "v_im": v.imag,
+        }
+    ).cast(schema.NODE_RESULTS)
     return tables
+
+
+def _ids(sids: Iterable[int]) -> NDArray[np.int64]:
+    return np.fromiter(sids, dtype=np.int64)
+
+
+def _cat(parts: list[NDArray[Any]]) -> NDArray[Any]:
+    return np.concatenate(parts) if parts else np.zeros(0)
 
 
 def concat_cast(parts: list[pa.Table], target: pa.Schema) -> pa.Table:
