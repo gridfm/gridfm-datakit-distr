@@ -23,8 +23,8 @@ from a dataset by ``export-posseq``: ``views/posseq_export``.)
 from __future__ import annotations
 
 import os
-import resource
 import shutil
+import sys
 import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -118,17 +118,46 @@ class UnitResult:
     peak_rss_mib: float | None = field(default_factory=lambda: peak_rss_mib())
 
 
-def peak_rss_mib() -> float:
-    """Peak resident memory of this process so far (MiB). Linux's ``VmHWM``: ``ru_maxrss`` keeps
-    the parent's peak across the fork and exec of a spawned worker (measured: it grew with the
-    parent's); elsewhere ``ru_maxrss``, KiB on Linux."""
+def peak_rss_mib() -> float | None:
+    """Peak resident memory of this process so far (MiB), ``None`` where it cannot be read.
+    Linux's ``VmHWM`` (KiB): ``ru_maxrss`` keeps the parent's peak across the fork and exec of a
+    spawned worker (measured: it grew with the parent's). Windows' ``PeakWorkingSetSize``
+    (bytes). Elsewhere ``ru_maxrss``: bytes on macOS, KiB on the other POSIX systems."""
     try:
         for line in Path("/proc/self/status").read_text().splitlines():
             if line.startswith("VmHWM:"):
                 return int(line.split()[1]) / 1024.0
     except OSError:
         pass
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    if sys.platform == "win32":
+        import ctypes
+
+        class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS: 7 SIZE_T after the peak
+            _fields_ = [
+                ("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("rest", ctypes.c_size_t * 7),
+            ]
+
+        try:
+            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            memory_info = kernel32.K32GetProcessMemoryInfo
+            memory_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32]
+            memory_info.restype = ctypes.c_int
+            counters = Counters(cb=ctypes.sizeof(Counters))
+            if not memory_info(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+                return None
+        except (OSError, AttributeError):
+            return None
+        return counters.PeakWorkingSetSize / (1024.0 * 1024.0)
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0)
 
 
 # ---------------------------------------------------------------------------------------- plan

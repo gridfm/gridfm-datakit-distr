@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import json
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -645,3 +649,51 @@ def test_storage_and_dg_enter_the_exported_der_columns(tmp_path: Path) -> None:
     for sid, (p, avail) in got.items():
         assert p == pytest.approx(expected[sid][0], abs=1e-9)
         assert avail == pytest.approx(expected[sid][1], abs=1e-9)
+
+
+def test_the_peak_memory_is_linux_vmhwm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    status = tmp_path / "status"
+    status.write_text("VmPeak:\t   9999 kB\nVmHWM:\t    3072 kB\nVmRSS:\t    1024 kB\n")
+    monkeypatch.setattr(executor, "Path", lambda _: status)
+    assert executor.peak_rss_mib() == 3.0
+
+
+@pytest.mark.parametrize(
+    ("platform", "maxrss", "mib"),
+    [("darwin", 3 * 2**20, 3.0), ("linux", 3 * 2**10, 3.0), ("linux", None, None)],
+)
+def test_the_peak_memory_without_proc_is_ru_maxrss_in_mib(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    maxrss: int | None,
+    mib: float | None,
+) -> None:
+    """``ru_maxrss`` is in bytes on macOS, KiB elsewhere; no ``resource`` module gives ``None``."""
+    usage = SimpleNamespace(ru_maxrss=maxrss)
+    resource = SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda _: usage) if maxrss else None
+    monkeypatch.setattr(executor, "Path", lambda _: tmp_path / "missing")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setitem(sys.modules, "resource", resource)
+    assert executor.peak_rss_mib() == mib
+
+
+def test_the_peak_memory_on_windows_is_the_peak_working_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def memory_info(process: int, counters: Any, cb: int) -> int:
+        assert cb == ctypes.sizeof(counters._obj)
+        counters._obj.PeakWorkingSetSize = 3 * 2**20
+        return 1
+
+    kernel32 = SimpleNamespace(GetCurrentProcess=lambda: 1, K32GetProcessMemoryInfo=memory_info)
+    monkeypatch.setattr(executor, "Path", lambda _: tmp_path / "missing")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda _: kernel32, raising=False)
+    assert executor.peak_rss_mib() == 3.0
+
+
+def test_the_executor_imports_without_resource() -> None:
+    """Windows has no ``resource`` module."""
+    code = "import sys; sys.modules['resource'] = None; import gridfm_datakit_distr.solve.executor"
+    subprocess.run([sys.executable, "-c", code], check=True)
