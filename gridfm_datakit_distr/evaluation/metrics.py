@@ -114,6 +114,35 @@ class ErrorSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class ValueSummary:
+    """Distribution of a signed value over scenarios: count, mean, minimum, 5th, 50th, 95th and
+    99th percentiles (each the smallest value with at least that share of the values at or
+    below it) and maximum; NaN without values. NaN values propagate."""
+
+    count: int
+    mean: float
+    min: float
+    p05: float
+    p50: float
+    p95: float
+    p99: float
+    max: float
+
+    @classmethod
+    def of(cls, values: ArrayLike) -> ValueSummary:
+        x = np.asarray(values, dtype=np.float64).ravel()
+        if x.size == 0:
+            return cls(0, *[math.nan] * 7)
+        with np.errstate(invalid="ignore"):  # -inf and inf: a NaN mean, no warning
+            mean = float(x.mean())
+        p05, p50, p95, p99 = np.quantile(x, [0.05, 0.5, 0.95, 0.99], method="inverted_cdf")
+        return cls(
+            int(x.size), mean, float(x.min()), float(p05), float(p50), float(p95), float(p99),
+            float(x.max()),
+        )  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
 class PFScenarioEvaluation:
     """The errors of one scenario's predicted voltages (arrays per pair, node or bus, pu or a
     ratio) and its violation flags (None: nothing rated for that category)."""

@@ -8,14 +8,16 @@ connected wye (phases to a neutral node or to ground) or delta, on any number of
 (:func:`~gridfm_datakit_distr.model.ground.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds evaluated at given voltages (:func:`vpn_bounds`,
-:func:`transformer_loading`, :func:`line_loading`), which the capacity of the dispatchable
-generators uses without the OPF. No CasADi here: the check runs without the ``opf`` extra.
+:func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`) and on a unit's
+output (:func:`relative_excess`), which the capacity of the dispatchable generators, the
+verification of a dispatch and its evaluation use without the OPF. No CasADi here: the check
+runs without the ``opf`` extra.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import (
@@ -111,6 +113,34 @@ def vpn_bounds(
     pairs = phase_neutral_pairs(model)
     nominal = pair_nominal_v(model, pairs)
     return pairs, vmin_pu * nominal, vmax_pu * nominal
+
+
+def voltage_excess(
+    model: ElectricalModel,
+    v: NDArray[np.complex128],
+    pairs: NDArray[np.int64],
+    lo_v: FloatArray,
+    hi_v: FloatArray,
+) -> float:
+    """Largest excess of ``|V_p - V_n|`` of the ``pairs`` (:func:`vpn_bounds`) over their bounds
+    ``[lo_v, hi_v]`` (V) at node voltages ``v`` (V), per unit of each pair's nominal voltage
+    (:func:`pair_nominal_v`); 0 within the bounds."""
+    neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[np.maximum(pairs[:, 1], 0)])
+    vpn = np.abs(v[pairs[:, 0]] - neutral)
+    over = np.maximum(vpn - hi_v, lo_v - vpn) / pair_nominal_v(model, pairs)
+    return max(float(np.max(over, initial=0.0)), 0.0)
+
+
+def relative_excess(excess: ArrayLike, scale: ArrayLike, zero_tol: float = 0.0) -> FloatArray:
+    """Each unit's ``excess / scale`` (``excess``: by how much its output passes a bound, in the
+    units of ``scale``), 0 within the bound. On a unit of scale 0 an excess up to ``zero_tol``
+    is 0 (the round-off an NLP leaves at zero output), a larger one infinite; a NaN excess (a
+    non-finite output) is infinite."""
+    excess = np.asarray(excess, dtype=np.float64)
+    excess = np.where(np.isnan(excess), np.inf, np.maximum(excess, 0.0))
+    scale = np.asarray(scale, dtype=np.float64)
+    at_zero = np.where(excess > zero_tol, np.inf, 0.0)
+    return np.divide(excess, scale, out=at_zero, where=scale > 0)
 
 
 def coils(element: Element) -> tuple[NDArray[np.intp], FloatArray]:

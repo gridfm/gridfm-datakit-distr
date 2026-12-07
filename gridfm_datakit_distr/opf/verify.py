@@ -13,29 +13,41 @@ unit within its rating, up to :data:`TOLERANCE_PU` of it (a unit rated 0 VA at z
 :data:`TOLERANCE_PU` of the NLP's power base). The NLP
 and OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The
 generators get back their outputs afterwards; a failed check is returned, never raised.
+
+:func:`solved_dispatch`, the power flow at a dispatch, is shared with the evaluation of
+predicted dispatches (:func:`~gridfm_datakit_distr.evaluation.opf.evaluate_opf_dispatch`).
+Importing this module imports the engine, not CasADi.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import contextlib
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
-from gridfm_datakit_distr.model.ground import pair_nominal_v
-from gridfm_datakit_distr.opf.problem import OPFResult
-from gridfm_datakit_distr.opf.support import TOLERANCE_PU, line_loading, transformer_loading
+from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.opf.support import (
+    TOLERANCE_PU,
+    line_loading,
+    relative_excess,
+    transformer_loading,
+    voltage_excess,
+)
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
     apply_state,
     has_controls,
     read_state,
 )
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
+from gridfm_datakit_distr.validate.setpoints import SetpointReport, setpoint_report
+
+if TYPE_CHECKING:
+    from gridfm_datakit_distr.opf.problem import OPFResult
 
 
 class Verifiable(Protocol):
@@ -81,41 +93,55 @@ class Verification:
     controls. It does not enter ``verified``: the label is the optimum at the frozen state."""
 
 
-def verify(
-    ctx: DssContext, model: ElectricalModel, problem: Verifiable, result: OPFResult
-) -> Verification:
-    """Check ``result`` (a dispatch of ``problem`` for the scenario ``ctx`` holds) in OpenDSS."""
+@contextlib.contextmanager
+def solved_dispatch(
+    ctx: DssContext,
+    model: ElectricalModel,
+    names: Sequence[str],
+    p_w: ArrayLike,
+    q_var: ArrayLike,
+) -> Iterator[tuple[NDArray[np.complex128], SetpointReport] | None]:
+    """The power flow with the generators ``names`` (``Generator.<name>``) at ``p_w`` (W) and
+    ``q_var`` (var), solved in Snapshot mode with the controls off: the node voltages (V, in the
+    model's node order) and the set-point report, None when it does not converge. The
+    generators keep the dispatch inside the block and get back their outputs on leaving it,
+    also on an error."""
     api = ctx.api
     before: list[tuple[float, float]] = []
-    names = problem.pv_names + problem.dg_names
-    p_set, q_set = np.r_[result.pv_p_w, result.dg_p_w], np.r_[result.pv_q_var, result.dg_q_var]
     try:
-        for name, p_w, q_var in zip(names, p_set, q_set, strict=True):
+        for name, p, q in zip(names, np.asarray(p_w), np.asarray(q_var), strict=True):
             api.Generators.Name(name.split(".", 1)[1])
             before.append((float(api.Generators.kW()), float(api.Generators.kvar())))
-            api.Generators.kW(float(p_w) / 1e3)
-            api.Generators.kvar(float(q_var) / 1e3)
+            api.Generators.kW(float(p) / 1e3)
+            api.Generators.kvar(float(q) / 1e3)
         ctx.command("Set ControlMode=OFF")
         ctx.command("Set Mode=Snap")
-        status = ctx.solve()
-        if not status.converged:
-            return Verification(False, "power flow not converged", False, np.nan, np.nan, None)
+        if not ctx.solve().converged:
+            yield None
+            return
         report = setpoint_report(ctx)
-        v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
-        hold = _controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
+        yield ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)], report
     finally:
         for name, (kw, kvar) in zip(names, before, strict=False):
             api.Generators.Name(name.split(".", 1)[1])
             api.Generators.kW(kw)
             api.Generators.kvar(kvar)
+
+
+def verify(
+    ctx: DssContext, model: ElectricalModel, problem: Verifiable, result: OPFResult
+) -> Verification:
+    """Check ``result`` (a dispatch of ``problem`` for the scenario ``ctx`` holds) in OpenDSS."""
+    names = problem.pv_names + problem.dg_names
+    p_set, q_set = np.r_[result.pv_p_w, result.dg_p_w], np.r_[result.pv_q_var, result.dg_q_var]
+    with solved_dispatch(ctx, model, names, p_set, q_set) as solved:
+        if solved is None:
+            return Verification(False, "power flow not converged", False, np.nan, np.nan, None)
+        v, report = solved
+        hold = _controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
     base_v = np.array([n.kv_base_ln for n in model.nodes]) * 1e3
     dv = voltage_gap(v, result.v, base_v, problem.conventional)
-    pairs = problem.pairs
-    neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
-    vpn = np.abs(v[pairs[:, 0]] - neutral)
-    nominal = pair_nominal_v(model, pairs)
-    excess = np.maximum(vpn - problem.vpn_hi_v, problem.vpn_lo_v - vpn) / nominal
-    excess_max = max(float(np.max(excess, initial=0.0)), 0.0)
+    excess_max = voltage_excess(model, v, problem.pairs, problem.vpn_lo_v, problem.vpn_hi_v)
     bounded = set(problem.transformer_names)
     loading = {
         e.name: transformer_loading(e, v)
@@ -128,16 +154,15 @@ def verify(
         e.name: line_loading(e, v) for e in model.elements if e.name in bounded_lines and e.rating_a
     }
     over_line = {name: x for name, x in line_load.items() if not x <= 1.0 + TOLERANCE_PU}
-    apparent = np.hypot(result.pv_p_w, result.pv_q_var)
-    beyond: dict[str, float] = {}
-    for name, s_va, rated_va in zip(problem.pv_names, apparent, result.pv_s_rated_va, strict=True):
-        if rated_va > 0.0:
-            ratio = float(s_va / rated_va)
-        else:  # rated 0 VA: only zero output passes, to the NLP's accuracy (per unit of its base)
-            zero = rated_va == 0.0 and s_va <= TOLERANCE_PU * problem.s_base_va
-            ratio = 0.0 if zero else np.inf
-        if not ratio <= 1.0 + TOLERANCE_PU:
-            beyond[name] = ratio
+    rated = result.pv_s_rated_va  # rated 0 VA: zero output to the NLP's accuracy (its base)
+    over_rating = relative_excess(
+        np.hypot(result.pv_p_w, result.pv_q_var) - rated, rated, TOLERANCE_PU * problem.s_base_va
+    )
+    beyond = {
+        name: 1.0 + float(x)
+        for name, x in zip(problem.pv_names, over_rating, strict=True)
+        if not x <= TOLERANCE_PU
+    }
     failed = []
     if not report.passes():
         failed.append(f"set points: {len(report.off)} off, worst {report.worst}")

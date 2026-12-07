@@ -17,14 +17,16 @@ against the OPF's bounds (:mod:`gridfm_datakit_distr.opf.problem`), each as an e
 - control bounds: ``0 <= p <= p_avail`` and ``|q| <= q_max`` of a PV unit, per unit of its rating;
   ``0 <= p <= p_max`` and ``0 <= q <= p_max`` of a dispatchable generator, per unit of ``p_max``.
 
-A unit whose scale (rating or ``p_max``) is 0 has an infinite excess at any nonzero output. The
+A unit whose scale (rating or ``p_max``) is 0 has an infinite excess at any nonzero output beyond
+``tol_pu`` of the NLP's power base (:attr:`OPFScenarioSpec.s_base_va`; any nonzero output
+without it), as in the verification of the labels (:mod:`gridfm_datakit_distr.opf.verify`). The
 dispatch is feasible when the power flow converges, every load and generator meets its set-point
 (:func:`~gridfm_datakit_distr.validate.setpoints.setpoint_report`) and every excess is within
 the tolerance. Its objective is the OPF's, ``sum c2 p^2 + c1 p`` over the source (the active power
 it delivers at the solved voltages,
 :func:`~gridfm_datakit_distr.extract.source.source_active_power`), the PV units and the
-generators, compared with the label's. The dispatch error needs no power flow
-(:func:`dispatch_error`).
+generators, compared with the label's: gaps are signed, negative when the prediction is cheaper.
+The dispatch error needs no power flow (:func:`dispatch_error`).
 
 Importing this module imports neither the engine nor CasADi; :func:`evaluate_opf_dispatch`
 needs an engine context.
@@ -40,15 +42,16 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, _plain
+from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, _plain
 from gridfm_datakit_distr.extract.source import Source, source_active_power
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
-from gridfm_datakit_distr.model.ground import pair_nominal_v
+from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
     line_loading,
     rated_lines,
+    relative_excess,
     transformer_loading,
+    voltage_excess,
     vpn_bounds,
 )
 
@@ -108,6 +111,10 @@ class OPFScenarioSpec:
     label_dispatch: OPFDispatch
     source_u2: float = 0.0
     source_u2_angle_rad: float | None = None
+    s_base_va: float | None = None
+    """Power base (VA) of the label's NLP (``opf.problem.power_base`` of the customers' nominal
+    ``|S|``): a unit of scale 0 passes with an output up to ``tol_pu`` times it, the round-off
+    the NLP leaves there and the label's verification accepts; None: none passes."""
 
     def objective(self, p_source_w: float, p_w: FloatArray) -> float:
         """``c2 p^2 + c1 p`` summed over the source and the controls (``p_w``: PV, then DG)."""
@@ -175,24 +182,21 @@ def dispatch_error(predicted: OPFDispatch, label: OPFDispatch) -> DispatchError:
     )
 
 
-def _relative(excess: FloatArray, scale: FloatArray) -> float:
-    """Largest ``excess / scale`` (0 within bounds); an excess on a unit of scale 0, or of a
-    non-finite control, is infinite."""
-    excess = np.asarray(excess, dtype=np.float64)
-    excess = np.where(np.isnan(excess), np.inf, np.maximum(excess, 0.0))
-    scale = np.asarray(scale, dtype=np.float64)
-    ratio = np.divide(excess, scale, out=np.where(excess > 0, np.inf, 0.0), where=scale > 0)
-    return float(np.max(ratio, initial=0.0))
+def _relative(excess: FloatArray, scale: FloatArray, zero_tol: float) -> float:
+    """Largest :func:`~gridfm_datakit_distr.opf.support.relative_excess`, 0 without units."""
+    return float(np.max(relative_excess(excess, scale, zero_tol), initial=0.0))
 
 
-def inverter_excess(spec: OPFScenarioSpec, d: OPFDispatch) -> float:
-    """Largest ``|p + jq| / s_rated - 1`` over the PV units, 0 within the ratings."""
+def inverter_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: float = 0.0) -> float:
+    """Largest ``|p + jq| / s_rated - 1`` over the PV units, 0 within the ratings; on a unit
+    rated 0 VA an output up to ``zero_tol_va`` is zero, a larger one an infinite excess."""
     s = np.hypot(d.pv_p_w, d.pv_q_var)
-    return _relative(s - spec.pv_s_rated_va, spec.pv_s_rated_va)
+    return _relative(s - spec.pv_s_rated_va, spec.pv_s_rated_va, zero_tol_va)
 
 
-def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch) -> float:
-    """Largest excess of a control over its box bound (module docstring), 0 within them."""
+def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: float = 0.0) -> float:
+    """Largest excess of a control over its box bound (module docstring), 0 within them; on a
+    unit of scale 0 an excess up to ``zero_tol_va`` (W or var) is zero, a larger one infinite."""
     pv = np.max(
         [
             -d.pv_p_w,
@@ -207,7 +211,9 @@ def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch) -> float:
         axis=0,
         initial=0.0,
     )
-    return max(_relative(pv, spec.pv_s_rated_va), _relative(dg, spec.dg_p_max_w))
+    return max(
+        _relative(pv, spec.pv_s_rated_va, zero_tol_va), _relative(dg, spec.dg_p_max_w, zero_tol_va)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +231,7 @@ class OPFScenarioEvaluation:
     control_bound_excess_pu: float
     objective_pred: float
     objective_gap_abs: float
-    """``objective_pred - label_objective``."""
+    """``objective_pred - label_objective``: negative when the prediction is cheaper."""
     objective_gap_rel: float
     """``objective_gap_abs / max(|label_objective|, 1)``."""
     dispatch: DispatchError
@@ -244,9 +250,9 @@ def evaluate_opf_dispatch(
     variant's model at the scenario's network state (the Yprims of its transformers at their
     taps), ``source`` the variant's (:func:`~gridfm_datakit_distr.extract.source.read_source`,
     or the stored ``variants/source``). The generators get back their outputs afterwards, also
-    when the power flow fails. ``ValueError`` on dispatches of the wrong size or a model
-    without the Yprim of an enabled power-delivery element."""
-    from gridfm_datakit_distr.validate.setpoints import setpoint_report  # needs the engine
+    when the power flow fails or raises. ``ValueError`` on dispatches of the wrong size or a
+    model without the Yprim of an enabled power-delivery element."""
+    from gridfm_datakit_distr.opf.verify import solved_dispatch  # needs the engine
 
     _check(spec, predicted, "predicted")
     _check(spec, spec.label_dispatch, "label_dispatch")
@@ -255,39 +261,20 @@ def evaluate_opf_dispatch(
         raise ValueError(f"{model.variant_id}: no Yprim for {', '.join(missing[:3])}: pass the "
                          "model at the scenario's network state")  # fmt: skip
     names = spec.pv_names + spec.dg_names
-    api = ctx.api
-    before: list[tuple[float, float]] = []
-    v: NDArray[np.complex128] | None = None
-    setpoints_ok = False
-    try:
-        for name, p_w, q_var in zip(names, predicted.p_w, predicted.q_var, strict=True):
-            api.Generators.Name(name.split(".", 1)[1])
-            before.append((float(api.Generators.kW()), float(api.Generators.kvar())))
-            api.Generators.kW(float(p_w) / 1e3)
-            api.Generators.kvar(float(q_var) / 1e3)
-        ctx.command("Set ControlMode=OFF")
-        ctx.command("Set Mode=Snap")
-        if ctx.solve().converged:
-            setpoints_ok = setpoint_report(ctx).passes()
-            v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
-    finally:
-        for name, (kw, kvar) in zip(names, before, strict=False):
-            api.Generators.Name(name.split(".", 1)[1])
-            api.Generators.kW(kw)
-            api.Generators.kvar(kvar)
-    inverter = inverter_excess(spec, predicted)
-    control = control_bound_excess(spec, predicted)
+    with solved_dispatch(ctx, model, names, predicted.p_w, predicted.q_var) as solved:
+        pass
+    zero_tol = tol_pu * spec.s_base_va if spec.s_base_va is not None else 0.0
+    inverter = inverter_excess(spec, predicted, zero_tol)
+    control = control_bound_excess(spec, predicted, zero_tol)
     dispatch = dispatch_error(predicted, spec.label_dispatch)
-    if v is None:
+    if solved is None:
         nan = math.nan
         return OPFScenarioEvaluation(
             False, False, False, nan, nan, nan, inverter, control, nan, nan, nan, dispatch
         )
-    pairs, lo, hi = vpn_bounds(model, spec.vmin_pu, spec.vmax_pu)
-    neutral = np.where(pairs[:, 1] == GROUND, 0.0, v[np.maximum(pairs[:, 1], 0)])
-    vpn = np.abs(v[pairs[:, 0]] - neutral)
-    over = np.maximum(vpn - hi, lo - vpn) / pair_nominal_v(model, pairs)
-    voltage = max(float(np.max(over, initial=0.0)), 0.0)
+    v, report = solved
+    setpoints_ok = report.passes()
+    voltage = voltage_excess(model, v, *vpn_bounds(model, spec.vmin_pu, spec.vmax_pu))
     transformers = [
         transformer_loading(e, v)
         for e in model.elements
@@ -324,7 +311,9 @@ class OPFMetrics:
     """OPF metrics over scenarios. Rates over every scenario; excesses and objective gaps over
     the scenarios where they are defined (the power flow converged; inverter and control bounds
     always), ``feasible_objective_gap_rel`` over the feasible ones; dispatch errors: the
-    distribution over scenarios of each scenario's value."""
+    distribution over scenarios of each scenario's value. Excesses are summarised as errors
+    (:class:`ErrorSummary`), objective gaps (signed) and dispatch errors as distributions
+    (:class:`ValueSummary`)."""
 
     n_scenarios: int
     convergence_rate: float
@@ -334,16 +323,16 @@ class OPFMetrics:
     line_excess_pu: ErrorSummary
     inverter_excess_pu: ErrorSummary
     control_bound_excess_pu: ErrorSummary
-    objective_gap_abs: ErrorSummary
-    objective_gap_rel: ErrorSummary
-    feasible_objective_gap_rel: ErrorSummary
-    p_mae_w: ErrorSummary
-    p_rmse_w: ErrorSummary
-    p_max_w: ErrorSummary
-    q_mae_var: ErrorSummary
-    q_rmse_var: ErrorSummary
-    q_max_var: ErrorSummary
-    p_rel_l1: ErrorSummary
+    objective_gap_abs: ValueSummary
+    objective_gap_rel: ValueSummary
+    feasible_objective_gap_rel: ValueSummary
+    p_mae_w: ValueSummary
+    p_rmse_w: ValueSummary
+    p_max_w: ValueSummary
+    q_mae_var: ValueSummary
+    q_rmse_var: ValueSummary
+    q_max_var: ValueSummary
+    p_rel_l1: ValueSummary
     """Over the scenarios where it is defined (:class:`DispatchError`)."""
 
     def to_dict(self) -> dict[str, Any]:
@@ -353,8 +342,8 @@ class OPFMetrics:
         return out
 
 
-def _defined(values: Sequence[float]) -> ErrorSummary:
-    return ErrorSummary.of(np.array([x for x in values if not math.isnan(x)], dtype=np.float64))
+def _defined(values: Sequence[float]) -> FloatArray:
+    return np.array([x for x in values if not math.isnan(x)], dtype=np.float64)
 
 
 def aggregate_opf(evaluations: Sequence[OPFScenarioEvaluation]) -> OPFMetrics:
@@ -364,25 +353,28 @@ def aggregate_opf(evaluations: Sequence[OPFScenarioEvaluation]) -> OPFMetrics:
     def rate(count: int) -> float:
         return count / n if n else math.nan
 
-    def summary(name: str) -> ErrorSummary:
-        return _defined([float(getattr(e, name)) for e in evaluations])
+    def excess(name: str) -> ErrorSummary:
+        return ErrorSummary.of(_defined([float(getattr(e, name)) for e in evaluations]))
 
-    def dispatch(name: str) -> ErrorSummary:  # NaN only from a non-finite prediction: kept
-        return ErrorSummary.of([float(getattr(e.dispatch, name)) for e in evaluations])
+    def gap(name: str) -> ValueSummary:
+        return ValueSummary.of(_defined([float(getattr(e, name)) for e in evaluations]))
+
+    def dispatch(name: str) -> ValueSummary:  # NaN only from a non-finite prediction: kept
+        return ValueSummary.of([float(getattr(e.dispatch, name)) for e in evaluations])
 
     return OPFMetrics(
         n_scenarios=n,
         convergence_rate=rate(sum(e.converged for e in evaluations)),
         feasibility_rate=rate(sum(e.feasible for e in evaluations)),
-        voltage_excess_pu=summary("voltage_excess_pu"),
-        transformer_excess_pu=summary("transformer_excess_pu"),
-        line_excess_pu=summary("line_excess_pu"),
-        inverter_excess_pu=summary("inverter_excess_pu"),
-        control_bound_excess_pu=summary("control_bound_excess_pu"),
-        objective_gap_abs=summary("objective_gap_abs"),
-        objective_gap_rel=summary("objective_gap_rel"),
-        feasible_objective_gap_rel=_defined(
-            [e.objective_gap_rel for e in evaluations if e.feasible]
+        voltage_excess_pu=excess("voltage_excess_pu"),
+        transformer_excess_pu=excess("transformer_excess_pu"),
+        line_excess_pu=excess("line_excess_pu"),
+        inverter_excess_pu=excess("inverter_excess_pu"),
+        control_bound_excess_pu=excess("control_bound_excess_pu"),
+        objective_gap_abs=gap("objective_gap_abs"),
+        objective_gap_rel=gap("objective_gap_rel"),
+        feasible_objective_gap_rel=ValueSummary.of(
+            _defined([e.objective_gap_rel for e in evaluations if e.feasible])
         ),
         p_mae_w=dispatch("p_mae_w"),
         p_rmse_w=dispatch("p_rmse_w"),
@@ -390,5 +382,5 @@ def aggregate_opf(evaluations: Sequence[OPFScenarioEvaluation]) -> OPFMetrics:
         q_mae_var=dispatch("q_mae_var"),
         q_rmse_var=dispatch("q_rmse_var"),
         q_max_var=dispatch("q_max_var"),
-        p_rel_l1=_defined([e.dispatch.p_rel_l1 for e in evaluations]),
+        p_rel_l1=ValueSummary.of(_defined([e.dispatch.p_rel_l1 for e in evaluations])),
     )

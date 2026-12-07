@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from gridfm_datakit_distr.evaluation import (
     OPFDispatch,
     OPFScenarioEvaluation,
     OPFScenarioSpec,
+    ValueSummary,
     aggregate_opf,
     dispatch_error,
     evaluate_opf_dispatch,
@@ -116,6 +119,15 @@ def test_inverter_and_control_bounds() -> None:
     out_of_service = replace(inside, dg_q_var=arr(0.0, 1.0))
     assert inverter_excess(spec, out_of_service) == 0.0
     assert control_bound_excess(spec, out_of_service) == math.inf
+    # within zero_tol_va (the NLP's round-off) such a unit is at zero output, above it not
+    round_off = replace(inside, pv_p_w=arr(4e3, -1e-9), pv_q_var=arr(-2e3, 1e-9),
+                        dg_q_var=arr(0.0, 1e-9))  # fmt: skip
+    assert inverter_excess(spec, round_off) == math.inf
+    assert control_bound_excess(spec, round_off) == math.inf
+    assert inverter_excess(spec, round_off, zero_tol_va=1e-6) == 0.0
+    assert control_bound_excess(spec, round_off, zero_tol_va=1e-6) == 0.0
+    assert inverter_excess(spec, zero_rated, zero_tol_va=1e-6) == math.inf  # 1 mvar
+    assert control_bound_excess(spec, out_of_service, zero_tol_va=1e-6) == math.inf  # 1 var
     # a non-finite control is within no bound: infinite, as the bounds are always defined
     not_finite = replace(inside, pv_p_w=arr(math.nan, 0.0))
     assert inverter_excess(spec, not_finite) == math.inf
@@ -163,11 +175,14 @@ def test_aggregate_opf() -> None:
     assert m.inverter_excess_pu.max == 0.5
     assert m.control_bound_excess_pu.max == math.inf
     assert m.objective_gap_abs.count == 3
-    assert m.objective_gap_abs.max == 3.0  # absolute values
+    assert (m.objective_gap_abs.min, m.objective_gap_abs.max) == (-3.0, 1.0)  # signed
+    assert m.objective_gap_abs.mean == pytest.approx(-2.0 / 3)
+    assert m.objective_gap_rel.min == -0.03  # an infeasible dispatch undercutting the label
     assert m.feasible_objective_gap_rel.count == 1
     assert m.feasible_objective_gap_rel.max == 0.01
     assert m.p_mae_w.count == 4
     assert m.p_mae_w.max == 10.0
+    assert (m.p_rmse_w.min, m.p_rmse_w.p50, m.p_rmse_w.mean) == (0.0, 0.0, 2.5)
     data = json.loads(json.dumps(m.to_dict()))
     assert data["feasibility_rate"] == 0.25
     assert data["voltage_excess_pu"]["count"] == 3
@@ -177,12 +192,39 @@ def test_aggregate_opf() -> None:
     nan_dispatch = DispatchError(nan, nan, nan, nan, nan, nan, nan)
     m = aggregate_opf([*evaluations, evaluation(feasible=False, dispatch=nan_dispatch)])
     assert m.p_mae_w.count == 5
-    assert math.isnan(m.p_mae_w.mae)
+    assert math.isnan(m.p_mae_w.mean)
+    assert math.isnan(m.p_mae_w.max)
     assert m.p_rel_l1.count == 4
     empty = aggregate_opf([])
     assert empty.n_scenarios == 0
     assert math.isnan(empty.convergence_rate)
     assert empty.p_max_w.count == 0
+
+
+def test_value_summary_keeps_the_sign() -> None:
+    s = ValueSummary.of(np.array([-3.0, 1.0, 0.0, 2.0]))
+    assert s.count == 4
+    assert (s.mean, s.min, s.max) == (0.0, -3.0, 2.0)
+    assert (s.p05, s.p50, s.p95, s.p99) == (-3.0, 0.0, 2.0, 2.0)  # values of the sample
+    assert ValueSummary.of(np.arange(1, 101)).p05 == 5.0
+    empty = ValueSummary.of(np.zeros(0))
+    assert empty.count == 0
+    assert all(math.isnan(getattr(empty, k)) for k in ("mean", "min", "p05", "p50", "max"))
+    with_nan = ValueSummary.of(np.array([1.0, math.nan]))
+    assert with_nan.count == 2
+    assert all(math.isnan(getattr(with_nan, k)) for k in ("mean", "min", "p50", "p99", "max"))
+    unbounded = ValueSummary.of(np.array([-np.inf, np.inf]))  # no warning
+    assert (unbounded.min, unbounded.max) == (-np.inf, np.inf)
+    assert math.isnan(unbounded.mean)
+
+
+def test_the_verification_imports_no_casadi() -> None:
+    code = (
+        "import sys, gridfm_datakit_distr.opf.verify, gridfm_datakit_distr.evaluation.opf\n"
+        "bad = [m for m in sys.modules if m.split('.')[0] in ('casadi', 'juliacall')]\n"
+        "assert not bad, bad\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 # ------------------------------------------------------------------------ OpenDSS, no CasADi
@@ -374,6 +416,22 @@ def test_the_outputs_come_back_also_without_convergence(lv: Feeder) -> None:
     ctx.command("Set Mode=Snap")
     assert ctx.solve().converged
     np.testing.assert_allclose(lv.voltages(), v_before, rtol=0, atol=1e-9)
+
+
+def test_the_outputs_come_back_also_on_an_error(
+    lv: Feeder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = lv.prepared.ctx
+    before = lv.outputs(PV)
+
+    def broken() -> None:
+        raise RuntimeError("engine failure")
+
+    monkeypatch.setattr(ctx, "solve", broken)
+    d = OPFDispatch(arr(25e3, 25e3), arr(1e3, -1e3))
+    with pytest.raises(RuntimeError, match="engine failure"):
+        evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), d)
+    assert lv.outputs(PV) == before
 
 
 def test_dispatches_of_the_wrong_size_are_refused(lv: Feeder) -> None:

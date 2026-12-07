@@ -137,7 +137,9 @@ dataset: the units' names, available power, rating and reactive limit (`scenario
 `opf/opf_der.q_max_var`; a generator's available capacity is the bound of its `p` and `q`), the
 costs (`opf/opf_meta.source_c1`, `source_c2`, `opf/opf_der.c1`, `c2`), the source voltage
 (`scenario_meta`), the voltage bounds, and the label's objective and dispatch
-(`opf/opf_meta.objective`, `opf/opf_der.p_w`, `q_var`).
+(`opf/opf_meta.objective`, `opf/opf_der.p_w`, `q_var`). Its optional `s_base_va` is the power
+base of the label's NLP: the power of ten at or below a tenth of the customers' total nominal
+`|S|`, at least 1 kVA (`opf.problem.power_base`, [OPF labels](opf.md)).
 
 Per scenario (`OPFScenarioEvaluation`):
 
@@ -149,12 +151,14 @@ Per scenario (`OPFScenarioEvaluation`):
   current above it, per unit of it), inverters (`|p + jq|` above the rating, per unit of it), and
   control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV unit per unit of its rating;
   `0 ≤ p ≤ p_max`, `0 ≤ q ≤ p_max` of a generator per unit of `p_max`). A unit rated 0 (or a
-  generator out of service) has an infinite excess at any nonzero output, and a non-finite
-  control an infinite excess. The voltage,
+  generator out of service) has an infinite excess at any output beyond `tol_pu · s_base_va`,
+  the round-off the NLP leaves there and the label's verification accepts (at any nonzero
+  output when `s_base_va` is not given), and a non-finite control an infinite excess. The voltage,
   transformer and line excesses are NaN when the power flow does not converge;
 - the objective `Σ c2 p² + c1 p` over the source (the active power it delivers at the solved
-  voltages), the PV units and the generators, and its gap to the label's objective, absolute and
-  relative (`gap / max(|objective_label|, 1)`);
+  voltages), the PV units and the generators, and its signed gap to the label's objective
+  (negative when the prediction is cheaper), absolute and relative
+  (`gap / max(|objective_label|, 1)`);
 - the dispatch error against the label: MAE, RMSE and maximum of `p` (W) and `q` (var), and
   `p_rel_l1 = Σ |Δp| / Σ |p_label|`. It needs no power flow (`dispatch_error`).
 
@@ -164,3 +168,10 @@ the feasible scenarios alone (`feasible_objective_gap_rel`: an infeasible dispat
 the label's objective), and the distribution over scenarios of each dispatch error (NaN when a
 prediction is not finite; `p_rel_l1` over the scenarios where it is defined). Score OPF
 predictions on the splits made with `task="opf"`.
+
+The excesses are summarised as the power-flow errors are (`count`, `mae`, `rmse`, `p99`, `max`
+of their absolute values). The objective gaps and the dispatch errors are per-scenario values
+summarised as a distribution over scenarios, signs kept: `count`, `mean`, `min`, `p05`, `p50`,
+`p95`, `p99` (each the smallest value with at least that share of the values at or below it)
+and `max`, NaN without values (`ValueSummary`). A negative `objective_gap_abs.min` is a
+prediction cheaper than its label, feasible or not.

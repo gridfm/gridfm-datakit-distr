@@ -8,6 +8,7 @@ from gridfm_datakit_distr.evaluation.metrics import (
     ErrorSummary,
     PFMetrics,
     PFScenarioEvaluation,
+    ValueSummary,
     aggregate_pf,
     evaluate_pf_scenario,
 )
@@ -44,6 +45,7 @@ __all__ = [
     "PFMetrics",
     "PFScenarioEvaluation",
     "SplitRegime",
+    "ValueSummary",
     "aggregate_opf",
     "aggregate_pf",
     "dispatch_error",

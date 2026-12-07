@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -11,6 +12,7 @@ pytest.importorskip("casadi")
 
 from pathlib import Path
 
+from gridfm_datakit_distr.evaluation import OPFDispatch, OPFScenarioSpec, evaluate_opf_dispatch
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
@@ -109,6 +111,33 @@ def test_a_unit_rated_at_zero_verifies_at_zero_output(case: Case, s_base_va: flo
     result = zero_rated(replace(case, problem=problem))
     check = verify(case.prepared.ctx, case.prepared.model, problem, result)
     assert check.verified, check.reason
+
+
+@pytest.mark.parametrize("s_base_va", [S_BASE_VA, 1e6])
+def test_a_verified_label_with_a_unit_rated_at_zero_is_feasible(
+    case: Case, s_base_va: float
+) -> None:
+    """The evaluation accepts the round-off the verification accepts on a unit rated 0 VA,
+    given the NLP's power base; without it any output there is an infinite excess."""
+    problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=s_base_va)
+    result = zero_rated(replace(case, problem=problem))
+    ctx, model = case.prepared.ctx, case.prepared.model
+    assert verify(ctx, model, problem, result).verified
+    assert np.hypot(result.pv_p_w[0], result.pv_q_var[0]) > 0  # the round-off under test
+    label = OPFDispatch(result.pv_p_w, result.pv_q_var)
+    spec = OPFScenarioSpec(
+        pv_names=problem.pv_names, dg_names=(), pv_p_avail_w=np.array([2e3, 2e3]),
+        pv_s_rated_va=result.pv_s_rated_va, pv_q_max_var=result.pv_s_rated_va,
+        dg_p_max_w=np.zeros(0), source_c1=1.0, source_c2=0.0, der_c1=np.zeros(2),
+        der_c2=np.zeros(2), source_v_pu=1.0, vmin_pu=VMIN_PU, vmax_pu=VMAX_PU,
+        label_objective=result.objective, label_dispatch=label, s_base_va=s_base_va,
+    )  # fmt: skip
+    e = evaluate_opf_dispatch(ctx, model, case.source, spec, label)
+    assert e.feasible
+    assert e.inverter_excess_pu == e.control_bound_excess_pu == 0.0
+    strict = evaluate_opf_dispatch(ctx, model, case.source, replace(spec, s_base_va=None), label)
+    assert strict.inverter_excess_pu == math.inf
+    assert not strict.feasible
 
 
 def test_a_unit_rated_at_zero_fails_verification_with_nonzero_output(case: Case) -> None:
