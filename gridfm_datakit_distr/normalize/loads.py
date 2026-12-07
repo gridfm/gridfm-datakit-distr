@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
 
 
 class LoadNormalisationError(RuntimeError):
-    """An edit did not take effect."""
+    """An edit did not take effect, or a load's loadshape cannot be used."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +91,81 @@ class BaseLoads:
     """SHA-256 of the newline-joined ``Edit`` commands (one per load)."""
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class ShapedLoad:
+    """An enabled load and the multipliers of its daily (else yearly) loadshape, as compiled."""
+
+    name: str
+    """The load's name, without ``Load.``."""
+    kw: float
+    kvar: float
+    shape: str
+    """The loadshape's name; empty when the load has neither (the multipliers are then empty)."""
+    pmult: NDArray[np.float64]
+    qmult: NDArray[np.float64] | None
+    """None without a Q curve: Q then keeps the load's kvar/kW ratio, as in OpenDSS."""
+    use_actual: bool
+    """The multipliers are kW and kvar; otherwise they scale the load's kW and kvar."""
+    interval_s: float
+
+
+def read_loadshapes(ctx: DssContext) -> list[ShapedLoad]:
+    """Every enabled load (``Loads.First/Next`` skips disabled ones), in engine order, with its
+    daily, else yearly, loadshape. A shape with no points or with a Q curve of another length
+    raises :class:`LoadNormalisationError`: OpenDSS reads ``mult`` only after ``npts``, and a
+    shape without points reads as one multiplier 0, a load silently off."""
+    api = ctx.api
+    loads: list[tuple[str, float, float, str]] = []
+    with ctx.engine_call("Loads"):
+        i = api.Loads.First()
+        while i > 0:
+            shape = str(api.Loads.Daily()) or str(api.Loads.Yearly())
+            loads.append((str(api.Loads.Name()), float(api.Loads.kW()), float(api.Loads.kvar()),
+                          shape))  # fmt: skip
+            i = api.Loads.Next()
+    out = []
+    for name, kw, kvar, shape in loads:
+        if not shape:
+            out.append(ShapedLoad(name, kw, kvar, "", np.zeros(0), None, False, 0.0))
+            continue
+        with ctx.engine_call(f"LoadShape {shape}"):
+            api.LoadShape.Name(shape)
+            npts = int(api.LoadShape.Npts())
+            pmult = np.asarray(api.LoadShape.PMult(), dtype=np.float64)
+            qmult = np.asarray(api.LoadShape.QMult(), dtype=np.float64)
+            actual = bool(api.LoadShape.UseActual())
+            interval = float(api.LoadShape.SInterval())
+        # QMult() reads [0.0] when the shape has no Q curve; the property text is empty.
+        has_q = bool(ctx.command(f"? LoadShape.{shape}.qmult").strip())
+        if npts == 0 or pmult.size == 0:
+            raise LoadNormalisationError(f"LoadShape.{shape} of Load.{name} has no points")
+        if has_q and qmult.size != pmult.size:
+            raise LoadNormalisationError(
+                f"LoadShape.{shape}: {qmult.size} Q points, {pmult.size} P"
+            )
+        out.append(ShapedLoad(name, kw, kvar, shape, pmult, qmult if has_q else None, actual,
+                              interval))  # fmt: skip
+    return out
+
+
+def profile_interval(loads: Sequence[ShapedLoad]) -> int | None:
+    """The interval (s) of the multi-point shapes of ``loads``, None without one; a non-positive
+    or fractional interval, or different ones, raise :class:`LoadNormalisationError`. One-point
+    shapes are constants and have none."""
+    intervals = set()
+    for load in loads:
+        if load.pmult.size < 2:
+            continue
+        if load.interval_s <= 0 or load.interval_s != round(load.interval_s):
+            raise LoadNormalisationError(
+                f"LoadShape.{load.shape}: interval {load.interval_s} s is not a whole second"
+            )
+        intervals.add(int(load.interval_s))
+    if len(intervals) > 1:
+        raise LoadNormalisationError(f"loadshapes with different intervals {sorted(intervals)} s")
+    return intervals.pop() if intervals else None
+
+
 def loads_at_coincident_peak(ctx: DssContext) -> BaseLoads:
     """Set each enabled load's base kW and kvar to ``c`` times the mean of its loadshape.
 
@@ -99,53 +176,37 @@ def loads_at_coincident_peak(ctx: DssContext) -> BaseLoads:
     one-point shapes are constants (as the ``network_loadshapes`` provider reads them). Each mean is
     over the load's whole shape.
 
-    The daily loadshape, else the yearly one. With ``UseActual`` the multipliers are kW and kvar;
-    otherwise they scale the load's base values. Without a Q curve the load keeps its kvar/kW
-    ratio, as OpenDSS does along the curve. A load without a loadshape raises: the source gives
-    no operating point for it.
+    Loadshapes as :func:`read_loadshapes` reads them. A load without a loadshape raises: the source
+    gives no operating point for it; so do loads whose means sum to no positive power.
     """
     api = ctx.api
-    loads: list[tuple[str, float, float, str]] = []
-    with ctx.engine_call("Loads"):
-        i = api.Loads.First()
-        while i > 0:
-            shape = str(api.Loads.Daily()) or str(api.Loads.Yearly())
-            loads.append((str(api.Loads.Name()), float(api.Loads.kW()), float(api.Loads.kvar()),
-                          shape))  # fmt: skip
-            i = api.Loads.Next()
+    loads = read_loadshapes(ctx)
     p_kw: list[np.ndarray] = []
     means: list[tuple[float, float]] = []
-    intervals = set()
-    for name, kw, kvar, shape in loads:
-        if not shape:
-            raise LoadNormalisationError(f"Load.{name} has no daily or yearly loadshape")
-        with ctx.engine_call(f"LoadShape {shape}"):
-            api.LoadShape.Name(shape)
-            actual = bool(api.LoadShape.UseActual())
-            p = np.asarray(api.LoadShape.PMult(), dtype=float) * (1.0 if actual else kw)
-            q = np.asarray(api.LoadShape.QMult(), dtype=float)
-            interval = float(api.LoadShape.SInterval())
-        # QMult() reads [0.0] when the shape has no Q curve; the property text is empty.
-        has_q = bool(ctx.command(f"? LoadShape.{shape}.qmult").strip())
-        if p.size == 0:
-            raise LoadNormalisationError(f"LoadShape.{shape} of Load.{name} has no points")
-        if p.size > 1:
-            intervals.add(interval)
+    for load in loads:
+        if not load.shape:
+            raise LoadNormalisationError(f"Load.{load.name} has no daily or yearly loadshape")
+        p = load.pmult * (1.0 if load.use_actual else load.kw)
         kw_mean = float(p.mean())
-        if has_q:
-            kvar_mean = float(q.mean()) * (1.0 if actual else kvar)
+        if load.qmult is not None:
+            kvar_mean = float(load.qmult.mean()) * (1.0 if load.use_actual else load.kvar)
         else:
-            kvar_mean = kw_mean * kvar / kw if kw else 0.0
+            kvar_mean = kw_mean * load.kvar / load.kw if load.kw else 0.0
         p_kw.append(p)
         means.append((kw_mean, kvar_mean))
-    if len(intervals) > 1:
-        raise LoadNormalisationError(f"loadshapes with different intervals {sorted(intervals)} s")
+    interval = profile_interval(loads)
+    total_mean = sum(kw for kw, _ in means)
+    if total_mean <= 0:
+        raise LoadNormalisationError(
+            f"the loads' mean P sums to {total_mean} kW: no coincident peak to scale to"
+        )
     n = min((p.size for p in p_kw if p.size > 1), default=1)
     peak = sum((p[:n] if p.size > 1 else p[0] for p in p_kw), start=np.zeros(n)).max()
-    ratio = float(peak / sum(kw for kw, _ in means))
+    ratio = float(peak / total_mean)
     commands = []
     total_kw = total_kvar = 0.0
-    for (name, _, _, _), (kw_mean, kvar_mean) in zip(loads, means, strict=True):
+    for load, (kw_mean, kvar_mean) in zip(loads, means, strict=True):
+        name = load.name
         kw_new, kvar_new = ratio * kw_mean, ratio * kvar_mean
         command = f"Edit Load.{name} kW={kw_new!r} kvar={kvar_new!r}"
         ctx.command(command)
@@ -160,10 +221,10 @@ def loads_at_coincident_peak(ctx: DssContext) -> BaseLoads:
     digest = hashlib.sha256("\n".join(commands).encode()).hexdigest()
     return BaseLoads(
         n_loads=len(loads),
-        total_kw_before=sum(kw for _, kw, _, _ in loads),
+        total_kw_before=sum(load.kw for load in loads),
         total_kw=total_kw,
         total_kvar=total_kvar,
         coincident_peak_ratio=ratio,
-        window_h=n * intervals.pop() / 3600 if intervals else 0.0,
+        window_h=n * interval / 3600 if interval is not None else 0.0,
         commands_sha256=digest,
     )

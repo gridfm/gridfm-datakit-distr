@@ -13,6 +13,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.networks.catalog import CatalogError, Network, load_catalog
 from gridfm_datakit_distr.networks.compile import PREFIX_SUFFIX, compile_network, master_prefix
 from gridfm_datakit_distr.normalize.loads import LoadNormalisationError, loads_at_coincident_peak
+from gridfm_datakit_distr.scenarios.profiles.base import ProfileError
 from gridfm_datakit_distr.scenarios.profiles.network_loadshapes import read_series
 
 # A master in the EDP style: network, then monitors and a daily simulation that writes files.
@@ -183,6 +184,43 @@ def test_a_load_without_loadshape_is_an_error(tmp_path: Path) -> None:
     ctx = DssContext.new()
     ctx.load(write(tmp_path, NETWORK + "New Load.d bus1=b.3 phases=1 kV=0.23 kW=1\r\n"))
     with pytest.raises(LoadNormalisationError, match=r"Load\.d has no daily or yearly loadshape"):
+        loads_at_coincident_peak(ctx)
+
+
+def test_a_loadshape_without_points_is_an_error(tmp_path: Path) -> None:
+    """``mult`` before ``npts``: OpenDSS keeps no point and reads one multiplier 0."""
+    empty = (
+        "New Loadshape.e interval=1 mult=(1 2)\r\n"
+        "New Load.d bus1=b.1 phases=1 kV=0.23 kW=1 kvar=0 model=1 daily=e\r\n"
+    )
+    ctx = DssContext.new()
+    ctx.load(write(tmp_path / "src", NETWORK + empty))
+    with pytest.raises(LoadNormalisationError, match=r"LoadShape\.e of Load\.d has no points"):
+        loads_at_coincident_peak(ctx)
+    network = Network(id="t/e", source="src", master="master.dss")
+    with pytest.raises(ProfileError, match=r"t/e: LoadShape\.e of Load\.d has no points"):
+        read_series(network, root=tmp_path)
+
+
+def test_a_q_curve_of_another_length_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine pads or cuts ``qmult`` to ``npts``; a reading of another length still fails."""
+    ctx = DssContext.new()
+    ctx.load(write(tmp_path, NETWORK))
+    monkeypatch.setattr(type(ctx.api.LoadShape), "QMult", lambda self: [0.1])
+    with pytest.raises(LoadNormalisationError, match=r"LoadShape\.mult: 1 Q points, 4 P"):
+        loads_at_coincident_peak(ctx)
+
+
+def test_loads_without_power_have_no_coincident_peak(tmp_path: Path) -> None:
+    zero = (
+        "New Loadshape.z npts=2 interval=1 mult=(0 0)\r\n"
+        "New Load.z bus1=b.1 phases=1 kV=0.23 kW=1 kvar=0 model=1 daily=z\r\n"
+    )
+    ctx = DssContext.new()
+    ctx.load(write(tmp_path, NETWORK.split("New Loadshape")[0] + zero))
+    with pytest.raises(LoadNormalisationError, match=r"mean P sums to 0\.0 kW"):
         loads_at_coincident_peak(ctx)
 
 

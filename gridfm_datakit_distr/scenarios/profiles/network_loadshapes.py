@@ -27,6 +27,11 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import compile_network
+from gridfm_datakit_distr.normalize.loads import (
+    LoadNormalisationError,
+    profile_interval,
+    read_loadshapes,
+)
 from gridfm_datakit_distr.scenarios.profiles.base import Customer, LoadDraw, ProfileError
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 
@@ -115,55 +120,34 @@ def _read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
     """Compile ``network`` without coincident-peak base loads and read its loads' loadshapes."""
     ctx = DssContext.new()
     compile_network(ctx, network.model_copy(update={"base_loads": "as_is"}), root)
-    api = ctx.api
-    loads: list[tuple[str, float, float, str]] = []
-    i = api.Loads.First()
-    while i:
-        shape = str(api.Loads.Daily()) or str(api.Loads.Yearly())
-        if api.CktElement.Enabled() and shape:
-            kw, kvar = float(api.Loads.kW()), float(api.Loads.kvar())
-            loads.append((f"Load.{api.Loads.Name()}", kw, kvar, shape))
-        i = api.Loads.Next()
+    try:
+        loads = sorted(
+            (load for load in read_loadshapes(ctx) if load.shape), key=lambda load: load.name
+        )
+        interval = profile_interval(loads)
+    except LoadNormalisationError as exc:
+        raise ProfileError(f"{network.id}: {exc}") from exc
     if not loads:
         raise ProfileError(f"{network.id}: no load has a daily or yearly loadshape")
     profiles: dict[str, tuple[NDArray[np.float64], NDArray[np.float64]]] = {}
     constants: dict[str, tuple[float, float]] = {}
-    intervals = set()
-    for name, kw, kvar, shape in sorted(loads):
-        api.LoadShape.Name(shape)
-        mult = np.asarray(api.LoadShape.PMult(), dtype=np.float64)
-        actual = bool(api.LoadShape.UseActual())
-        has_q = bool(ctx.command(f"? LoadShape.{shape}.qmult").strip())
-        interval = float(api.LoadShape.SInterval())
-        p = 1e3 * mult * (1.0 if actual else kw)
-        if has_q:
-            qmult = np.asarray(api.LoadShape.QMult(), dtype=np.float64)
-            if qmult.size != mult.size:
-                raise ProfileError(
-                    f"{network.id}: LoadShape.{shape}: {qmult.size} Q points, {mult.size} P"
-                )
-            q = 1e3 * qmult * (1.0 if actual else kvar)
+    for load in loads:
+        name = f"Load.{load.name}"
+        p = 1e3 * load.pmult * (1.0 if load.use_actual else load.kw)
+        if load.qmult is not None:
+            q = 1e3 * load.qmult * (1.0 if load.use_actual else load.kvar)
         else:
-            q = p * (kvar / kw if kw else 0.0)
-        if mult.size == 1:
+            q = p * (load.kvar / load.kw if load.kw else 0.0)
+        if load.pmult.size == 1:
             constants[name] = (float(p[0]), float(q[0]))
-            continue
-        if interval <= 0 or interval != round(interval):
-            raise ProfileError(
-                f"{network.id}: LoadShape.{shape}: interval {interval} s is not a whole second"
-            )
-        intervals.add(int(interval))
-        profiles[name] = (p, q)
-    if len(intervals) > 1:
-        raise ProfileError(
-            f"{network.id}: loadshapes with different intervals {sorted(intervals)} s"
-        )
-    if not profiles:
+        else:
+            profiles[name] = (p, q)
+    if interval is None:
         raise ProfileError(f"{network.id}: no load has a loadshape of more than one point")
     n = min(p.size for p, _ in profiles.values())
     names = tuple(sorted(profiles))
     return LoadshapeSeries(
-        interval_s=intervals.pop(),
+        interval_s=interval,
         names=names,
         p_w=np.array([profiles[c][0][:n] for c in names]),
         q_var=np.array([profiles[c][1][:n] for c in names]),
