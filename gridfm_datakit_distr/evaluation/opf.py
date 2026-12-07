@@ -49,6 +49,7 @@ from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
     line_loading,
     rated_lines,
+    rated_transformers,
     relative_excess,
     transformer_loading,
     voltage_excess,
@@ -275,11 +276,7 @@ def evaluate_opf_dispatch(
     v, report = solved
     setpoints_ok = report.passes()
     voltage = voltage_excess(model, v, *vpn_bounds(model, spec.vmin_pu, spec.vmax_pu))
-    transformers = [
-        transformer_loading(e, v)
-        for e in model.elements
-        if e.enabled and e.element_class == "transformer" and e.rating_va
-    ]
+    transformers = [transformer_loading(e, v) for e in rated_transformers(model)]
     transformer = max(max(transformers, default=0.0) - 1.0, 0.0)
     line = max(max((line_loading(e, v) for e in rated_lines(model)), default=0.0) - 1.0, 0.0)
     p_source = source_active_power(

@@ -16,7 +16,6 @@ from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.opf.support import (
-    floating_buses,
     line_loading,
     rated_lines,
     transformer_loading,
@@ -92,7 +91,7 @@ def test_a_zone_tied_to_ground_by_a_convention_only_is_covered_and_marked(tmp_pa
 
 def test_a_zone_tied_to_ground_by_line_capacitance_only_is_not_covered(tmp_path: Path) -> None:
     model = model_of(tmp_path, MV_LV_FLOATING_CAPACITIVE)
-    assert floating_buses(model) == ["c", "lv"]
+    assert sorted({model.nodes[i].bus for z in floating_zones(model) for i in z}) == ["c", "lv"]
     assert conventional_zones(model) == []
     reason = unsupported_reason(model)
     assert reason is not None

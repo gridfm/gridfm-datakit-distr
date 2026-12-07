@@ -87,7 +87,7 @@ def test_the_dispatch_of_a_curtailing_case_verifies(network_master: Callable[[st
     network_master(NETWORK)
     prepared, problem, result = curtailing_case()
     assert result.solved
-    check = verify(prepared.ctx, prepared.model, problem, result)
+    check = verify(prepared.ctx, prepared.model, problem.bounds, result)
     assert check.verified, check.reason
     assert check.max_dv_pu <= TOLERANCE_PU
     assert check.max_bound_excess_pu <= TOLERANCE_PU

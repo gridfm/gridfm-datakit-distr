@@ -50,6 +50,7 @@ from gridfm_datakit_distr.networks.prepare import PrepareOptions, load_network
 from gridfm_datakit_distr.opf.support import (
     line_loading,
     rated_lines,
+    rated_transformers,
     transformer_loading,
     vpn_bounds,
 )
@@ -178,9 +179,7 @@ def dg_capacity(
     engine = [index[f"{DG_PREFIX}_{c.name}".lower()] for c in sites]
     positions = ctx.ynode_positions(n.opendss_node for n in model.nodes)
     pairs, _, v_hi = vpn_bounds(model, 0.0, vmax_pu)
-    transformers = [
-        e for e in model.elements if e.enabled and e.element_class == "transformer" and e.rating_va
-    ]
+    transformers = rated_transformers(model)
     lines = rated_lines(model)
     rated = transformers + lines  # the order of the ratios after the voltage's
 

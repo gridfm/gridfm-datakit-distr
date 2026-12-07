@@ -40,6 +40,7 @@ import pyarrow.parquet as pq
 from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.model.ids import split_scenario_id
+from gridfm_datakit_distr.opf.support import LABEL_STATUSES
 
 SplitRegime = Literal[
     "in_distribution",
@@ -54,7 +55,7 @@ SPLITS = ("train", "val", "test")
 DEFAULT_FRACTIONS = (0.70, 0.15, 0.15)
 DEFAULT_VAL_FRACTION = 0.15 / (0.70 + 0.15)
 """Share of val among the scenarios outside a held-out test set: the default fractions' ratio."""
-OPF_LABEL_STATUSES = frozenset({"Solve_Succeeded", "fixed_feasible"})
+OPF_LABEL_STATUSES = LABEL_STATUSES
 """``opf/opf_meta.opf_status`` values that carry an OPF label."""
 PF_LABEL_STATUS = "converged"
 

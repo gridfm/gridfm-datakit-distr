@@ -60,18 +60,19 @@ import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, negative_sequence
 from gridfm_datakit_distr.opf.support import (
-    BESS_UNIT,
-    DG_UNIT,
+    SOLVED,
+    build_bounds,
     coils,
+    enabled_by_name,
+    generator_units,
     ideal_grounds,
     live_source,
     rated_lines,
+    rated_transformers,
     unsupported_reason,
-    vpn_bounds,
 )
 
 S_BASE_VA = 1e3
@@ -82,9 +83,6 @@ IPOPT_OPTIONS: dict[str, Any] = {"tol": 1e-9, "max_iter": 3000, "bound_relax_fac
 ``max(1, |bound|)``, a relative ``1e-8 (s_base / S)^2`` on an inverter circle in units of the
 power base (5.6e-4 on ``|S|`` for 30 kVA under 10 MVA). Writing the circle per unit of the rating
 instead cost EDP rural 11 of its 139 solved labels; unrelaxed, 153 of 200 solve (job 130114)."""
-SOLVED = "Solve_Succeeded"
-"""The only Ipopt status that counts as solved."""
-
 
 FloatArray = NDArray[np.float64]
 
@@ -158,84 +156,123 @@ class OPFProblem:
     ) -> None:
         """``vmin_pu``, ``vmax_pu``: bounds of the phase-to-neutral voltage magnitudes, per unit
         of each phase node's nominal line-to-neutral voltage, and of the phase-to-phase ones in a
-        zone whose voltage to ground is a numerical convention (:func:`vpn_bounds`);
+        zone whose voltage to ground is a numerical convention
+        (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`);
         ``time_limit_s``: wall-clock limit of one solve (s); ``s_base_va``: power base of the NLP's
         scaling (:func:`power_base`), with no effect on the problem itself."""
         reason = unsupported_reason(model)
         if reason is not None:
             raise ValueError(f"{model.variant_id} is outside the OPF's scope: {reason}")
-        self.pairs, self.vpn_lo_v, self.vpn_hi_v = vpn_bounds(model, vmin_pu, vmax_pu)
-        """Phase and neutral node (or second phase) of every bounded voltage, and its bounds (V)."""
-        self.conventional = [np.array(z, dtype=np.int64) for z in conventional_zones(model)]
+        self.bounds = build_bounds(model, vmin_pu, vmax_pu, s_base_va)
+        """The bounds the verification of a dispatch and the labels read."""
+        pv_share = self._set_devices(model)
+        n, vb = self._n, self._vb
+        cl, cg = _incidence(n, self._lb, vb), _incidence(n, self._gb, vb)
+        scaled = self._scaled_source(model, source)
+        x, par, f, h = self._device_rows(scaled, cl, cg, pv_share, rated_transformers(model))
+        a_kcl, b_kcl = self._kcl(model, scaled, cl, cg)
+        self._solver = self._nlp(x, par, f, h, a_kcl, b_kcl, rated_lines(model), time_limit_s)
+        base_p = vb[self.pairs[:, 0]]
+        self._vpn2 = ((self.vpn_lo_v / base_p) ** 2, (self.vpn_hi_v / base_p) ** 2)
+
+    @property
+    def pv_names(self) -> tuple[str, ...]:
+        """PV generators by name: the order of the variant's PV units."""
+        return self.bounds.pv_names
+
+    @property
+    def dg_names(self) -> tuple[str, ...]:
+        """Dispatchable generators by name, the controls after the PV units: the order of the
+        network's DG."""
+        return self.bounds.dg_names
+
+    @property
+    def pairs(self) -> NDArray[np.int64]:
+        """Phase and neutral node (or second phase) of every bounded voltage."""
+        return self.bounds.pairs
+
+    @property
+    def vpn_lo_v(self) -> FloatArray:
+        """Lower bound of each pair's voltage magnitude (V)."""
+        return self.bounds.vpn_lo_v
+
+    @property
+    def vpn_hi_v(self) -> FloatArray:
+        """Upper bound of each pair's voltage magnitude (V)."""
+        return self.bounds.vpn_hi_v
+
+    @property
+    def conventional(self) -> list[NDArray[np.int64]]:
         """Zones whose voltage to ground is a numerical convention: only differences count."""
-        generators = _devices(model, "generator")
-        bess = [e for e in generators if e.name.lower().startswith(BESS_UNIT)]
-        dgs = [e for e in generators if e.name.lower().startswith(DG_UNIT)]
-        pvs = [e for e in generators if not e.name.lower().startswith((BESS_UNIT, DG_UNIT))]
-        loads = _devices(model, "load")
+        return self.bounds.conventional
+
+    @property
+    def transformer_names(self) -> tuple[str, ...]:
+        """Transformers whose coil loading is bounded by their rating."""
+        return self.bounds.transformer_names
+
+    @property
+    def line_names(self) -> tuple[str, ...]:
+        """Lines and switches whose conductor currents are bounded by their ampacity."""
+        return self.bounds.line_names
+
+    @property
+    def s_base_va(self) -> float:
+        """Power base of the NLP's scaling (VA)."""
+        return self.bounds.s_base_va
+
+    def _set_devices(self, model: ElectricalModel) -> sp.csr_matrix:
+        """The loads (storage units after the customers) and the controls (PV units, then DG)
+        with their branches, the node bases and the ideal grounds; returns the controls'
+        ``(branches, controls)`` shares (:func:`_shares`)."""
+        pvs, bess, dgs = generator_units(model)
+        loads = enabled_by_name(model, "load")
         self.load_names = tuple(e.name for e in loads)
         """Load elements by name: the order of the scenario's customers."""
         self.bess_names = tuple(e.name for e in bess)
         """Storage generators by name, fixed injections: the order of the variant's units."""
         self._n_customers = len(loads)
         loads = loads + bess  # a storage unit is a load of minus its set-point
-        self.pv_names = tuple(e.name for e in pvs)
-        """PV generators by name: the order of the variant's PV units."""
-        self.dg_names = tuple(e.name for e in dgs)
-        """Dispatchable generators by name, the controls after the PV units: the order of the
-        network's DG."""
         self._n_pv = len(pvs)
         controls = pvs + dgs
-        rated = [e for e in _devices(model, "transformer") if e.rating_va]
-        self.transformer_names = tuple(e.name for e in rated)
-        """Transformers whose coil loading is bounded by their rating."""
-        lines = rated_lines(model)
-        self.line_names = tuple(e.name for e in lines)
-        """Lines and switches whose conductor currents are bounded by their ampacity."""
         n, nl, ng = model.n_nodes, len(loads), len(controls)
         lb, gb = _branches(model, loads), _branches(model, controls)
         self._lb, self._gb = lb, gb
         self._n, self._nl, self._ng = n, nl, ng
+        self._nlb, self._ngb = len(lb), len(gb)
         self._load_share = _shares(lb, nl)  # (branches, loads): 1 / n_branches
-        pv_share = _shares(gb, ng)
-        self.s_base_va = s_base_va
-        """Power base of the NLP's scaling (VA)."""
         # Per unit on each node's own base voltage and s_base: Y_pu = D Y D / s_base, D the
         # diagonal of the bases; a device's current is per unit of its first node's base.
-        vb = model.base_v()
-        self._vb = vb
-        grounded = ideal_grounds(model)
-        self._grounded = grounded
+        self._vb = model.base_v()
+        self._grounded = ideal_grounds(model)
+        return _shares(gb, ng)
+
+    def _scaled_source(self, model: ElectricalModel, source: Source) -> _ScaledSource:
+        """The source the NLP sees (:func:`live_source`) per unit, and the flat start."""
+        vb = self._vb
         source = live_source(model, source)
         src = source.nodes
         e = source.e_v / vb[src]  # pu at 1 pu
         three_phase = source.e_v.shape == (3,)
         en = negative_sequence(source.e_v) / vb[src] if three_phase else np.zeros_like(e)
         self._three_phase = three_phase
-        ys = vb[src][:, None] * source.y_s * vb[src][None, :] / s_base_va
-        k = len(src)
-        ys_nodes = sp.csr_matrix((ys.ravel(), (np.repeat(src, k), np.tile(src, k))), shape=(n, n))
-        scale = sp.diags(vb)
-        y = (scale @ sp.csr_matrix(model.ybus()) @ scale / s_base_va + ys_nodes).tocsc()
-        # Right-hand sides of the source rows, already in impedance form (Z_s Y_s E = E), real
-        # parts then imaginary parts; zero elsewhere. The negative sequence enters times
-        # w = wr + j wi: wr [re; im] + wi [-im; re].
-        b_kcl, b_wr, b_wi = np.zeros((3, 2 * n))
-        b_kcl[src], b_kcl[n + src] = e.real, e.imag
-        b_wr[src], b_wr[n + src] = en.real, en.imag
-        b_wi[src], b_wi[n + src] = -en.imag, en.real
+        ys = vb[src][:, None] * source.y_s * vb[src][None, :] / self.s_base_va
         self._e_node = _flat_start(model, source, e)
+        return _ScaledSource(src, ys, e, en)
 
-        nlb, ngb = len(lb), len(gb)
-        self._nlb, self._ngb = nlb, ngb
-        cl, cg = _incidence(n, lb, vb), _incidence(n, gb, vb)
-        zero = sp.csc_matrix((n, 2 * ng))
-        a_kcl = sp.bmat(
-            [[y.real, -y.imag, cl, None, -cg, None, zero],
-             [y.imag, y.real, None, cl, None, -cg, None]]
-        )  # fmt: skip
+    def _device_rows(
+        self,
+        s: _ScaledSource,
+        cl: sp.csc_matrix,
+        cg: sp.csc_matrix,
+        pv_share: sp.csr_matrix,
+        rated: Sequence[Element],
+    ) -> tuple[ca.SX, ca.SX, ca.SX, ca.SX]:
+        """The NLP's variables ``x`` and parameters in SX, its objective and its device rows
+        (branch powers, voltage magnitudes, inverter circles, transformer coils); also the
+        source's active power as a function of both."""
+        n, nlb, ngb, ng, vb = self._n, self._nlb, self._ngb, self._ng, self._vb
         d = _incidence(n, self.pairs, vb).T  # (V_p - V_n) / base_p per pair
-
         # Device rows, bounds and objective in SX; KCL and the line currents as sparse constants
         # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
         # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
@@ -253,18 +290,19 @@ class OPFProblem:
         ugr, ugi = ca.mtimes(_dm(cg.T), vr), ca.mtimes(_dm(cg.T), vi)
         dvr, dvi = ca.mtimes(_dm(d), vr), ca.mtimes(_dm(d), vi)
         share = _dm(pv_share)
+        e, en, src = s.e, s.en, s.nodes
         v_pu, wr, wi = par[0], par[1], par[2]
         er = v_pu * ca.DM(e.real) + wr * ca.DM(en.real) - wi * ca.DM(en.imag)
         ei = v_pu * ca.DM(e.imag) + wr * ca.DM(en.imag) + wi * ca.DM(en.real)
         dr, di = er - vr[src.tolist()], ei - vi[src.tolist()]
-        ysr, ysi = ca.DM(ys.real), ca.DM(ys.imag)
+        ysr, ysi = ca.DM(s.ys.real), ca.DM(s.ys.imag)
         isr = ca.mtimes(ysr, dr) - ca.mtimes(ysi, di)
         isi = ca.mtimes(ysi, dr) + ca.mtimes(ysr, di)
         p_src = ca.dot(er, isr) + ca.dot(ei, isi)
         p_k = ca.vertcat(p_src, gp)
         c1, c2 = par[3 : 4 + ng], par[4 + ng : 5 + 2 * ng]
         f = ca.dot(c1, p_k) + ca.dot(c2, p_k**2)
-        phases = [row for e in rated for row in _phase_loadings2(e, vb, vr, vi)]
+        phases = [row for xf in rated for row in _phase_loadings2(xf, vb, vr, vi)]
         h = ca.vertcat(
             ulr * lr + uli * li, uli * lr - ulr * li,  # load branch P, Q
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
@@ -274,15 +312,61 @@ class OPFProblem:
             *phases,  # (n |V_coil| |I_coil| / rating)^2
         )  # fmt: skip
         self._nt = len(phases)
-        m_line = _line_current_matrix(lines, vb, n)
+        self._p_source = ca.Function("p_source", [x, par], [p_src])
+        return x, par, f, h
+
+    def _kcl(
+        self, model: ElectricalModel, s: _ScaledSource, cl: sp.csc_matrix, cg: sp.csc_matrix
+    ) -> tuple[sp.csr_matrix, FloatArray]:
+        """The KCL rows of every node but an ideal ground in real form, ``A x = v_pu b_0 + wr b_1
+        + wi b_2``: ``A`` with the per-unit network and source admittances, the devices' branch
+        currents and the source rows in impedance form (:func:`_impedance_rows`), ``b`` the three
+        right-hand sides (rows)."""
+        n, ng, vb = self._n, self._ng, self._vb
+        src, ys, e, en = s.nodes, s.ys, s.e, s.en
+        k = len(src)
+        ys_nodes = sp.csr_matrix((ys.ravel(), (np.repeat(src, k), np.tile(src, k))), shape=(n, n))
+        scale = sp.diags(vb)
+        y = (scale @ sp.csr_matrix(model.ybus()) @ scale / self.s_base_va + ys_nodes).tocsc()
+        # Right-hand sides of the source rows, already in impedance form (Z_s Y_s E = E), real
+        # parts then imaginary parts; zero elsewhere. The negative sequence enters times
+        # w = wr + j wi: wr [re; im] + wi [-im; re].
+        b = np.zeros((3, 2 * n))
+        b_kcl, b_wr, b_wi = b
+        b_kcl[src], b_kcl[n + src] = e.real, e.imag
+        b_wr[src], b_wr[n + src] = en.real, en.imag
+        b_wi[src], b_wi[n + src] = -en.imag, en.real
+        zero = sp.csc_matrix((n, 2 * ng))
+        a_kcl = sp.bmat(
+            [[y.real, -y.imag, cl, None, -cg, None, zero],
+             [y.imag, y.real, None, cl, None, -cg, None]]
+        )  # fmt: skip
+        a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
+        grounded = self._grounded
+        keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
+        return a_kcl[keep], b[:, keep]
+
+    def _nlp(
+        self,
+        x: ca.SX,
+        par: ca.SX,
+        f: ca.SX,
+        h: ca.SX,
+        a_kcl: sp.csr_matrix,
+        b_kcl: FloatArray,
+        lines: Sequence[Element],
+        time_limit_s: float,
+    ) -> ca.Function:
+        """The Ipopt solver of the NLP in MX: the KCL rows (:meth:`_kcl`) and the line currents
+        as sparse constants, the device rows of :meth:`_device_rows`."""
+        n, nx = self._n, x.numel()
+        m_line = _line_current_matrix(lines, self._vb, n)
         self._nl_lim = m_line.shape[0]
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
-        a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
-        keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
-        a_keep = _dm(a_kcl[keep])
-        kcl = ca.mtimes(a_keep, xm) - pm[0] * ca.DM(b_kcl[keep])
-        g = ca.vertcat(kcl - pm[1] * ca.DM(b_wr[keep]) - pm[2] * ca.DM(b_wi[keep]), h_m)
+        a_keep = _dm(a_kcl)
+        kcl = ca.mtimes(a_keep, xm) - pm[0] * ca.DM(b_kcl[0])
+        g = ca.vertcat(kcl - pm[1] * ca.DM(b_kcl[1]) - pm[2] * ca.DM(b_kcl[2]), h_m)
         # Exact derivatives written out (KCL constant, device rows by SX AD): CasADi's MX AD of g
         # colours the whole Jacobian, most of the build, memory and solve time (EDP rural: 16.5 s,
         # 2.8 GiB, 387 ms a Jacobian call).
@@ -291,7 +375,8 @@ class OPFProblem:
         hess_h = ca.Function(
             "hess_h", [x, par, sig, lam_h], [ca.triu(ca.hessian(sig * f + ca.dot(lam_h, h), x)[0])]
         )
-        r_h, r_line = keep.size, keep.size + h.numel()  # first rows of h and of the line block
+        r_h = a_kcl.shape[0]
+        r_line = r_h + h.numel()  # first rows of h and of the line block
         sig_m, lam_m = ca.MX.sym("sig"), ca.MX.sym("lam_g", r_line + self._nl_lim)
         jac = ca.vertcat(a_keep, jac_h(xm, pm))
         hess = hess_h(xm, pm, sig_m, lam_m[r_h:r_line])
@@ -314,10 +399,7 @@ class OPFProblem:
         opts |= {"ipopt.print_level": 0, "ipopt.sb": "yes"}
         opts |= {f"ipopt.{key}": value for key, value in IPOPT_OPTIONS.items()}
         opts["ipopt.max_wall_time"] = time_limit_s
-        self._solver = ca.nlpsol("opf", "ipopt", {"x": xm, "p": pm, "f": f_m, "g": g}, opts)
-        self._p_source = ca.Function("p_source", [x, par], [p_src])
-        base_p = vb[self.pairs[:, 0]]
-        self._vpn2 = ((self.vpn_lo_v / base_p) ** 2, (self.vpn_hi_v / base_p) ** 2)
+        return ca.nlpsol("opf", "ipopt", {"x": xm, "p": pm, "f": f_m, "g": g}, opts)
 
     def parameters(
         self,
@@ -427,6 +509,17 @@ class OPFProblem:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class _ScaledSource:
+    """The source the NLP sees, per unit: its nodes, admittance ``Y_s`` (on the nodes' bases and
+    the power base), ideal voltages ``e`` at 1 pu and their negative sequence ``en``."""
+
+    nodes: NDArray[np.int64]
+    ys: NDArray[np.complex128]
+    e: NDArray[np.complex128]
+    en: NDArray[np.complex128]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class PowerFlowStart:
     """A power-flow solution of the scenario as the NLP's start: node voltages (V), the PV
     units' and the DG's outputs (W, var), in the problem's orders."""
@@ -466,11 +559,6 @@ def _branch_currents(
     vb_b = np.where(ground, 1.0, vb[np.maximum(b, 0)])
     dv = v[a] - np.where(ground, 0.0, vb_b / vb[a] * v[np.maximum(b, 0)])
     return np.asarray(np.conj(s[owner] / counts[owner] / dv), dtype=np.complex128)
-
-
-def _devices(model: ElectricalModel, element_class: str) -> list[Element]:
-    found = [e for e in model.elements if e.enabled and e.element_class == element_class]
-    return sorted(found, key=lambda e: e.name)
 
 
 def _branches(model: ElectricalModel, devices: list[Element]) -> NDArray[np.int64]:

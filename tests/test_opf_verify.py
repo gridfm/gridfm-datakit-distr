@@ -54,7 +54,7 @@ def test_the_opf_dispatch_verifies(case: Case, pv_kw: float, kva_per_kwp: float)
     uncontrolled(case, pv_kw)
     result = solve(case, pv_kw=pv_kw, kva_per_kwp=kva_per_kwp)
     assert result.solved
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
     assert check.reason is None
     assert check.converged
@@ -67,7 +67,9 @@ def test_a_dispatch_altered_by_hand_fails_on_the_voltages(case: Case) -> None:
     result = solve(case, pv_kw=30.0, kva_per_kwp=1.0)
     p = result.pv_p_w.copy()
     p[0] *= 1.01
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, replace(result, pv_p_w=p))
+    check = verify(
+        case.prepared.ctx, case.prepared.model, case.problem.bounds, replace(result, pv_p_w=p)
+    )
     assert not check.verified
     assert check.converged
     assert check.reason is not None
@@ -79,9 +81,9 @@ def test_a_dispatch_outside_an_inverter_rating_is_not_verified(case: Case) -> No
     uncontrolled(case, 30.0)
     result = solve(case, pv_kw=30.0, kva_per_kwp=1.0)
     ctx, model = case.prepared.ctx, case.prepared.model
-    assert verify(ctx, model, case.problem, result).verified
+    assert verify(ctx, model, case.problem.bounds, result).verified
     derated = replace(result, pv_s_rated_va=0.95 * result.pv_s_rated_va)
-    check = verify(ctx, model, case.problem, derated)
+    check = verify(ctx, model, case.problem.bounds, derated)
     assert not check.verified
     assert check.reason is not None
     assert check.reason.startswith("inverter rating exceeded: Generator.pv_h")
@@ -109,7 +111,7 @@ def test_a_unit_rated_at_zero_verifies_at_zero_output(case: Case, s_base_va: flo
     1 kVA, 2e-5 VA under 10 kVA, 5e-3 VA under 1 MVA."""
     problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=s_base_va)
     result = zero_rated(replace(case, problem=problem))
-    check = verify(case.prepared.ctx, case.prepared.model, problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -122,7 +124,7 @@ def test_a_verified_label_with_a_unit_rated_at_zero_is_feasible(
     problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=s_base_va)
     result = zero_rated(replace(case, problem=problem))
     ctx, model = case.prepared.ctx, case.prepared.model
-    assert verify(ctx, model, problem, result).verified
+    assert verify(ctx, model, problem.bounds, result).verified
     assert np.hypot(result.pv_p_w[0], result.pv_q_var[0]) > 0  # the round-off under test
     label = OPFDispatch(result.pv_p_w, result.pv_q_var)
     spec = OPFScenarioSpec(
@@ -144,7 +146,9 @@ def test_a_unit_rated_at_zero_fails_verification_with_nonzero_output(case: Case)
     result = zero_rated(case)
     p = result.pv_p_w.copy()
     p[0] = 1.0  # W, on a unit rated 0 VA
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, replace(result, pv_p_w=p))
+    check = verify(
+        case.prepared.ctx, case.prepared.model, case.problem.bounds, replace(result, pv_p_w=p)
+    )
     assert not check.verified
     assert check.reason is not None
     assert "inverter rating exceeded: Generator.pv_h2" in check.reason
@@ -154,7 +158,7 @@ def test_the_uncontrolled_power_flow_is_reproduced_afterwards(case: Case) -> Non
     before = uncontrolled(case, 30.0)
     set_before = outputs(case)
     result = solve(case, pv_kw=30.0, kva_per_kwp=1.0)
-    assert verify(case.prepared.ctx, case.prepared.model, case.problem, result).verified
+    assert verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result).verified
     assert outputs(case) == set_before
     ctx = case.prepared.ctx
     ctx.command("Set Mode=Snap")
@@ -202,11 +206,11 @@ def controlled_case_at(prepared: PreparedNetwork) -> Verification:
         costs=economic(0),
     )
     assert result.solved
-    return verify(ctx, model, problem, result)
+    return verify(ctx, model, problem.bounds, result)
 
 
 def test_without_controls_controls_hold_is_none(case: Case) -> None:
     uncontrolled(case, 2.0)
     result = solve(case, pv_kw=2.0, kva_per_kwp=1.25)
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.controls_hold is None

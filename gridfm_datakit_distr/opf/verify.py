@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -34,7 +34,10 @@ from gridfm_datakit_distr.engine.setpoints import SetpointReport, setpoint_repor
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
+    OPFBounds,
     line_loading,
+    rated_lines,
+    rated_transformers,
     relative_excess,
     transformer_loading,
     voltage_excess,
@@ -48,30 +51,6 @@ from gridfm_datakit_distr.scenarios.controls import (
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.opf.problem import OPFResult
-
-
-class Verifiable(Protocol):
-    """What a verification reads of the problem a dispatch solves (an
-    :class:`~gridfm_datakit_distr.opf.problem.OPFProblem` is one)."""
-
-    @property
-    def pv_names(self) -> tuple[str, ...]: ...
-    @property
-    def dg_names(self) -> tuple[str, ...]: ...
-    @property
-    def pairs(self) -> NDArray[np.int64]: ...
-    @property
-    def vpn_lo_v(self) -> NDArray[np.float64]: ...
-    @property
-    def vpn_hi_v(self) -> NDArray[np.float64]: ...
-    @property
-    def conventional(self) -> Sequence[NDArray[np.int64]]: ...
-    @property
-    def transformer_names(self) -> tuple[str, ...]: ...
-    @property
-    def line_names(self) -> tuple[str, ...]: ...
-    @property
-    def s_base_va(self) -> float: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,10 +108,11 @@ def solved_dispatch(
 
 
 def verify(
-    ctx: DssContext, model: ElectricalModel, problem: Verifiable, result: OPFResult
+    ctx: DssContext, model: ElectricalModel, bounds: OPFBounds, result: OPFResult
 ) -> Verification:
-    """Check ``result`` (a dispatch of ``problem`` for the scenario ``ctx`` holds) in OpenDSS."""
-    names = problem.pv_names + problem.dg_names
+    """Check ``result`` (a dispatch under ``bounds`` for the scenario ``ctx`` holds) in
+    OpenDSS."""
+    names = bounds.pv_names + bounds.dg_names
     p_set, q_set = np.r_[result.pv_p_w, result.dg_p_w], np.r_[result.pv_q_var, result.dg_q_var]
     with solved_dispatch(ctx, model, names, p_set, q_set) as solved:
         if solved is None:
@@ -140,27 +120,23 @@ def verify(
         v, report = solved
         hold = _controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
     base_v = model.base_v()
-    dv = voltage_gap(v, result.v, base_v, problem.conventional)
-    excess_max = voltage_excess(model, v, problem.pairs, problem.vpn_lo_v, problem.vpn_hi_v)
-    bounded = set(problem.transformer_names)
+    dv = voltage_gap(v, result.v, base_v, bounds.conventional)
+    excess_max = voltage_excess(model, v, bounds.pairs, bounds.vpn_lo_v, bounds.vpn_hi_v)
+    bounded = set(bounds.transformer_names)
     loading = {
-        e.name: transformer_loading(e, v)
-        for e in model.elements
-        if e.name in bounded and e.rating_va
+        e.name: transformer_loading(e, v) for e in rated_transformers(model) if e.name in bounded
     }
     over = {name: x for name, x in loading.items() if not x <= 1.0 + TOLERANCE_PU}
-    bounded_lines = set(problem.line_names)
-    line_load = {
-        e.name: line_loading(e, v) for e in model.elements if e.name in bounded_lines and e.rating_a
-    }
+    bounded_lines = set(bounds.line_names)
+    line_load = {e.name: line_loading(e, v) for e in rated_lines(model) if e.name in bounded_lines}
     over_line = {name: x for name, x in line_load.items() if not x <= 1.0 + TOLERANCE_PU}
     rated = result.pv_s_rated_va  # rated 0 VA: zero output to the NLP's accuracy (its base)
     over_rating = relative_excess(
-        np.hypot(result.pv_p_w, result.pv_q_var) - rated, rated, TOLERANCE_PU * problem.s_base_va
+        np.hypot(result.pv_p_w, result.pv_q_var) - rated, rated, TOLERANCE_PU * bounds.s_base_va
     )
     beyond = {
         name: 1.0 + float(x)
-        for name, x in zip(problem.pv_names, over_rating, strict=True)
+        for name, x in zip(bounds.pv_names, over_rating, strict=True)
         if not x <= TOLERANCE_PU
     }
     failed = []

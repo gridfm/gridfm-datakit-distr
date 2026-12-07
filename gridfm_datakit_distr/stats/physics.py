@@ -45,7 +45,7 @@ from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
-from gridfm_datakit_distr.opf.support import coils
+from gridfm_datakit_distr.opf.support import coils, rated_transformers
 from gridfm_datakit_distr.stats.compute import OPFSummary
 
 RANGES = {
@@ -256,8 +256,7 @@ def _rows(
     ph = line & np.isin(conductor, PHASE_LABELS)
     nn = line & (conductor == "n")
     coil_rows, weights, groups, scales = [], [], [], []
-    rated = [e for e in model.pd_elements() if e.element_class == "transformer" and e.rating_va]
-    for g, e in enumerate(rated):
+    for g, e in enumerate(rated_transformers(model)):
         assert e.rating_va
         idx, weight = coils(e)
         local = np.array(e.local_nodes(), dtype=np.intp)

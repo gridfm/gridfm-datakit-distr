@@ -130,7 +130,7 @@ def test_a_phase_conductor_ampacity_curtails_the_pv(tmp_path: Path) -> None:
     pairs = case.problem.pairs
     vpn = np.abs(result.v[pairs[:, 0]] - np.where(pairs[:, 1] == GROUND, 0, result.v[pairs[:, 1]]))
     assert np.max(vpn / case.problem.vpn_hi_v) < 0.999  # the line binds, not the voltages
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
     assert engine_loading(case, result, "Line.l2") == pytest.approx(1.0, rel=1e-6)
 
@@ -144,7 +144,7 @@ def test_a_neutral_conductor_ampacity_binds_before_the_phases(tmp_path: Path) ->
     assert np.max(i) == pytest.approx(1.0, rel=1e-6)
     assert i[3] == pytest.approx(1.0, rel=1e-6)  # the neutral
     assert np.max(i[[0, 1, 2]]) < 0.9
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -157,7 +157,7 @@ def test_both_ends_of_a_line_with_shunt_capacitance_are_bounded(tmp_path: Path) 
     assert np.max(i[:3]) == pytest.approx(1.0, rel=1e-6)  # the source end binds
     assert np.max(i[3:]) < 0.99  # the far end, with half the charging current, does not
     assert line_loading(cable, result.v) <= 1.0 + 1e-6
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -170,7 +170,7 @@ def test_an_open_rated_switch_constrains_nothing(tmp_path: Path) -> None:
     assert result.status == SOLVED
     assert line_loading(tie, result.v) < 1e-6  # its rows hold only its own tiny shunt
     assert line_loading(line(case, "Line.l2"), result.v) == pytest.approx(1.0, rel=1e-6)
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -182,7 +182,7 @@ def test_a_dispatch_over_a_line_ampacity_is_not_verified(tmp_path: Path) -> None
     l2 = line(case, "Line.l2")
     lower = dataclasses.replace(l2, rating_a=0.95 * AMPS)
     derated = dataclasses.replace(model, elements=[lower if e is l2 else e for e in model.elements])
-    check = verify(case.prepared.ctx, derated, case.problem, result)
+    check = verify(case.prepared.ctx, derated, case.problem.bounds, result)
     assert not check.verified
     assert check.reason is not None
     assert "line ampacity exceeded: Line.l2" in check.reason

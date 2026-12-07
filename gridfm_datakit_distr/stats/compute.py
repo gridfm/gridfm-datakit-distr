@@ -19,10 +19,8 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.writer import DatasetWriter
+from gridfm_datakit_distr.opf.support import SOLVED
 
-OPF_SOLVED = "Solve_Succeeded"
-"""Ipopt's status of a solved OPF (``opf.problem.SOLVED``, not imported: that module needs
-CasADi)."""
 ACTIVE_COUNTS = {"vmin": "n_vmin_active", "vmax": "n_vmax_active", "rating": "n_rating_active"}
 CURTAILED_W = 1.0
 """A scenario counts as curtailed above this ``curtailment_w`` (W): its round-off is of the order
@@ -110,7 +108,7 @@ def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
     for network_id in sorted(set(networks.tolist())):
         mine = networks == network_id
         v, h = Counter(verified[mine].tolist()), Counter(hold[mine].tolist())
-        t = seconds[mine & (status == OPF_SOLVED) & ~np.isnan(seconds)] * 1e3
+        t = seconds[mine & (status == SOLVED) & ~np.isnan(seconds)] * 1e3
         c = curtailment[mine & ~np.isnan(curtailment)]
         out[network_id] = OPFSummary(
             statuses=Counter(status[mine].tolist()),

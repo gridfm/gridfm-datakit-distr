@@ -220,10 +220,3 @@ def _ids(sids: Iterable[int]) -> NDArray[np.int64]:
 
 def _cat(parts: list[NDArray[Any]]) -> NDArray[Any]:
     return np.concatenate(parts) if parts else np.zeros(0)
-
-
-def concat_cast(parts: list[pa.Table], target: pa.Schema) -> pa.Table:
-    """Concatenate and cast to ``target`` (types, nullability); an empty table if no part."""
-    if not parts:
-        return target.empty_table()
-    return pa.concat_tables([p.cast(target) for p in parts])

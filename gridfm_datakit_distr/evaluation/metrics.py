@@ -38,7 +38,7 @@ from gridfm_datakit_distr.io.reader import ScenarioData
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES, UPSTREAM_PREFIX
-from gridfm_datakit_distr.opf.support import rated_lines, transformer_loading
+from gridfm_datakit_distr.opf.support import rated_lines, rated_transformers, transformer_loading
 from gridfm_datakit_distr.stats.physics import vuf
 
 FloatArray = NDArray[np.float64]
@@ -211,11 +211,7 @@ def _layout(model: ElectricalModel) -> _Layout:
         neutral=neutral,
         neutral_nominal=np.array([model.nodes[k].nominal_v_ln for k in neutral], dtype=float),
         abc=np.array(abc, dtype=np.intp).reshape(-1, 3),
-        transformers=[
-            e
-            for e in model.elements
-            if e.enabled and e.element_class == "transformer" and e.rating_va
-        ],
+        transformers=rated_transformers(model),
         lines=lines,
     )
 

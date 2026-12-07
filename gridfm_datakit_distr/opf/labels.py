@@ -23,6 +23,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -32,12 +33,10 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.problem import (
-    SOLVED,
     Costs,
     FloatArray,
     OPFProblem,
@@ -47,37 +46,30 @@ from gridfm_datakit_distr.opf.problem import (
     power_base,
 )
 from gridfm_datakit_distr.opf.support import (
+    FIXED_FEASIBLE,
+    LABEL_STATUSES,
+    NO_FREE_VARIABLE,
+    OPFBounds,
+    build_bounds,
     line_loading,
     live_source,
     rated_lines,
+    rated_transformers,
     transformer_loading,
     unsupported_reason,
-    vpn_bounds,
 )
-from gridfm_datakit_distr.opf.verify import Verifiable, Verification, verify
+from gridfm_datakit_distr.opf.verify import Verification, verify
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner
-from gridfm_datakit_distr.solve.tables import concat_cast
 
 ACTIVE_REL = 1e-6
 """A limit is counted active when the solution is within this relative distance of it."""
-NO_FREE_VARIABLE = "no_free_variable"
-"""Status of a class-B scenario whose PV units and dispatchable generators are all fixed: none
-placed, PV units without available power or a reactive range, generators out of service
-(availability 0). Not solved: nothing can move to remove the violation."""
 NO_FREE_MESSAGE = "PV units all fixed (none, or no power or reactive range): nothing can move"
 NO_FREE_DG_MESSAGE = (
     "PV units all fixed (none, or no power or reactive range) and dispatchable generators all "
     "out of service: nothing can move"
 )
 """The message when the variant has dispatchable generators (the other one stays unchanged)."""
-FIXED_FEASIBLE = "fixed_feasible"
-"""Status of a class-A scenario with nothing free (PV units without available power or a reactive
-range, dispatchable generators out of service or absent): the NLP's equations are the power flow's,
-whose solution meets every bound, so the power flow at p = q = 0 is the label. Not solved with
-Ipopt; verified in OpenDSS and written to ``opf/opf_der`` and ``opf/opf_node_results``."""
-LABEL_STATUSES = frozenset({SOLVED, FIXED_FEASIBLE})
-"""``opf_status`` values that carry an OPF label (rows in ``opf_der`` and ``opf_node_results``)."""
 NO_RETRY_STATUSES = frozenset({"Maximum_WallTime_Exceeded"})
 """Ipopt statuses after which the flat start is not followed by a second solve from the power
 flow: a solve that ran out of time could take as long again."""
@@ -110,21 +102,6 @@ class OPFRow:
     second solve started at the scenario's power flow."""
 
 
-@dataclass(frozen=True, slots=True)
-class _FixedBounds:
-    """What :func:`verify` reads of an OPF problem, without building one."""
-
-    pv_names: tuple[str, ...]
-    dg_names: tuple[str, ...]
-    pairs: NDArray[np.int64]
-    vpn_lo_v: NDArray[np.float64]
-    vpn_hi_v: NDArray[np.float64]
-    conventional: list[NDArray[np.int64]]
-    transformer_names: tuple[str, ...]
-    s_base_va: float
-    line_names: tuple[str, ...]
-
-
 class OPFLabeller:
     """The OPF labels of one runner's scenarios."""
 
@@ -147,33 +124,25 @@ class OPFLabeller:
         self.dg_idx = np.array([index[u.generator] for u in self.dg_units], dtype=np.int32)
         limits = config.networks.voltage_limits
         self.limits_pu = (limits.vmin_pu, limits.vmax_pu)
-        self.pairs, self.vpn_lo_v, self.vpn_hi_v = vpn_bounds(model, *self.limits_pu)
         self.source = None if self.reason is not None else read_source(runner.ctx, model)
         self.s_base_va = power_base([abs(complex(c.p_w, c.q_var)) for c in runner.customers])
         """Power base of the NLP's scaling, from the customers' nominal loads."""
+        self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va)
+        """The OPF's bounds on the variant: each scenario's class, the check of a fixed one."""
         self._problems: dict[str, OPFProblem] = {}
-        self._bounds: _FixedBounds | None = None
         self._live_source: Source | None = None
         """The source without its nodes tied to ideal ground, as the NLP's (:func:`live_source`)."""
-        if self.source is not None:
-            rated = [e for e in model.elements
-                     if e.enabled and e.element_class == "transformer" and e.rating_va]  # fmt: skip
-            self._bounds = _FixedBounds(
-                tuple(u.generator for u in units), tuple(u.generator for u in self.dg_units),
-                self.pairs, self.vpn_lo_v, self.vpn_hi_v,
-                [np.array(z, dtype=np.int64) for z in conventional_zones(model)],
-                tuple(sorted(e.name for e in rated)), self.s_base_va,
-                tuple(e.name for e in rated_lines(model)),
-            )  # fmt: skip
 
     def label(self, o: ScenarioOutcome) -> OPFRow:
         """The OPF row of scenario ``o``, run right after ``runner.run`` returned it."""
         labelled = o.pf_status == "converged" and o.v is not None and o.state_id is not None
-        opf_class = self._class(o.v, str(o.state_id)) if labelled and o.v is not None else "C"
+        # the model at the scenario's state (Yprims at its taps), looked up once
+        model = self.runner.state_model(str(o.state_id)) if labelled else None
+        opf_class = self._class(o.v, model) if model is not None and o.v is not None else "C"
         costs = self.costs_of(o.scenario_id)
         if self.reason is not None:
             return OPFRow(o.scenario_id, "not_supported", opf_class, self.reason, costs=costs)
-        if not labelled:
+        if model is None:
             return OPFRow(o.scenario_id, "no_pf_label", opf_class, costs=costs)
         p_avail = o.pv_p_avail_w if o.pv_p_avail_w is not None else np.zeros(0)
         bess = o.bess_p_w if o.bess_p_w is not None else np.zeros(0)
@@ -190,7 +159,7 @@ class OPFLabeller:
         idle = not any(np.any(a) for a in (o.pv_p_w, o.pv_q_var, o.dg_p_w) if a is not None)
         try:
             if not free and idle:
-                return self._fixed(o, costs, np.r_[q_max, dg_max])
+                return self._fixed(o, costs, np.r_[q_max, dg_max], model)
             problem = self._problem(str(o.state_id))
 
             def solve(start: PowerFlowStart | None = None) -> OPFResult:
@@ -225,8 +194,7 @@ class OPFLabeller:
                 start = "power_flow"
             check = None
             if result.solved:
-                model = self.runner.state_model(str(o.state_id))  # Yprims at the scenario's taps
-                check = verify(self.runner.ctx, model, problem, result)
+                check = verify(self.runner.ctx, model, problem.bounds, result)
         except Exception as exc:  # recorded, never dropped
             first = str(exc).splitlines()[0] if str(exc) else ""
             message = f"{type(exc).__name__}: {first}"
@@ -235,17 +203,19 @@ class OPFLabeller:
         curtailment = float(np.sum(p_pf - result.pv_p_w))
         active = None
         if result.solved:
-            active = self._active(problem, result.v, self.runner.state_model(str(o.state_id)))
+            active = self._active(problem.bounds, result.v, model)
         q_max = np.r_[q_max, dg_max]
         return OPFRow(
             o.scenario_id, result.status, opf_class, note, result, check, curtailment, costs,
             q_max, active, start,
         )  # fmt: skip
 
-    def _fixed(self, o: ScenarioOutcome, costs: Costs, q_max: FloatArray) -> OPFRow:
-        """The :data:`FIXED_FEASIBLE` row of ``o``: its power flow, every control at zero."""
+    def _fixed(
+        self, o: ScenarioOutcome, costs: Costs, q_max: FloatArray, model: ElectricalModel
+    ) -> OPFRow:
+        """The :data:`FIXED_FEASIBLE` row of ``o`` (``model``: at its state): its power flow,
+        every control at zero."""
         assert o.v is not None
-        assert self._bounds is not None
         assert self.source is not None
         if self._live_source is None:  # inside label's try: a bad source is recorded per scenario
             self._live_source = live_source(self.runner.model, self.source)
@@ -266,30 +236,28 @@ class OPFLabeller:
             dg_q_var=np.zeros(n_dg),
             pv_s_rated_va=self.s_rated_va,
         )
-        model = self.runner.state_model(str(o.state_id))
-        check = verify(self.runner.ctx, model, self._bounds, result)
-        active = self._active(self._bounds, o.v, model)
+        check = verify(self.runner.ctx, model, self.bounds, result)
+        active = self._active(self.bounds, o.v, model)
         return OPFRow(
             o.scenario_id, FIXED_FEASIBLE, "A", None, result, check, 0.0, costs, q_max, active,
         )  # fmt: skip
 
     def _active(
-        self, problem: Verifiable, v: NDArray[np.complex128], model: ElectricalModel
+        self, bounds: OPFBounds, v: NDArray[np.complex128], model: ElectricalModel
     ) -> tuple[int, int, int]:
         """Counts of the voltage bounds and of the ratings of transformers, lines and switches
-        active at the voltages ``v`` of the state ``model``."""
-        pairs = problem.pairs
-        vpn = np.abs(pair_voltages(v, pairs))
-        low = int(np.sum(vpn <= problem.vpn_lo_v * (1 + ACTIVE_REL)))
-        high = int(np.sum(vpn >= problem.vpn_hi_v * (1 - ACTIVE_REL)))
-        names = set(problem.transformer_names)
-        rated = [e for e in model.elements if e.name in names and e.rating_va]
-        at_rating = sum(transformer_loading(e, v) >= 1 - ACTIVE_REL for e in rated)
-        lines = set(problem.line_names)
+        in ``bounds`` active at the voltages ``v`` of the state ``model``."""
+        vpn = np.abs(pair_voltages(v, bounds.pairs))
+        low = int(np.sum(vpn <= bounds.vpn_lo_v * (1 + ACTIVE_REL)))
+        high = int(np.sum(vpn >= bounds.vpn_hi_v * (1 - ACTIVE_REL)))
+        names, lines = set(bounds.transformer_names), set(bounds.line_names)
+        at_rating = sum(
+            transformer_loading(e, v) >= 1 - ACTIVE_REL
+            for e in rated_transformers(model)
+            if e.name in names
+        )
         at_rating += sum(
-            line_loading(e, v) >= 1 - ACTIVE_REL
-            for e in model.elements
-            if e.name in lines and e.rating_a
+            line_loading(e, v) >= 1 - ACTIVE_REL for e in rated_lines(model) if e.name in lines
         )
         return low, high, int(at_rating)
 
@@ -331,20 +299,19 @@ class OPFLabeller:
             self._problems[state_id] = problem
         return self._problems[state_id]
 
-    def _class(self, v: NDArray[np.complex128], state_id: str) -> str:
+    def _class(self, v: NDArray[np.complex128], model: ElectricalModel) -> str:
         """``A`` when the uncontrolled power flow keeps every voltage within its bounds, every
         coil of a rated transformer within its share of the rating
         (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every conductor of a
         rated line or switch within its ampacity
-        (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise."""
-        vpn = np.abs(pair_voltages(v, self.pairs))
-        inside = bool(np.all((vpn >= self.vpn_lo_v) & (vpn <= self.vpn_hi_v)))
-        model = self.runner.state_model(state_id)
-        rated = all(
-            transformer_loading(e, v) <= 1.0
-            for e in model.elements
-            if e.enabled and e.element_class == "transformer" and e.rating_va
-        ) and all(line_loading(e, v) <= 1.0 for e in rated_lines(model))
+        (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise; ``model``
+        at the scenario's state."""
+        b = self.bounds
+        vpn = np.abs(pair_voltages(v, b.pairs))
+        inside = bool(np.all((vpn >= b.vpn_lo_v) & (vpn <= b.vpn_hi_v)))
+        rated = all(transformer_loading(e, v) <= 1.0 for e in rated_transformers(model)) and all(
+            line_loading(e, v) <= 1.0 for e in rated_lines(model)
+        )
         return "A" if inside and rated else "B"
 
     def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:
@@ -379,37 +346,46 @@ class OPFLabeller:
             for r in rows
         ]
         out = {"opf/opf_meta": pa.Table.from_pylist(meta, schema=schema.OPF_META)}
-        labelled = [r for r in rows if r.result is not None and r.status in LABEL_STATUSES]
         der_idx = np.r_[self.pv_idx, self.dg_idx].astype(np.int32)
         n_nodes = self.runner.model.n_nodes
-        der, nodes = [], []
-        for r in labelled:
-            assert r.result is not None
+        # one table per output, of the labelled scenarios' arrays concatenated
+        sids: list[int] = []
+        p, q, q_max, c1, c2, v = [], [], [], [], [], []
+        for r in rows:
+            if r.result is None or r.status not in LABEL_STATUSES:
+                continue
             assert r.costs is not None
             assert r.q_max_var is not None
-            der.append(
-                pa.table(
-                    {
-                        "scenario_id": np.full(der_idx.size, r.scenario_id, dtype=np.int64),
-                        "element_idx": der_idx,
-                        "p_w": np.r_[r.result.pv_p_w, r.result.dg_p_w],
-                        "q_var": np.r_[r.result.pv_q_var, r.result.dg_q_var],
-                        "q_max_var": r.q_max_var,
-                        "c1": r.costs.c1[1:],
-                        "c2": r.costs.c2[1:],
-                    }
-                )
-            )
-            nodes.append(
-                pa.table(
-                    {
-                        "scenario_id": np.full(n_nodes, r.scenario_id, dtype=np.int64),
-                        "node_idx": np.arange(n_nodes, dtype=np.int32),
-                        "v_re": r.result.v.real,
-                        "v_im": r.result.v.imag,
-                    }
-                )
-            )
-        out["opf/opf_der"] = concat_cast(der, schema.OPF_DER)
-        out["opf/opf_node_results"] = concat_cast(nodes, schema.NODE_RESULTS)
+            sids.append(r.scenario_id)
+            p.append(np.r_[r.result.pv_p_w, r.result.dg_p_w])
+            q.append(np.r_[r.result.pv_q_var, r.result.dg_q_var])
+            q_max.append(r.q_max_var)
+            c1.append(r.costs.c1[1:])
+            c2.append(r.costs.c2[1:])
+            v.append(r.result.v)
+        ids = np.array(sids, dtype=np.int64)
+        out["opf/opf_der"] = pa.table(
+            {
+                "scenario_id": np.repeat(ids, der_idx.size),
+                "element_idx": np.tile(der_idx, ids.size),
+                "p_w": _cat(p),
+                "q_var": _cat(q),
+                "q_max_var": _cat(q_max),
+                "c1": _cat(c1),
+                "c2": _cat(c2),
+            }
+        ).cast(schema.OPF_DER)
+        voltages = _cat(v)
+        out["opf/opf_node_results"] = pa.table(
+            {
+                "scenario_id": np.repeat(ids, n_nodes),
+                "node_idx": np.tile(np.arange(n_nodes, dtype=np.int32), ids.size),
+                "v_re": voltages.real,
+                "v_im": voltages.imag,
+            }
+        ).cast(schema.NODE_RESULTS)
         return out
+
+
+def _cat(parts: Sequence[NDArray[Any]]) -> NDArray[Any]:
+    return np.concatenate(parts) if parts else np.zeros(0)

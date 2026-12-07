@@ -90,7 +90,7 @@ def test_a_fixed_dispatch_reproduces_the_opendss_power_flow(devices: Case) -> No
     assert result.status == SOLVED
     np.testing.assert_allclose(result.pv_p_w, p_avail, rtol=1e-6)
     np.testing.assert_allclose(result.pv_q_var, 0.0, atol=1e-3)
-    check = verify(devices.prepared.ctx, devices.prepared.model, devices.problem, result)
+    check = verify(devices.prepared.ctx, devices.prepared.model, devices.problem.bounds, result)
     assert check.verified, check.reason
     assert check.max_dv_pu <= TOLERANCE_PU
 
@@ -124,7 +124,7 @@ def test_dispatchable_generators_have_box_bounds_only(tmp_path: Path) -> None:
     assert np.all(np.isfinite(bounds["ubg"]))
     assert result.status == SOLVED
     np.testing.assert_allclose(result.dg_p_w, [10e3, 3e3, 10e3], rtol=1e-6)  # cheaper: at p_max
-    check = verify(case.prepared.ctx, case.prepared.model, problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -138,7 +138,7 @@ def test_reverse_flow_is_curtailed_to_the_transformer_rating(devices: Case) -> N
     assert xfm.yprim is not None  # the loads are unbalanced: a phase binds before the total
     local = np.array([0.0 if k < 0 else result.v[k] for k in xfm.local_nodes()])
     assert abs(np.sum(local[:4] * np.conj(xfm.yprim[:4] @ local))) < 0.995 * 250e3  # was 1
-    check = verify(devices.prepared.ctx, devices.prepared.model, devices.problem, result)
+    check = verify(devices.prepared.ctx, devices.prepared.model, devices.problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -154,7 +154,7 @@ def test_a_medium_voltage_feeder_solves_on_its_power_base(tmp_path: Path) -> Non
     assert case.problem.s_base_va == 1e4  # a tenth of 642 kVA, floored
     result = solve(case, [])
     assert result.status == SOLVED
-    check = verify(case.prepared.ctx, case.prepared.model, case.problem, result)
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
 
 
@@ -199,7 +199,7 @@ def test_a_zone_grounded_by_convention_is_bounded_and_verified_phase_to_phase(
     np.testing.assert_allclose(case.problem.vpn_hi_v[at_x], WIDE[1] * nominal, rtol=1e-12)
     result = solve(case, [20e3])
     assert result.status == SOLVED
-    check = verify(case.prepared.ctx, model, case.problem, result)
+    check = verify(case.prepared.ctx, model, case.problem.bounds, result)
     assert check.verified, check.reason
 
 

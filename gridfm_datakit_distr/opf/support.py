@@ -7,21 +7,24 @@ the network state, with one voltage source grounded at its second terminal, load
 connected wye (phases to a neutral node or to ground) or delta, on any number of phases
 (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
-yet. Also the OPF's bounds evaluated at given voltages (:func:`vpn_bounds`,
-:func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`) and on a unit's
-output (:func:`relative_excess`), which the capacity of the dispatchable generators, the
-verification of a dispatch and its evaluation use without the OPF. No CasADi here: the check
-runs without the ``opf`` extra.
+yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages
+(:func:`vpn_bounds`, :func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`)
+and on a unit's output (:func:`relative_excess`), which the capacity of the dispatchable
+generators, the verification of a dispatch and its evaluation use without the OPF, and the
+statuses of an OPF row (:data:`LABEL_STATUSES`). No CasADi here: the check runs without the
+``opf`` extra.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import floating_zones, is_conventional
+from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_conventional
 from gridfm_datakit_distr.model.pairs import (
     pair_nominal_v,
     pair_voltages,
@@ -44,6 +47,19 @@ MAX_NAMES = 3
 TOLERANCE_PU = 1e-6
 """Largest voltage difference and bound excess accepted in the OpenDSS verification of a dispatch,
 per unit (:mod:`gridfm_datakit_distr.opf.verify`, :mod:`gridfm_datakit_distr.evaluation.opf`)."""
+SOLVED = "Solve_Succeeded"
+"""The only Ipopt status that counts as solved."""
+FIXED_FEASIBLE = "fixed_feasible"
+"""Status of a class-A scenario with nothing free (PV units without available power or a reactive
+range, dispatchable generators out of service or absent): the NLP's equations are the power flow's,
+whose solution meets every bound, so the power flow at p = q = 0 is the label. Not solved with
+Ipopt; verified in OpenDSS and written to ``opf/opf_der`` and ``opf/opf_node_results``."""
+NO_FREE_VARIABLE = "no_free_variable"
+"""Status of a class-B scenario whose PV units and dispatchable generators are all fixed: none
+placed, PV units without available power or a reactive range, generators out of service
+(availability 0). Not solved: nothing can move to remove the violation."""
+LABEL_STATUSES = frozenset({SOLVED, FIXED_FEASIBLE})
+"""``opf_status`` values that carry an OPF label (rows in ``opf_der`` and ``opf_node_results``)."""
 
 
 def unsupported_reason(model: ElectricalModel) -> str | None:
@@ -74,12 +90,6 @@ def unsupported_reason(model: ElectricalModel) -> str | None:
     if not reasons:
         return None
     return "; ".join(_listed(why, names) for why, names in reasons.items())
-
-
-def floating_buses(model: ElectricalModel) -> list[str]:
-    """Buses of the galvanic zones that nothing ties to ground, sorted
-    (:mod:`gridfm_datakit_distr.model.ground`)."""
-    return sorted({model.nodes[i].bus for zone in floating_zones(model) for i in zone})
 
 
 def _listed(why: str, names: list[str]) -> str:
@@ -185,6 +195,27 @@ def transformer_loading(element: Element, v: NDArray[np.complex128]) -> float:
     return float(n * np.max(np.abs(v_coil) * np.abs(i_coil)) / element.rating_va)
 
 
+def enabled_by_name(model: ElectricalModel, element_class: str) -> list[Element]:
+    """The enabled elements of ``element_class``, by name."""
+    found = [e for e in model.elements if e.enabled and e.element_class == element_class]
+    return sorted(found, key=lambda e: e.name)
+
+
+def generator_units(model: ElectricalModel) -> tuple[list[Element], list[Element], list[Element]]:
+    """The enabled generators by name, split by their name's prefix: PV units, storage units and
+    dispatchable generators."""
+    generators = enabled_by_name(model, "generator")
+    bess = [e for e in generators if e.name.lower().startswith(BESS_UNIT)]
+    dgs = [e for e in generators if e.name.lower().startswith(DG_UNIT)]
+    pvs = [e for e in generators if not e.name.lower().startswith((BESS_UNIT, DG_UNIT))]
+    return pvs, bess, dgs
+
+
+def rated_transformers(model: ElectricalModel) -> list[Element]:
+    """The enabled transformers with a rating (``rating_va``), by name."""
+    return [e for e in enabled_by_name(model, "transformer") if e.rating_va]
+
+
 def rated_lines(model: ElectricalModel) -> list[Element]:
     """The enabled lines and switches with a declared ampacity (``rating_a > 0``), by name."""
     found = [
@@ -232,3 +263,48 @@ def live_source(model: ElectricalModel, source: Source) -> Source:
     if np.any(source.e_v[on] != 0):
         raise ValueError("a source node tied to ideal ground has a nonzero ideal voltage")
     return Source(source.nodes[~on], source.y_s[np.ix_(~on, ~on)], source.e_v[~on])
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class OPFBounds:
+    """What the OPF of a network state bounds, as its verification and its labels read it."""
+
+    pv_names: tuple[str, ...]
+    """PV generators by name: the order of the variant's PV units."""
+    dg_names: tuple[str, ...]
+    """Dispatchable generators by name, the controls after the PV units."""
+    pairs: NDArray[np.int64]
+    """Phase and neutral node (or second phase) of every bounded voltage (:func:`vpn_bounds`)."""
+    vpn_lo_v: FloatArray
+    """Lower bound of each pair's voltage magnitude (V)."""
+    vpn_hi_v: FloatArray
+    """Upper bound of each pair's voltage magnitude (V)."""
+    conventional: list[NDArray[np.int64]]
+    """Zones whose voltage to ground is a numerical convention: only differences count."""
+    transformer_names: tuple[str, ...]
+    """Transformers whose coil loading is bounded by their rating (:func:`rated_transformers`)."""
+    line_names: tuple[str, ...]
+    """Lines and switches whose conductor currents are bounded by their ampacity
+    (:func:`rated_lines`)."""
+    s_base_va: float
+    """Power base of the NLP's scaling (VA)."""
+
+
+def build_bounds(
+    model: ElectricalModel, vmin_pu: float, vmax_pu: float, s_base_va: float
+) -> OPFBounds:
+    """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu``
+    (:func:`vpn_bounds`) and power base ``s_base_va`` (VA)."""
+    pvs, _, dgs = generator_units(model)
+    pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu)
+    return OPFBounds(
+        pv_names=tuple(e.name for e in pvs),
+        dg_names=tuple(e.name for e in dgs),
+        pairs=pairs,
+        vpn_lo_v=lo,
+        vpn_hi_v=hi,
+        conventional=[np.array(z, dtype=np.int64) for z in conventional_zones(model)],
+        transformer_names=tuple(e.name for e in rated_transformers(model)),
+        line_names=tuple(e.name for e in rated_lines(model)),
+        s_base_va=s_base_va,
+    )
