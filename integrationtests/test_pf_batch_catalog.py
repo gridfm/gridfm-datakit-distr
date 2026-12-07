@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.targets import collect_targets

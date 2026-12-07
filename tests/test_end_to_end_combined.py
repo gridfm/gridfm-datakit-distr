@@ -29,8 +29,8 @@ from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
-from gridfm_datakit_distr.validate.balance import power_balance
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
+from gridfm_datakit_distr.views.balance import power_balance
 from gridfm_datakit_distr.views.posseq_export import export_posseq
 from tests.circuits import dg_catalog
 

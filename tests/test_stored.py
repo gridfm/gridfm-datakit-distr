@@ -13,9 +13,9 @@ import pytest
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io.model_parquet import YPRIM_STATE
 from gridfm_datakit_distr.io.writer import part_key, read_states
+from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
-from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.views import stored
 from gridfm_datakit_distr.views.stored import VariantStore
 from tests.test_executor import CONFIG, catalog

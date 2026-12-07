@@ -16,9 +16,9 @@ from hypothesis.extra.numpy import arrays
 from gridfm_datakit_distr.io import model_parquet, schema
 from gridfm_datakit_distr.io.writer import DatasetWriter
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.model.ids import base_variant_id, split_variant_id, variant_id
 from gridfm_datakit_distr.model.source import Source
-from gridfm_datakit_distr.solve.extraction import build_plan
 
 Y_LINE = np.array([[2 - 4j, -(2 - 4j)], [-(2 - 4j), 2 - 4j]])  # 1-conductor series branch
 Y_CAP = np.array([[0.5j, -0.5j], [-0.5j, 0.5j]])  # capacitor: terminal 2 grounded

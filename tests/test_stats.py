@@ -168,8 +168,8 @@ def test_a_dead_bus_has_no_unbalance_factor(tmp_path: Path) -> None:
 def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The statistics recompute, from the stored tables, the currents the generation's runner
     computes as Yprim · V at each scenario's state."""
+    from gridfm_datakit_distr.model.extraction import build_plan
     from gridfm_datakit_distr.solve import executor
-    from gridfm_datakit_distr.solve.extraction import build_plan
 
     computed: dict[int, Any] = {}
     chunk_tables = executor.chunk_tables
@@ -261,10 +261,10 @@ def test_the_statistics_read_a_delta_transformer_on_its_coils(tmp_path: Path) ->
     """Delta-delta with a phase-to-phase load: the statistics' loading is the coils' one."""
     from types import SimpleNamespace
 
+    from gridfm_datakit_distr.model.extraction import build_plan
     from gridfm_datakit_distr.networks.catalog import Network
     from gridfm_datakit_distr.networks.prepare import prepare_network
     from gridfm_datakit_distr.opf.support import transformer_loading
-    from gridfm_datakit_distr.solve.extraction import build_plan
     from gridfm_datakit_distr.stats import physics as module
     from tests.circuits import DELTA_DELTA, write_circuit
 

@@ -19,12 +19,12 @@ draws come from the sequence itself (128-bit pool).
 
 from __future__ import annotations
 
-import hashlib
 from enum import IntEnum
 
 import numpy as np
 
 from gridfm_datakit_distr.model.ids import MAX_SCENARIO_INDEX, MAX_VARIANT_INDEX, SCENARIO_BITS
+from gridfm_datakit_distr.model.ids import network_key as network_key
 
 _VARIANT_STREAM_BASE = 1 << SCENARIO_BITS
 
@@ -86,12 +86,6 @@ class ScenarioStream(IntEnum):
     """Negative-sequence ratio and angle of the source (``scenarios.source_unbalance``)."""
     PV_Q = 15
     """Reactive power of each PV unit (``der.pv.reactive_mode: uniform``)."""
-
-
-def network_key(network_id: str) -> int:
-    """The 64-bit key of a network's random sequences: the first 8 bytes of the SHA-256 of its id
-    (big-endian)."""
-    return int.from_bytes(hashlib.sha256(network_id.encode("utf-8")).digest()[:8], "big")
 
 
 def _words(net: int) -> tuple[int, int]:

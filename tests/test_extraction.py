@@ -9,10 +9,10 @@ import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios.controls import model_at_state, settle
-from gridfm_datakit_distr.solve.extraction import build_plan
 from tests.circuits import CONTROLLED, VARIANT_FEEDER, write_circuit
 
 
@@ -35,7 +35,7 @@ def check_against_engine(ctx: DssContext, model: ElectricalModel) -> None:
         assert plan.terminal[rows].tolist() == terminals
         scale = np.abs(expected).max()
         np.testing.assert_allclose(i_local[rows], expected, rtol=0, atol=1e-8 * scale)
-    i_inj = plan.injections(i_local)
+    i_inj = plan.select.T @ i_local
     np.testing.assert_allclose(i_inj, model.ybus() @ v_model, rtol=1e-12, atol=1e-9)
 
 

@@ -42,10 +42,10 @@ from gridfm_datakit_distr.io.reader import VariantTables
 from gridfm_datakit_distr.io.writer import read_states
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
 from gridfm_datakit_distr.opf.support import coils
-from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.stats.compute import OPFSummary
 
 RANGES = {

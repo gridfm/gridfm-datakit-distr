@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 BASE_TAG = "base"
 """Variant tag of an unperturbed network as loaded from its source (conformance, inspection)."""
 
@@ -11,6 +13,12 @@ MAX_NETWORK_INDEX = (1 << NETWORK_BITS) - 1
 MAX_VARIANT_INDEX = 9999
 """Variant ids keep four digits (``v{k:04d}``), inside the 16-bit field."""
 MAX_SCENARIO_INDEX = (1 << SCENARIO_BITS) - 1
+
+
+def network_key(network_id: str) -> int:
+    """The 64-bit key of a network's random sequences: the first 8 bytes of the SHA-256 of its id
+    (big-endian)."""
+    return int.from_bytes(hashlib.sha256(network_id.encode("utf-8")).digest()[:8], "big")
 
 
 def variant_id(network_id: str, k: int) -> str:

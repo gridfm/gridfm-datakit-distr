@@ -14,7 +14,7 @@ elements have their blocks in a separate matrix rebuilt per network state
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.sparse as sp
@@ -42,19 +42,15 @@ class ExtractionPlan:
     """Blocks of the tap-dependent elements at the plan's state."""
     offsets: dict[int, int]
     """Element index -> first row of its block."""
+    yblk: sp.csr_matrix = field(init=False)
+    """``Yblk``: the blocks of all elements at the plan's state, ``fixed + dependent``."""
 
-    @property
-    def yblk(self) -> sp.csr_matrix:
-        return (self.fixed + self.dependent).tocsr()
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "yblk", (self.fixed + self.dependent).tocsr())
 
     def currents(self, v: NDArray[np.complex128]) -> NDArray[np.complex128]:
         """Currents into the elements at each local position (A)."""
-        v_local = self.select @ v
-        return np.asarray(self.fixed @ v_local + self.dependent @ v_local)
-
-    def injections(self, i_local: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """Net current injected into the network at each node (A): ``Sᵀ I_local``."""
-        return np.asarray(self.select.T @ i_local)
+        return np.asarray(self.yblk @ (self.select @ v))
 
     def at_state(self, model: ElectricalModel) -> ExtractionPlan:
         """The plan with the tap-dependent blocks of ``model`` (a model at a network state)."""

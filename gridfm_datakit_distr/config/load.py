@@ -20,9 +20,8 @@ import yaml
 from pydantic import ValidationError
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, Networks
-from gridfm_datakit_distr.model.ids import MAX_NETWORK_INDEX
+from gridfm_datakit_distr.model.ids import MAX_NETWORK_INDEX, network_key
 from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
-from gridfm_datakit_distr.scenarios.seeds import network_key
 
 MAX_NETWORKS = MAX_NETWORK_INDEX + 1
 """Scenario ids hold 16 bits of network index."""

@@ -19,15 +19,15 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.io import datakit_columns as datakit
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.normalize.bases import s_base_va
-from gridfm_datakit_distr.solve.extraction import build_plan
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, prepare_options
-from gridfm_datakit_distr.validate.balance import power_balance
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.targets import collect_targets
 from gridfm_datakit_distr.views import posseq
+from gridfm_datakit_distr.views.balance import power_balance
 from gridfm_datakit_distr.views.datakit_layout import compose_batch
 from gridfm_datakit_distr.views.posseq import (
     A1,

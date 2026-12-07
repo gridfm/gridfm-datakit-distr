@@ -39,6 +39,7 @@ from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ids import scenario_id
 from gridfm_datakit_distr.model.source import Source, negative_sequence, vsource_of
 from gridfm_datakit_distr.model.state import NetworkState, Origin
@@ -72,7 +73,6 @@ from gridfm_datakit_distr.scenarios.seeds import (
     scenario_rng,
     scenario_seed,
 )
-from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
 from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.generate import VariantResult
