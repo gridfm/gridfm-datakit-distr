@@ -47,8 +47,8 @@ def compare_admittance(
     for name, m in (("y_state", y_state), ("y_solver", y_solver), ("y_pc_sources", y_pc_sources)):
         if m.shape != (n, n):
             raise ValueError(f"{name} has shape {m.shape}, the model has {n} nodes")
-    a = sp.csr_matrix(y_state)
-    b = sp.csr_matrix(y_solver - y_pc_sources)
+    a = y_state
+    b = y_solver - y_pc_sources
     union = sp.coo_matrix(abs(a) + abs(b))
     keep = union.data != 0  # NaN != 0: a non-finite entry is compared
     rows, cols = union.row[keep], union.col[keep]
@@ -56,8 +56,8 @@ def compare_admittance(
         return AdmittanceReport(0.0, ("", ""), 0)
     av = np.asarray(a[rows, cols]).ravel()
     bv = np.asarray(b[rows, cols]).ravel()
-    solver = np.abs(np.asarray(sp.csr_matrix(y_solver)[rows, cols]).ravel())
-    pc = np.abs(np.asarray(sp.csr_matrix(y_pc_sources)[rows, cols]).ravel())
+    solver = np.abs(np.asarray(y_solver[rows, cols]).ravel())
+    pc = np.abs(np.asarray(y_pc_sources[rows, cols]).ravel())
     diff = np.abs(av - bv)
     with np.errstate(invalid="ignore"):
         rel = diff / np.maximum.reduce([np.abs(av), solver, pc])

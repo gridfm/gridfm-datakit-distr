@@ -75,6 +75,7 @@ def write_golden(golden_dir: Path, record: dict[str, Any]) -> Path:
     path = golden_path(golden_dir, record["network_id"])
     path.parent.mkdir(parents=True, exist_ok=True)
     buffer = io.BytesIO()
+    # not gzip.compress: its header carries zlib's OS code (platform-dependent), GzipFile 0xff
     with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0, filename="") as f:
         f.write((json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"))
     path.write_bytes(buffer.getvalue())

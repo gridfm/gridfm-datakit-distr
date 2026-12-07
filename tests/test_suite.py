@@ -21,7 +21,12 @@ from gridfm_datakit_distr.validate.golden import (
     write_golden,
 )
 from gridfm_datakit_distr.validate.report import markdown_summary, write_reports
-from gridfm_datakit_distr.validate.suite import run_checks, validate_network
+from gridfm_datakit_distr.validate.suite import (
+    Check,
+    NetworkValidation,
+    run_checks,
+    validate_network,
+)
 from tests.circuits import FOUR_WIRE, LATERAL, write_circuit
 
 
@@ -115,3 +120,13 @@ def test_validate_cli_reports_unknown_and_unfetched(tmp_path: Path) -> None:
     nothing = runner.invoke(app, ["validate", "all", "--cache", str(tmp_path)])
     assert nothing.exit_code == 1
     assert "no network to validate" in nothing.output
+
+
+def test_report_columns_follow_the_checks_found(tmp_path: Path) -> None:
+    good = validate_network(network(tmp_path, LATERAL, neutral="kron"), root=tmp_path)
+    extra = NetworkValidation("t/x", (*good.checks, Check("C9", "new check", "fail", "why")))
+    header = markdown_summary([good, extra]).splitlines()[4]
+    assert header.endswith("| C7 | bases | setpoints | C9 | result |")
+    assert "- t/x: C9 (new check): why" in markdown_summary([extra])
+    errored = NetworkValidation("t/e", (), "RuntimeError: boom")
+    assert "| network | C1 | C2 |" in markdown_summary([errored])  # no checks: the suite's
