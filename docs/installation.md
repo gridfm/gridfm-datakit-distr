@@ -8,11 +8,11 @@ package. Networks are downloaded afterwards with `fetch`
 ## From the repository
 
 ```bash
-pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v1.0.0"
+pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v1.0.1"
 gridfm_datakit_distr version
 ```
 
-`@v1.0.0` is the latest release; it writes data schema 1.0.0, which this documentation describes.
+`@v1.0.1` is the latest release; it writes data schema 1.0.0, which this documentation describes.
 
 ## For developers
 

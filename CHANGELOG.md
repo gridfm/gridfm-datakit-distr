@@ -7,6 +7,34 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-07
+
+Schema 1.0.0 (unchanged). Output tables and NLP formulations are identical to 1.0.0; datasets begun
+with 1.0.0 do not resume under 1.0.1 because the generator version is part of the manifest identity.
+
+### Changed
+
+- OPF (`opf/problem.py`): pass the constraint Jacobian and upper-triangular Lagrangian Hessian
+  written out directly to CasADi `nlpsol` instead of deriving them with MX AD graph colouring,
+  substantially reducing problem build time, worker peak memory and Jacobian/Hessian evaluation time
+  on large feeders (unchanged NLP and solutions).
+- Power-flow generation: collect each network's perturbation targets once instead of recompiling the
+  base network per task; read enabled load and generator set-points and delivered powers with DSS
+  C-API batch calls; build `loads`, `der` and `node_results` per chunk from concatenated NumPy
+  arrays in one Arrow cast.
+
+### Fixed
+
+- `solve/executor.py` no longer imports the POSIX-only `resource` module at module level (which
+  failed on Windows); `peak_rss_mib()` reads `PeakWorkingSetSize` via `K32GetProcessMemoryInfo` on
+  Windows, `VmHWM` on Linux, and `ru_maxrss` lazily on other POSIX systems, returning `None` when
+  unavailable.
+- `peak_rss_mib()` converts `ru_maxrss` from bytes rather than KiB on macOS (`darwin`), fixing a
+  1024× overestimate.
+- Sparse matrix conversion in the OPF (`_dm`) copies its input before calling `eliminate_zeros()`,
+  preventing in-place corruption of shared `.real`/`.imag` backing arrays on purely capacitive
+  entries such as open rated switches.
+
 ## [1.0.0] - 2026-12-07
 
 Schema 1.0.0 (from 0.5.0 in 0.2.0). Datasets begun with an earlier generator do not resume:
@@ -164,7 +192,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/gridfm/gridfm-datakit-distr/releases/tag/v0.1.0
