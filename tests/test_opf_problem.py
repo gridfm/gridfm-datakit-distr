@@ -17,7 +17,7 @@ from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf import support as opf_support
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
@@ -28,7 +28,6 @@ from gridfm_datakit_distr.opf.problem import (
     _impedance_rows,
     economic,
 )
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.solve.pf_batch import (
     NEG_SEQUENCE_SOURCE,
     add_negative_sequence_source,

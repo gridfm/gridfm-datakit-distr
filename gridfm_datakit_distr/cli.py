@@ -410,8 +410,7 @@ def generate(
 
 def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out: Path) -> str:
     """Counts of a generation: scenarios, work units, and each network's nodes and customers."""
-    from gridfm_datakit_distr.networks.prepare import load_network
-    from gridfm_datakit_distr.scenarios.profiles import customers_of
+    from gridfm_datakit_distr.networks.prepare import customers_of, load_network
     from gridfm_datakit_distr.solve.executor import plan_units
     from gridfm_datakit_distr.solve.pf_batch import prepare_options
 

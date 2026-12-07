@@ -24,10 +24,9 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import SOLVED, Costs, OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.opf.support import line_loading, transformer_loading
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.solve.pf_batch import (
     NEG_SEQUENCE_SOURCE,
     add_negative_sequence_source,

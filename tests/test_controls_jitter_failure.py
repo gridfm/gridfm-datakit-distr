@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios.controls import apply_state, read_state, settle
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from tests.circuits import CONTROLLED, write_circuit
 
 VID = "t/ctrl/v0000"

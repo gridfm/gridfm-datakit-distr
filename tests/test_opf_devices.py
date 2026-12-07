@@ -14,7 +14,7 @@ pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     OPFProblem,
@@ -25,7 +25,6 @@ from gridfm_datakit_distr.opf.problem import (
 )
 from gridfm_datakit_distr.opf.support import transformer_loading, unsupported_reason
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, verify, voltage_gap
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from tests.circuits import DELTA_DELTA, LATERAL, OPF_DEVICES, write_circuit
 
 WIDE = (0.5, 1.5)

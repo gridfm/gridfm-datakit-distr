@@ -6,6 +6,7 @@ tree, never by the order in which work is done:
     variant (n, k)           SeedSequence(seed, spawn_key=(n0, n1, k))
     scenario (n, k, s)       SeedSequence(seed, spawn_key=(n0, n1, k, s))   variant.spawn[s]
     variant stream p, try a  SeedSequence(seed, spawn_key=(n0, n1, k, 2**31 + p, a))
+    its child c              variant stream p, try a .spawn[c]   (:func:`variant_sub_rngs`)
     scenario stream p        SeedSequence(seed, spawn_key=(n0, n1, k, s, p))
 
 ``n`` is the network's key, :func:`network_key` of its id, split into two 32-bit words ``n0``,
@@ -36,7 +37,7 @@ class VariantStream(IntEnum):
     NEUTRAL_IMPEDANCE = 1
     GROUNDING_RESISTANCE = 2
     PHASE_REALLOCATION = 3
-    RECONFIGURATION = 4
+    # 4 reserved (formerly RECONFIGURATION); never renumber
     DER_PLACEMENT = 5
     DER_SIZE = 6
     DER_POWER_FACTOR = 7
@@ -115,16 +116,31 @@ def scenario_sequence(seed: int, net: int, k: int, s: int) -> np.random.SeedSequ
     return np.random.SeedSequence(seed, spawn_key=(*_words(net), k, s))
 
 
+def _variant_stream(
+    seed: int, net: int, k: int, stream: VariantStream, attempt: int
+) -> np.random.SeedSequence:
+    _check(seed, net, k)
+    if attempt < 0:
+        raise ValueError(f"attempt must be >= 0, got {attempt}")
+    key = (*_words(net), k, _VARIANT_STREAM_BASE + int(stream), attempt)
+    return np.random.SeedSequence(seed, spawn_key=key)
+
+
 def variant_rng(
     seed: int, net: int, k: int, stream: VariantStream, attempt: int = 0
 ) -> np.random.Generator:
     """Generator of one per-variant quantity; ``attempt`` numbers the resamplings of a variant
     that failed its checks."""
-    _check(seed, net, k)
-    if attempt < 0:
-        raise ValueError(f"attempt must be >= 0, got {attempt}")
-    key = (*_words(net), k, _VARIANT_STREAM_BASE + int(stream), attempt)
-    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=key))
+    return np.random.default_rng(_variant_stream(seed, net, k, stream, attempt))
+
+
+def variant_sub_rngs(
+    seed: int, net: int, k: int, stream: VariantStream, attempt: int, count: int
+) -> list[np.random.Generator]:
+    """Generators of ``count`` quantities drawn from one per-variant stream, one per child of its
+    sequence (``SeedSequence.spawn``): a quantity that draws nothing does not shift the others."""
+    children = _variant_stream(seed, net, k, stream, attempt).spawn(count)
+    return [np.random.default_rng(child) for child in children]
 
 
 def scenario_rng(

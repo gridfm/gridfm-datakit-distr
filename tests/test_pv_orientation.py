@@ -26,11 +26,11 @@ from gridfm_datakit_distr.config.schema import (
     PVProfile,
     Variants,
 )
+from gridfm_datakit_distr.model.seeds import VariantStream
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios import pvgis
 from gridfm_datakit_distr.scenarios.der import PVOutputs, pv_units
-from gridfm_datakit_distr.scenarios.seeds import VariantStream
 from gridfm_datakit_distr.variants import perturbation
 from gridfm_datakit_distr.variants.perturbation import sample_perturbation
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets

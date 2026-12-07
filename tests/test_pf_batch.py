@@ -66,10 +66,10 @@ def test_scenarios_converge_with_their_draws(tmp_path: Path) -> None:
         assert o.residual_rel is not None
         assert o.residual_rel < 1e-6
         assert 0.98 <= o.source_v_pu < 1.05
-        assert o.state_id in r.registry.states
+        assert o.state_id in r.registry
         assert o.profile_source == "synthetic"
         assert o.profile_time_s is None
-    assert set(r.registry.states) == {o.state_id for o in outcomes}
+    assert set(r.registry) == {o.state_id for o in outcomes}
     assert not hasattr(r, "plan")  # the runner builds no extraction plan
 
 
@@ -161,11 +161,11 @@ def test_a_state_whose_controls_fail_is_not_registered(
     monkeypatch.setattr(r, "_controls", lambda s: (state, SolveStatus(False, 7)))
     failed = r.run(0)
     assert (failed.pf_status, failed.state_id, failed.origin) == ("not_converged", None, None)
-    assert not r.registry.states
+    assert not r.registry
     monkeypatch.undo()
     o = r.run(0)
     assert o.pf_status == "converged"
-    assert o.state_id in r.registry.states
+    assert o.state_id in r.registry
     assert o.origin == "static_settle"
 
 

@@ -13,7 +13,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     OPFProblem,
@@ -21,7 +21,6 @@ from gridfm_datakit_distr.opf.problem import (
     economic,
 )
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, verify
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 
 pytestmark = [pytest.mark.network_data]
 

@@ -35,9 +35,8 @@ from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.model.units import lower_triangle_str
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import load_network
+from gridfm_datakit_distr.networks.prepare import customers_of, load_network
 from gridfm_datakit_distr.scenarios.controls import apply_state, model_at_state
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.solve.pf_batch import (
     ScenarioOutcome,
     VariantRunner,

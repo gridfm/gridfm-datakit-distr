@@ -34,9 +34,8 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.source import Source, scenario_e
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, OPFResult, economic
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.variants.upstream import (
     load_commands,
     rating_pmf,

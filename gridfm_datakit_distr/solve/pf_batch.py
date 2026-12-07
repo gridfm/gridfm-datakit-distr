@@ -42,17 +42,28 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ids import scenario_id
+from gridfm_datakit_distr.model.seeds import (
+    ScenarioStream,
+    network_key,
+    scenario_rng,
+    scenario_seed,
+)
 from gridfm_datakit_distr.model.source import Source, negative_sequence, vsource_of
 from gridfm_datakit_distr.model.state import NetworkState, Origin
 from gridfm_datakit_distr.model.units import ALPHA
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions, load_network
+from gridfm_datakit_distr.networks.prepare import (
+    LoadedNetwork,
+    PrepareOptions,
+    customers_of,
+    load_network,
+)
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
-    StateRegistry,
     apply_state,
     has_controls,
     model_at_state,
+    read_controls,
     read_state,
     settle,
 )
@@ -66,14 +77,8 @@ from gridfm_datakit_distr.scenarios.der import (
     pv_units,
     storage_units,
 )
-from gridfm_datakit_distr.scenarios.profiles import customers_of, make_provider
+from gridfm_datakit_distr.scenarios.profiles import make_provider
 from gridfm_datakit_distr.scenarios.pvgis import series_for
-from gridfm_datakit_distr.scenarios.seeds import (
-    ScenarioStream,
-    network_key,
-    scenario_rng,
-    scenario_seed,
-)
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
 from gridfm_datakit_distr.variants.generate import VariantResult
 
@@ -308,7 +313,9 @@ class VariantRunner:
         self.trip = VoltageTrip(self.model, units, *thresholds) if thresholds and units else None
         """The PV units' protection (``der.pv.trip``); None without trip or without units."""
         self._trips = thresholds is not None
-        self.initial_state = read_state(self.ctx, self.variant_id, "as_is")
+        self.controls = read_controls(self.ctx)
+        """What the circuit's controls act on, read once."""
+        self.initial_state = read_state(self.ctx, self.variant_id, "as_is", self.controls)
         self._settles = has_controls(self.ctx)
         """Without a control element the label solve is the power flow: no settling solves."""
         if not self._settles:
@@ -316,7 +323,8 @@ class VariantRunner:
         self._load_idx = engine_indices(self.ctx.api.Loads.AllNames(), self.load_elements)
         self._der_idx = engine_indices(self.ctx.api.Generators.AllNames(), self.der_generators)
         """Engine indices (1-based) of the customers' loads and the DER generators."""
-        self.registry = StateRegistry()
+        self.registry: dict[str, NetworkState] = {}
+        """The distinct states of the scenarios that reached the dataset, by state id."""
         self.y_base = self.model.ybus()
         """Network admittance of the variant as compiled (S): ``variants/ybus``, the base of the
         entries stored per state."""
@@ -383,7 +391,8 @@ class VariantRunner:
                 tripped = tripped | new  # latched: tripped units stay out in every next pass
                 draws = _without(drawn, tripped)
             self._at_state(state.state_id)  # the state's Yprims, rebuilt by this solve
-            state_id = self.registry.add(state)  # once it reaches the dataset
+            state_id = state.state_id  # every route to a state gives the same content
+            self.registry.setdefault(state_id, state)  # once it reaches the dataset
             if not status.converged:
                 return self._outcome(
                     s, draws, start, "not_converged", state, status.iterations, tripped=tripped
@@ -457,14 +466,14 @@ class VariantRunner:
         """Start a work unit: :meth:`new_states` then reports every state the unit meets, also
         those met by earlier units of this runner (a unit's files do not depend on scheduling); the
         registry restarts with the unit, so it does not grow with the runner's history."""
-        self.registry = StateRegistry()
+        self.registry = {}
         self._met = set()
         self._new = {}
 
     def new_states(self) -> dict[str, tuple[NetworkState, ElectricalModel]]:
         """States met since the last call or :meth:`begin_unit` (for the writer), with their
         model."""
-        out = {sid: (self.registry.states[sid], model) for sid, model in self._new.items()}
+        out = {sid: (self.registry[sid], model) for sid, model in self._new.items()}
         self._new = {}
         return out
 
@@ -485,13 +494,14 @@ class VariantRunner:
         self.ctx.command("Set Mode=Snap")
         rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
         args = (self.ctx, controls.mode, self.variant_id)
-        state, status = settle(*args, jitter_steps=controls.tap_jitter_steps, rng=rng)
+        jitter = controls.tap_jitter_steps
+        state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         if status is not None and not status.converged:
             with self._more_iterations():
                 apply_state(self.ctx, self.initial_state)
                 self.ctx.command("Set Mode=Snap")
                 rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
-                state, status = settle(*args, jitter_steps=controls.tap_jitter_steps, rng=rng)
+                state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         if status is not None and not status.converged:
             return self._ramp(s)
         return state, status
@@ -522,7 +532,8 @@ class VariantRunner:
                 return self.initial_state, step_status
         rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
         args = (ctx, controls.mode, self.variant_id)
-        state, status = settle(*args, jitter_steps=controls.tap_jitter_steps, rng=rng)
+        jitter = controls.tap_jitter_steps
+        state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         if status is not None and not status.converged:
             self._note = "settling failed at the initial taps; after the load ramp too"
         ramped: Origin = (

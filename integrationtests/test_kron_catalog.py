@@ -79,7 +79,7 @@ def test_the_view_per_scenario(network_master: Callable[[str], Path], network_id
     for s in range(3):
         o = runner.run(s)
         assert o.pf_status == "converged", o.message
-        k = view.solve(o, runner.registry.states.get(o.state_id or ""))
+        k = view.solve(o, runner.registry.get(o.state_id or ""))
         assert k.status == "converged", k.message
         assert k.v is not None
         if view.identity:  # IEEE 13: the view is the full model (AC: within 1e-8 pu)

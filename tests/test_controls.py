@@ -9,20 +9,21 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.scenarios import controls
 from gridfm_datakit_distr.scenarios.controls import (
-    StateRegistry,
     apply_state,
     has_controls,
     model_at_state,
+    read_controls,
     read_state,
     regulated_windings,
     settle,
 )
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.solve.tables import state_tables
 from tests.circuits import CONTROLLED, VARIANT_FEEDER, write_circuit
 
 VID = "t/ctrl/v0000"
@@ -48,6 +49,10 @@ def test_state_as_compiled(prepared: PreparedNetwork) -> None:
     assert len(state.state_id) == 16
     assert json.loads(state.taps_json()) == {"reg": [1.0, 1.0]}
     assert json.loads(state.capacitors_json()) == {"cap": [1]}
+    controls = read_controls(prepared.ctx)
+    assert (controls.transformers, controls.capacitors) == (("reg",), ("cap",))
+    assert controls.windings == tuple(regulated_windings(prepared.ctx))
+    assert read_state(prepared.ctx, VID, "as_is", controls) == state
 
 
 def test_state_ids_are_content_hashes() -> None:
@@ -184,17 +189,15 @@ def test_model_at_state_updates_the_tap_dependent_yprims(prepared: PreparedNetwo
             assert np.array_equal(after.yprim, before.yprim)  # type: ignore[arg-type]
 
 
-# ------------------------------------------------------------------- registry
+# ------------------------------------------------------------------- states table
 
 
-def test_states_are_deduplicated(prepared: PreparedNetwork) -> None:
-    registry = StateRegistry()
+def test_the_states_table_holds_each_state(prepared: PreparedNetwork) -> None:
     a = read_state(prepared.ctx, VID, "as_is")
     b = NetworkState(VID, (("reg", (1.0, 1.0125)),), a.capacitors, "static_settle")
-    assert registry.add(a) == a.state_id
-    assert registry.add(b) == b.state_id
-    assert registry.add(a) == a.state_id
-    table = registry.table()
+    model = prepared.model
+    states = {s.state_id: (s, model) for s in (a, b)}
+    table = state_tables(states, model.ybus())["states/states"]
     schema.check_schema(table, schema.STATES, "states/states")
     rows = {r["state_id"]: r for r in table.to_pylist()}
     assert list(rows) == [a.state_id, b.state_id]  # each state once

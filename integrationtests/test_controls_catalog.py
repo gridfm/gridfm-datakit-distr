@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.scenarios.controls import (
@@ -16,7 +17,6 @@ from gridfm_datakit_distr.scenarios.controls import (
     regulated_windings,
     settle,
 )
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 

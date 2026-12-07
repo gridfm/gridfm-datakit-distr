@@ -110,7 +110,7 @@ def test_the_view_holds_the_storage_and_dg_setpoints(tmp_path: Path) -> None:
     assert o.dg_p_w is not None
     assert np.abs(o.bess_p_w).max() > 100.0
     assert o.dg_p_w.max() > 100.0
-    k = view.solve(o, runner.registry.states.get(o.state_id or ""))
+    k = view.solve(o, runner.registry.get(o.state_id or ""))
     assert k.status == "converged", k.message
     api = view.ctx.api
     units = runner.storage.units + runner.dg.units
@@ -130,7 +130,7 @@ def test_scenarios_on_the_view(tmp_path: Path) -> None:
     for s in range(4):
         o = runner.run(s)
         assert o.pf_status == "converged", o.message
-        k = view.solve(o, runner.registry.states.get(o.state_id or ""))
+        k = view.solve(o, runner.registry.get(o.state_id or ""))
         assert k.status == "converged", k.message
         assert k.v is not None
         pairs.append((o, k))

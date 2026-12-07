@@ -208,7 +208,7 @@ def test_the_kron_view_gets_the_same_source(tmp_path: Path) -> None:
     assert not view.identity
     o = r.run(2)
     assert o.pf_status == "converged", o.message
-    k = view.solve(o, r.registry.states.get(o.state_id or ""))
+    k = view.solve(o, r.registry.get(o.state_id or ""))
     assert k.status == "converged", k.message
     source = read_source(view.ctx, view.model)
     e = scenario_e(source.e_v, o.source_v_pu, o.source_u2, o.source_u2_angle_rad)

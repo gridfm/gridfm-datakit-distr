@@ -33,9 +33,8 @@ from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_nominal_v
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.support import line_loading, transformer_loading, vpn_bounds
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from tests.circuits import OPF_DEVICES, OPF_FEEDER, write_circuit
 
 VMIN_PU, VMAX_PU = 0.94, 1.10

@@ -12,7 +12,6 @@ from gridfm_datakit_distr.scenarios.profiles.base import (
     LoadDraw,
     ProfileError,
     ProfileProvider,
-    customers_of,
 )
 from gridfm_datakit_distr.scenarios.profiles.network_loadshapes import (
     LoadshapeProvider,
@@ -25,7 +24,6 @@ __all__ = [
     "LoadDraw",
     "ProfileError",
     "ProfileProvider",
-    "customers_of",
     "make_provider",
     "profile_issues",
 ]

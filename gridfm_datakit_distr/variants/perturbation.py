@@ -38,6 +38,7 @@ import numpy as np
 from gridfm_datakit_distr.config.schema import PV, PVOrientation, Storage, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
+from gridfm_datakit_distr.model.seeds import VariantStream, variant_rng, variant_sub_rngs
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
     DG_PREFIX,
@@ -45,7 +46,6 @@ from gridfm_datakit_distr.model.units import (
     generator_name,
     lower_triangle_str,
 )
-from gridfm_datakit_distr.scenarios.seeds import VariantStream, variant_rng
 from gridfm_datakit_distr.variants.targets import CustomerTarget, LineTarget, VariantTargets
 from gridfm_datakit_distr.variants.upstream import (
     Upstream,
@@ -234,12 +234,8 @@ def sample_perturbation(
         )
     trip = None
     if pv_trip is not None:  # one child per threshold: a fixed one does not shift the other
-        seq = variant_rng(seed, net, k, VariantStream.PV_TRIP, attempt).bit_generator.seed_seq
-        assert isinstance(seq, np.random.SeedSequence)
-        ov, uv = (
-            float(spec.sample(np.random.default_rng(child)))
-            for spec, child in zip(pv_trip, seq.spawn(2), strict=True)
-        )
+        rngs = variant_sub_rngs(seed, net, k, VariantStream.PV_TRIP, attempt, 2)
+        ov, uv = (float(spec.sample(rng)) for spec, rng in zip(pv_trip, rngs, strict=True))
         trip = (ov, uv)
     return Perturbation(
         attempt, line_length, neutral, grounding, phases, rho, kwp, pf, fraction, threshold,

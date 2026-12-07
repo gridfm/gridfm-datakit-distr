@@ -6,7 +6,7 @@ bases (buses on a wrong level are re-based, then the circuit is solved and extra
 since bases enter the stopping test). :func:`diagnose_network` adds what passports and the
 conformance suite report: voltage bases after the fix, power base, neutral (C6) and phase (C5)
 reports, setpoints of the base case. Hard failures raise; check outcomes are reported, not
-raised.
+raised. :func:`customers_of`: the enabled loads of a loaded network with their nominal powers.
 """
 
 from __future__ import annotations
@@ -163,3 +163,31 @@ def prepare_network(
     return diagnose_network(
         load_network(network, options, root, variant_id=variant_id, edits=edits)
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Customer:
+    element: str
+    """``Load.<name>``."""
+    p_w: float
+    """Nominal active power of the variant (W): its base kW after the catalog recipe."""
+    q_var: float
+    """Nominal reactive power of the variant (var)."""
+
+
+def customers_of(prepared: LoadedNetwork) -> tuple[Customer, ...]:
+    """The enabled loads of a prepared variant with their nominal powers, ordered by name."""
+    api = prepared.ctx.api
+    out = []
+    i = api.Loads.First()
+    while i:
+        if api.CktElement.Enabled():
+            out.append(
+                Customer(
+                    f"Load.{api.Loads.Name()}",
+                    float(api.Loads.kW()) * 1e3,
+                    float(api.Loads.kvar()) * 1e3,
+                )
+            )
+        i = api.Loads.Next()
+    return tuple(sorted(out, key=lambda c: c.element))

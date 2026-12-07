@@ -15,21 +15,11 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.networks.prepare import LoadedNetwork
+from gridfm_datakit_distr.networks.prepare import Customer
 
 
 class ProfileError(RuntimeError):
     """A provider cannot draw for a network (no loadshapes, unsupported shape, ...)."""
-
-
-@dataclass(frozen=True, slots=True)
-class Customer:
-    element: str
-    """``Load.<name>``."""
-    p_w: float
-    """Nominal active power of the variant (W): its base kW after the catalog recipe."""
-    q_var: float
-    """Nominal reactive power of the variant (var)."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -69,21 +59,3 @@ class ProfileProvider(Protocol):
     def draw(self, seed: int, net: int, k: int, s: int) -> LoadDraw:
         """Setpoints of scenario ``s`` of variant ``k`` of the network of key ``net``."""
         ...
-
-
-def customers_of(prepared: LoadedNetwork) -> tuple[Customer, ...]:
-    """The enabled loads of a prepared variant with their nominal powers, ordered by name."""
-    api = prepared.ctx.api
-    out = []
-    i = api.Loads.First()
-    while i:
-        if api.CktElement.Enabled():
-            out.append(
-                Customer(
-                    f"Load.{api.Loads.Name()}",
-                    float(api.Loads.kW()) * 1e3,
-                    float(api.Loads.kvar()) * 1e3,
-                )
-            )
-        i = api.Loads.Next()
-    return tuple(sorted(out, key=lambda c: c.element))

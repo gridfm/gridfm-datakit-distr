@@ -27,10 +27,10 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ids import variant_id
+from gridfm_datakit_distr.model.seeds import network_key, variant_seed
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions, load_network
-from gridfm_datakit_distr.scenarios.seeds import network_key, variant_seed
 from gridfm_datakit_distr.validate.residual import residual
 from gridfm_datakit_distr.variants.perturbation import (
     Perturbation,

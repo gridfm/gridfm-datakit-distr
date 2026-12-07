@@ -35,6 +35,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import pair_voltages
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.problem import (
     Costs,
@@ -59,7 +60,6 @@ from gridfm_datakit_distr.opf.support import (
     unsupported_reason,
 )
 from gridfm_datakit_distr.opf.verify import Verification, verify
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner
 
 ACTIVE_REL = 1e-6

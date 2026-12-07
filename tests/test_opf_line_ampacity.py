@@ -15,12 +15,11 @@ from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, Element
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
 from gridfm_datakit_distr.opf.labels import FIXED_FEASIBLE, NO_FREE_VARIABLE
 from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, OPFResult, economic, power_base
 from gridfm_datakit_distr.opf.support import line_loading, rated_lines
 from gridfm_datakit_distr.opf.verify import verify
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.solve.executor import generate
 from tests.circuits import OPF_FEEDER, line_catalog, rated_line, write_circuit
 from tests.test_opf_devices import WIDE, Case

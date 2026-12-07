@@ -537,7 +537,7 @@ def _unit_tables(
         o = runner.run(s)
         outcomes.append(o)
         if slot.kron is not None and o.pf_status == "converged":
-            state = runner.registry.states.get(o.state_id or "")
+            state = runner.registry.get(o.state_id or "")
             kron_pairs.append((o, slot.kron.solve(o, state)))
         if slot.opf is not None:  # the runner's context still holds the scenario
             opf_rows.append(slot.opf.label(o))

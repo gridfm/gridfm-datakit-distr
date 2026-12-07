@@ -10,13 +10,12 @@ import pytest
 from scipy import stats
 
 from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import Customer, customers_of, prepare_network
 from gridfm_datakit_distr.normalize.loads import normalize_loads
 from gridfm_datakit_distr.scenarios.profiles import (
-    Customer,
     ProfileError,
-    customers_of,
     make_provider,
     profile_issues,
 )
@@ -25,7 +24,6 @@ from gridfm_datakit_distr.scenarios.profiles.network_loadshapes import (
     read_series,
 )
 from gridfm_datakit_distr.scenarios.profiles.synthetic import SyntheticProvider
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from tests.circuits import LATERAL, PROFILED, write_circuit
 
 SEED = 3

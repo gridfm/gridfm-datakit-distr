@@ -17,7 +17,7 @@ from gridfm_datakit_distr.model.ids import (
     scenario_id,
     split_scenario_id,
 )
-from gridfm_datakit_distr.scenarios.seeds import (
+from gridfm_datakit_distr.model.seeds import (
     ScenarioStream,
     VariantStream,
     network_key,
@@ -27,6 +27,7 @@ from gridfm_datakit_distr.scenarios.seeds import (
     variant_rng,
     variant_seed,
     variant_sequence,
+    variant_sub_rngs,
 )
 
 SEED = 42
@@ -138,6 +139,14 @@ def test_variant_streams_never_share_a_key_with_scenarios() -> None:
     assert stream.spawn_key[:3] == (0, 0, 0)
 
 
+def test_sub_generators_are_the_children_of_the_stream() -> None:
+    seq = variant_rng(SEED, 3, 1, VariantStream.PV_TRIP, 2).bit_generator.seed_seq
+    assert isinstance(seq, np.random.SeedSequence)
+    expected = [np.random.default_rng(child).random(3).tolist() for child in seq.spawn(2)]
+    sub = variant_sub_rngs(SEED, 3, 1, VariantStream.PV_TRIP, 2, 2)
+    assert [rng.random(3).tolist() for rng in sub] == expected
+
+
 def test_resampling_attempts_get_their_own_draws() -> None:
     a0 = variant_rng(SEED, 0, 0, VariantStream.LINE_LENGTH, attempt=0).random()
     a1 = variant_rng(SEED, 0, 0, VariantStream.LINE_LENGTH, attempt=1).random()
@@ -152,7 +161,6 @@ def test_stream_codes_are_stable() -> None:
         "NEUTRAL_IMPEDANCE": 1,
         "GROUNDING_RESISTANCE": 2,
         "PHASE_REALLOCATION": 3,
-        "RECONFIGURATION": 4,
         "DER_PLACEMENT": 5,
         "DER_SIZE": 6,
         "DER_POWER_FACTOR": 7,

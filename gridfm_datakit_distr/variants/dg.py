@@ -46,7 +46,7 @@ from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.model.units import DG_PREFIX
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PrepareOptions, load_network
+from gridfm_datakit_distr.networks.prepare import PrepareOptions, customers_of, load_network
 from gridfm_datakit_distr.opf.support import (
     line_loading,
     rated_lines,
@@ -54,7 +54,6 @@ from gridfm_datakit_distr.opf.support import (
     transformer_loading,
     vpn_bounds,
 )
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.variants.perturbation import Perturbation, dg_sites, edit_script
 from gridfm_datakit_distr.variants.targets import VariantTargets
 

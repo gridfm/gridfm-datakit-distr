@@ -15,9 +15,9 @@ from gridfm_datakit_distr.config.schema import Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, LogUniform
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.seeds import network_key, variant_seed
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
-from gridfm_datakit_distr.scenarios.seeds import network_key, variant_seed
 from gridfm_datakit_distr.variants import generate
 from gridfm_datakit_distr.variants.generate import (
     VariantError,

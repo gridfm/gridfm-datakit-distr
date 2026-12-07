@@ -25,6 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.normalize.loads import (
@@ -33,7 +34,6 @@ from gridfm_datakit_distr.normalize.loads import (
     read_loadshapes,
 )
 from gridfm_datakit_distr.scenarios.profiles.base import Customer, LoadDraw, ProfileError
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 
 MAX_CACHED_SERIES = 4
 """Networks whose series a process keeps (a dataset's tasks run one network at a time)."""

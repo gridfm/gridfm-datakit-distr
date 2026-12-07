@@ -17,10 +17,10 @@ from gridfm_datakit_distr.config.schema import (
     Variants,
 )
 from gridfm_datakit_distr.config.value_spec import Fixed
+from gridfm_datakit_distr.model.seeds import VariantStream, variant_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.scenarios.der import StorageSetpoints, storage_units
-from gridfm_datakit_distr.scenarios.seeds import VariantStream, variant_rng
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables
 from gridfm_datakit_distr.variants import perturbation

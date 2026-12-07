@@ -14,8 +14,8 @@ from collections.abc import Sequence
 import numpy as np
 
 from gridfm_datakit_distr.config.schema import SyntheticProfiles
+from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.scenarios.profiles.base import Customer, LoadDraw
-from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 
 
 class SyntheticProvider:

@@ -10,8 +10,8 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import Profiles
 from gridfm_datakit_distr.networks.catalog import load_catalog
-from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.scenarios.profiles import customers_of, make_provider
+from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
+from gridfm_datakit_distr.scenarios.profiles import make_provider
 from gridfm_datakit_distr.scenarios.profiles.network_loadshapes import (
     LoadshapeProvider,
     read_series,

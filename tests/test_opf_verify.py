@@ -15,11 +15,10 @@ from pathlib import Path
 from gridfm_datakit_distr.evaluation import OPFDispatch, OPFScenarioSpec, evaluate_opf_dispatch
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import S_BASE_VA, OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, Verification, verify
 from gridfm_datakit_distr.scenarios.controls import model_at_state, read_state, settle
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from tests.circuits import CONTROLLED, write_circuit
 from tests.test_opf_problem import VMAX_PU, VMIN_PU, Case, make_case, solve
 

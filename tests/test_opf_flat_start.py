@@ -11,10 +11,9 @@ pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, economic
 from gridfm_datakit_distr.opf.support import unsupported_reason
-from gridfm_datakit_distr.scenarios.profiles import customers_of
 from tests.circuits import SPLIT_PHASE, write_circuit
 
 
