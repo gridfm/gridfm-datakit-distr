@@ -40,7 +40,7 @@ The sections follow the order in which a dataset is built:
 3. `scenarios`: on each variant, draw the loads, PV output and source voltage of each scenario
    ([Scenarios](scenarios.md)).
 4. `controls`: settle each scenario's regulators and capacitors into a network state.
-5. `labels`, `views`: solve the power flow at that state; optional element currents, OPF
+5. `labels`, `views`: solve the power flow at that state; optional OPF labels
    ([OPF labels](opf.md)) and Kron view.
 6. `settings`: run in chunks and write ([Outputs](outputs.md)).
 
@@ -65,6 +65,7 @@ Sample configs in `scripts/config/`:
 | `edp_rural.yaml` | loads from EDP's smart-meter profiles; EN 50160 voltage limits |
 | `opf_small.yaml` | OPF labels on one LV feeder in seconds |
 | `opf_slice.yaml` | OPF labels on five LV feeders with PV that pushes voltages over the limit |
+| `pvgis.yaml` | PV output from PVGIS hourly series on two four-wire LV feeders |
 | `sample.yaml` | the v1.0 sample dataset: IEEE 13 and EDP rural, power-flow and OPF labels |
 | `health.yaml` | a small catalog health run: every network but `csiro_enwl/n13_f4` (fails C1) |
 
@@ -80,8 +81,8 @@ cache.
 - Unknown keys are errors; a missing key takes its default.
 - Types are not coerced: `"1"` is not a number, `true` is not an integer (an integer is a valid
   number); `.inf` and `.nan` are refused.
-- YAML 1.1: an exponent needs a decimal point (`1.0e-10`; `1e-10` is read as text); a
-  duplicated key is an error.
+- YAML 1.1: a number with an exponent needs a decimal point and a sign (`1.0e-10`, `1.0e+3`;
+  `1e-10` and `1.0e3` are read as text); a duplicated key is an error.
 - Units are SI unless the key's name says otherwise (`_pu`, `kwp` in kW).
 
 **Dataset identity.** The dataset's `manifest.json` stores the resolved config, every default
@@ -96,17 +97,19 @@ says (per variant, per scenario, per unit):
 
 - `0.5`: always 0.5.
 - `{distribution: uniform, low: 0.9, high: 1.1}`: uniform on [low, high); low < high.
+- `{distribution: log_uniform, low: 0.5, high: 2.0}`: `exp(u)` with `u` uniform on
+  [ln low, ln high), median `sqrt(low · high)`; 0 < low < high.
 - `{distribution: normal, mean: 1.0, std: 0.05, min: 0.9, max: 1.1}`: normal truncated to
   [min, max], each bound optional; std > 0; out-of-range draws are redrawn, never clipped.
-- `{distribution: choice, values: [1, 5, 20], weights: [2, 1, 1]}`: one of `values`, with
-  probabilities proportional to `weights` (non-negative, positive sum; default: equal).
+- `{distribution: choice, values: [1, 5, 20], weights: [2, 1, 1]}`: one of `values` (numbers),
+  with probabilities proportional to `weights` (non-negative, positive sum; default: equal).
 
 The range in the Type column holds for every value a spec can draw. Under a lower bound, a fixed
-number, a uniform's `low` or any choice below it is an error, while a normal is truncated at it.
-Under an upper bound, the largest possible draw must respect it: a uniform's `high`, the largest
-choice, the end of a normal. A normal's unbounded side ends 6 std beyond its mean (or beyond its
-other bound, when that is further out), so under an upper bound it needs a `max` unless
-mean + 6 std fits; a `[min, max]` outside mean ± 6 std is an error.
+number, a (log-)uniform's `low` or any choice below it is an error, while a normal is truncated
+at it. Under an upper bound, the largest possible draw must respect it: a (log-)uniform's `high`,
+the largest choice, the end of a normal. A normal's unbounded side ends 6 std beyond its mean
+(or beyond its other bound, when that is further out), so under an upper bound it needs a `max`
+unless mean + 6 std fits; a `[min, max]` outside mean ± 6 std is an error.
 """
 
 
@@ -154,8 +157,17 @@ def _type(field: FieldInfo) -> str:
         if isinstance(meta, DocType):
             return meta.text
         if isinstance(meta, SpecRange):
-            return f"{meta.describe()} or null" if nullable else meta.describe()
+            return f"{_spec_range(meta)} or null" if nullable else _spec_range(meta)
     return _describe(field.annotation, metadata)
+
+
+def _spec_range(spec_range: SpecRange) -> str:
+    parts = []
+    if spec_range.floor is not None:
+        parts.append(f"{'>' if spec_range.floor.strict else '≥'} {spec_range.floor.bound:g}")
+    if spec_range.ceiling is not None:
+        parts.append(f"≤ {spec_range.ceiling:g}")
+    return "value spec" + (", " + " and ".join(parts) if parts else "")
 
 
 def _nullable(annotation: Any) -> bool:
@@ -187,17 +199,12 @@ def _describe(annotation: Any, metadata: list[Any]) -> str:
     if origin is list:
         (item,) = get_args(annotation)
         base, inner = _unwrap(item)
-        if get_origin(base) is Literal:
-            text = "list of " + ", ".join(f"`{v}`" for v in get_args(base))
-        else:
-            text = "list of " + _plural(_describe(base, []))
+        text = "list of " + _plural(_describe(base, []))
         each = _bounds(inner).strip()
         outer = _bounds(metadata, length=True).strip()
         return text + (f" (each {each})" if each else "") + (f", {outer}" if outer else "")
     names = {bool: "boolean", int: "integer", float: "number", str: "string"}
-    return names.get(annotation, getattr(annotation, "__name__", str(annotation))) + _bounds(
-        metadata
-    )
+    return names[annotation] + _bounds(metadata)  # another type needs a DocType
 
 
 def _plural(text: str) -> str:

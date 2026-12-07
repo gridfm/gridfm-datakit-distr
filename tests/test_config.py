@@ -28,8 +28,8 @@ from gridfm_datakit_distr.config import (
     validate_config,
 )
 from gridfm_datakit_distr.config.reference import reference_markdown
-from gridfm_datakit_distr.config.schema import Admittance, Variants
-from gridfm_datakit_distr.config.value_spec import Fixed, Normal, Uniform
+from gridfm_datakit_distr.config.schema import Admittance, SpecRange, Variants
+from gridfm_datakit_distr.config.value_spec import NON_NEGATIVE, Fixed, Floor, Normal, Uniform
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
 REPO = Path(__file__).resolve().parents[1]
@@ -200,12 +200,19 @@ def test_types_are_not_coerced() -> None:
     one_issue(with_("views.kron", 1), "views.kron", "Input should be a valid boolean")
 
 
-def test_yaml_text_numbers_get_a_hint() -> None:
-    # PyYAML (YAML 1.1) reads 1e-10 without a decimal point as text
+@pytest.mark.parametrize(
+    ("text", "hint"),
+    [("1e-10", "1.0e-10"), ("1.0e10", "1.0e+10"), ("2E3", "2.0E+3"), ("-5e+2", "-5.0e+2")],
+)
+def test_yaml_text_numbers_get_a_hint(text: str, hint: str) -> None:
+    # PyYAML (YAML 1.1) reads an exponent as text without a decimal point and a sign
+    assert isinstance(yaml.safe_load(f"x: {text}")["x"], str)
+    assert isinstance(yaml.safe_load(f"x: {hint}")["x"], float)
     one_issue(
-        with_("settings.validation_tolerance", "1e-10"),
+        with_("settings.validation_tolerance", text),
         "settings.validation_tolerance",
-        r"Input should be a valid number, got '1e-10' \(YAML reads it as text: write 1\.0e-10\)",
+        rf"Input should be a valid number, got '{re.escape(text)}' "
+        rf"\(YAML reads it as text: write {re.escape(hint)}\)",
     )
 
 
@@ -530,6 +537,10 @@ def test_yaml_errors(tmp_path: Path) -> None:
     path.write_text("dataset_name: [a\n", encoding="utf-8")
     with pytest.raises(ConfigError, match=r"YAML"):
         load_config(path)
+    for unhashable in ("[1, 2]: x\n", "settings: {{a: 1}: x}\n"):
+        path.write_text(unhashable, encoding="utf-8")
+        with pytest.raises(ConfigError, match=r"(?s)invalid YAML: .*unhashable key"):
+            load_config(path)
     with pytest.raises(ConfigError, match=r"no such file"):
         load_config(tmp_path / "missing.yaml")
 
@@ -544,6 +555,18 @@ def test_errors_name_the_file(tmp_path: Path) -> None:
 
 
 # ------------------------------------------------------------------- reference doc
+
+
+def test_a_value_spec_from_python_keeps_a_strict_lower_bound() -> None:
+    strict = Normal(1.0, 0.5, lower=0.2, strict=True)
+    parsed = SpecRange(NON_NEGATIVE).parse(strict)
+    assert parsed == strict
+    assert SpecRange().parse(strict) == strict
+    assert SpecRange(NON_NEGATIVE).parse(Normal(1.0, 0.5, lower=0.2)) == Normal(1.0, 0.5, 0.2)
+    raised = SpecRange(Floor(0.5, strict=False)).parse(strict)  # the floor is the bound now
+    assert raised == Normal(1.0, 0.5, lower=0.5)
+    with pytest.raises(ValueError, match="every value must be <= 1"):
+        SpecRange(NON_NEGATIVE, 1.0).parse(Normal(0.5, 0.1, lower=0.2, upper=2.0, strict=True))
 
 
 def test_reference_doc_is_current() -> None:

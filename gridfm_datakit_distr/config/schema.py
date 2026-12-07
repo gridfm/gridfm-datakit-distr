@@ -13,7 +13,7 @@ from __future__ import annotations
 import fnmatch
 import math
 import zoneinfo
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -33,6 +33,7 @@ from gridfm_datakit_distr.config.value_spec import (
     Fixed,
     Floor,
     LogUniform,
+    Normal,
     Uniform,
     ValueSpec,
     parse_spec,
@@ -59,9 +60,17 @@ class SpecRange:
     ceiling: float | None = None
 
     def parse(self, value: object) -> ValueSpec:
+        given = value
         if isinstance(value, ValueSpec):  # from the Python API: checked as its config form is
             value = value.to_config()
         spec = parse_spec(value, self.floor)
+        if (  # the config form has no strict bound: kept where the floor did not move it
+            isinstance(given, Normal)
+            and given.strict
+            and isinstance(spec, Normal)
+            and spec.lower == given.lower
+        ):
+            spec = replace(spec, strict=True)
         if self.ceiling is not None:
             high = spec.support()[1]
             if high > self.ceiling:
@@ -69,14 +78,6 @@ class SpecRange:
                     f"every value must be <= {self.ceiling:g}, but draws reach {high:g}"
                 )
         return spec
-
-    def describe(self) -> str:
-        parts = []
-        if self.floor is not None:
-            parts.append(f"{'>' if self.floor.strict else '≥'} {self.floor.bound:g}")
-        if self.ceiling is not None:
-            parts.append(f"≤ {self.ceiling:g}")
-        return "value spec" + (", " + " and ".join(parts) if parts else "")
 
 
 @dataclass(frozen=True, slots=True)

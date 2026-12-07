@@ -11,7 +11,7 @@ import copy
 import fnmatch
 import importlib.util
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -80,7 +80,7 @@ def validate_config(
             source, [_issue(error) for error in exc.errors(include_url=False)]
         ) from None
     catalog = catalog or load_catalog()
-    issues = [issue for rule in _RULES for issue in rule(config)]
+    issues = _opf_requirements(config)
     selected, found = _selection(config.networks, catalog)
     ids = [s.network_id for s in selected]
     issues += found + _pv_locations(config, ids, catalog) + _trip_countries(config, ids, catalog)
@@ -206,9 +206,6 @@ def _opf_requirements(config: GenerationConfig) -> list[Issue]:
     ]
 
 
-_RULES: tuple[Callable[[GenerationConfig], list[Issue]], ...] = (_opf_requirements,)
-
-
 def _pv_locations(config: GenerationConfig, selected: list[str], catalog: Catalog) -> list[Issue]:
     """PVGIS needs one location per selected network (none is built in), and every key of
     ``locations`` must match a catalog network."""
@@ -272,17 +269,22 @@ def _issue(error: Mapping[str, Any]) -> Issue:
     return _location(error["loc"]), message
 
 
-_FLOAT = re.compile(r"^[-+]?(\d+(\.\d*)?|\.\d+)[eE][-+]?\d+$")
+_EXPONENT = re.compile(r"^([-+]?(?:\d+\.?\d*|\.\d+))([eE])([-+]?)(\d+)$")
+"""A number with an exponent. YAML 1.1 (PyYAML) reads one as a float only with a decimal point
+and a signed exponent: one that reached a number field as text lacked either."""
 
 
 def _yaml_float(text: str) -> bool:
-    """Whether ``text`` is an exponent float that YAML 1.1 (PyYAML) reads as a string."""
-    return bool(_FLOAT.match(text)) and "." not in text.split("e")[0].split("E")[0]
+    """Whether ``text`` is a number with an exponent (YAML 1.1 read it as a string)."""
+    return bool(_EXPONENT.match(text))
 
 
 def _with_point(text: str) -> str:
-    mantissa, exponent = re.split("[eE]", text, maxsplit=1)
-    return f"{mantissa}.0e{exponent}"
+    """``text`` as YAML 1.1 reads a float: a decimal point and a signed exponent."""
+    match = _EXPONENT.match(text)
+    assert match is not None
+    mantissa, e, sign, digits = match.groups()
+    return f"{mantissa if '.' in mantissa else mantissa + '.0'}{e}{sign or '+'}{digits}"
 
 
 # ------------------------------------------------------------------ YAML loading
@@ -302,7 +304,12 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 def _mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode) -> dict[Any, Any]:
     seen: set[Any] = set()
     for key_node, _ in node.value:
-        key = loader.construct_object(key_node)
+        key = loader.construct_object(key_node)  # once: construct_mapping reuses it
+        if not isinstance(key, Hashable):  # a list or mapping (its marks locate it)
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping", node.start_mark,
+                "found unhashable key", key_node.start_mark,
+            )  # fmt: skip
         if key in seen:
             raise _DuplicateKey(key, key_node.start_mark.line + 1)
         seen.add(key)

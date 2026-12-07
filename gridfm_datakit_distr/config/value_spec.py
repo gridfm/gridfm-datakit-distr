@@ -3,8 +3,9 @@
 Adapted from gridfm-datakit, ``gridfm_datakit/utils/value_spec.py`` at commit 1b974c0
 (https://github.com/gridfm/gridfm-datakit), Apache License 2.0. The semantics are unchanged.
 Changes: typed for ``mypy --strict``; :func:`parse_spec` parses without a config path (its
-messages carry none, for pydantic, which adds the location); ``to_config`` returns a spec's
-config form (round trip: ``parse_spec(s.to_config(), floor) == s``).
+messages carry none, for pydantic, which adds the location); a choice's values are numbers,
+stored as floats as every other spec's; ``to_config`` returns a spec's config form (round trip:
+``parse_spec(s.to_config(), floor) == s``).
 
 Forms:
     number                                              fixed
@@ -73,7 +74,7 @@ class ValueSpec:
     """A value drawn once per use."""
 
     def sample(self, rng: np.random.Generator) -> Any:
-        """Draw one value: a float for numeric specs, the list element for a choice."""
+        """Draw one value (a float)."""
         raise NotImplementedError
 
     def support(self) -> tuple[Any, Any]:
@@ -194,13 +195,13 @@ class LogUniform(ValueSpec):
 class Choice(ValueSpec):
     """One of a list of values, drawn with the given probabilities."""
 
-    values: tuple[Any, ...]
+    values: tuple[float, ...]
     probabilities: tuple[float, ...]
 
-    def sample(self, rng: np.random.Generator) -> Any:
+    def sample(self, rng: np.random.Generator) -> float:
         return self.values[rng.choice(len(self.values), p=self.probabilities)]
 
-    def support(self) -> tuple[Any, Any]:
+    def support(self) -> tuple[float, float]:
         return min(self.values), max(self.values)
 
     def to_config(self) -> dict[str, Any]:
@@ -211,26 +212,17 @@ class Choice(ValueSpec):
         }
 
 
-def parse_value_spec(spec: Any, path: str, floor: Floor | None = None) -> ValueSpec:
+def parse_spec(spec: Any, floor: Floor | None = None) -> ValueSpec:
     """Parse a config entry into a value spec.
 
     Args:
         spec: A number or a mapping with a ``distribution`` key.
-        path: The config path named in every error.
         floor: A lower bound every value must admit.
 
     Raises:
         ValueError: If the entry is malformed, a parameter is invalid, or a value can fail the
-            floor. The message starts with ``f"{path}: "``.
+            floor. The message states the reason only (pydantic adds the location).
     """
-    try:
-        return parse_spec(spec, floor)
-    except ValueError as exc:
-        raise ValueError(f"{path}: {exc}") from None
-
-
-def parse_spec(spec: Any, floor: Floor | None = None) -> ValueSpec:
-    """:func:`parse_value_spec` without a path: messages state the reason only."""
     if not isinstance(spec, Mapping):
         value = _number(spec, "value")
         _check_floor(value, floor)
@@ -299,9 +291,9 @@ def _parse_choice(spec: Mapping[str, Any], floor: Floor | None) -> Choice:
         raise ValueError(f"values must be a list, got {values!r}")
     if not values:
         raise ValueError("values must not be empty")
-    if floor is not None:
-        for value in values:
-            _check_floor(_number(value, "values"), floor)
+    numbers_ = tuple(_number(value, "values") for value in values)
+    for value in numbers_:
+        _check_floor(value, floor)
 
     weights = spec.get("weights")
     if weights is None:
@@ -318,7 +310,7 @@ def _parse_choice(spec: Mapping[str, Any], floor: Floor | None) -> Choice:
         if total <= 0:
             raise ValueError("weights must have a positive sum")
         probabilities = tuple(w / total for w in numeric)
-    return Choice(tuple(values), probabilities)
+    return Choice(numbers_, probabilities)
 
 
 def _number(value: Any, key: str) -> float:
@@ -346,5 +338,4 @@ __all__ = [
     "Uniform",
     "ValueSpec",
     "parse_spec",
-    "parse_value_spec",
 ]
