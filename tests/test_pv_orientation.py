@@ -24,7 +24,6 @@ from gridfm_datakit_distr.config.schema import (
     PVGISLocation,
     PVOrientation,
     PVProfile,
-    Variants,
 )
 from gridfm_datakit_distr.model.seeds import VariantStream
 from gridfm_datakit_distr.networks.catalog import Network
@@ -33,7 +32,7 @@ from gridfm_datakit_distr.scenarios import pvgis
 from gridfm_datakit_distr.scenarios.der import PVOutputs, pv_units
 from gridfm_datakit_distr.scenarios.pvgis import PVSeriesSet
 from gridfm_datakit_distr.variants import perturbation
-from gridfm_datakit_distr.variants.perturbation import sample_perturbation
+from gridfm_datakit_distr.variants.perturbation import VariantSpec, sample_perturbation
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
 from tests.circuits import VARIANT_FEEDER, write_circuit
 from tests.test_pvgis import LONDON, document, encode, pvgis_profile, series, units
@@ -102,7 +101,7 @@ def targets(tmp_path_factory: pytest.TempPathFactory) -> VariantTargets:
 
 def draw(targets: VariantTargets, k: int, rho: float = 1.0, **kwargs: Any) -> Any:
     der = PV.model_validate({"penetration": rho})
-    return sample_perturbation(Variants(), targets, SEED, 0, k, der=der, **kwargs)
+    return sample_perturbation(VariantSpec(der=der, **kwargs), targets, SEED, 0, k)
 
 
 def test_the_class_is_drawn_per_unit_and_variant_from_its_own_stream(

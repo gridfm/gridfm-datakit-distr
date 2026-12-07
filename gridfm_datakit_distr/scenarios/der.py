@@ -124,7 +124,7 @@ def pv_units(p: Perturbation, spec: PV) -> tuple[PVUnit, ...]:
             load=load,
             kwp=kwp,
             s_rated_va=spec.inverter_kva_per_kwp * kwp * 1e3,
-            power_factor=p.pv_power_factor.get(load, 1.0),
+            power_factor=_per_unit(p.pv_power_factor, load, spec.power_factor),
             reactive_fraction=_per_unit(p.pv_reactive_fraction, load, spec.reactive_fraction),
             reactive_threshold=_per_unit(p.pv_reactive_threshold, load, spec.reactive_threshold),
             orientation=p.pv_orientation.get(load),

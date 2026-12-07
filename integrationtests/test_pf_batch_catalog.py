@@ -15,6 +15,7 @@ from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
@@ -91,7 +92,7 @@ def test_scenarios_on_catalog_networks(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options))
     result = generate_variant(
-        network, targets, cfg.variants, 13, 0, options=options, der=cfg.der.pv
+        network, targets, VariantSpec(cfg.variants, der=cfg.der.pv), 13, 0, options=options
     )
     assert result.status == "ok", result.failures
     runner = VariantRunner(network, result, cfg, 0)

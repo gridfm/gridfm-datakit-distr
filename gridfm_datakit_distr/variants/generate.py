@@ -12,7 +12,6 @@ config perturbs every one of them.
 from __future__ import annotations
 
 import hashlib
-import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -20,8 +19,6 @@ from typing import Any, Literal
 import numpy as np
 import pyarrow as pa
 
-from gridfm_datakit_distr.config.schema import PV, PVOrientation, Storage, Variants
-from gridfm_datakit_distr.config.value_spec import ValueSpec
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
@@ -34,12 +31,13 @@ from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions,
 from gridfm_datakit_distr.validate.residual import residual
 from gridfm_datakit_distr.variants.perturbation import (
     Perturbation,
+    VariantSpec,
     check_edits,
     edit_script,
     sample_perturbation,
 )
 from gridfm_datakit_distr.variants.targets import VariantTargets
-from gridfm_datakit_distr.variants.upstream import Upstream, sequence_admittance
+from gridfm_datakit_distr.variants.upstream import sequence_admittance
 
 MAX_ATTEMPTS = 3
 EDIT_TOL = 1e-12
@@ -63,7 +61,6 @@ class VariantResult:
     failures: tuple[str, ...]
     """``attempt <a>: <check>: <reason>`` of every rejected attempt."""
     model: ElectricalModel | None
-    edit_deviation: float
     prepared: LoadedNetwork | None = field(default=None, repr=False, compare=False)
     """The accepted attempt's compiled network, kept when asked for (``keep_prepared``) for a
     :class:`~gridfm_datakit_distr.solve.pf_batch.VariantRunner` to take over."""
@@ -103,23 +100,26 @@ def physics_failures(prepared: LoadedNetwork) -> list[str]:
     return [] if r.passes() else [f"C2: KCL residual ratio {r.ratio:.1e} at {r.worst_node}"]
 
 
-def readback_mismatches(p: Perturbation, prepared: LoadedNetwork) -> list[str]:
+def readback_mismatches(
+    p: Perturbation, targets: VariantTargets, prepared: LoadedNetwork
+) -> list[str]:
     """Grounding resistances, load connections, DER units and the substation (source
     admittance, lumped loads) of ``prepared`` that differ from ``p``."""
     api, model = prepared.ctx.api, prepared.model
     out = []
-    for key, ohm in p.grounding_ohm.items():
-        element, _, winding = key.partition("/w")
-        cls, name = element.split(".", 1)
-        if cls == "Reactor":
+    for g in targets.groundings:
+        if g.key not in p.grounding_ohm:
+            continue
+        ohm, name = p.grounding_ohm[g.key], g.element.split(".", 1)[1]
+        if g.winding is None:
             api.Reactors.Name(name)
             got = float(api.Reactors.R())
         else:
             api.Transformers.Name(name)
-            api.Transformers.Wdg(int(winding))
+            api.Transformers.Wdg(g.winding)
             got = float(api.Transformers.Rneut())
         if got != ohm:
-            out.append(f"{key}: resistance {got!r}, drawn {ohm!r}")
+            out.append(f"{g.key}: resistance {got!r}, drawn {ohm!r}")
     elements = {e.name: e for e in model.elements}
     for load, (_, new) in p.phases.items():
         bus, *conductors = new.split(".")
@@ -172,38 +172,25 @@ def _substation_mismatches(p: Perturbation, prepared: LoadedNetwork) -> list[str
 def generate_variant(
     network: Network,
     targets: VariantTargets,
-    config: Variants,
+    spec: VariantSpec,
     seed: int,
     k: int,
     *,
     options: PrepareOptions | None = None,
     root: Path | None = None,
-    der: PV | None = None,
-    storage: Storage | None = None,
-    dg_kw: float | None = None,
-    upstream: Upstream | None = None,
-    load_level: ValueSpec | None = None,
-    orientation: PVOrientation | None = None,
-    pv_trip: tuple[ValueSpec, ValueSpec] | None = None,
     keep_prepared: bool = False,
 ) -> VariantResult:
-    """Variant ``k`` of ``network``; with ``der``, the PV units of its customers, with
-    ``storage`` the storage units of those with PV, with ``dg_kw`` the network's dispatchable
-    generators at that capacity (kW), with ``upstream`` its substation, with ``load_level`` the
-    spec of its load level (:func:`sample_perturbation`), with ``orientation`` its PV units'
-    orientation classes, with ``pv_trip`` the specs of its PV trip thresholds. Its draws depend
-    on the network's id, not on its place in the dataset. With ``keep_prepared`` the result
-    carries the accepted attempt's compiled network (its OpenDSS context stays alive)."""
+    """Variant ``k`` of ``network``, drawn as ``spec`` says (:func:`sample_perturbation`). Its
+    draws depend on the network's id, not on its place in the dataset. With ``keep_prepared``
+    the result carries the accepted attempt's compiled network (its OpenDSS context stays
+    alive)."""
     vid = variant_id(network.id, k)
     net = network_key(network.id)
     fingerprint = variant_seed(seed, net, k)
     opts = options or PrepareOptions()
     failures: list[str] = []
     for attempt in range(MAX_ATTEMPTS):
-        p = sample_perturbation(
-            config, targets, seed, net, k, attempt, der=der, storage=storage, dg_kw=dg_kw,
-            upstream=upstream, load_level=load_level, orientation=orientation, pv_trip=pv_trip,
-        )  # fmt: skip
+        p = sample_perturbation(spec, targets, seed, net, k, attempt)
         script = edit_script(p, targets, (opts.vminpu, opts.vmaxpu))
         prepared = load_network(network, options, root, variant_id=vid, edits=script)
         deviation = check_edits(p, targets, prepared.model)
@@ -212,19 +199,17 @@ def generate_variant(
                 f"{vid}: edits not realised: line Yprims deviate from the perturbation by "
                 f"{deviation:.1e} (tolerance {EDIT_TOL:g})"
             )
-        mismatches = readback_mismatches(p, prepared)
+        mismatches = readback_mismatches(p, targets, prepared)
         if mismatches:
             raise VariantError(f"{vid}: edits not realised: {'; '.join(mismatches[:3])}")
         reasons = physics_failures(prepared)
         if not reasons:
             return VariantResult(
                 network.id, k, fingerprint, "ok", p, tuple(script), tuple(failures),
-                prepared.model, deviation, prepared if keep_prepared else None,
+                prepared.model, prepared if keep_prepared else None,
             )  # fmt: skip
         failures += [f"attempt {attempt}: {reason}" for reason in reasons]
-    return VariantResult(
-        network.id, k, fingerprint, "failed", None, (), tuple(failures), None, math.nan
-    )
+    return VariantResult(network.id, k, fingerprint, "failed", None, (), tuple(failures), None)
 
 
 def variants_table(results: list[VariantResult]) -> pa.Table:

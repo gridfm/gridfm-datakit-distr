@@ -15,6 +15,7 @@ from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from gridfm_datakit_distr.views import kron
 from gridfm_datakit_distr.views.kron import KronError, KronView, kron_script
@@ -90,9 +91,19 @@ def runner_and_variant(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(net, options, tmp_path))
     result = generate_variant(
-        net, targets, cfg.variants, 5, 0, options=options, root=tmp_path, der=cfg.der.pv,
-        storage=cfg.der.storage, dg_kw=5.0 if cfg.der.dg.enabled else None,
-    )  # fmt: skip
+        net,
+        targets,
+        VariantSpec(
+            cfg.variants,
+            der=cfg.der.pv,
+            storage=cfg.der.storage,
+            dg_kw=5.0 if cfg.der.dg.enabled else None,
+        ),
+        5,
+        0,
+        options=options,
+        root=tmp_path,
+    )
     return VariantRunner(net, result, cfg, 0, root=tmp_path), result, net
 
 

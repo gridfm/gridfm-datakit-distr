@@ -34,17 +34,17 @@ capacity gets no DG, and a status that says why (:class:`DGCapacity`).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.engine.context import engine_indices
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.model.pairs import pair_voltages
-from gridfm_datakit_distr.model.units import DG_PREFIX
+from gridfm_datakit_distr.model.units import DG_PREFIX, generator_name
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PrepareOptions, customers_of, load_network
 from gridfm_datakit_distr.opf.support import (
@@ -63,8 +63,12 @@ total nominal apparent power per unit (an implementation limit, not a model para
 BISECT_REL = 1e-3
 """Width of the final bracket, relative to its upper end."""
 
-Probe = Callable[[float], tuple[bool, float]]
-"""Every unit at ``P`` (W) -> (converged, the largest ratio of a limit to its bound)."""
+
+class Probe(Protocol):
+    def __call__(self, p_w: float, fresh: bool = False) -> tuple[bool, float]:
+        """Every unit at ``P`` (W) -> (converged, the largest ratio of a limit to its bound);
+        ``fresh``: the solve starts afresh, not from the previous one (after a divergence)."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +128,7 @@ def _past_divergence(probe: Probe, lo: float, bad: float) -> tuple[str, float, f
     preceded by a solve at ``lo``, so that it starts from ``lo``'s solution."""
     diverged = True
     while bad - lo > BISECT_REL * bad:
-        if diverged and not probe(lo)[0]:
+        if diverged and not probe(lo, fresh=True)[0]:
             return "not_converged", lo, math.nan
         mid = 0.5 * (lo + bad)
         converged, ratio = probe(mid)
@@ -140,13 +144,13 @@ def _past_divergence(probe: Probe, lo: float, bad: float) -> tuple[str, float, f
 
 def _bisect(probe: Probe, lo: float, hi: float) -> tuple[str, float, float]:
     """Narrow ``(lo, hi)``, below every bound at ``lo`` and at one at ``hi``, to
-    :data:`BISECT_REL` of ``hi``. A midpoint whose solve diverges is solved once more: after a
-    divergence the next solve starts afresh (:func:`dg_capacity`), not from the diverged state."""
+    :data:`BISECT_REL` of ``hi``. A midpoint whose solve diverges is solved once more, afresh,
+    not from the diverged state."""
     while hi - lo > BISECT_REL * hi:
         mid = 0.5 * (lo + hi)
         converged, ratio = probe(mid)
         if not converged:
-            converged, ratio = probe(mid)
+            converged, ratio = probe(mid, fresh=True)
         if not converged:
             return "not_converged", lo, math.nan
         if ratio >= 1.0:
@@ -174,26 +178,22 @@ def dg_capacity(
     prepared = load_network(network, opts, root, edits=script)
     ctx, model = prepared.ctx, prepared.model
     api = ctx.api
-    index = {name.lower(): j for j, name in enumerate(api.Generators.AllNames(), start=1)}
-    engine = [index[f"{DG_PREFIX}_{c.name}".lower()] for c in sites]
+    generators = [generator_name(DG_PREFIX, c.element) for c in sites]
+    engine = engine_indices(api.Generators.AllNames(), generators)
     positions = ctx.ynode_positions(n.opendss_node for n in model.nodes)
     pairs, _, v_hi = vpn_bounds(model, 0.0, vmax_pu)
     transformers = rated_transformers(model)
     lines = rated_lines(model)
     rated = transformers + lines  # the order of the ratios after the voltage's
 
-    diverged = False
-
-    def ratios(p_w: float) -> NDArray[np.float64] | None:
-        nonlocal diverged
+    def ratios(p_w: float, fresh: bool = False) -> NDArray[np.float64] | None:
         for j in engine:
             api.Generators.Idx(j)
             api.Generators.kW(p_w / 1e3)
             api.Generators.kvar(0.0)
-        if diverged:  # a solve starts from the previous one: not from a diverged one
+        if fresh:  # a solve starts from the previous one: not from a diverged one
             ctx.command("Set Mode=Snap")
-        diverged = not ctx.solve().converged
-        if diverged:
+        if not ctx.solve().converged:
             return None
         v = ctx.ynode_voltages()[positions]
         vpn = np.abs(pair_voltages(v, pairs))
@@ -211,8 +211,8 @@ def dg_capacity(
     if at_zero[0] >= 1.0:
         return DGCapacity("voltage_at_bound", len(sites), ignored=ignored)
 
-    def probe(p_w: float) -> tuple[bool, float]:
-        r = ratios(p_w)
+    def probe(p_w: float, fresh: bool = False) -> tuple[bool, float]:
+        r = ratios(p_w, fresh)
         return (False, math.nan) if r is None else (True, float(np.max(r[counted])))
 
     total = sum(abs(complex(c.p_w, c.q_var)) for c in customers_of(prepared))

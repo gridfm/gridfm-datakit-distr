@@ -75,6 +75,13 @@ def matrix_from_yprim(values: ArrayLike) -> NDArray[np.complex128]:
     return flat.reshape((n, n), order="F")
 
 
+def engine_indices(names: Iterable[str], elements: Iterable[str]) -> list[int]:
+    """Engine indices (1-based, for ``Loads.Idx`` and ``Generators.Idx``) of ``<Class>.<name>``
+    elements among the engine's ``AllNames()``."""
+    index = {n.lower(): j for j, n in enumerate(names, start=1)}
+    return [index[e.split(".", 1)[1].lower()] for e in elements]
+
+
 _FACTORY_LOCK = threading.Lock()
 _factory: Any = None
 

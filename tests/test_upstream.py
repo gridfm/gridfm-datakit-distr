@@ -28,6 +28,7 @@ from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
 from gridfm_datakit_distr.variants import upstream as up
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.circuits import write_circuit
 from tests.test_source_unbalance import READBACK_REL, sequences, thevenin
@@ -111,10 +112,19 @@ def variant(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, root))
     result = generate_variant(
-        network, targets, cfg.variants, SEED, 0, options=options, root=root, der=cfg.der.pv,
-        upstream=substation if cfg.variants.upstream.enabled else None,
-        load_level=cfg.scenarios.profiles.synthetic.variant_scale if level else None,
-    )  # fmt: skip
+        network,
+        targets,
+        VariantSpec(
+            cfg.variants,
+            der=cfg.der.pv,
+            upstream=substation if cfg.variants.upstream.enabled else None,
+            load_level=cfg.scenarios.profiles.synthetic.variant_scale if level else None,
+        ),
+        SEED,
+        0,
+        options=options,
+        root=root,
+    )
     assert result.status == "ok", result.failures
     return network, result
 
@@ -260,10 +270,12 @@ def test_a_three_phase_wye_load_counts_a_third_on_each_phase(tmp_path: Path) -> 
     write_circuit(tmp_path / "src" / "f1", {"master.dss": FEEDER.replace(_TAIL, three + _TAIL)})
     write_circuit(tmp_path / "src" / "f2", {"master.dss": SIBLING.replace(_TAIL, three + _TAIL)})
     loads = up.substation_loads(["csiro_enwl/n01_f1"], cat, tmp_path)
-    n, p, q, kvs = loads["csiro_enwl/n01_f2"]
-    assert (n, kvs) == (5, {0.23})
-    np.testing.assert_allclose(p, np.array(SIBLING_P_W) + 2e3, rtol=1e-12)
-    np.testing.assert_allclose(q, (np.array(SIBLING_P_W) + 2e3) * TAN_SIBLING, rtol=1e-9)
+    sibling = loads["csiro_enwl/n01_f2"]
+    assert (sibling.n_loads, sibling.kv_rated) == (5, {0.23})
+    np.testing.assert_allclose(sibling.p_w, np.array(SIBLING_P_W) + 2e3, rtol=1e-12)
+    np.testing.assert_allclose(
+        sibling.q_var, (np.array(SIBLING_P_W) + 2e3) * TAN_SIBLING, rtol=1e-9
+    )
     network = cat.network("csiro_enwl/n01_f1")
     s = up.upstream_of(network, prepare_network(network, root=tmp_path), cat, tmp_path)
     assert (s.customers, s.kv) == (10, 0.23)

@@ -25,6 +25,7 @@ from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
 from gridfm_datakit_distr.variants.generate import generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.circuits import CONTROLLED, VARIANT_FEEDER, write_circuit
 
@@ -186,7 +187,13 @@ def run_chunk(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, tmp_path))
     result = generate_variant(
-        network, targets, cfg.variants, 3, 0, options=options, root=tmp_path, der=cfg.der.pv
+        network,
+        targets,
+        VariantSpec(cfg.variants, der=cfg.der.pv),
+        3,
+        0,
+        options=options,
+        root=tmp_path,
     )
     runner = VariantRunner(network, result, cfg, 0, root=tmp_path)
     return runner, result, [runner.run(s) for s in range(6)]

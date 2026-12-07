@@ -21,7 +21,6 @@ from gridfm_datakit_distr.config.schema import (
     TRIP_UV_UNION,
     GenerationConfig,
     PVTrip,
-    Variants,
 )
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.engine.context import SolveStatus
@@ -34,7 +33,7 @@ from gridfm_datakit_distr.scenarios.der import VoltageTrip, protection_pairs
 from gridfm_datakit_distr.solve.executor import GenerationError, generate, jobs_of
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
-from gridfm_datakit_distr.variants.perturbation import sample_perturbation
+from gridfm_datakit_distr.variants.perturbation import VariantSpec, sample_perturbation
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.circuits import (
     CONTROLLED,
@@ -74,9 +73,14 @@ def runner(root: Path, cfg: GenerationConfig, circuit: dict[str, str] = OPF_LOAD
     targets = collect_targets(prepare_network(network, options, root))
     trip = cfg.der.pv.trip.settings(None) if cfg.der.pv.trip.enabled else None
     result = generate_variant(
-        network, targets, cfg.variants, SEED, 0, options=options, root=root, der=cfg.der.pv,
-        pv_trip=trip,
-    )  # fmt: skip
+        network,
+        targets,
+        VariantSpec(cfg.variants, der=cfg.der.pv, pv_trip=trip),
+        SEED,
+        0,
+        options=options,
+        root=root,
+    )
     assert result.status == "ok"
     return VariantRunner(network, result, cfg, 0, root=root)
 
@@ -317,7 +321,7 @@ def test_thresholds_are_drawn_per_variant_from_their_own_stream(tmp_path: Path) 
     pv = PV.model_validate({"penetration": 0.5})
 
     def draw(k: int, trip: Any = None) -> Any:
-        return sample_perturbation(Variants(), targets, SEED, 3, k, der=pv, pv_trip=trip)
+        return sample_perturbation(VariantSpec(der=pv, pv_trip=trip), targets, SEED, 3, k)
 
     union = (TRIP_OV_UNION, TRIP_UV_UNION)
     without = draw(0)

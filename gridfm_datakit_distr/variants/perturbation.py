@@ -109,7 +109,8 @@ class Perturbation:
     pv_kwp: dict[str, float] = field(default_factory=dict)
     """Customer load -> peak power of its PV unit (kW)."""
     pv_power_factor: dict[str, float] = field(default_factory=dict)
-    """Customer load -> power factor of its inverter, when not 1."""
+    """Customer load -> power factor of its inverter, when drawn (a fixed spec is not stored per
+    unit)."""
     pv_reactive_fraction: dict[str, float] = field(default_factory=dict)
     """Customer load -> largest |q| of its inverter in the OPF (fraction of the rating), when
     drawn (a fixed spec is not stored per unit)."""
@@ -165,29 +166,39 @@ class Perturbation:
         return json.dumps(data, sort_keys=True)
 
 
+@dataclass(frozen=True, slots=True)
+class VariantSpec:
+    """What the variants of a network draw: the config's ``variants`` and, when set, its DER,
+    substation, load level and PV trip."""
+
+    variants: Variants = field(default_factory=Variants)
+    der: PV | None = None
+    """The PV units of the customers."""
+    storage: Storage | None = None
+    """The storage units of the customers with PV."""
+    dg_kw: float | None = None
+    """A dispatchable generator of that capacity (kW) at each of :func:`dg_sites`."""
+    upstream: Upstream | None = None
+    """The network's substation."""
+    load_level: ValueSpec | None = None
+    """The load level ``L``."""
+    orientation: PVOrientation | None = None
+    """When enabled, the orientation class of each PV unit."""
+    pv_trip: tuple[ValueSpec, ValueSpec] | None = None
+    """The (OV, UV) specs of the PV units' trip thresholds."""
+
+
 def sample_perturbation(
-    config: Variants,
+    variant: VariantSpec,
     targets: VariantTargets,
     seed: int,
     net: int,
     k: int,
     attempt: int = 0,
-    *,
-    der: PV | None = None,
-    storage: Storage | None = None,
-    dg_kw: float | None = None,
-    upstream: Upstream | None = None,
-    load_level: ValueSpec | None = None,
-    orientation: PVOrientation | None = None,
-    pv_trip: tuple[ValueSpec, ValueSpec] | None = None,
 ) -> Perturbation:
     """Draw the perturbation of variant ``k`` of the network of key ``net`` (attempt
-    ``attempt``); with ``der``, the PV units of its customers too, with ``storage`` the
-    storage units of the customers with PV, with ``dg_kw`` a dispatchable generator of that
-    capacity (kW) at each of :func:`dg_sites`, with ``upstream`` the network's substation,
-    with ``load_level`` its load level ``L``, with an enabled ``orientation`` the orientation
-    class of each PV unit, and with ``pv_trip`` the (OV, UV) specs of its PV units' trip
-    thresholds."""
+    ``attempt``)."""
+    config = variant.variants
     spec = config.admittance
     line_length: dict[str, float] = {}
     if spec.line_length_scale != _IDENTITY:
@@ -219,30 +230,46 @@ def sample_perturbation(
             t = targets.loads[c]
             new = t.candidates[int(rng.integers(len(t.candidates)))]
             phases[t.element] = (t.bus1(t.phase), t.bus1(new))
-    rho, kwp, pf, fraction, threshold = _pv(der, targets, seed, net, k, attempt)
-    share, storage_kw = _storage(storage, targets, kwp, seed, net, k, attempt)
+    rho, kwp, pf, fraction, threshold = _pv(variant.der, targets, seed, net, k, attempt)
+    share, storage_kw = _storage(variant.storage, targets, kwp, seed, net, k, attempt)
+    dg_kw = variant.dg_kw
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
     substation = None
+    upstream = variant.upstream
     if upstream is not None:
         rng = variant_rng(seed, net, k, VariantStream.UPSTREAM_RATING, attempt)
         kva = draw_rating(upstream.customers, rng)
         substation = Substation(upstream, kva, *source_impedance(kva, upstream.kv_ll))
     level = 1.0
+    load_level = variant.load_level
     if load_level is not None and load_level != _IDENTITY:
         level = float(
             load_level.sample(variant_rng(seed, net, k, VariantStream.LOAD_LEVEL, attempt))
         )
     trip = None
-    if pv_trip is not None:  # one child per threshold: a fixed one does not shift the other
+    if variant.pv_trip is not None:  # one child per threshold: a fixed one does not shift the other
         rngs = variant_sub_rngs(seed, net, k, VariantStream.PV_TRIP, attempt, 2)
-        ov, uv = (float(spec.sample(rng)) for spec, rng in zip(pv_trip, rngs, strict=True))
+        ov, uv = (float(s.sample(rng)) for s, rng in zip(variant.pv_trip, rngs, strict=True))
         trip = (ov, uv)
     return Perturbation(
-        attempt, line_length, neutral, grounding, phases, rho, kwp, pf, fraction, threshold,
-        share, storage_kw, dg, substation, level,
-        pv_orientation=_orientation(orientation, targets, kwp, seed, net, k, attempt),
+        attempt=attempt,
+        line_length=line_length,
+        neutral_impedance=neutral,
+        grounding_ohm=grounding,
+        phases=phases,
+        pv_penetration=rho,
+        pv_kwp=kwp,
+        pv_power_factor=pf,
+        pv_reactive_fraction=fraction,
+        pv_reactive_threshold=threshold,
+        storage_share=share,
+        storage_kw=storage_kw,
+        dg_kw=dg,
+        upstream=substation,
+        variant_scale=level,
+        pv_orientation=_orientation(variant.orientation, targets, kwp, seed, net, k, attempt),
         pv_trip=trip,
-    )  # fmt: skip
+    )
 
 
 def dg_sites(targets: VariantTargets) -> tuple[CustomerTarget, ...]:
@@ -299,15 +326,9 @@ def _pv(
     rng = variant_rng(seed, net, k, VariantStream.DER_SIZE, attempt)
     sizes = [float(der.kwp.sample(rng)) for _ in targets.customers]
     kwp = {c.element: s for c, s, on in zip(targets.customers, sizes, chosen, strict=True) if on}
-    pf: dict[str, float] = {}
-    if der.power_factor != _IDENTITY:
-        rng = variant_rng(seed, net, k, VariantStream.DER_POWER_FACTOR, attempt)
-        factors = [float(der.power_factor.sample(rng)) for _ in targets.customers]
-        pf = {
-            c.element: f for c, f, on in zip(targets.customers, factors, chosen, strict=True) if on
-        }
     drawn: list[dict[str, float]] = []
     for spec, stream in (
+        (der.power_factor, VariantStream.DER_POWER_FACTOR),
         (der.reactive_fraction, VariantStream.DER_REACTIVE_FRACTION),
         (der.reactive_threshold, VariantStream.DER_REACTIVE_THRESHOLD),
     ):
@@ -321,7 +342,7 @@ def _pv(
                 if on
             }
         drawn.append(values)
-    return rho, kwp, pf, drawn[0], drawn[1]
+    return rho, kwp, drawn[0], drawn[1], drawn[2]
 
 
 def _orientation(

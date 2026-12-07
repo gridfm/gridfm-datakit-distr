@@ -23,7 +23,7 @@ from gridfm_datakit_distr.scenarios.der import (
     pv_units,
 )
 from gridfm_datakit_distr.variants.generate import generate_variant
-from gridfm_datakit_distr.variants.perturbation import edit_script, sample_perturbation
+from gridfm_datakit_distr.variants.perturbation import VariantSpec, edit_script, sample_perturbation
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
 from tests.circuits import VARIANT_FEEDER, write_circuit
 
@@ -73,7 +73,7 @@ def test_customers_are_every_enabled_load(targets: VariantTargets) -> None:
 
 def test_placement_is_monotone_in_the_penetration(targets: VariantTargets) -> None:
     def placed(rho: float) -> dict[str, float]:
-        return sample_perturbation(Variants(), targets, SEED, 0, 0, der=pv(penetration=rho)).pv_kwp
+        return sample_perturbation(VariantSpec(der=pv(penetration=rho)), targets, SEED, 0, 0).pv_kwp
 
     assert placed(0.0) == {}
     sets = [set(placed(rho)) for rho in (0.2, 0.5, 0.8, 1.0)]
@@ -88,7 +88,7 @@ def test_placement_is_monotone_in_the_penetration(targets: VariantTargets) -> No
 def test_the_penetration_is_drawn_per_variant(targets: VariantTargets) -> None:
     spec = pv(penetration={"distribution": "uniform", "low": 0.0, "high": 1.0})
     drawn = {
-        sample_perturbation(Variants(), targets, SEED, 0, k, der=spec).pv_penetration
+        sample_perturbation(VariantSpec(der=spec), targets, SEED, 0, k).pv_penetration
         for k in range(5)
     }
     assert len(drawn) == 5
@@ -99,7 +99,7 @@ def test_generators_sit_on_their_customers_nodes(
 ) -> None:
     network, root, _ = base
     variants = Variants.model_validate({"phase_reallocation": {"enabled": True, "fraction": 1.0}})
-    result = generate_variant(network, targets, variants, SEED, 0, root=root, der=pv())
+    result = generate_variant(network, targets, VariantSpec(variants, der=pv()), SEED, 0, root=root)
     assert result.status == "ok", result.failures
     model, p = result.model, result.perturbation
     assert model is not None
@@ -124,10 +124,10 @@ def test_zero_penetration_reproduces_the_base_case(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, prepared = base
-    p = sample_perturbation(UNPERTURBED, targets, SEED, 0, 0, der=pv(penetration=0.0))
+    p = sample_perturbation(VariantSpec(UNPERTURBED, der=pv(penetration=0.0)), targets, SEED, 0, 0)
     assert edit_script(p, targets) == []
     result = generate_variant(
-        network, targets, UNPERTURBED, SEED, 0, root=root, der=pv(penetration=0.0)
+        network, targets, VariantSpec(UNPERTURBED, der=pv(penetration=0.0)), SEED, 0, root=root
     )
     assert result.model is not None
     assert [e.name for e in result.model.elements] == [e.name for e in prepared.model.elements]
@@ -138,7 +138,7 @@ def test_a_drawn_reactive_limit_is_used(targets: VariantTargets) -> None:
         reactive_fraction={"distribution": "uniform", "low": 0.3, "high": 0.5},
         reactive_threshold={"distribution": "uniform", "low": 0.0, "high": 0.1},
     )
-    p = sample_perturbation(UNPERTURBED, targets, SEED, 0, 0, der=spec)
+    p = sample_perturbation(VariantSpec(UNPERTURBED, der=spec), targets, SEED, 0, 0)
     units = pv_units(p, spec)  # does not raise
     assert len(units) == 6
     assert [u.reactive_fraction for u in units] == [p.pv_reactive_fraction[u.load] for u in units]
@@ -164,7 +164,7 @@ def outputs(
 ) -> tuple[PVOutputs, Any]:
     network, root, _ = base
     spec = pv(**changes)
-    result = generate_variant(network, targets, Variants(), SEED, 0, root=root, der=spec)
+    result = generate_variant(network, targets, VariantSpec(der=spec), SEED, 0, root=root)
     assert result.perturbation is not None
     units = pv_units(result.perturbation, spec)
     return PVOutputs(units, spec, PVProfile()), result

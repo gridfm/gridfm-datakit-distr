@@ -66,6 +66,7 @@ from gridfm_datakit_distr.solve.tables import (
 )
 from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
 from gridfm_datakit_distr.variants.upstream import (
     FeederLoads,
@@ -498,14 +499,19 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
     i, seed = task.job.network_idx, config.settings.seed
     profiles = config.scenarios.profiles
     level = profiles.provider == "synthetic" and network.load_level
-    variant = generate_variant(
-        network, targets, config.variants, seed, k, options=options, root=root,
-        der=config.der.pv, storage=config.der.storage, dg_kw=task.job.dg_kw,
+    spec = VariantSpec(
+        config.variants,
+        der=config.der.pv,
+        storage=config.der.storage,
+        dg_kw=task.job.dg_kw,
         upstream=task.job.upstream,
         load_level=profiles.synthetic.variant_scale if level else None,
-        orientation=config.scenarios.pv_profile.pvgis.orientation, pv_trip=task.job.pv_trip,
-        keep_prepared=True,
-    )  # fmt: skip
+        orientation=config.scenarios.pv_profile.pvgis.orientation,
+        pv_trip=task.job.pv_trip,
+    )
+    variant = generate_variant(
+        network, targets, spec, seed, k, options=options, root=root, keep_prepared=True
+    )
     slot.variant = variant
     if variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)

@@ -25,6 +25,7 @@ from gridfm_datakit_distr.variants.generate import (
     variants_table,
 )
 from gridfm_datakit_distr.variants.perturbation import (
+    VariantSpec,
     check_edits,
     edit_script,
     sample_perturbation,
@@ -75,15 +76,19 @@ UNPERTURBED = Variants.model_validate(
 
 
 def test_targets(targets: VariantTargets) -> None:
-    lines = {t.name: t.neutral for t in targets.lines}
-    assert lines == {"a": (3,), "b": (3,), "lat": (1,)}  # the switch keeps its impedance
+    lines = {t.element: t.neutral for t in targets.lines}
+    assert lines == {
+        "Line.a": (3,),
+        "Line.b": (3,),
+        "Line.lat": (1,),
+    }  # the switch keeps its impedance
     assert {t.key for t in targets.groundings} == {"Reactor.grounding", "Transformer.t/w2"}
-    loads = {t.name: (t.bus, t.phase, t.rest, t.candidates) for t in targets.loads}
+    loads = {t.element: (t.bus, t.phase, t.rest, t.candidates) for t in targets.loads}
     assert loads == {
-        "h1": ("b1", "1", ("4",), ("2", "3")),
-        "h2": ("b1", "2", ("4",), ("1", "3")),
-        "h3": ("b2", "3", ("4",), ("1", "2")),
-        "h4": ("b3", "1", ("4",), ("2", "3")),
+        "Load.h1": ("b1", "1", ("4",), ("2", "3")),
+        "Load.h2": ("b1", "2", ("4",), ("1", "3")),
+        "Load.h3": ("b2", "3", ("4",), ("1", "2")),
+        "Load.h4": ("b3", "1", ("4",), ("2", "3")),
     }  # h5 has a single phase at its bus, pp is phase to phase
 
 
@@ -119,10 +124,10 @@ def test_a_line_neutral_counts_at_either_end_and_an_open_line_is_no_target(
 
 def test_sampling_is_positional(targets: VariantTargets) -> None:
     config = variants()
-    p = sample_perturbation(config, targets, SEED, 0, 0)
-    assert p == sample_perturbation(config, targets, SEED, 0, 0)
-    assert p != sample_perturbation(config, targets, SEED, 0, 1)
-    assert p != sample_perturbation(config, targets, SEED, 0, 0, attempt=1)
+    p = sample_perturbation(VariantSpec(config), targets, SEED, 0, 0)
+    assert p == sample_perturbation(VariantSpec(config), targets, SEED, 0, 0)
+    assert p != sample_perturbation(VariantSpec(config), targets, SEED, 0, 1)
+    assert p != sample_perturbation(VariantSpec(config), targets, SEED, 0, 0, attempt=1)
     assert set(p.line_length) == {"Line.a", "Line.b", "Line.lat"}
     assert all(0.9 <= v < 1.1 for v in p.line_length.values())
     assert set(p.neutral_impedance) == {"Line.a", "Line.b", "Line.lat"}
@@ -139,8 +144,10 @@ def test_sampling_is_positional(targets: VariantTargets) -> None:
 
 
 def test_quantities_draw_from_their_own_streams(targets: VariantTargets) -> None:
-    on = sample_perturbation(variants(), targets, SEED, 0, 0)
-    off = sample_perturbation(variants(phase_reallocation={"enabled": False}), targets, SEED, 0, 0)
+    on = sample_perturbation(VariantSpec(variants()), targets, SEED, 0, 0)
+    off = sample_perturbation(
+        VariantSpec(variants(phase_reallocation={"enabled": False})), targets, SEED, 0, 0
+    )
     assert off.phases == {}
     assert (off.line_length, off.neutral_impedance) == (on.line_length, on.neutral_impedance)
 
@@ -150,31 +157,36 @@ def test_the_load_level_is_drawn_once_per_variant_from_its_own_stream(
 ) -> None:
     spec = LogUniform(1 / 2.64, 2.64)
     config = variants()
-    without = sample_perturbation(config, targets, SEED, 0, 0)
-    p = sample_perturbation(config, targets, SEED, 0, 0, load_level=spec)
+    without = sample_perturbation(VariantSpec(config), targets, SEED, 0, 0)
+    p = sample_perturbation(VariantSpec(config, load_level=spec), targets, SEED, 0, 0)
     assert without.variant_scale == 1.0
     assert "variant_scale" not in json.loads(without.to_json())
     assert dataclasses.replace(p, variant_scale=1.0) == without  # the other draws unchanged
     assert json.loads(p.to_json())["variant_scale"] == p.variant_scale
-    assert sample_perturbation(config, targets, SEED, 0, 0, load_level=Fixed(1.0)) == without
+    assert (
+        sample_perturbation(VariantSpec(config, load_level=Fixed(1.0)), targets, SEED, 0, 0)
+        == without
+    )
     levels = [
-        sample_perturbation(config, targets, SEED, 0, k, load_level=spec).variant_scale
+        sample_perturbation(VariantSpec(config, load_level=spec), targets, SEED, 0, k).variant_scale
         for k in range(200)
     ]
     assert len(set(levels)) == len(levels)
     assert levels[0] == p.variant_scale  # the same seed, network and variant draw the same L
     assert min(levels) >= 1 / 2.64
     assert max(levels) <= 2.64
-    again = sample_perturbation(config, targets, SEED, 0, 0, attempt=1, load_level=spec)
+    again = sample_perturbation(
+        VariantSpec(config, load_level=spec), targets, SEED, 0, 0, attempt=1
+    )
     assert again.variant_scale != p.variant_scale  # a resampled attempt draws afresh
 
 
 def test_an_unperturbed_config_changes_nothing(base: tuple[Network, Path, PreparedNetwork]) -> None:
     network, root, prepared = base
     targets = collect_targets(prepared)
-    p = sample_perturbation(UNPERTURBED, targets, SEED, 0, 0)
+    p = sample_perturbation(VariantSpec(UNPERTURBED), targets, SEED, 0, 0)
     assert edit_script(p, targets) == []
-    result = generate_variant(network, targets, UNPERTURBED, SEED, 0, root=root)
+    result = generate_variant(network, targets, VariantSpec(UNPERTURBED), SEED, 0, root=root)
     assert result.status == "ok"
     assert result.model is not None
     assert json.loads(result.record()["perturbation"]) == {"attempt": 0}
@@ -192,9 +204,8 @@ def test_the_script_realises_the_perturbation(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, _ = base
-    result = generate_variant(network, targets, variants(), SEED, 0, root=root)
+    result = generate_variant(network, targets, VariantSpec(variants()), SEED, 0, root=root)
     assert result.status == "ok", result.failures
-    assert result.edit_deviation <= 1e-12
     p, model = result.perturbation, result.model
     assert p is not None
     assert model is not None
@@ -214,7 +225,7 @@ def test_the_edit_check_catches_the_units_trap(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, _ = base
-    p = sample_perturbation(variants(), targets, SEED, 0, 0)
+    p = sample_perturbation(VariantSpec(variants()), targets, SEED, 0, 0)
     good = edit_script(p, targets)
     # the trap: matrices without cmatrix and units reset the line to "none" units
     trap = [c.split(" cmatrix=")[0] for c in good]
@@ -229,7 +240,7 @@ def test_the_edit_check_catches_the_units_trap(
 
 def test_records(base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets) -> None:
     network, root, _ = base
-    result = generate_variant(network, targets, variants(), SEED, 5, root=root)
+    result = generate_variant(network, targets, VariantSpec(variants()), SEED, 5, root=root)
     assert result.model is not None
     row = result.record()
     assert row["variant_id"] == "t/var/v0005"
@@ -270,14 +281,14 @@ def test_failed_checks_are_resampled_then_recorded(
         return ["C1: forced"] if calls["n"] <= 2 else real(prepared)
 
     monkeypatch.setattr(generate, "physics_failures", flaky)
-    result = generate_variant(network, targets, variants(), SEED, 0, root=root)
+    result = generate_variant(network, targets, VariantSpec(variants()), SEED, 0, root=root)
     assert result.status == "ok"
     assert result.perturbation is not None
     assert result.perturbation.attempt == 2
     assert result.failures == ("attempt 0: C1: forced", "attempt 1: C1: forced")
 
     monkeypatch.setattr(generate, "physics_failures", lambda prepared: ["C2: forced"])
-    failed = generate_variant(network, targets, variants(), SEED, 0, root=root)
+    failed = generate_variant(network, targets, VariantSpec(variants()), SEED, 0, root=root)
     assert failed.status == "failed"
     assert failed.model is None
     assert len(failed.failures) == 3
@@ -292,14 +303,17 @@ def test_an_edit_that_misses_its_target_raises(
     network, root, _ = base
     monkeypatch.setattr(generate, "check_edits", lambda *args: 1e-3)
     with pytest.raises(VariantError, match="edits not realised"):
-        generate_variant(network, targets, variants(), SEED, 0, root=root)
+        generate_variant(network, targets, VariantSpec(variants()), SEED, 0, root=root)
 
 
 def test_variants_of_a_network(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, _ = base
-    results = [generate_variant(network, targets, variants(), SEED, k, root=root) for k in range(3)]
+    results = [
+        generate_variant(network, targets, VariantSpec(variants()), SEED, k, root=root)
+        for k in range(3)
+    ]
     assert [r.variant_id for r in results] == ["t/var/v0000", "t/var/v0001", "t/var/v0002"]
     assert all(r.status == "ok" for r in results)
     assert len({r.script_sha1 for r in results}) == 3

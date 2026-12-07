@@ -17,6 +17,7 @@ from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.circuits import CONTROLLED, VARIANT_FEEDER, write_circuit
 
@@ -44,7 +45,13 @@ def variant(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, tmp_path))
     result = generate_variant(
-        network, targets, cfg.variants, SEED, 0, options=options, root=tmp_path, der=cfg.der.pv
+        network,
+        targets,
+        VariantSpec(cfg.variants, der=cfg.der.pv),
+        SEED,
+        0,
+        options=options,
+        root=tmp_path,
     )
     assert result.status == "ok"
     return network, result
@@ -99,10 +106,18 @@ def test_a_runner_takes_over_the_compiled_variant(tmp_path: Path) -> None:
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, tmp_path))
     kept = [
-        generate_variant(network, targets, cfg.variants, SEED, k, options=options, root=tmp_path,
-                         keep_prepared=True)
+        generate_variant(
+            network,
+            targets,
+            VariantSpec(cfg.variants),
+            SEED,
+            k,
+            options=options,
+            root=tmp_path,
+            keep_prepared=True,
+        )
         for k in (0, 1)
-    ]  # fmt: skip
+    ]
     assert kept[0].prepared is not None
     fresh = VariantRunner(network, kept[0], cfg, 0, root=tmp_path)
     taken = VariantRunner(network, kept[0], cfg, 0, root=tmp_path, prepared=kept[0].prepared)

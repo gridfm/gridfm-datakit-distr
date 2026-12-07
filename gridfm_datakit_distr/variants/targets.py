@@ -47,17 +47,21 @@ class LineTarget:
     yprim: ComplexMatrix
     """Yprim of the unperturbed line (S)."""
 
-    @property
-    def name(self) -> str:
-        return self.element.split(".", 1)[1]
-
 
 @dataclass(frozen=True, slots=True)
 class GroundingTarget:
-    key: str
-    """``Reactor.<name>`` or ``Transformer.<name>/w<winding>``."""
+    element: str
+    """``Reactor.<name>`` or ``Transformer.<name>``."""
+    winding: int | None
+    """The transformer winding whose neutral resistance is drawn (from 1); None: a reactor."""
     command: str
     """Edit command up to the new resistance, e.g. ``Edit Transformer.t wdg=2 Rneut=``."""
+
+    @property
+    def key(self) -> str:
+        """``Reactor.<name>`` or ``Transformer.<name>/w<winding>``: the key of the grounding
+        point in the perturbation."""
+        return self.element if self.winding is None else f"{self.element}/w{self.winding}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,10 +75,6 @@ class LoadTarget:
     """Its other conductors (the neutral); empty when it returns through ground implicitly."""
     candidates: tuple[str, ...]
     """The other phase nodes of its bus."""
-
-    @property
-    def name(self) -> str:
-        return self.element.split(".", 1)[1]
 
     def bus1(self, phase: str) -> str:
         return ".".join([self.bus, phase, *self.rest])
@@ -198,7 +198,7 @@ def _groundings(prepared: LoadedNetwork) -> tuple[GroundingTarget, ...]:
         if e.element_class == "reactor" and e.enabled and is_grounding_reactor(e, model):
             if {model.nodes[k].bus for k in e.terminals[0] if k != GROUND} & bonds:
                 continue  # the neutral's bond to a source's star point, not an electrode
-            out.append(GroundingTarget(e.name, f"Edit {e.name} R="))
+            out.append(GroundingTarget(e.name, None, f"Edit {e.name} R="))
     i = api.Transformers.First()
     while i:
         name = api.Transformers.Name()
@@ -206,12 +206,8 @@ def _groundings(prepared: LoadedNetwork) -> tuple[GroundingTarget, ...]:
             for w in range(1, api.Transformers.NumWindings() + 1):
                 api.Transformers.Wdg(w)
                 if not api.Transformers.IsDelta() and api.Transformers.Rneut() >= 0:
-                    out.append(
-                        GroundingTarget(
-                            f"Transformer.{name}/w{w}",
-                            f"Edit Transformer.{name} wdg={w} Rneut=",
-                        )
-                    )
+                    element = f"Transformer.{name}"
+                    out.append(GroundingTarget(element, w, f"Edit {element} wdg={w} Rneut="))
         i = api.Transformers.Next()
     return tuple(sorted(out, key=lambda g: g.key))
 

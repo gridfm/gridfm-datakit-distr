@@ -29,6 +29,7 @@ from gridfm_datakit_distr.variants.dg import BISECT_REL, SCAN_STEPS, dg_capacity
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import (
     Perturbation,
+    VariantSpec,
     dg_sites,
     edit_script,
     sample_perturbation,
@@ -67,8 +68,8 @@ def test_sites_are_every_fourth_customer_in_name_order(
 
 def test_the_default_places_nothing(targets: VariantTargets) -> None:
     assert DG().enabled is False
-    without = sample_perturbation(Variants(), targets, SEED, 0, 0)
-    off = sample_perturbation(Variants(), targets, SEED, 0, 0, dg_kw=None)
+    without = sample_perturbation(VariantSpec(), targets, SEED, 0, 0)
+    off = sample_perturbation(VariantSpec(dg_kw=None), targets, SEED, 0, 0)
     assert off == without
     assert off.to_json() == without.to_json()
     assert edit_script(off, targets) == edit_script(without, targets)
@@ -79,7 +80,9 @@ def test_units_sit_on_their_loads_nodes_after_a_phase_move(
 ) -> None:
     network, root, _ = base
     variants = Variants.model_validate({"phase_reallocation": {"enabled": True, "fraction": 1.0}})
-    result = generate_variant(network, targets, variants, SEED, 0, root=root, dg_kw=12.5)
+    result = generate_variant(
+        network, targets, VariantSpec(variants, dg_kw=12.5), SEED, 0, root=root
+    )
     assert result.status == "ok", result.failures  # the read-back checks the nodes
     p = result.perturbation
     assert p is not None
@@ -116,12 +119,12 @@ def test_the_search_brackets_the_crossing_of_a_flow_that_falls_then_rises() -> N
 
 
 def test_the_search_reports_divergence_and_no_bound() -> None:
-    status, _, hi = search(lambda p: (p < 5.0, 0.1 * p if p < 5.0 else math.nan), 1.0)
+    status, _, hi = search(lambda p, fresh=False: (p < 5.0, 0.1 * p if p < 5.0 else math.nan), 1.0)
     assert status == "not_converged"  # diverged at 8 before any bound
     assert math.isnan(hi)
     probes: list[float] = []
 
-    def flat(p: float) -> tuple[bool, float]:
+    def flat(p: float, fresh: bool = False) -> tuple[bool, float]:
         probes.append(p)
         return True, 0.5
 
@@ -132,15 +135,15 @@ def test_the_search_reports_divergence_and_no_bound() -> None:
 
 class Engine:
     """A power flow that diverges from ``diverge_at`` on and binds at ``bind_at``; after a
-    divergence only a solve at the last converged point converges again (the strictest restart
-    the search allows: OpenDSS warm-started from a diverged state)."""
+    divergence only a solve at the last converged point converges again, fresh or not (the
+    strictest restart the search allows: OpenDSS warm-started from a diverged state)."""
 
     def __init__(self, bind_at: float, diverge_at: float) -> None:
         self.bind_at, self.diverge_at = bind_at, diverge_at
         self.blown, self.last = False, 0.0
         self.calls: list[float] = []
 
-    def __call__(self, p: float) -> tuple[bool, float]:
+    def __call__(self, p: float, fresh: bool = False) -> tuple[bool, float]:
         self.calls.append(p)
         if p >= self.diverge_at or (self.blown and p != self.last):
             self.blown = True
@@ -265,8 +268,8 @@ def test_a_search_that_meets_a_divergence_finds_the_capacity(
     converged: list[bool] = []
 
     def far(probe: dg.Probe, scale: float) -> tuple[str, float, float]:
-        def logged(p_w: float) -> tuple[bool, float]:
-            ok, ratio = probe(p_w)
+        def logged(p_w: float, fresh: bool = False) -> tuple[bool, float]:
+            ok, ratio = probe(p_w, fresh)
             converged.append(ok)
             return ok, ratio
 
@@ -367,9 +370,14 @@ def runner(tmp_path: Path, kw: float = 10.0, **sections: Any) -> VariantRunner:
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, tmp_path))
     result = generate_variant(
-        network, targets, cfg.variants, SEED, 0, options=options, root=tmp_path,
-        der=cfg.der.pv, storage=cfg.der.storage, dg_kw=kw,
-    )  # fmt: skip
+        network,
+        targets,
+        VariantSpec(cfg.variants, der=cfg.der.pv, storage=cfg.der.storage, dg_kw=kw),
+        SEED,
+        0,
+        options=options,
+        root=tmp_path,
+    )
     assert result.status == "ok"
     return VariantRunner(network, result, cfg, 0, root=tmp_path)
 

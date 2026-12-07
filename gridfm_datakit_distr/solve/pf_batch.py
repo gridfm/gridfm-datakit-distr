@@ -26,7 +26,7 @@ runs it.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -35,7 +35,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
+from gridfm_datakit_distr.engine.context import DssContext, SolveStatus, engine_indices
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
@@ -99,13 +99,6 @@ def prepare_options(config: GenerationConfig) -> PrepareOptions:
         tolerance=config.settings.validation_tolerance,
         s_base_va=None if s_base == "auto" else s_base,
     )
-
-
-def engine_indices(names: Iterable[str], elements: Iterable[str]) -> list[int]:
-    """Engine indices (1-based, for ``Loads.Idx`` and ``Generators.Idx``) of ``<Class>.<name>``
-    elements among the engine's ``AllNames()``."""
-    index = {n.lower(): j for j, n in enumerate(names, start=1)}
-    return [index[e.split(".", 1)[1].lower()] for e in elements]
 
 
 def add_negative_sequence_source(ctx: DssContext, model: ElectricalModel) -> Source:

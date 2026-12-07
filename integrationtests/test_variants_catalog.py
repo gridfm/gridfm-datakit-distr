@@ -12,7 +12,8 @@ from gridfm_datakit_distr.config.schema import Variants
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.variants.generate import EDIT_TOL, generate_variant, variants_table
+from gridfm_datakit_distr.variants.generate import generate_variant, variants_table
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
@@ -56,11 +57,10 @@ def test_variants_pass_c1_c2(
     network_master(network_id)
     network = load_catalog().network(network_id)
     targets = collect_targets(prepare_network(network))
-    results = [generate_variant(network, targets, EXAMPLE, 11, k) for k in range(3)]
+    results = [generate_variant(network, targets, VariantSpec(EXAMPLE), 11, k) for k in range(3)]
     assert len(results) == 3
     for r in results:
         assert r.status == "ok", r.failures
-        assert r.edit_deviation <= EDIT_TOL
         assert r.perturbation is not None
         assert set(json.loads(r.perturbation.to_json())) - {"attempt"} == kinds
     table = variants_table(results)

@@ -12,6 +12,7 @@ from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.circuits import VARIANT_FEEDER, write_circuit
 from tests.test_posseq import CONFIG, view_of
@@ -27,7 +28,9 @@ def test_limits_on_a_nominal_voltage_other_than_the_base(tmp_path: Path) -> None
     cfg = GenerationConfig.model_validate(copy.deepcopy(CONFIG))
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(net, options, tmp_path))
-    result = generate_variant(net, targets, cfg.variants, 5, 0, options=options, root=tmp_path)
+    result = generate_variant(
+        net, targets, VariantSpec(cfg.variants), 5, 0, options=options, root=tmp_path
+    )
     runner = VariantRunner(net, result, cfg, 0, root=tmp_path)
     view = view_of(runner, cfg)
     static = view.static_data()

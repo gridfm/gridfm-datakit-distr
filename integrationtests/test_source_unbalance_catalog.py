@@ -15,6 +15,7 @@ from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from tests.test_source_unbalance import READBACK_REL, UNBALANCE, sequences, thevenin
 
@@ -44,7 +45,7 @@ def test_the_drawn_unbalance_is_the_catalog_source_s(
         options = prepare_options(cfg)
         targets = collect_targets(prepare_network(network, options))
         result = generate_variant(
-            network, targets, cfg.variants, 21, 0, options=options, der=cfg.der.pv
+            network, targets, VariantSpec(cfg.variants, der=cfg.der.pv), 21, 0, options=options
         )
         assert result.status == "ok", result.failures
         runners.append(VariantRunner(network, result, cfg, 0))

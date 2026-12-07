@@ -26,7 +26,7 @@ import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.context import DssContext, engine_indices
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
@@ -42,7 +42,6 @@ from gridfm_datakit_distr.solve.pf_batch import (
     VariantRunner,
     add_negative_sequence_source,
     der_setpoints,
-    engine_indices,
     negative_sequence_current,
     set_setpoints,
 )

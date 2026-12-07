@@ -13,6 +13,7 @@ from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
+from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from gridfm_datakit_distr.views.kron import KronView, kron_script
 
@@ -72,7 +73,7 @@ def test_the_view_per_scenario(network_master: Callable[[str], Path], network_id
     )
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options))
-    result = generate_variant(network, targets, cfg.variants, 2, 0, options=options)
+    result = generate_variant(network, targets, VariantSpec(cfg.variants), 2, 0, options=options)
     runner = VariantRunner(network, result, cfg, 0)
     view = KronView(runner, network, result)
     assert view.identity == (network_id == "ieee13")

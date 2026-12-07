@@ -213,9 +213,17 @@ def upstream_issues(networks: Sequence[Network]) -> list[str]:
     return sorted(n.id for n in networks if not in_scope(n.id))
 
 
-FeederLoads = tuple[int, NDArray[np.float64], NDArray[np.float64], set[float]]
-"""A feeder's enabled loads: count, nominal P (W) and Q (var) per phase 1-3 (a third of a
-three-phase load's on each), rated voltages of the single-phase loads (kV)."""
+@dataclass(frozen=True, slots=True, eq=False)
+class FeederLoads:
+    """A feeder's enabled loads."""
+
+    n_loads: int
+    p_w: NDArray[np.float64]
+    """Nominal P (W) per phase 1-3 (a third of a three-phase load's on each)."""
+    q_var: NDArray[np.float64]
+    """Nominal Q (var) per phase 1-3."""
+    kv_rated: frozenset[float]
+    """Rated voltages of the single-phase loads (kV)."""
 
 
 def substation_loads(
@@ -269,7 +277,8 @@ def upstream_of(
         raise ValueError(f"{vs.name}: a three-phase source is needed, not {len(phase_nodes)}")
     bus = model.nodes[vs.terminals[0][0]].bus
     neutral = [n.opendss_node for n in model.nodes if n.bus == bus and n.conductor == "n"]
-    count, _, _, kvs = _loads(prepared.ctx, network.id)
+    own = _loads(prepared.ctx, network.id)
+    count, kvs = own.n_loads, own.kv_rated
     if len(kvs) != 1:
         raise ValueError(f"{network.id}: loads of several rated voltages {sorted(kvs)}")
     p, q = np.zeros(3), np.zeros(3)
@@ -279,8 +288,7 @@ def upstream_of(
             ctx = DssContext.new()
             compile_network(ctx, catalog.network(sid), root)
             known = _loads(ctx, sid)
-        n, ps, qs, _ = known
-        count, p, q = count + n, p + ps, q + qs
+        count, p, q = count + known.n_loads, p + known.p_w, q + known.q_var
     with prepared.ctx.engine_call(f"Vsources {vs.name}"):
         prepared.ctx.api.Vsources.Name(vs.name.split(".", 1)[1])
         kv_ll = float(prepared.ctx.api.Vsources.BasekV())
@@ -289,13 +297,13 @@ def upstream_of(
         raise ValueError(f"{vs.name}: on nodes {phase_nodes}, not phases 1, 2, 3")
     return Upstream(
         network.id, siblings, count, vs.name, phase_nodes,
-        neutral[0].rsplit(".", 1)[1] if neutral else None, kvs.pop(), kv_ll,
+        neutral[0].rsplit(".", 1)[1] if neutral else None, next(iter(kvs)), kv_ll,
         tuple(float(p[j]) for j in order), tuple(float(q[j]) for j in order),
     )  # fmt: skip
 
 
 def _loads(ctx: DssContext, network_id: str) -> FeederLoads:
-    """Enabled loads of a compiled network (:data:`FeederLoads`)."""
+    """Enabled loads of a compiled network."""
     api = ctx.api
     p, q, kvs, n = np.zeros(3), np.zeros(3), set(), 0
     refused = []
@@ -319,4 +327,4 @@ def _loads(ctx: DssContext, network_id: str) -> FeederLoads:
         raise ValueError(
             f"{network_id}: {', '.join(refused)} {verb} not single-phase or three-phase wye"
         )
-    return n, p, q, kvs
+    return FeederLoads(n, p, q, frozenset(kvs))
