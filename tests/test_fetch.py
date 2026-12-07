@@ -20,12 +20,14 @@ from gridfm_datakit_distr.networks.catalog import (
     ArchivesSource,
     CsiroDapSource,
     GithubSource,
+    format_manifest,
     load_catalog,
 )
 from gridfm_datakit_distr.networks.fetch import (
     ChecksumError,
     FetchError,
     FetchResult,
+    ensure_cached,
     fetch_source,
     git_blob_sha1,
     verify_cached,
@@ -45,7 +47,7 @@ def sha256(data: bytes) -> str:
 
 
 class FakeWeb:
-    """Stands in for ``fetch._http_get``: url -> bytes, 404 otherwise."""
+    """Stands in for ``fetch.http_get``: url -> bytes, 404 otherwise."""
 
     def __init__(self) -> None:
         self.pages: dict[str, bytes] = {}
@@ -61,7 +63,7 @@ class FakeWeb:
 @pytest.fixture
 def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
     fake = FakeWeb()
-    monkeypatch.setattr(fetch_mod, "_http_get", fake)
+    monkeypatch.setattr(fetch_mod, "http_get", fake)
     return fake
 
 
@@ -343,7 +345,7 @@ def test_a_cut_download_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(fetch_mod.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(fetch_mod.time, "sleep", lambda s: None)
-    assert fetch_mod._http_get("https://files.test/x") == b"whole"
+    assert fetch_mod.http_get("https://files.test/x") == b"whole"
     assert len(calls) == 2
 
 
@@ -448,3 +450,38 @@ def test_cli_refuses_a_cached_copy_that_changed(tmp_path: Path, command: list[st
     result = CliRunner().invoke(app, [*command, "--cache", str(tmp_path)])
     assert result.exit_code == 1, result.output
     assert "changed since fetch" in result.output
+
+
+def test_a_corrupted_file_list_is_a_checksum_error(tmp_path: Path, web: FakeWeb) -> None:
+    serve_github(web, FILES)
+    source = github_source()
+    fetch_source(source, root=tmp_path)
+    (tmp_path / "gh" / ".fetch.sha256").write_text("not a checksum line\n", encoding="utf-8")
+    with pytest.raises(ChecksumError, match="list of installed files is corrupted"):
+        verify_cached(source, tmp_path)
+
+
+def test_ensure_cached_needs_a_fetched_source(tmp_path: Path, web: FakeWeb) -> None:
+    serve_github(web, FILES)
+    source = github_source()
+    with pytest.raises(FetchError, match="gh is not fetched") as info:
+        ensure_cached(source, tmp_path)
+    assert not isinstance(info.value, ChecksumError)
+    verify_cached(source, tmp_path)  # nothing to check without a fetch marker
+    fetch_source(source, root=tmp_path)
+    ensure_cached(source, tmp_path)
+    (tmp_path / "gh" / "common.dss").unlink()
+    with pytest.raises(ChecksumError, match=r"common\.dss"):
+        ensure_cached(source, tmp_path)
+
+
+def test_the_installed_list_records_downloads_and_extracted_files(
+    tmp_path: Path, web: FakeWeb
+) -> None:
+    blob = make_zip({"Master/master.dss": b"Clear\n"})
+    web.pages["https://files.test/Pack.zip"] = blob
+    fetch_source(archives_source("Pack.zip", blob), root=tmp_path)
+    listed = (tmp_path / "arc" / ".fetch.sha256").read_text(encoding="utf-8")
+    assert listed == format_manifest(
+        {"Pack.zip": sha256(blob), "Pack/Master/master.dss": sha256(b"Clear\n")}
+    )

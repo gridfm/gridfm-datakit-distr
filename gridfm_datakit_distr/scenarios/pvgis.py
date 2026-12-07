@@ -30,12 +30,9 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import http.client
 import json
-import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -50,7 +47,7 @@ from gridfm_datakit_distr.config.schema import PVGIS, PVGISLocation, PVOrientati
 from gridfm_datakit_distr.io.manifest import atomic_write_text
 from gridfm_datakit_distr.networks.cache import cache_root
 from gridfm_datakit_distr.networks.catalog import CatalogError, format_manifest, parse_manifest
-from gridfm_datakit_distr.networks.fetch import USER_AGENT
+from gridfm_datakit_distr.networks.fetch import ATTEMPTS, RETRY_STATUS, FetchError, http_get
 
 API = "https://re.jrc.ec.europa.eu/api/v5_3/seriescalc"
 HOMEPAGE = (
@@ -59,9 +56,8 @@ HOMEPAGE = (
 )
 ATTRIBUTION = "PVGIS © European Communities, 2001-2026"
 CACHE_DIR = "pvgis"
-RETRY_STATUS = {429: "too many requests", 529: "overloaded"}
-"""Statuses retried (PVGIS allows 30 requests per second); any other is an error."""
-ATTEMPTS = 4
+BUSY_STATUS = {429: "too many requests", 529: "overloaded"}
+"""What PVGIS means by the statuses it answers when busy (it allows 30 requests per second)."""
 TIMEOUT_S = 300.0
 """A series of 19 years is about 16 MB."""
 _MOUNTING = {"free": "free-standing", "building": "building-integrated"}
@@ -183,41 +179,24 @@ def fetch_series(
 
 
 def _get(url: str) -> bytes:
-    """GET, retried on 429 and 529 and on a dropped connection or a timeout, after 1, 2, 4 s."""
-    delay = 1.0
-    for attempt in range(1, ATTEMPTS + 1):
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
-                data: bytes = response.read()
-                return data
-        except urllib.error.HTTPError as exc:
-            if exc.code in RETRY_STATUS and attempt < ATTEMPTS:
-                time.sleep(delay)
-                delay *= 2
-                continue
-            if exc.code in RETRY_STATUS:
-                raise PVGISError(
-                    f"PVGIS answered HTTP {exc.code} ({RETRY_STATUS[exc.code]}) {attempt} "
-                    f"times; try again later: {url}"
-                ) from exc
-            message = _error_message(exc)
+    """GET (:func:`~gridfm_datakit_distr.networks.fetch.http_get`: retried on rate limits,
+    server errors, a dropped connection or a timeout), with PVGIS's reason on a failure."""
+    try:
+        return http_get(url, timeout=TIMEOUT_S)
+    except FetchError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, urllib.error.HTTPError) and cause.code in RETRY_STATUS:
+            busy = f" ({BUSY_STATUS[cause.code]})" if cause.code in BUSY_STATUS else ""
             raise PVGISError(
-                f"PVGIS refused the request (HTTP {exc.code}{': ' + message if message else ''})"
+                f"PVGIS answered HTTP {cause.code}{busy} {ATTEMPTS} times; try again later: {url}"
+            ) from cause
+        if isinstance(cause, urllib.error.HTTPError):
+            message = _error_message(cause)
+            raise PVGISError(
+                f"PVGIS refused the request (HTTP {cause.code}{': ' + message if message else ''})"
                 f": {url}"
-            ) from exc
-        except (
-            urllib.error.URLError,
-            http.client.HTTPException,
-            TimeoutError,
-            ConnectionError,
-        ) as exc:
-            if attempt < ATTEMPTS:  # PVGIS resets some connections; the next try usually passes
-                time.sleep(delay)
-                delay *= 2
-                continue
-            raise PVGISError(f"GET {url}: {exc} ({attempt} attempts)") from exc
-    raise AssertionError("unreachable")
+            ) from cause
+        raise PVGISError(f"GET {url}: {cause} ({ATTEMPTS} attempts)") from cause
 
 
 def _error_message(exc: urllib.error.HTTPError) -> str | None:

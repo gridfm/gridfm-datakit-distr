@@ -22,6 +22,7 @@ import pytest
 
 from gridfm_datakit_distr.config.load import ConfigError, stored_config, validate_config
 from gridfm_datakit_distr.config.schema import PV, PVGIS, PVGISLocation, PVProfile
+from gridfm_datakit_distr.networks import fetch
 from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
 from gridfm_datakit_distr.scenarios import pvgis
 from gridfm_datakit_distr.scenarios.der import PVOutputs, PVUnit
@@ -229,11 +230,11 @@ class FakeHTTP:
 @pytest.fixture
 def http(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeHTTP]:
     sleeps: list[float] = []
-    monkeypatch.setattr(pvgis.time, "sleep", sleeps.append)
+    monkeypatch.setattr(fetch.time, "sleep", sleeps.append)
 
     def install(statuses: list[int], body: bytes = b"", error_body: bytes = b"") -> FakeHTTP:
         fake = FakeHTTP(statuses, body, error_body)
-        monkeypatch.setattr(pvgis.urllib.request, "urlopen", fake)
+        monkeypatch.setattr(fetch.urllib.request, "urlopen", fake)
         return fake
 
     return install
@@ -361,7 +362,7 @@ def test_a_dropped_connection_is_retried(
             raise failures.pop()
         return fake(request, timeout)
 
-    monkeypatch.setattr(pvgis.urllib.request, "urlopen", flaky)
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", flaky)
     path, _, downloaded = fetch_series(one_year(), MANCHESTER, tmp_path)
     assert downloaded
     assert len(fake.calls) == 2

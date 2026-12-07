@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,12 @@ MARKER = ".fetch.json"
 INSTALLED = ".fetch.sha256"
 """SHA-256 of every file installed in a source directory (``sha256sum`` format), checked by
 ``fetch.verify_cached`` before each use."""
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file's content, read in chunks."""
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def cache_root() -> Path:

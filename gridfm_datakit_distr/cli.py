@@ -169,7 +169,6 @@ def inspect(
     ] = None,
 ) -> None:
     """Prepare a network (recipe, normalisation, base case) and print its summary."""
-    from gridfm_datakit_distr.networks.cache import is_fetched
     from gridfm_datakit_distr.networks.catalog import load_catalog
     from gridfm_datakit_distr.networks.passport import build_passport, inspect_text, write_passport
     from gridfm_datakit_distr.networks.prepare import prepare_network
@@ -180,10 +179,7 @@ def inspect(
     except KeyError as exc:
         typer.echo(f"error: {exc.args[0]}", err=True)
         raise typer.Exit(2) from exc
-    if not is_fetched(catalog.source(network.source), cache):
-        typer.echo(f"error: run `gridfm_datakit_distr fetch {network.source}` first", err=True)
-        raise typer.Exit(1)
-    _verify_cached([catalog.source(network.source)], cache)
+    _ensure_cached([catalog.source(network.source)], cache)
     passport = build_passport(prepare_network(network, root=cache), catalog)
     typer.echo(inspect_text(passport), nl=False)
     if passport_dir is not None:
@@ -241,7 +237,7 @@ def validate(
     if not ids:
         typer.echo("error: no network to validate (nothing fetched?)", err=True)
         raise typer.Exit(1)
-    _verify_cached([catalog.source(s) for s in needed], cache)
+    _ensure_cached([catalog.source(s) for s in needed], cache)
     results = []
     for network_id in ids:
         result = validate_network(catalog.network(network_id), root=cache, golden_dir=golden)
@@ -256,13 +252,13 @@ def validate(
         raise typer.Exit(1)
 
 
-def _verify_cached(sources: list[SourceT], cache: Path | None) -> None:
-    """Exit 1 if a file that ``fetch`` installed for one of ``sources`` changed since."""
-    from gridfm_datakit_distr.networks.fetch import FetchError, verify_cached
+def _ensure_cached(sources: list[SourceT], cache: Path | None) -> None:
+    """Exit 1 unless every one of ``sources`` is fetched, its files unchanged since."""
+    from gridfm_datakit_distr.networks.fetch import FetchError, ensure_cached
 
     for source in sources:
         try:
-            verify_cached(source, cache)
+            ensure_cached(source, cache)
         except FetchError as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(1) from exc

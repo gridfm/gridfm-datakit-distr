@@ -30,6 +30,7 @@ from gridfm_datakit_distr.networks.cache import (
     INSTALLED,
     MARKER,
     cache_root,
+    file_sha256,
     is_fetched,
     read_marker,
     source_dir,
@@ -46,8 +47,10 @@ from gridfm_datakit_distr.networks.catalog import (
 )
 
 USER_AGENT = f"gridfm-datakit-distr/{__version__}"
-_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
-_ATTEMPTS = 4
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
+"""HTTP statuses retried: rate limits and transient server errors (PVGIS answers 529 when
+overloaded)."""
+ATTEMPTS = 4
 
 # External RAR extractors, tried in order: (executable, argument template).
 _RAR_TOOLS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -89,20 +92,22 @@ class FetchResult:
     lock_file: Path | None = None
 
 
-def _http_get(url: str, accept: str | None = None) -> bytes:
-    """GET with retries on transient failures (HTTP 429/5xx, network errors)."""
+def http_get(url: str, *, accept: str | None = None, timeout: float = 60.0) -> bytes:
+    """GET with :data:`ATTEMPTS` tries, 1, 2, 4 s apart, on :data:`RETRY_STATUS` and network
+    errors (a dropped connection, a timeout). Failures raise :class:`FetchError` from the last
+    error (an ``urllib.error.HTTPError`` for an HTTP status)."""
     headers = {"User-Agent": USER_AGENT}
     if accept:
         headers["Accept"] = accept
     delay = 1.0
-    for attempt in range(1, _ATTEMPTS + 1):
+    for attempt in range(1, ATTEMPTS + 1):
         try:
             request = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 data: bytes = response.read()
                 return data
         except urllib.error.HTTPError as exc:
-            if exc.code not in _RETRY_STATUS or attempt == _ATTEMPTS:
+            if exc.code not in RETRY_STATUS or attempt == ATTEMPTS:
                 raise FetchError(f"GET {url}: HTTP {exc.code}") from exc
         except (
             urllib.error.URLError,
@@ -110,7 +115,7 @@ def _http_get(url: str, accept: str | None = None) -> bytes:
             TimeoutError,
             ConnectionError,
         ) as exc:
-            if attempt == _ATTEMPTS:
+            if attempt == ATTEMPTS:
                 raise FetchError(f"GET {url}: {exc}") from exc
         time.sleep(delay)
         delay *= 2
@@ -138,7 +143,7 @@ def _list_github(source: GithubSource, discover: bool) -> list[RemoteFile]:
         # The manifest is complete: raw files by path, no API call (no rate limit, no outage).
         return [RemoteFile(rel, _raw_github_url(source, rel)) for rel in sorted(source.manifest)]
     api = f"https://api.github.com/repos/{source.repo}/git/trees/{source.revision}?recursive=1"
-    tree = json.loads(_http_get(api, accept="application/vnd.github+json"))
+    tree = json.loads(http_get(api, accept="application/vnd.github+json"))
     if tree.get("truncated"):
         raise FetchError(f"{source.id}: GitHub returned a truncated tree listing")
     prefix = source.subdir.strip("/") + "/"
@@ -157,7 +162,7 @@ def _list_github(source: GithubSource, discover: bool) -> list[RemoteFile]:
 
 def _list_csiro_dap(source: CsiroDapSource) -> list[RemoteFile]:
     url = f"{source.api_base}/collections/{source.collection}v{source.version}/data"
-    listing = json.loads(_http_get(url, accept="application/json"))
+    listing = json.loads(http_get(url, accept="application/json"))
     return [
         RemoteFile(item["filename"], item["link"]["href"], item.get("fileSize"))
         for item in listing["file"]
@@ -195,8 +200,9 @@ def list_remote(source: SourceT, discover: bool = False) -> list[RemoteFile]:
 
 
 def _problems(
-    path: str, data: bytes, remote: RemoteFile | None, manifest: dict[str, str]
+    path: str, data: bytes, digest: str, remote: RemoteFile | None, manifest: dict[str, str]
 ) -> list[str]:
+    """What is wrong with the bytes ``data`` (SHA-256 ``digest``) of ``path``."""
     problems = []
     if remote is not None and remote.size is not None and len(data) != remote.size:
         problems.append(f"{path}: {len(data)} bytes, the remote lists {remote.size}")
@@ -204,7 +210,7 @@ def _problems(
     if blob is not None and git_blob_sha1(data) != blob:
         problems.append(f"{path}: git blob SHA-1 differs from the pinned commit")
     expected = manifest.get(path)
-    if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+    if expected is not None and digest != expected:
         problems.append(f"{path}: SHA-256 differs from the manifest")
     return problems
 
@@ -216,14 +222,10 @@ def _raise_if(problems: list[str], source_id: str, error: type[FetchError]) -> N
         raise error(f"{source_id}: {len(problems)} problem(s):\n  {shown}{more}")
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _installed_files(directory: Path) -> dict[str, str]:
-    """SHA-256 of every file under ``directory`` (extracted ones included), by relative path."""
+def _tree_sha256(directory: Path, base: Path) -> dict[str, str]:
+    """SHA-256 of every file under ``directory``, by path relative to ``base``."""
     return {
-        p.relative_to(directory).as_posix(): _sha256(p)
+        p.relative_to(base).as_posix(): file_sha256(p)
         for p in sorted(directory.rglob("*"))
         if p.is_file()
     }
@@ -232,22 +234,29 @@ def _installed_files(directory: Path) -> dict[str, str]:
 def verify_cached(source: SourceT, root: Path | None = None) -> None:
     """Raise :class:`ChecksumError` if a file that ``fetch`` installed for ``source`` is missing
     or changed since: the files of the packaged manifest against its pinned hashes, the others
-    (extracted from archives) against the list ``fetch`` recorded. A copy fetched by an earlier
-    version has no list; a source without a fetch marker has nothing to check."""
+    (extracted from archives) against the list ``fetch`` recorded, which must be readable. A copy
+    fetched by an earlier version has no list; a source without a fetch marker has nothing to
+    check (:func:`ensure_cached` requires one)."""
     if read_marker(source.id, root) is None:
         return
     directory = source_dir(source.id, root)
     listed = directory / INSTALLED
-    recorded = (
-        parse_manifest(listed.read_text(encoding="utf-8"), origin=str(listed))
-        if listed.is_file()
-        else {}
-    )
+    try:
+        recorded = (
+            parse_manifest(listed.read_text(encoding="utf-8"), origin=str(listed))
+            if listed.is_file()
+            else {}
+        )
+    except CatalogError as exc:
+        raise ChecksumError(
+            f"{source.id}: the list of installed files is corrupted ({exc}); restore it with "
+            f"`gridfm_datakit_distr fetch --force {source.id}`"
+        ) from exc
     expected = {**recorded, **source.manifest}  # the pinned hashes win over the cache's own list
     changed = [
         rel
         for rel, digest in sorted(expected.items())
-        if not (directory / rel).is_file() or _sha256(directory / rel) != digest
+        if not (directory / rel).is_file() or file_sha256(directory / rel) != digest
     ]
     if changed:
         shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if changed[5:] else "")
@@ -255,6 +264,16 @@ def verify_cached(source: SourceT, root: Path | None = None) -> None:
             f"{source.id}: {len(changed)} cached file(s) changed since fetch ({shown}); "
             f"restore them with `gridfm_datakit_distr fetch --force {source.id}`"
         )
+
+
+def ensure_cached(source: SourceT, root: Path | None = None) -> None:
+    """Raise :class:`FetchError` if ``source`` was not fetched (and verified against the current
+    manifest), :class:`ChecksumError` if a file installed then changed since."""
+    if not is_fetched(source, root):
+        raise FetchError(
+            f"{source.id} is not fetched: run `gridfm_datakit_distr fetch {source.id}` first"
+        )
+    verify_cached(source, root)
 
 
 def _write(path: Path, data: bytes) -> None:
@@ -265,6 +284,7 @@ def _write(path: Path, data: bytes) -> None:
 def _download(
     source: SourceT, staging: Path, allow_unverified: bool, workers: int
 ) -> dict[str, str]:
+    """Download and verify the files of ``source`` into ``staging``; return their SHA-256."""
     files = list_remote(source, discover=allow_unverified)
     listed = {item.path for item in files}
     missing = sorted(set(source.manifest) - listed)
@@ -283,23 +303,22 @@ def _download(
         )
 
     def get(item: RemoteFile) -> tuple[list[str], str]:
-        data = _http_get(item.url)
-        problems = _problems(item.path, data, item, source.manifest)
+        data = http_get(item.url)
+        digest = hashlib.sha256(data).hexdigest()
+        problems = _problems(item.path, data, digest, item, source.manifest)
         if not problems:
             _write(staging / item.path, data)
-        return problems, hashlib.sha256(data).hexdigest()
+        return problems, digest
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(get, files))
     _raise_if([p for problems, _ in results for p in problems], source.id, ChecksumError)
-    return {
-        item.path: digest
-        for item, (_, digest) in zip(files, results, strict=True)
-        if item.path not in source.manifest
-    }
+    return {item.path: digest for item, (_, digest) in zip(files, results, strict=True)}
 
 
-def _install_local(source: SourceT, local: Path, staging: Path) -> None:
+def _install_local(source: SourceT, local: Path, staging: Path) -> dict[str, str]:
+    """Verify the manifest's files in ``local`` and copy them into ``staging``; return their
+    SHA-256."""
     if not source.manifest:
         raise FetchError(f"{source.id}: no manifest, a local copy cannot be verified")
     if local.is_file():
@@ -315,16 +334,19 @@ def _install_local(source: SourceT, local: Path, staging: Path) -> None:
     else:
         raise FetchError(f"{local} does not exist")
     problems = []
+    digests = {}
     for rel, path in sorted(candidates.items()):
         if not path.is_file():
             problems.append(f"{rel}: missing in {local}")
             continue
         data = path.read_bytes()
-        found = _problems(rel, data, None, source.manifest)
+        digests[rel] = hashlib.sha256(data).hexdigest()
+        found = _problems(rel, data, digests[rel], None, source.manifest)
         problems.extend(found)
         if not found:
             _write(staging / rel, data)
     _raise_if(problems, source.id, ChecksumError)
+    return digests
 
 
 def _extract(archive: Path, dest: Path) -> None:
@@ -383,13 +405,15 @@ def fetch_source(
     staging = Path(tempfile.mkdtemp(prefix=f".staging-{source.id}-", dir=root))
     try:
         if from_path is not None:
-            _install_local(source, from_path, staging)
-            unverified: dict[str, str] = {}
+            installed = _install_local(source, from_path, staging)
         else:
-            unverified = _download(source, staging, allow_unverified, workers)
+            installed = _download(source, staging, allow_unverified, workers)
+        unverified = {p: d for p, d in installed.items() if p not in source.manifest}
         if isinstance(source, ArchivesSource):
             for name in source.archives:
-                _extract(staging / name, staging / Path(name).stem)
+                extracted = staging / Path(name).stem
+                _extract(staging / name, extracted)
+                installed |= _tree_sha256(extracted, staging)
         lock_file = None
         if unverified:
             lock_file = root / f"{source.id}.unverified.sha256"
@@ -404,8 +428,8 @@ def fetch_source(
             "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "generator_version": __version__,
         }
-        installed = format_manifest(_installed_files(staging))  # what verify_cached checks
-        (staging / INSTALLED).write_text(installed, encoding="utf-8")
+        # what verify_cached checks
+        (staging / INSTALLED).write_text(format_manifest(installed), encoding="utf-8")
         (staging / MARKER).write_text(json.dumps(marker, indent=2), encoding="utf-8")
         if target.exists():
             trash = root / f".trash-{source.id}-{uuid.uuid4().hex}"
