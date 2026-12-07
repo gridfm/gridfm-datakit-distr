@@ -40,14 +40,14 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.reader import VariantTables
 from gridfm_datakit_distr.io.writer import read_states
+from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
+from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
 from gridfm_datakit_distr.opf.support import coils
 from gridfm_datakit_distr.solve.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.stats.compute import OPFSummary
 
-ALPHA = np.exp(2j * np.pi / 3)
-PHASE_LABELS = ("a", "b", "c", "s1", "s2")
 RANGES = {
     "vm": (0.0, 2.0, 4000),
     "neutral_v": (0.0, 0.5, 5000),
@@ -252,7 +252,7 @@ def _rows(
     element = plan.element_idx
     conductor = np.where(node >= 0, m.conductor[np.maximum(node, 0)], "0")
     cls, amps = m.element_class[element], m.rating_a[element]
-    line = np.isin(cls, ("line", "switch")) & np.isfinite(amps) & (amps > 0)
+    line = np.isin(cls, list(LINE_CLASSES)) & np.isfinite(amps) & (amps > 0)
     ph = line & np.isin(conductor, PHASE_LABELS)
     nn = line & (conductor == "n")
     coil_rows, weights, groups, scales = [], [], [], []

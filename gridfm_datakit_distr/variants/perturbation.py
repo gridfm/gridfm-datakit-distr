@@ -38,6 +38,13 @@ import numpy as np
 from gridfm_datakit_distr.config.schema import PV, PVOrientation, Storage, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
+from gridfm_datakit_distr.model.units import (
+    BESS_PREFIX,
+    DG_PREFIX,
+    PV_PREFIX,
+    generator_name,
+    lower_triangle_str,
+)
 from gridfm_datakit_distr.scenarios.seeds import VariantStream, variant_rng
 from gridfm_datakit_distr.variants.targets import CustomerTarget, LineTarget, VariantTargets
 from gridfm_datakit_distr.variants.upstream import (
@@ -358,8 +365,9 @@ def edit_script(
         if beta is not None:
             d = _neutral_scaling(t, beta)
             script.append(
-                f"Edit {t.element} rmatrix={_lower(t.r * d)} xmatrix={_lower(t.x * d)} "
-                f"cmatrix={_lower(t.c)} units={t.units} length={t.length * alpha!r}"
+                f"Edit {t.element} rmatrix={lower_triangle_str(t.r * d)} "
+                f"xmatrix={lower_triangle_str(t.x * d)} cmatrix={lower_triangle_str(t.c)} "
+                f"units={t.units} length={t.length * alpha!r}"
             )
         elif t.element in p.line_length:
             script.append(f"Edit {t.element} length={t.length * alpha!r}")
@@ -369,12 +377,13 @@ def edit_script(
     for load in targets.loads:
         if load.element in p.phases:
             script.append(f"Edit {load.element} bus1={p.phases[load.element][1]}")
-    for prefix, placed in (("pv", p.pv_kwp), ("bess", p.storage_kw), ("dg", p.dg_kw)):
+    units = ((PV_PREFIX, p.pv_kwp), (BESS_PREFIX, p.storage_kw), (DG_PREFIX, p.dg_kw))
+    for prefix, placed in units:
         for c in targets.customers:
             if c.element in placed:
                 bus1 = p.phases[c.element][1] if c.element in p.phases else c.bus1
                 script.append(
-                    f"New Generator.{prefix}_{c.name} bus1={bus1} phases={c.phases} "
+                    f"New {generator_name(prefix, c.element)} bus1={bus1} phases={c.phases} "
                     f"kV={c.kv!r} conn={c.conn} kW=0 kvar=0 model=1 vminpu={window[0]!r} "
                     f"vmaxpu={window[1]!r}"
                 )
@@ -407,11 +416,6 @@ def _neutral_scaling(t: LineTarget, beta: float) -> np.ndarray:
     d = np.ones(t.r.shape[0])
     d[list(t.neutral)] = math.sqrt(beta)
     return np.outer(d, d)
-
-
-def _lower(m: np.ndarray) -> str:
-    rows = [" ".join(repr(float(m[i, j])) for j in range(i + 1)) for i in range(m.shape[0])]
-    return "[" + " | ".join(rows) + "]"
 
 
 def _pi_blocks(y: ComplexMatrix) -> tuple[ComplexMatrix, ComplexMatrix]:

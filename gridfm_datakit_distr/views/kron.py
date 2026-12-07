@@ -28,9 +28,11 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.state import NetworkState
+from gridfm_datakit_distr.model.units import lower_triangle_str
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios.controls import apply_state, model_at_state
@@ -67,7 +69,7 @@ def kron_script(ctx: DssContext, model: ElectricalModel) -> list[str] | None:
         if not e.enabled or not _touches_neutral(e, model):
             continue
         cls = e.element_class
-        if cls in ("line", "switch"):
+        if cls in LINE_CLASSES:
             script += _line(ctx, model, e)
         elif cls == "reactor" and is_grounding_reactor(e, model):
             script.append(f"Disable {e.name}")
@@ -150,7 +152,8 @@ def _line(ctx: DssContext, model: ElectricalModel, e: Element) -> list[str]:
     return [
         f"Disable {e.name}",
         f"New Line.{name}_kron bus1={buses[0]} bus2={buses[1]} phases={len(phases)} "
-        f"rmatrix={_lower(z_red.real)} xmatrix={_lower(z_red.imag)} cmatrix={_lower(c_red)} "
+        f"rmatrix={lower_triangle_str(z_red.real)} xmatrix={lower_triangle_str(z_red.imag)} "
+        f"cmatrix={lower_triangle_str(c_red)} "
         f"units={units} length={length!r}{amps}",
         *(f"Open Line.{name}_kron {t} {j}" for t, j in opened),  # an open switch stays open
     ]
@@ -168,11 +171,6 @@ def _transformer(e: Element, model: ElectricalModel) -> list[str]:
             bus = ".".join([_bus_of(terminal, model), *nodes])
             out.append(f"Edit {e.name} wdg={w} bus={bus} Rneut=-1")
     return out
-
-
-def _lower(m: np.ndarray) -> str:
-    rows = [" ".join(repr(float(m[i, j])) for j in range(i + 1)) for i in range(m.shape[0])]
-    return "[" + " | ".join(rows) + "]"
 
 
 # ---------------------------------------------------------------------------- the view per scenario

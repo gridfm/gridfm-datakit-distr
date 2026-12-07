@@ -12,7 +12,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
-from gridfm_datakit_distr.extract.classes import SOURCE_CLASSES
+from gridfm_datakit_distr.model.classes import SOURCE_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 
 

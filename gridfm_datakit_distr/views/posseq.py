@@ -56,15 +56,13 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.topology import is_open
+from gridfm_datakit_distr.model.units import ALPHA, PHASES, SQRT3, wrap_deg
 from gridfm_datakit_distr.views.stored import StoredScenario, StoredVariant
 
 BASE_MVA = 100.0
 """Power base of the per-unit columns: MATPOWER's and graphkit's default ``baseMVA``."""
-ALPHA = np.exp(2j * np.pi / 3)
 A1 = np.array([1.0, ALPHA**2, ALPHA])
 """Positive-sequence phase vector a-b-c (b lags a by 120 degrees)."""
-PHASES = ("a", "b", "c")
-SQRT3 = math.sqrt(3.0)
 ANGLE_LIMIT_DEG = 360.0
 VECTOR_GROUP_STEP_DEG = 30.0
 MAX_RESIDUAL_SHIFT_DEG = 5.0
@@ -321,7 +319,7 @@ def transformer_params(ix: ModelIndex, g: Group, v_ln: dict[str, float]) -> Tran
     z_own = h12 * s_ref / vt**2
     if z_own.real < -ACTIVE_R_TOL * abs(z_own):
         raise PosSeqError(f"{g.from_bus}-{g.to_bus}: active series impedance {z_own} pu")
-    return TransformerParams(float(abs(ratio)), z_own, s_ref, (phi + 180.0) % 360.0 - 180.0)
+    return TransformerParams(float(abs(ratio)), z_own, s_ref, float(wrap_deg(phi)))
 
 
 def shunt_admittance(ix: ModelIndex, bus: str, elements: Sequence[int]) -> complex:
@@ -496,7 +494,7 @@ class PosSeqView:
                     queue.append(g.to_bus)
         for j, g in enumerate(bb.groups):
             gap = shift[self._index[g.to_bus]] - shift[self._index[g.from_bus]] - phi.get(j, 0.0)
-            if abs((gap + 180.0) % 360.0 - 180.0) > 1e-6:
+            if abs(wrap_deg(gap)) > 1e-6:
                 raise PosSeqError(f"{g.from_bus}-{g.to_bus}: vector-group shifts in a loop")
         return shift
 

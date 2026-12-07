@@ -44,6 +44,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import vsource_of
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.units import PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.networks.catalog import Catalog, Network
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork
@@ -91,8 +92,6 @@ MV_FAULT_VA = 250e6
 West's 11 kV networks, 250 MVA (13.1 kA at 11 kV), in its design standards EPD282 and ES281. A
 design level: the fault level at a given substation is at or below it."""
 
-LOAD_PREFIX = "upstream_feeders_"
-PHASES = ("a", "b", "c")
 _ID = re.compile(r"csiro_enwl/n(?P<net>\d+)_f(?P<feeder>\d+)")
 
 
@@ -124,7 +123,7 @@ class Upstream:
     @property
     def loads(self) -> tuple[str, ...]:
         """The lumped loads, ``Load.upstream_feeders_<a|b|c>``, one per source conductor."""
-        return tuple(f"Load.{LOAD_PREFIX}{PHASES[k]}" for k in range(len(self.phase_nodes)))
+        return tuple(f"{UPSTREAM_PREFIX}{PHASES[k]}" for k in range(len(self.phase_nodes)))
 
     def bus1(self, k: int) -> str:
         """``bus1`` of the lumped load of source conductor ``k`` (to the neutral, else ground)."""

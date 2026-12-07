@@ -19,6 +19,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import (
     floating_zones,
@@ -27,18 +28,13 @@ from gridfm_datakit_distr.model.ground import (
     phase_neutral_pairs,
     unit_branches,
 )
+from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX
 
-PV_PREFIX = "generator.pv_"
-"""PV units are the generators the variants place, ``Generator.pv_<load>``."""
-BESS_PREFIX = "generator.bess_"
-"""Storage units, ``Generator.bess_<load>``: fixed injections in the OPF."""
 FloatArray = NDArray[np.float64]
-DG_PREFIX = "generator.dg_"
-"""Dispatchable generators, ``Generator.dg_<load>``: controls of the OPF, after the PV units."""
-PD_CLASSES = frozenset({"line", "switch", "transformer", "capacitor", "reactor"})
-"""Power-delivery classes: they enter through their admittances at the network state."""
-LINE_CLASSES = frozenset({"line", "switch"})
-"""Classes whose declared ampacity (``rating_a``) bounds the current of every conductor."""
+PV_UNIT, BESS_UNIT, DG_UNIT = (f"generator.{p}_" for p in (PV_PREFIX, BESS_PREFIX, DG_PREFIX))
+"""Lower-case name prefixes of the generators the variants place (:func:`generator_name`): PV
+units; storage units, fixed injections in the OPF; dispatchable generators, controls of the OPF
+after the PV units."""
 MAX_NAMES = 3
 TOLERANCE_PU = 1e-6
 """Largest voltage difference and bound excess accepted in the OpenDSS verification of a dispatch,
@@ -90,14 +86,12 @@ def _listed(why: str, names: list[str]) -> str:
 
 def _reason(model: ElectricalModel, element: Element) -> str | None:
     cls = element.element_class
-    if cls in PD_CLASSES:
+    if cls in MODEL_PD_CLASSES:  # they enter through their admittances at the network state
         return None
     if cls == "vsource":
         grounded = all(n == GROUND for terminal in element.terminals[1:] for n in terminal)
         return None if grounded else "voltage source not grounded at its second terminal"
-    if cls == "generator" and not element.name.lower().startswith(
-        (PV_PREFIX, BESS_PREFIX, DG_PREFIX)
-    ):
+    if cls == "generator" and not element.name.lower().startswith((PV_UNIT, BESS_UNIT, DG_UNIT)):
         return "generator that is not a PV, storage or DG unit"
     if cls in ("load", "generator"):
         covered = unit_branches(model, element) is not None

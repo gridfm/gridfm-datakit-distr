@@ -59,6 +59,7 @@ from gridfm_datakit_distr.config.schema import PV, DGProfile, PVProfile, Storage
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import pair_base_v, unit_branches
+from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
 from gridfm_datakit_distr.scenarios.pvgis import PVSeries, draw_record
 from gridfm_datakit_distr.scenarios.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.variants.perturbation import Perturbation
@@ -119,7 +120,7 @@ def pv_units(p: Perturbation, spec: PV) -> tuple[PVUnit, ...]:
     """The PV units a variant's perturbation placed, ordered by customer."""
     return tuple(
         PVUnit(
-            generator=f"Generator.pv_{load.split('.', 1)[1]}",
+            generator=generator_name(PV_PREFIX, load),
             load=load,
             kwp=kwp,
             s_rated_va=spec.inverter_kva_per_kwp * kwp * 1e3,
@@ -292,19 +293,18 @@ class RatedUnit:
 
 def _units(prefix: str, placed: dict[str, float]) -> tuple[RatedUnit, ...]:
     return tuple(
-        RatedUnit(f"Generator.{prefix}_{load.split('.', 1)[1]}", load, kw)
-        for load, kw in sorted(placed.items())
+        RatedUnit(generator_name(prefix, load), load, kw) for load, kw in sorted(placed.items())
     )
 
 
 def storage_units(p: Perturbation) -> tuple[RatedUnit, ...]:
     """The storage units a variant's perturbation placed, ordered by customer."""
-    return _units("bess", p.storage_kw)
+    return _units(BESS_PREFIX, p.storage_kw)
 
 
 def dg_units(p: Perturbation) -> tuple[RatedUnit, ...]:
     """The dispatchable generators of a variant, ordered by customer."""
-    return _units("dg", p.dg_kw)
+    return _units(DG_PREFIX, p.dg_kw)
 
 
 class StorageSetpoints:

@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from gridfm_datakit_distr.io.schema import SCHEMA_VERSION
-from gridfm_datakit_distr.model.units import SQRT3
+from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
 from gridfm_datakit_distr.networks.catalog import Catalog
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork
 
@@ -24,7 +24,6 @@ SLACK_DEFINITION = (
     "Vsource bus nodes at their solved voltages; the source impedance is not part of the "
     "network admittance"
 )
-PHASES = ("a", "b", "c", "s1", "s2")
 
 
 def _voltage_levels(prepared: PreparedNetwork) -> list[dict[str, Any]]:
@@ -60,7 +59,7 @@ def _phase_voltages(prepared: PreparedNetwork) -> list[float]:
     """Min and max phase-to-ground voltage (pu of the bus base) of the base case."""
     v = np.abs(prepared.ctx.ynode_voltages())
     nodes = prepared.model.nodes
-    pu = [v[n.idx] / (n.kv_base_ln * 1e3) for n in nodes if n.conductor in PHASES]
+    pu = [v[n.idx] / (n.kv_base_ln * 1e3) for n in nodes if n.conductor in PHASE_LABELS]
     return [float(min(pu)), float(max(pu))] if pu else []
 
 

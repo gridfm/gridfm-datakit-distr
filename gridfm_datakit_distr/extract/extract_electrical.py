@@ -12,8 +12,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.classes import (
+from gridfm_datakit_distr.model.classes import (
     CONTROL_CLASSES,
+    LINE_CLASSES,
     PC_CLASSES,
     PD_CLASSES,
     SOURCE_CLASSES,
@@ -217,7 +218,7 @@ def _ratings(
     line_amps: Mapping[str, float | None] | None,
 ) -> tuple[float | None, float | None]:
     api = ctx.api
-    if element_class in ("line", "switch"):
+    if element_class in LINE_CLASSES:
         if line_amps is not None and raw.name.lower() in line_amps:
             return line_amps[raw.name.lower()], None
         return _declared_amps(ctx, raw.name, rated_codes), None

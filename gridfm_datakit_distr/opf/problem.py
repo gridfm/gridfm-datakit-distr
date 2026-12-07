@@ -62,8 +62,8 @@ from gridfm_datakit_distr.extract.source import Source, negative_sequence
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import conventional_zones, unit_branches
 from gridfm_datakit_distr.opf.support import (
-    BESS_PREFIX,
-    DG_PREFIX,
+    BESS_UNIT,
+    DG_UNIT,
     coils,
     rated_lines,
     unsupported_reason,
@@ -168,9 +168,9 @@ class OPFProblem:
         self.conventional = [np.array(z, dtype=np.int64) for z in conventional_zones(model)]
         """Zones whose voltage to ground is a numerical convention: only differences count."""
         generators = _devices(model, "generator")
-        bess = [e for e in generators if e.name.lower().startswith(BESS_PREFIX)]
-        dgs = [e for e in generators if e.name.lower().startswith(DG_PREFIX)]
-        pvs = [e for e in generators if not e.name.lower().startswith((BESS_PREFIX, DG_PREFIX))]
+        bess = [e for e in generators if e.name.lower().startswith(BESS_UNIT)]
+        dgs = [e for e in generators if e.name.lower().startswith(DG_UNIT)]
+        pvs = [e for e in generators if not e.name.lower().startswith((BESS_UNIT, DG_UNIT))]
         loads = _devices(model, "load")
         self.load_names = tuple(e.name for e in loads)
         """Load elements by name: the order of the scenario's customers."""

@@ -1,6 +1,7 @@
 """Taxonomy of OpenDSS element classes in the electrical model.
 
-Single source of truth for the extractor and the coverage report. Class names are lower case.
+Single source of truth for the extractor, the coverage report and the OPF's support check. Class
+names are lower case.
 """
 
 from __future__ import annotations
@@ -10,7 +11,11 @@ from typing import Literal
 Category = Literal["pd", "pc", "source", "control", "unsupported"]
 
 PD_CLASSES = frozenset({"line", "transformer", "capacitor", "reactor"})
-"""Power delivery: their Yprims form the network admittance."""
+"""Power delivery as OpenDSS classes them: their Yprims form the network admittance."""
+MODEL_PD_CLASSES = PD_CLASSES | {"switch"}
+"""Power-delivery classes of the model: a line with ``Switch=yes`` is class ``switch``."""
+LINE_CLASSES = frozenset({"line", "switch"})
+"""Classes whose declared ampacity (``rating_a``) bounds the current of every conductor."""
 PC_CLASSES = frozenset({"load", "generator", "pvsystem", "storage"})
 """Power conversion: injections, not part of the network admittance."""
 SOURCE_CLASSES = frozenset({"vsource"})

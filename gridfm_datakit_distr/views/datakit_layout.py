@@ -25,17 +25,13 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import datakit_columns as datakit
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.model.units import wrap_deg
 from gridfm_datakit_distr.views.posseq import (
     ANGLE_LIMIT_DEG,
     BASE_MVA,
     SolvedBatch,
     VariantStatic,
 )
-
-
-def _wrap_deg(a: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Angles in [-180, 180) degrees, as datakit."""
-    return np.asarray((a + 180.0) % 360.0 - 180.0, dtype=np.float64)
 
 
 def compose_batch(
@@ -61,7 +57,7 @@ def compose_batch(
         return np.concatenate([getattr(state, name) for state in states])
 
     vm = np.abs(batch.v)
-    va = _wrap_deg(np.degrees(np.angle(batch.v)))
+    va = wrap_deg(np.degrees(np.angle(batch.v)))
     pg, qg = np.zeros((s, n)), np.zeros((s, n))
     pg[:, 0], qg[:, 0] = batch.slack_va.real / 1e6, batch.slack_va.imag / 1e6
     types = np.zeros((n, 3), dtype=np.int8)  # PQ, PV, REF: the source is the reference
@@ -85,7 +81,7 @@ def compose_batch(
         "BS": stack("bs"),
         "x_scenario_id": np.repeat(sid, n),
         "x_truth_Vm": np.abs(batch.truth).ravel(),
-        "x_truth_Va": _wrap_deg(np.degrees(np.angle(batch.truth))).ravel(),
+        "x_truth_Va": wrap_deg(np.degrees(np.angle(batch.truth))).ravel(),
         "x_der_p_mw": batch.der_p_mw.ravel(),
         "x_der_q_mvar": batch.der_q_mvar.ravel(),
         "x_der_p_avail_mw": batch.der_p_avail_mw.ravel(),

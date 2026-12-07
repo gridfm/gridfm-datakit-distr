@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.classes import PC_CLASSES, PD_CLASSES, SOURCE_CLASSES, category
 from gridfm_datakit_distr.extract.extract_electrical import (
     UnsupportedElementError,
     extract_electrical,
 )
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
+from gridfm_datakit_distr.model.classes import PC_CLASSES, PD_CLASSES, SOURCE_CLASSES, category
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.normalize.coverage import coverage_report
 from gridfm_datakit_distr.validate.consistency import compare_admittance

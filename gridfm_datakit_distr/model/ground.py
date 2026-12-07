@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.topology import galvanic_groups
+from gridfm_datakit_distr.model.units import SQRT3
 
 SHUNT_REL = 1e-12
 """A zone's shunt to ground from elements other than transformers counts when ``|1ᵀ Y_ZZ 1|`` of
@@ -159,7 +160,7 @@ def pair_base_v(model: ElectricalModel, p: int, q: int) -> float:
         return ln
     if {model.nodes[p].conductor, model.nodes[q].conductor} == {"s1", "s2"}:
         return 2.0 * ln
-    return float(np.sqrt(3.0)) * ln
+    return SQRT3 * ln
 
 
 def pair_nominal_v(model: ElectricalModel, pairs: NDArray[np.int64]) -> NDArray[np.float64]:

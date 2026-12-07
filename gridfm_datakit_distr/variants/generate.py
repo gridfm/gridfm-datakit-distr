@@ -27,6 +27,7 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ids import variant_id
+from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
 from gridfm_datakit_distr.scenarios.seeds import network_key, variant_seed
@@ -133,10 +134,9 @@ def readback_mismatches(p: Perturbation, prepared: PreparedNetwork) -> list[str]
         e = elements.get(name)
         return None if e is None else e.terminals[0]
 
-    units = [("pv", load) for load in p.pv_kwp] + [("bess", load) for load in p.storage_kw]
-    units += [("dg", load) for load in p.dg_kw]
-    for prefix, load in units:
-        generator = f"Generator.{prefix}_{load.split('.', 1)[1]}"
+    placed = ((PV_PREFIX, p.pv_kwp), (BESS_PREFIX, p.storage_kw), (DG_PREFIX, p.dg_kw))
+    for prefix, load in [(prefix, load) for prefix, loads in placed for load in loads]:
+        generator = generator_name(prefix, load)
         if nodes_of(generator) is None or nodes_of(generator) != nodes_of(load):
             out.append(f"{generator}: not on the nodes of {load}")
     if p.upstream is not None:

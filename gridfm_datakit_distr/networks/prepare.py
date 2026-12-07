@@ -22,6 +22,7 @@ from gridfm_datakit_distr.extract.extract_electrical import (
 )
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import base_variant_id
+from gridfm_datakit_distr.model.units import SQRT3
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import CompileRecord, compile_network
 from gridfm_datakit_distr.normalize.bases import BaseReport, check_bases, fix_bases, s_base_va
@@ -77,9 +78,7 @@ def with_nominal(model: ElectricalModel, levels: dict[float, float]) -> Electric
     nodes = list(model.nodes)
     for base_ll, nominal_ln in levels.items():
         matched = [
-            n.idx
-            for n in nodes
-            if math.isclose(n.kv_base_ln * math.sqrt(3.0), base_ll, rel_tol=1e-6)
+            n.idx for n in nodes if math.isclose(n.kv_base_ln * SQRT3, base_ll, rel_tol=1e-6)
         ]
         if not matched:
             raise ValueError(f"{model.network_id}: no bus on the declared {base_ll} kV level")

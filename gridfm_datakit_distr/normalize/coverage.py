@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.extract.classes import Category, category
+from gridfm_datakit_distr.model.classes import Category, category
 
 
 @dataclass(frozen=True, slots=True)

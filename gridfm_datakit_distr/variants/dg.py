@@ -43,6 +43,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.units import DG_PREFIX
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PrepareOptions, prepare_network
 from gridfm_datakit_distr.opf.support import (
@@ -174,7 +175,7 @@ def dg_capacity(
     ctx, model = prepared.ctx, prepared.model
     api = ctx.api
     index = {name.lower(): j for j, name in enumerate(api.Generators.AllNames(), start=1)}
-    engine = [index[f"dg_{c.name}".lower()] for c in sites]
+    engine = [index[f"{DG_PREFIX}_{c.name}".lower()] for c in sites]
     positions = ctx.ynode_positions(n.opendss_node for n in model.nodes)
     pairs, _, v_hi = vpn_bounds(model, 0.0, vmax_pu)
     transformers = [

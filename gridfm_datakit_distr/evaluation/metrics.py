@@ -37,13 +37,12 @@ from numpy.typing import ArrayLike, NDArray
 from gridfm_datakit_distr.io.reader import ScenarioData
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import pair_nominal_v, phase_neutral_pairs
+from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.opf.support import rated_lines, transformer_loading
-from gridfm_datakit_distr.stats.physics import PHASE_LABELS, vuf
+from gridfm_datakit_distr.stats.physics import vuf
 
 FloatArray = NDArray[np.float64]
-PHASES = ("a", "b", "c")
 VIOLATIONS = ("voltage", "thermal", "neutral", "any")
-UPSTREAM_PREFIX = "load.upstream_feeders_"
 """Loads standing for the substation's other feeders: not customers."""
 
 
@@ -190,7 +189,7 @@ def _layout(model: ElectricalModel) -> _Layout:
         n
         for e in model.elements
         if e.enabled and e.element_class == "load"
-        and not e.name.lower().startswith(UPSTREAM_PREFIX)
+        and not e.name.lower().startswith(UPSTREAM_PREFIX.lower())
         for n in e.local_nodes()
         if n != GROUND
     }  # fmt: skip

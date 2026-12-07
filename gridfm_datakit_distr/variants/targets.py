@@ -24,9 +24,8 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.model.electrical import GROUND, ComplexMatrix
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.topology import is_open
+from gridfm_datakit_distr.model.units import PHASES
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork
-
-_PHASES = ("a", "b", "c")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -221,7 +220,7 @@ def _loads(prepared: PreparedNetwork) -> tuple[LoadTarget, ...]:
     model, api = prepared.model, prepared.ctx.api
     phases_at: dict[str, set[str]] = {}
     for node in model.nodes:
-        if node.conductor in _PHASES:
+        if node.conductor in PHASES:
             phases_at.setdefault(node.bus, set()).add(node.opendss_node.rsplit(".", 1)[1])
     out = []
     i = api.Loads.First()
