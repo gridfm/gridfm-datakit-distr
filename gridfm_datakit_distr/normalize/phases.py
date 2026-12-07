@@ -18,7 +18,7 @@ DEFAULT_LABELS = {1: "a", 2: "b", 3: "c", 4: "n"}
 
 
 class PhaseError(ValueError):
-    """Conductor labels cannot be assigned, or the phases are inconsistent (strict mode)."""
+    """Conductor labels cannot be assigned."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,11 +100,3 @@ def phase_consistency(model: ElectricalModel) -> PhaseReport:
     reached = reachable_nodes(model.n_nodes, model.source_nodes().tolist(), model.elements)
     islanded = tuple(names[k] for k in range(model.n_nodes) if k not in reached)
     return PhaseReport(tuple(mismatches), islanded)
-
-
-def check_phases(report: PhaseReport, *, strict: bool = False) -> list[str]:
-    """Return the problems as messages; raise :class:`PhaseError` if ``strict`` and any."""
-    problems = [*report.mismatches, *(f"islanded node {n}" for n in report.islanded)]
-    if strict and problems:
-        raise PhaseError(f"{len(problems)} phase problems, e.g. {problems[:5]}")
-    return problems

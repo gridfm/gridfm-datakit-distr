@@ -25,7 +25,7 @@ from gridfm_datakit_distr.model.electrical import GROUND, ComplexMatrix
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.model.units import PHASES
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork
+from gridfm_datakit_distr.networks.prepare import LoadedNetwork
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -107,14 +107,14 @@ class VariantTargets:
     """Every enabled load (PV placement)."""
 
 
-def collect_targets(prepared: PreparedNetwork) -> VariantTargets:
+def collect_targets(prepared: LoadedNetwork) -> VariantTargets:
     """The perturbation targets of a prepared (unperturbed) network, each kind sorted by name."""
     return VariantTargets(
         _lines(prepared), _groundings(prepared), _loads(prepared), _customers(prepared)
     )
 
 
-def _customers(prepared: PreparedNetwork) -> tuple[CustomerTarget, ...]:
+def _customers(prepared: LoadedNetwork) -> tuple[CustomerTarget, ...]:
     api = prepared.ctx.api
     out = []
     i = api.Loads.First()
@@ -133,7 +133,7 @@ def _customers(prepared: PreparedNetwork) -> tuple[CustomerTarget, ...]:
     return tuple(sorted(out, key=lambda c: c.element))
 
 
-def _lines(prepared: PreparedNetwork) -> tuple[LineTarget, ...]:
+def _lines(prepared: LoadedNetwork) -> tuple[LineTarget, ...]:
     ctx, model = prepared.ctx, prepared.model
     api = ctx.api
     out = []
@@ -163,7 +163,7 @@ def _lines(prepared: PreparedNetwork) -> tuple[LineTarget, ...]:
     return tuple(out)
 
 
-def _star_ground_buses(prepared: PreparedNetwork) -> set[str]:
+def _star_ground_buses(prepared: LoadedNetwork) -> set[str]:
     """Buses where a source has its star point on node 0: a Vsource whose second terminal is
     ground, a wye winding (``Rneut < 0``) whose neutral conductor is node 0."""
     model, api = prepared.model, prepared.ctx.api
@@ -189,7 +189,7 @@ def _star_ground_buses(prepared: PreparedNetwork) -> set[str]:
     return buses
 
 
-def _groundings(prepared: PreparedNetwork) -> tuple[GroundingTarget, ...]:
+def _groundings(prepared: LoadedNetwork) -> tuple[GroundingTarget, ...]:
     model, api = prepared.model, prepared.ctx.api
     names = {e.name for e in model.elements if e.enabled}
     bonds = _star_ground_buses(prepared)
@@ -216,7 +216,7 @@ def _groundings(prepared: PreparedNetwork) -> tuple[GroundingTarget, ...]:
     return tuple(sorted(out, key=lambda g: g.key))
 
 
-def _loads(prepared: PreparedNetwork) -> tuple[LoadTarget, ...]:
+def _loads(prepared: LoadedNetwork) -> tuple[LoadTarget, ...]:
     model, api = prepared.model, prepared.ctx.api
     phases_at: dict[str, set[str]] = {}
     for node in model.nodes:

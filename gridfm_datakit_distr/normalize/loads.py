@@ -2,9 +2,9 @@
 
 Every enabled load gets the constant-power model (``model=1``) and the voltage window
 [``vminpu``, ``vmaxpu``] (defaults 0.6 and 1.5) through OpenDSS ``Edit`` commands; connection,
-phases and setpoints are not touched. With ``model="as_is"`` only the window is set. Outside the
-window OpenDSS silently changes the load model and still reports convergence, so
-every solve is checked against the setpoints (``validate.setpoints``).
+phases and setpoints are not touched. Outside the window OpenDSS silently changes the load model
+and still reports convergence, so every solve is checked against the setpoints
+(``engine.setpoints``).
 
 Generators of the source models are not edited (none of the catalog networks has one); the
 setpoint check covers them.
@@ -15,13 +15,10 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 
 from gridfm_datakit_distr.engine.context import DssContext
-
-LoadModel = Literal["constant_power", "as_is"]
 
 
 class LoadNormalisationError(RuntimeError):
@@ -32,13 +29,11 @@ class LoadNormalisationError(RuntimeError):
 class LoadNormalisation:
     """What :func:`normalize_loads` did, for the passport."""
 
-    model: LoadModel
     vminpu: float
     vmaxpu: float
     n_loads: int
     models_before: dict[int, int]
     """OpenDSS load model number -> number of enabled loads that had it."""
-    commands: tuple[str, ...]
 
 
 def _enabled_loads(ctx: DssContext) -> list[tuple[str, int]]:
@@ -54,38 +49,27 @@ def _enabled_loads(ctx: DssContext) -> list[tuple[str, int]]:
 
 
 def normalize_loads(
-    ctx: DssContext,
-    *,
-    model: LoadModel = "constant_power",
-    vminpu: float = 0.6,
-    vmaxpu: float = 1.5,
+    ctx: DssContext, *, vminpu: float = 0.6, vmaxpu: float = 1.5
 ) -> LoadNormalisation:
     """Apply the load normalisation to the compiled circuit of ``ctx`` and read it back."""
     if not 0.0 < vminpu < 1.0 < vmaxpu:
         raise ValueError(f"need 0 < vminpu < 1 < vmaxpu, got {vminpu}, {vmaxpu}")
-    if model not in ("constant_power", "as_is"):
-        raise ValueError(f"model must be constant_power or as_is, got {model!r}")
     loads = _enabled_loads(ctx)
-    set_model = " model=1" if model == "constant_power" else ""
-    commands = [
-        f"Edit Load.{name}{set_model} vminpu={vminpu!r} vmaxpu={vmaxpu!r}" for name, _ in loads
-    ]
     api = ctx.api
-    for command, (name, before) in zip(commands, loads, strict=True):
+    want = (1, vminpu, vmaxpu)
+    for name, _ in loads:
+        command = f"Edit Load.{name} model=1 vminpu={vminpu!r} vmaxpu={vmaxpu!r}"
         ctx.command(command)
         with ctx.engine_call(f"Loads {name}"):
             api.Loads.Name(name)
             got = (int(api.Loads.Model()), float(api.Loads.Vminpu()), float(api.Loads.Vmaxpu()))
-        want = (1 if model == "constant_power" else before, vminpu, vmaxpu)
         if got != want:  # an Edit of a missing element is silent
             raise LoadNormalisationError(f"{command}: Load.{name} reads {got}, expected {want}")
     return LoadNormalisation(
-        model=model,
         vminpu=vminpu,
         vmaxpu=vmaxpu,
         n_loads=len(loads),
         models_before=dict(sorted(Counter(before for _, before in loads).items())),
-        commands=tuple(commands),
     )
 
 

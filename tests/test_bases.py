@@ -34,7 +34,7 @@ def test_consistent_bases_pass(tmp_path: Path) -> None:
         report = check_bases(ctx, model)
         assert report.passes(), name
         assert report.max_deviation < 1e-4, name  # 7.2 kV regulator vs 12.47/√3 kV: 6e-5
-        assert report.fix_commands() == []
+        assert not report.rebase
 
 
 def test_wrong_split_phase_level_is_rebased(tmp_path: Path) -> None:

@@ -90,7 +90,7 @@ def test_floating_neutral_is_an_error(tmp_path: Path) -> None:
     assert report.floating_islands == (("c.4", "lv.4"),)
     with pytest.raises(NeutralError, match="floating neutral"):
         check_neutral(report)
-    check_neutral(report, allow_floating=True)
+    assert not report.passes("explicit")
 
 
 def test_mixed_is_an_error_by_default(tmp_path: Path) -> None:
@@ -98,7 +98,8 @@ def test_mixed_is_an_error_by_default(tmp_path: Path) -> None:
     assert report.representation == "mixed"
     with pytest.raises(NeutralError, match="mixed"):
         check_neutral(report)
-    check_neutral(report, allow_mixed=True)
+    check_neutral(report, "mixed")  # a catalog that expects mixed accepts it
+    assert report.passes("mixed")
 
 
 def test_unexpected_representation_fails_c6(tmp_path: Path) -> None:

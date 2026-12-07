@@ -50,9 +50,28 @@ class NeutralReport:
     grounded_pc_in_explicit: tuple[str, ...]
     """PC elements tying a conductor to ground inside an explicit zone (local earthing)."""
 
+    def failure(self, expected: NeutralRepresentation | None = None) -> str | None:
+        """Why check C6 fails: a representation other than ``expected``, a mixed one (unless
+        ``expected`` is ``mixed``) or floating neutral islands; None when it passes."""
+        if expected is not None and self.representation != expected:
+            return f"neutral representation is {self.representation}, expected {expected}"
+        if self.representation == "mixed" and expected != "mixed":
+            zones = [z.buses[:3] for z in self.zones if z.kind != "three_wire"]
+            return f"mixed neutral representation (explicit and Kron zones): {zones[:6]}"
+        if self.floating_islands:
+            sizes = [len(island) for island in self.floating_islands]
+            examples = [island[:3] for island in self.floating_islands[:3]]
+            return f"{len(sizes)} floating neutral islands ({sum(sizes)} nodes), e.g. {examples}"
+        return None
 
-def classify_neutral(model: ElectricalModel) -> NeutralReport:
-    """Classify the neutral representation of ``model`` and find its groundings."""
+    def passes(self, expected: NeutralRepresentation | None = None) -> bool:
+        """Check C6 (:meth:`failure`)."""
+        return self.failure(expected) is None
+
+
+def classify_neutral(model: ElectricalModel, zones: list[list[str]] | None = None) -> NeutralReport:
+    """Classify the neutral representation of ``model`` and find its groundings (``zones``:
+    the model's :func:`galvanic_zones`, computed when None)."""
     bus_of = [node.bus for node in model.nodes]
     islands = UnionFind([n.opendss_node for n in model.nodes if n.conductor == "n"])
     for element in model.elements:
@@ -64,7 +83,7 @@ def classify_neutral(model: ElectricalModel) -> NeutralReport:
             neutrals = [node.opendss_node for node in nodes if node.conductor == "n"]
             for left, right in itertools.pairwise(neutrals):
                 islands.union(left, right)
-    groups = galvanic_zones(bus_of, model.elements)
+    groups = galvanic_zones(bus_of, model.elements) if zones is None else zones
     zone_of = {bus: i for i, group in enumerate(groups) for bus in group}
     has_neutral = {zone_of[n.bus] for n in model.nodes if n.conductor == "n"}
     grounded_pc: dict[int, list[str]] = {}
@@ -105,27 +124,7 @@ def classify_neutral(model: ElectricalModel) -> NeutralReport:
     return NeutralReport(representation, tuple(kinds), grounded, floating, in_explicit)
 
 
-def check_neutral(
-    report: NeutralReport,
-    expected: NeutralRepresentation | None = None,
-    *,
-    allow_mixed: bool = False,
-    allow_floating: bool = False,
-) -> None:
-    """Raise :class:`NeutralError` for a mixed representation, floating neutral islands, or a
-    representation other than ``expected`` (check C6: the catalog expectation). A catalog that
-    expects ``mixed`` accepts it."""
-    allow_mixed = allow_mixed or expected == "mixed"
-    if expected is not None and report.representation != expected:
-        raise NeutralError(
-            f"neutral representation is {report.representation}, expected {expected}"
-        )
-    if report.representation == "mixed" and not allow_mixed:
-        zones = [z.buses[:3] for z in report.zones if z.kind != "three_wire"]
-        raise NeutralError(f"mixed neutral representation (explicit and Kron zones): {zones[:6]}")
-    if report.floating_islands and not allow_floating:
-        sizes = [len(island) for island in report.floating_islands]
-        examples = [island[:3] for island in report.floating_islands[:3]]
-        raise NeutralError(
-            f"{len(sizes)} floating neutral islands ({sum(sizes)} nodes), e.g. {examples}"
-        )
+def check_neutral(report: NeutralReport, expected: NeutralRepresentation | None = None) -> None:
+    """Raise :class:`NeutralError` where check C6 fails (:meth:`NeutralReport.failure`)."""
+    if msg := report.failure(expected):
+        raise NeutralError(msg)

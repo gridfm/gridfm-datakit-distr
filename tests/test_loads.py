@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.normalize.loads import normalize_loads
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from tests.circuits import HEAVY, write_circuit
 
 HEAVY_LOADS = {"Load.a3", "Load.b1", "Load.bd", "Load.bz", "Load.bi"}
@@ -51,17 +51,14 @@ def test_normalisation_record(tmp_path: Path) -> None:
     record = normalize_loads(ctx)
     assert record.n_loads == len(HEAVY_LOADS)  # the disabled load is left alone
     assert record.models_before == {1: 3, 2: 1, 5: 1}
-    assert record.commands[0] == "Edit Load.a3 model=1 vminpu=0.6 vmaxpu=1.5"
     assert load_models(ctx) == {"a3": 1, "b1": 1, "bd": 1, "bz": 1, "bi": 1, "off": 2}
 
 
-def test_as_is_keeps_the_models(tmp_path: Path) -> None:
+def test_the_window_is_set(tmp_path: Path) -> None:
     ctx = compiled(tmp_path, HEAVY)
-    record = normalize_loads(ctx, model="as_is", vminpu=0.7, vmaxpu=1.3)
-    assert "Edit Load.bz vminpu=0.7 vmaxpu=1.3" in record.commands
-    assert load_models(ctx) == {"a3": 1, "b1": 1, "bd": 1, "bz": 2, "bi": 5, "off": 2}
+    normalize_loads(ctx, vminpu=0.7, vmaxpu=1.3)
     ctx.api.Loads.Name("bi")
-    assert (ctx.api.Loads.Vminpu(), ctx.api.Loads.Vmaxpu()) == (0.7, 1.3)
+    assert (ctx.api.Loads.Model(), ctx.api.Loads.Vminpu(), ctx.api.Loads.Vmaxpu()) == (1, 0.7, 1.3)
 
 
 @pytest.mark.parametrize(("vminpu", "vmaxpu"), [(1.0, 1.5), (0.6, 0.99), (0.0, 1.5)])

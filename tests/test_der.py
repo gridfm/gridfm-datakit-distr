@@ -12,6 +12,7 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import PV, PVProfile, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
@@ -21,7 +22,6 @@ from gridfm_datakit_distr.scenarios.der import (
     cloud_factor,
     pv_units,
 )
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import edit_script, sample_perturbation
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets

@@ -21,7 +21,7 @@ A unit whose scale (rating or ``p_max``) is 0 has an infinite excess at any nonz
 ``tol_pu`` of the NLP's power base (:attr:`OPFScenarioSpec.s_base_va`; any nonzero output
 without it), as in the verification of the labels (:mod:`gridfm_datakit_distr.opf.verify`). The
 dispatch is feasible when the power flow converges, every load and generator meets its set-point
-(:func:`~gridfm_datakit_distr.validate.setpoints.setpoint_report`) and every excess is within
+(:func:`~gridfm_datakit_distr.engine.setpoints.setpoint_report`) and every excess is within
 the tolerance. Its objective is the OPF's, ``sum c2 p^2 + c1 p`` over the source (the active power
 it delivers at the solved voltages,
 :func:`~gridfm_datakit_distr.model.source.source_active_power`), the PV units and the

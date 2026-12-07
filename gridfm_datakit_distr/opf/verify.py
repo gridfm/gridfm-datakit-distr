@@ -30,6 +30,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.setpoints import SetpointReport, setpoint_report
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
@@ -44,7 +45,6 @@ from gridfm_datakit_distr.scenarios.controls import (
     has_controls,
     read_state,
 )
-from gridfm_datakit_distr.validate.setpoints import SetpointReport, setpoint_report
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.opf.problem import OPFResult

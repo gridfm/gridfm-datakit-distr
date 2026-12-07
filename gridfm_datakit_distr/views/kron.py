@@ -27,6 +27,7 @@ import pyarrow as pa
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
@@ -34,7 +35,7 @@ from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.model.units import lower_triangle_str
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import load_network
 from gridfm_datakit_distr.scenarios.controls import apply_state, model_at_state
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.solve.pf_batch import (
@@ -46,7 +47,6 @@ from gridfm_datakit_distr.solve.pf_batch import (
     negative_sequence_current,
     set_setpoints,
 )
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.generate import VariantResult, physics_failures
 
 _SHUNT_OR_PC = {"load", "generator", "pvsystem", "storage", "capacitor", "reactor"}
@@ -207,7 +207,7 @@ class KronView:
             kept = [n for n in full.nodes if n.conductor != "n"]
             self.nodes = [(n.bus, n.conductor, n.idx) for n in kept]
             return
-        prepared = prepare_network(
+        prepared = load_network(
             network, runner.options, root, variant_id=variant.variant_id,
             edits=[*variant.script, *script],
         )  # fmt: skip

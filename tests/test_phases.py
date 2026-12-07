@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.normalize.neutral import classify_neutral
-from gridfm_datakit_distr.normalize.phases import PhaseError, check_phases, phase_consistency
+from gridfm_datakit_distr.normalize.phases import phase_consistency
 from gridfm_datakit_distr.validate.residual import residual
 from tests.circuits import ALL_CLASSES, SPLIT_PHASE, TWO_BUS, write_circuit
 
@@ -71,9 +69,7 @@ def test_inconsistent_lateral_is_reported(tmp_path: Path) -> None:
     )
     report = phase_consistency(extracted(tmp_path, TWO_BUS, lateral))
     assert report.mismatches == ("Line.bad: load.2 (b) -> x.1 (a)",)
-    assert check_phases(report) == list(report.mismatches)  # a warning by default
-    with pytest.raises(PhaseError, match="1 phase problems"):
-        check_phases(report, strict=True)
+    assert not report.passes()
 
 
 def test_islanded_node_is_reported(tmp_path: Path) -> None:

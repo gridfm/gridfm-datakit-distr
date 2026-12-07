@@ -57,6 +57,16 @@ def test_errors_are_recorded_not_raised(tmp_path: Path) -> None:
     assert result.error.startswith("CatalogError: ")
 
 
+def test_unsupported_elements_fail_c4(tmp_path: Path) -> None:
+    fault = ["New Fault.f1 bus1=n2.2 phases=1 r=1"]
+    result = validate_network(network(tmp_path, LATERAL, extra_commands=fault), root=tmp_path)
+    assert not result.passed
+    assert result.error is None
+    [c4] = result.checks
+    assert (c4.id, c4.status) == ("C4", "fail")
+    assert "Fault.f1" in c4.detail
+
+
 def test_golden_file_round_trip_and_detection(tmp_path: Path) -> None:
     prepared = prepare_network(network(tmp_path, LATERAL, neutral="kron"), root=tmp_path)
     v = prepared.ctx.ynode_voltages()

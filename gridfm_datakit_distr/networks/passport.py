@@ -81,7 +81,7 @@ def build_passport(prepared: PreparedNetwork, catalog: Catalog) -> dict[str, Any
         })  # fmt: skip
     loads = prepared.loads
     normalisation.append({
-        "step": "loads", "model": loads.model, "vminpu": loads.vminpu,
+        "step": "loads", "model": "constant_power", "vminpu": loads.vminpu,
         "vmaxpu": loads.vmaxpu, "n_loads": loads.n_loads,
         "models_before": {str(k): v for k, v in loads.models_before.items()},
     })  # fmt: skip
@@ -162,7 +162,7 @@ def build_passport(prepared: PreparedNetwork, catalog: Catalog) -> dict[str, Any
         },
         "checks": {
             "C1_converged": prepared.solve.converged,
-            "C4_coverage": prepared.coverage.passes(),
+            "C4_coverage": True,  # unsupported elements raise in the extraction
             "C5_phases": prepared.phases.passes(),
             "C6_neutral": neutral_ok,
             "bases": prepared.bases.passes(),

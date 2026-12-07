@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -21,14 +22,12 @@ from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.passport import build_passport
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.normalize.bases import check_bases, fix_bases
-from gridfm_datakit_distr.normalize.coverage import coverage_report
 from gridfm_datakit_distr.normalize.loads import normalize_loads
 from gridfm_datakit_distr.normalize.neutral import check_neutral, classify_neutral
-from gridfm_datakit_distr.normalize.phases import check_phases, phase_consistency
+from gridfm_datakit_distr.normalize.phases import phase_consistency
 from gridfm_datakit_distr.validate.consistency import compare_admittance
 from gridfm_datakit_distr.validate.golden import compare_golden, load_golden
 from gridfm_datakit_distr.validate.residual import residual
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 
@@ -100,9 +99,7 @@ def test_solver_admittance_c3(network_master: Callable[[str], Path], network_id:
 
 @pytest.mark.parametrize("network_id", NETWORKS)
 def test_element_coverage_c4(network_master: Callable[[str], Path], network_id: str) -> None:
-    ctx = compiled(network_master, network_id)
-    report = coverage_report(ctx)
-    assert report.passes(), report.unsupported_enabled
+    solved(network_master, network_id)  # the extraction raises on unsupported elements
 
 
 @pytest.mark.parametrize("network_id", NETWORKS)
@@ -115,7 +112,8 @@ def test_neutral_classification_c6(network_master: Callable[[str], Path], networ
 @pytest.mark.parametrize("network_id", NETWORKS)
 def test_phase_consistency_c5(network_master: Callable[[str], Path], network_id: str) -> None:
     _, model = solved(network_master, network_id)
-    check_phases(phase_consistency(model), strict=True)
+    report = phase_consistency(model)
+    assert report.passes(), (report.mismatches[:5], report.islanded[:5])
 
 
 @pytest.mark.parametrize("network_id", NETWORKS)

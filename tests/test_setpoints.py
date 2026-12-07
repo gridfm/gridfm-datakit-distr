@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.normalize.loads import normalize_loads
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from tests.circuits import ALL_CLASSES, HEAVY, LATERAL, write_circuit
 
 

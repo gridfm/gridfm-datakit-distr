@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
-from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.validate.consistency import compare_admittance
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
 from tests.circuits import CONTROLLED, FOUR_WIRE, LATERAL, TWO_BUS, write_circuit
@@ -32,6 +32,19 @@ def solved(tmp_path: Path, files: dict[str, str]) -> tuple[DssContext, Electrica
     return ctx, extract_electrical(ctx, "test", "test/base")
 
 
+def source_injections(ctx: DssContext, model: ElectricalModel) -> np.ndarray:
+    """Net current (A) the Vsources inject into each node."""
+    out = np.zeros(model.n_nodes, dtype=np.complex128)
+    for e in model.elements:
+        if e.element_class == "vsource":
+            ctx.activate_element(e.name)
+            currents = complex_from_interleaved(ctx.api.CktElement.Currents())
+            for node, current in zip(e.local_nodes(), currents, strict=True):
+                if node != GROUND:
+                    out[node] -= current
+    return out
+
+
 @pytest.mark.parametrize("circuit", sorted(CIRCUITS))
 def test_kcl_closes_on_inline_circuits(tmp_path: Path, circuit: str) -> None:
     ctx, model = solved(tmp_path, CIRCUITS[circuit])
@@ -43,7 +56,7 @@ def test_kcl_closes_on_inline_circuits(tmp_path: Path, circuit: str) -> None:
     assert report.backward < 1e-10, report
     assert report.n_checked == model.n_nodes - model.source_nodes().size
     # The sources balance the source nodes: with them KCL closes everywhere.
-    full = model.ybus() @ v - i_pc - injections(ctx, model, sources=True)
+    full = model.ybus() @ v - i_pc - source_injections(ctx, model)
     assert np.abs(full).max() <= 1e-8 * max(1.0, np.abs(i_pc).max())
 
 

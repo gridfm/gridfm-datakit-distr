@@ -19,6 +19,7 @@ import pytest
 
 pytest.importorskip("casadi")
 
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.source import Source, source_active_power
@@ -32,7 +33,6 @@ from gridfm_datakit_distr.solve.pf_batch import (
     add_negative_sequence_source,
     negative_sequence_current,
 )
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from tests.circuits import OPF_DEVICES, OPF_FEEDER, rated_line, write_circuit
 
 STEP_REL = 1e-3

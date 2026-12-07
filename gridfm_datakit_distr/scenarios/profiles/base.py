@@ -15,7 +15,7 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork
+from gridfm_datakit_distr.networks.prepare import LoadedNetwork
 
 
 class ProfileError(RuntimeError):
@@ -71,7 +71,7 @@ class ProfileProvider(Protocol):
         ...
 
 
-def customers_of(prepared: PreparedNetwork) -> tuple[Customer, ...]:
+def customers_of(prepared: LoadedNetwork) -> tuple[Customer, ...]:
     """The enabled loads of a prepared variant with their nominal powers, ordered by name."""
     api = prepared.ctx.api
     out = []

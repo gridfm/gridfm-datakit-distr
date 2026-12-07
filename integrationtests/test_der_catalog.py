@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.config.schema import PV, PVProfile, SyntheticProfiles, Variants
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
@@ -16,7 +17,6 @@ from gridfm_datakit_distr.scenarios.der import PVOutputs, pv_units
 from gridfm_datakit_distr.scenarios.profiles import customers_of
 from gridfm_datakit_distr.scenarios.profiles.synthetic import SyntheticProvider
 from gridfm_datakit_distr.validate.residual import residual
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.targets import collect_targets
 

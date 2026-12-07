@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.classes import (
@@ -20,7 +20,7 @@ from gridfm_datakit_distr.model.classes import (
     SOURCE_CLASSES,
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
-from gridfm_datakit_distr.model.ground import ground_admittance
+from gridfm_datakit_distr.model.ground import ground_admittance_of
 from gridfm_datakit_distr.normalize.phases import PhaseError, conductor_labels
 
 log = logging.getLogger(__name__)
@@ -65,22 +65,22 @@ def _enabled_pd_names(ctx: DssContext) -> set[str]:
     return names
 
 
-def _raw_elements(ctx: DssContext) -> tuple[list[_Raw], list[tuple[str, str]]]:
-    """Enabled elements as the engine reports them, and (name, class) of the disabled ones.
+def _raw_elements(ctx: DssContext) -> tuple[list[_Raw], list[str]]:
+    """Enabled elements as the engine reports them, and the names of the disabled ones.
 
     ``NodeOrder()`` of a disabled element raises (#15013, nodes not initialised), so disabled
     elements have no reliable terminal map and are left out of the electrical model.
     """
     api = ctx.api
     enabled: list[_Raw] = []
-    disabled: list[tuple[str, str]] = []
+    disabled: list[str] = []
     for name in api.Circuit.AllElementNames():
         ctx.activate_element(name)
         ce = api.CktElement
         element_class = name.split(".", 1)[0].lower()
         with ctx.engine_call(f"read {name}"):
             if not ce.Enabled():
-                disabled.append((str(ce.Name()), element_class))
+                disabled.append(str(ce.Name()))
                 continue
             enabled.append(
                 _Raw(
@@ -97,23 +97,26 @@ def _raw_elements(ctx: DssContext) -> tuple[list[_Raw], list[tuple[str, str]]]:
 
 def disabled_elements(ctx: DssContext) -> list[str]:
     """Names of the disabled elements of the compiled circuit (left out of the model)."""
-    return [name for name, _ in _raw_elements(ctx)[1]]
-
-
-def _nodes(ctx: DssContext) -> tuple[list[Node], dict[str, int]]:
     api = ctx.api
-    names = ctx.ynode_order()
-    kv_base: dict[str, float] = {}
-    nodes = []
-    for idx, name in enumerate(names):
+    names = []
+    for name in api.Circuit.AllElementNames():
+        ctx.activate_element(name)
+        with ctx.engine_call(f"CktElement.Enabled {name}"):
+            if not api.CktElement.Enabled():
+                names.append(str(api.CktElement.Name()))
+    return names
+
+
+def _kv_bases(ctx: DssContext, names: list[str]) -> list[float]:
+    """``Bus.kVBase`` (kV line-to-neutral) of the bus of every ``bus.k`` node name."""
+    api = ctx.api
+    by_bus: dict[str, float] = {}
+    for name in names:
         bus = name.rpartition(".")[0]
-        if bus not in kv_base:
+        if bus not in by_bus:
             api.Circuit.SetActiveBus(bus)
-            kv_base[bus] = float(api.Bus.kVBase())
-        # Provisional label; final labels need the elements (split phase): conductor_labels().
-        nodes.append(Node(idx=idx, bus=bus, conductor="?", opendss_node=name,
-                          kv_base_ln=kv_base[bus]))  # fmt: skip
-    return nodes, {name: i for i, name in enumerate(names)}
+            by_bus[bus] = float(api.Bus.kVBase())
+    return [by_bus[name.rpartition(".")[0]] for name in names]
 
 
 def _terminals(raw: _Raw, index: dict[str, int]) -> list[list[int]]:
@@ -158,7 +161,8 @@ def _rated_linecodes(ctx: DssContext) -> set[str]:
 
 
 def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float | None:
-    """The ampacity (A) of a line or switch where the source declares one, else None.
+    """The ampacity (A) of the active line or switch ``name`` where the source declares one,
+    else None.
 
     ``NormalAmps()`` is 400 A when nothing is declared, so the provenance is read from the JSON
     of the line, which lists the properties that were set, in order (confirmed in OpenDSS):
@@ -170,7 +174,6 @@ def _declared_amps(ctx: DssContext, name: str, rated_codes: set[str]) -> float |
     sets ``NormAmps``.
     """
     api = ctx.api
-    ctx.activate_element(name)
     with ctx.engine_call(f"ToJSON {name}"):
         data = json.loads(api.Element.ToJSON())
         keys = list(data)
@@ -221,6 +224,7 @@ def _ratings(
     if element_class in LINE_CLASSES:
         if line_amps is not None and raw.name.lower() in line_amps:
             return line_amps[raw.name.lower()], None
+        ctx.activate_element(raw.name)
         return _declared_amps(ctx, raw.name, rated_codes), None
     if element_class == "transformer":
         api.Transformers.Name(raw.name.split(".", 1)[1])
@@ -235,7 +239,19 @@ def extract_electrical(
     variant_id: str,
     line_amps: Mapping[str, float | None] | None = None,
 ) -> ElectricalModel:
-    """Read the compiled circuit of ``ctx`` into an :class:`ElectricalModel`.
+    """Read the compiled circuit of ``ctx`` into an :class:`ElectricalModel`
+    (:func:`extract_circuit` without the disabled elements)."""
+    return extract_circuit(ctx, network_id, variant_id, line_amps)[0]
+
+
+def extract_circuit(
+    ctx: DssContext,
+    network_id: str,
+    variant_id: str,
+    line_amps: Mapping[str, float | None] | None = None,
+) -> tuple[ElectricalModel, tuple[str, ...]]:
+    """Read the compiled circuit of ``ctx`` into an :class:`ElectricalModel`; also return the
+    names of the disabled elements, left out of the model.
 
     ``line_amps`` (from :func:`declared_line_amps`, read before a variant's edits) gives the
     ampacity of the lines it lists; the others are read from the engine.
@@ -247,33 +263,37 @@ def extract_electrical(
     capacitors), grounded neutrals (admittance to ground >= ``GROUNDING_MIN_S``, from the row
     sums of the network admittance), source nodes (Vsource terminal 1). Controllers and
     meters are skipped; disabled elements are left out (their terminal maps are not readable,
-    see :func:`disabled_elements`); enabled elements of other classes raise
+    see :func:`_raw_elements`); enabled elements of other classes raise
     :class:`UnsupportedElementError`.
     """
     api = ctx.api
-    nodes, index = _nodes(ctx)
+    names = ctx.ynode_order()
+    index = {name: i for i, name in enumerate(names)}
     raws, disabled = _raw_elements(ctx)
     supported = PD_CLASSES | PC_CLASSES | SOURCE_CLASSES | CONTROL_CLASSES
     unknown = sorted({r.element_class for r in raws} - supported)
     if unknown:
         raise UnsupportedElementError([r.name for r in raws if r.element_class in unknown])
     if disabled:
-        log.info("left out %d disabled elements: %s", len(disabled), [n for n, _ in disabled][:10])
+        log.info("left out %d disabled elements: %s", len(disabled), disabled[:10])
     kept = [r for r in raws if r.element_class in PD_CLASSES | PC_CLASSES | SOURCE_CLASSES]
     log.debug("skipped %d control/meter elements", len(raws) - len(kept))
 
-    # Cross-check the PD classification with the engine: PDElements.AllNames() lists all PD
-    # elements, disabled ones included; First/NextPDElement only the enabled ones.
+    # Cross-check the PD classification with the engine: First/NextPDElement lists the enabled
+    # PD elements.
     pd_names = {r.name.lower() for r in kept if r.element_class in PD_CLASSES}
-    disabled_names = {name.lower() for name, _ in disabled}
-    engine_pd = {str(n).lower() for n in api.PDElements.AllNames()} - disabled_names
-    enabled_engine_pd = _enabled_pd_names(ctx)
-    if engine_pd != pd_names or enabled_engine_pd != pd_names:
-        diff = sorted((engine_pd ^ pd_names) | (enabled_engine_pd ^ pd_names))
+    engine_pd = _enabled_pd_names(ctx)
+    if engine_pd != pd_names:
+        diff = sorted(engine_pd ^ pd_names)
         raise ExtractionError(f"PD classification differs from the engine's PD lists: {diff[:10]}")
 
     controlled = _controlled(ctx)
-    rated_codes = _rated_linecodes(ctx)
+    lines = [r.name.lower() for r in kept if r.element_class in LINE_CLASSES]
+    rated_codes = (
+        _rated_linecodes(ctx)
+        if line_amps is None or any(name not in line_amps for name in lines)
+        else set()
+    )
     elements: list[Element] = []
     source_nodes: set[int] = set()
     for idx, raw in enumerate(kept):
@@ -304,38 +324,37 @@ def extract_electrical(
         )
         if element_class == "vsource":
             source_nodes.update(n for n in terminals[0] if n != GROUND)
+    if not source_nodes:
+        raise ExtractionError("no enabled Vsource: the model has no slack nodes")
 
     try:
-        labels = conductor_labels([n.opendss_node for n in nodes], elements)
+        labels = conductor_labels(names, elements)
     except PhaseError as exc:
         raise ExtractionError(str(exc)) from exc
-    nodes = [replace(n, conductor=label) for n, label in zip(nodes, labels, strict=True)]
-
     # Neutral grounding, whatever element provides it (reactor to ground, transformer Rneut/Xneut,
     # any shunt): the neutral node's admittance to ground within its galvanic groups.
-    draft = ElectricalModel(network_id=network_id, variant_id=variant_id, nodes=nodes,
-                            elements=elements)  # fmt: skip
-    y_ground = ground_admittance(draft)
+    y_ground = ground_admittance_of(len(names), elements)
     grounding = {
-        n.idx: 1.0 / complex(y_ground[n.idx]) + 0j  # + 0j: no negative zeros
-        for n in nodes
-        if n.conductor == "n" and abs(y_ground[n.idx]) >= GROUNDING_MIN_S
+        i: 1.0 / complex(y_ground[i]) + 0j  # + 0j: no negative zeros
+        for i, label in enumerate(labels)
+        if label == "n" and abs(y_ground[i]) >= GROUNDING_MIN_S
     }
     nodes = [
         Node(
-            idx=n.idx,
-            bus=n.bus,
-            conductor=n.conductor,
-            opendss_node=n.opendss_node,
-            kv_base_ln=n.kv_base_ln,
-            is_grounded=n.idx in grounding,
-            r_ground_ohm=grounding[n.idx].real if n.idx in grounding else None,
-            x_ground_ohm=grounding[n.idx].imag if n.idx in grounding else None,
-            is_source=n.idx in source_nodes,
+            idx=i,
+            bus=name.rpartition(".")[0],
+            conductor=label,
+            opendss_node=name,
+            kv_base_ln=kv,
+            is_grounded=i in grounding,
+            r_ground_ohm=grounding[i].real if i in grounding else None,
+            x_ground_ohm=grounding[i].imag if i in grounding else None,
+            is_source=i in source_nodes,
         )
-        for n in nodes
+        for i, (name, label, kv) in enumerate(
+            zip(names, labels, _kv_bases(ctx, names), strict=True)
+        )
     ]
-    if not source_nodes:
-        raise ExtractionError("no enabled Vsource: the model has no slack nodes")
-    return ElectricalModel(network_id=network_id, variant_id=variant_id, nodes=nodes,
-                           elements=elements)  # fmt: skip
+    model = ElectricalModel(network_id=network_id, variant_id=variant_id, nodes=nodes,
+                            elements=elements)  # fmt: skip
+    return model, tuple(disabled)

@@ -55,7 +55,7 @@ from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.passport import build_passport
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import load_network, prepare_network
 from gridfm_datakit_distr.scenarios.pvgis import series_record
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
@@ -499,7 +499,7 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
         return slot
     slot.key, slot.runner, slot.kron, slot.opf = None, None, None, None
     slot.backbone_owner = {}
-    targets = task.job.targets or collect_targets(prepare_network(network, options, root))
+    targets = task.job.targets or collect_targets(load_network(network, options, root))
     i, seed = task.job.network_idx, config.settings.seed
     profiles = config.scenarios.profiles
     level = profiles.provider == "synthetic" and network.load_level

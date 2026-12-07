@@ -70,10 +70,6 @@ class BaseReport:
     def passes(self) -> bool:
         return not self.rebase and not self.ambiguous and not self.conflicts
 
-    def fix_commands(self) -> list[str]:
-        """``SetkVBase`` for each bus to re-base (valid after loading, see :func:`fix_bases`)."""
-        return [f"SetkVBase bus={bus} kVLN={kv!r}" for bus, kv in self.rebase.items()]
-
 
 @dataclass(frozen=True, slots=True)
 class _Rating:
@@ -90,7 +86,6 @@ def _ratings(ctx: DssContext, model: ElectricalModel) -> list[_Rating]:
     out: list[_Rating] = []
     for element in model.elements:
         if element.element_class == "vsource":
-            ctx.activate_element(element.name)
             with ctx.engine_call(f"Vsources {element.name}"):
                 api.Vsources.Name(element.name.split(".", 1)[1])
                 kv, phases = float(api.Vsources.BasekV()), int(api.Vsources.Phases())
@@ -113,22 +108,25 @@ def _ratings(ctx: DssContext, model: ElectricalModel) -> list[_Rating]:
     return out
 
 
-def check_bases(ctx: DssContext, model: ElectricalModel) -> BaseReport:
-    """Compare every bus's kVBase with the nominal voltage of its galvanic zone."""
+def check_bases(
+    ctx: DssContext, model: ElectricalModel, zones: list[list[str]] | None = None
+) -> BaseReport:
+    """Compare every bus's kVBase with the nominal voltage of its galvanic zone (``zones``: the
+    model's :func:`galvanic_zones`, computed when None)."""
     bus_of = [n.bus for n in model.nodes]
-    groups = galvanic_zones(bus_of, model.elements)
+    groups = galvanic_zones(bus_of, model.elements) if zones is None else zones
     zone_of = {bus: i for i, group in enumerate(groups) for bus in group}
     feeds: dict[int, list[_Rating]] = {}
     for rating in _ratings(ctx, model):
         feeds.setdefault(zone_of[bus_of[rating.node]], []).append(rating)
-    zones: list[ZoneBase] = []
+    zone_bases: list[ZoneBase] = []
     conflicts: list[str] = []
     nominal: dict[int, float] = {}
     for i, group in enumerate(groups):
         ratings = feeds.get(i, [])
         if not ratings:
             conflicts.append(f"zone {group[:3]}: no source or transformer rating")
-            zones.append(ZoneBase(tuple(group), None, ""))
+            zone_bases.append(ZoneBase(tuple(group), None, ""))
             continue
         chosen = max(ratings, key=lambda r: r.priority)  # first of equals: definition order
         for other in ratings:
@@ -138,7 +136,7 @@ def check_bases(ctx: DssContext, model: ElectricalModel) -> BaseReport:
                     f"{other.origin} {other.kv_ln:.4g} kV LN"
                 )
         nominal[i] = chosen.kv_ln
-        zones.append(ZoneBase(tuple(group), chosen.kv_ln, chosen.origin))
+        zone_bases.append(ZoneBase(tuple(group), chosen.kv_ln, chosen.origin))
 
     rebase: dict[str, float] = {}
     ambiguous: list[str] = []
@@ -158,11 +156,12 @@ def check_bases(ctx: DssContext, model: ElectricalModel) -> BaseReport:
                 f"bus {n.bus}: kVBase {n.kv_base_ln:.4g} kV LN, "
                 f"nominal {nominal[zone]:.4g} ({signed:+.1%})"
             )
-    return BaseReport(tuple(zones), rebase, tuple(ambiguous), tuple(conflicts), worst)
+    return BaseReport(tuple(zone_bases), rebase, tuple(ambiguous), tuple(conflicts), worst)
 
 
 def fix_bases(ctx: DssContext, report: BaseReport) -> list[str]:
-    """Re-base the buses of ``report.rebase`` in the engine; return the commands applied.
+    """Re-base the buses of ``report.rebase`` in the engine with ``SetkVBase``; return the
+    commands applied.
 
     Call it after :meth:`DssContext.load`: buses do not exist before the bus list is built, and
     ``CalcVoltageBases`` resets every base. ``SetkVBase`` on an unknown bus only
@@ -171,9 +170,11 @@ def fix_bases(ctx: DssContext, report: BaseReport) -> list[str]:
     test, where a node's voltage change is measured in pu of its base.
     """
     api = ctx.api
-    commands = report.fix_commands()
-    for command, (bus, kv_ln) in zip(commands, report.rebase.items(), strict=True):
+    commands = []
+    for bus, kv_ln in report.rebase.items():
+        command = f"SetkVBase bus={bus} kVLN={kv_ln!r}"
         ctx.command(command)
+        commands.append(command)
         with ctx.engine_call(f"Bus.kVBase {bus}"):
             found = int(api.Circuit.SetActiveBus(bus)) >= 0
             got = float(api.Bus.kVBase()) if found else math.nan
@@ -182,15 +183,19 @@ def fix_bases(ctx: DssContext, report: BaseReport) -> list[str]:
     return commands
 
 
-def s_base_va(ctx: DssContext, model: ElectricalModel) -> tuple[float, str]:
+def s_base_va(
+    ctx: DssContext, model: ElectricalModel, zones: list[list[str]] | None = None
+) -> tuple[float, str]:
     """The ``auto`` power base (VA) and where it comes from.
 
     The largest transformer with a winding in the source zone; without one (e.g. CSIRO feeders,
-    whose source is at LV), the total nominal apparent power of the loads.
+    whose source is at LV), the total nominal apparent power of the loads. ``zones``: the model's
+    :func:`galvanic_zones`, computed when None.
     """
     api = ctx.api
     bus_of = [n.bus for n in model.nodes]
-    zone_of = {bus: i for i, g in enumerate(galvanic_zones(bus_of, model.elements)) for bus in g}
+    groups = galvanic_zones(bus_of, model.elements) if zones is None else zones
+    zone_of = {bus: i for i, g in enumerate(groups) for bus in g}
     source_zones = {zone_of[bus_of[k]] for k in model.source_nodes().tolist()}
     best: tuple[float, str] | None = None
     for element in model.elements:
@@ -206,7 +211,6 @@ def s_base_va(ctx: DssContext, model: ElectricalModel) -> tuple[float, str]:
     total = 0.0
     for element in model.elements:
         if element.element_class == "load":
-            ctx.activate_element(element.name)
             with ctx.engine_call(f"Loads {element.name}"):
                 api.Loads.Name(element.name.split(".", 1)[1])
                 total += abs(complex(api.Loads.kW(), api.Loads.kvar())) * 1e3

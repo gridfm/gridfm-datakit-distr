@@ -1,8 +1,8 @@
-"""Conformance suite: checks C1-C7 per network, plus voltage bases
-and base-case setpoints. C8 (cross-engine) comes with the PMD exporter in the next version.
+"""Conformance suite: checks C1-C7 per network, plus voltage bases and base-case setpoints.
+The cross-engine comparison with PowerModelsDistribution runs in the Julia test suite.
 
-Every network gets a result: a failure inside preparation is recorded as an error with its type
-and message, never dropped.
+Every network gets a result: enabled elements of unsupported classes fail C4; any other failure
+inside preparation is recorded as an error with its type and message, never dropped.
 """
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from gridfm_datakit_distr.extract.extract_electrical import UnsupportedElementError
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
-from gridfm_datakit_distr.normalize.neutral import NeutralError, check_neutral
 from gridfm_datakit_distr.validate.consistency import compare_admittance
 from gridfm_datakit_distr.validate.golden import compare_golden, golden_path, load_golden
 from gridfm_datakit_distr.validate.residual import residual
@@ -83,15 +83,8 @@ def run_checks(prepared: PreparedNetwork, golden_dir: Path | None = None) -> tup
         )
     )
 
-    unsupported = prepared.coverage.unsupported_enabled
-    checks.append(
-        Check(
-            "C4",
-            "element coverage",
-            _status(not unsupported),
-            f"unsupported enabled: {unsupported}" if unsupported else "all supported",
-        )
-    )
+    # the extraction raises on enabled elements of unsupported classes (validate_network)
+    checks.append(Check("C4", "element coverage", "pass", "all supported"))
 
     ph = prepared.phases
     checks.append(
@@ -103,18 +96,15 @@ def run_checks(prepared: PreparedNetwork, golden_dir: Path | None = None) -> tup
         )
     )
 
-    try:
-        check_neutral(prepared.neutral, network.neutral)
-        checks.append(
-            Check(
-                "C6",
-                "neutral representation",
-                "pass",
-                f"{prepared.neutral.representation} (expected {network.neutral})",
-            )
+    reason = prepared.neutral.failure(network.neutral)
+    checks.append(
+        Check(
+            "C6",
+            "neutral representation",
+            _status(reason is None),
+            reason or f"{prepared.neutral.representation} (expected {network.neutral})",
         )
-    except NeutralError as exc:
-        checks.append(Check("C6", "neutral representation", "fail", str(exc)))
+    )
 
     golden = load_golden(golden_dir, network.id) if golden_dir is not None else None
     if golden_dir is None:
@@ -157,11 +147,15 @@ def validate_network(
     golden_dir: Path | None = None,
     options: PrepareOptions | None = None,
 ) -> NetworkValidation:
-    """Prepare ``network`` and run the suite; any exception becomes a recorded error."""
+    """Prepare ``network`` and run the suite; unsupported elements fail C4, any other exception
+    becomes a recorded error."""
     start = time.perf_counter()
     try:
         prepared = prepare_network(network, options, root)
         checks = run_checks(prepared, golden_dir)
+    except UnsupportedElementError as exc:
+        c4 = Check("C4", "element coverage", "fail", str(exc))
+        return NetworkValidation(network.id, (c4,), None, time.perf_counter() - start)
     except Exception as exc:  # recorded, never dropped
         message = str(exc).splitlines()[0] if str(exc) else ""
         return NetworkValidation(

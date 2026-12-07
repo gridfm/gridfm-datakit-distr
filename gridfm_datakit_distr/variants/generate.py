@@ -29,7 +29,7 @@ from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ids import variant_id
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
+from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions, load_network
 from gridfm_datakit_distr.scenarios.seeds import network_key, variant_seed
 from gridfm_datakit_distr.validate.residual import residual
 from gridfm_datakit_distr.variants.perturbation import (
@@ -64,7 +64,7 @@ class VariantResult:
     """``attempt <a>: <check>: <reason>`` of every rejected attempt."""
     model: ElectricalModel | None
     edit_deviation: float
-    prepared: PreparedNetwork | None = field(default=None, repr=False, compare=False)
+    prepared: LoadedNetwork | None = field(default=None, repr=False, compare=False)
     """The accepted attempt's compiled network, kept when asked for (``keep_prepared``) for a
     :class:`~gridfm_datakit_distr.solve.pf_batch.VariantRunner` to take over."""
 
@@ -92,7 +92,7 @@ class VariantResult:
         }
 
 
-def physics_failures(prepared: PreparedNetwork) -> list[str]:
+def physics_failures(prepared: LoadedNetwork) -> list[str]:
     """C1 and C2 on the base case of a prepared variant; empty when both pass."""
     if not prepared.solve.converged:
         return [f"C1: not converged after {prepared.solve.iterations} iterations"]
@@ -103,7 +103,7 @@ def physics_failures(prepared: PreparedNetwork) -> list[str]:
     return [] if r.passes() else [f"C2: KCL residual ratio {r.ratio:.1e} at {r.worst_node}"]
 
 
-def readback_mismatches(p: Perturbation, prepared: PreparedNetwork) -> list[str]:
+def readback_mismatches(p: Perturbation, prepared: LoadedNetwork) -> list[str]:
     """Grounding resistances, load connections, DER units and the substation (source
     admittance, lumped loads) of ``prepared`` that differ from ``p``."""
     api, model = prepared.ctx.api, prepared.model
@@ -144,7 +144,7 @@ def readback_mismatches(p: Perturbation, prepared: PreparedNetwork) -> list[str]
     return out
 
 
-def _substation_mismatches(p: Perturbation, prepared: PreparedNetwork) -> list[str]:
+def _substation_mismatches(p: Perturbation, prepared: LoadedNetwork) -> list[str]:
     """The source's admittance against the one its sequence impedances give, and the lumped
     loads on their nodes."""
     up = p.upstream
@@ -205,7 +205,7 @@ def generate_variant(
             upstream=upstream, load_level=load_level, orientation=orientation, pv_trip=pv_trip,
         )  # fmt: skip
         script = edit_script(p, targets, (opts.vminpu, opts.vmaxpu))
-        prepared = prepare_network(network, options, root, variant_id=vid, edits=script)
+        prepared = load_network(network, options, root, variant_id=vid, edits=script)
         deviation = check_edits(p, targets, prepared.model)
         if deviation > EDIT_TOL:
             raise VariantError(

@@ -1,4 +1,4 @@
-"""Every supported element class on inline circuits, and the coverage report."""
+"""Every supported element class on inline circuits, and the unsupported ones."""
 
 from __future__ import annotations
 
@@ -14,10 +14,9 @@ from gridfm_datakit_distr.extract.extract_electrical import (
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
 from gridfm_datakit_distr.model.classes import PC_CLASSES, PD_CLASSES, SOURCE_CLASSES, category
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.normalize.coverage import coverage_report
 from gridfm_datakit_distr.validate.consistency import compare_admittance
 from gridfm_datakit_distr.validate.residual import residual
-from tests.circuits import ALL_CLASSES, CONTROLLED, TWO_BUS, write_circuit
+from tests.circuits import ALL_CLASSES, TWO_BUS, write_circuit
 
 
 @pytest.fixture(scope="module")
@@ -77,26 +76,6 @@ def test_class_specific_terminal_maps(all_classes: tuple[DssContext, ElectricalM
         assert der.terminals[0][-1] == GROUND  # wye with the neutral to ground
 
 
-def test_coverage_report(all_classes: tuple[DssContext, ElectricalModel], tmp_path: Path) -> None:
-    ctx, _ = all_classes
-    report = coverage_report(ctx)
-    counts = {c.element_class: (c.category, c.enabled, c.disabled) for c in report.classes}
-    assert counts["transformer"] == ("pd", 5, 0)
-    assert counts["load"] == ("pc", 4, 0)
-    assert counts["vsource"] == ("source", 1, 0)
-    assert report.passes()
-
-    ctrl = DssContext.new()
-    ctrl.load(write_circuit(tmp_path / "ctrl", CONTROLLED))
-    counts = {
-        c.element_class: (c.category, c.enabled, c.disabled) for c in coverage_report(ctrl).classes
-    }
-    assert counts["line"] == ("pd", 2, 1)  # Line.off is disabled
-    assert (
-        counts["regcontrol"][0] == counts["capcontrol"][0] == counts["energymeter"][0] == "control"
-    )
-
-
 @pytest.mark.parametrize(
     ("extra", "offender"),
     [
@@ -125,9 +104,6 @@ def test_coverage_report(all_classes: tuple[DssContext, ElectricalModel], tmp_pa
 def test_unsupported_classes(tmp_path: Path, extra: str, offender: str) -> None:
     ctx = DssContext.new()
     ctx.load(write_circuit(tmp_path, TWO_BUS), extra_commands=tuple(extra.splitlines()))
-    report = coverage_report(ctx)
-    assert not report.passes()
-    assert report.unsupported_enabled == [offender.split(".")[0].lower()]
     ctx.set_options(tolerance=1e-10)
     ctx.solve()
     with pytest.raises(UnsupportedElementError) as info:

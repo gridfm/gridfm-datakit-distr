@@ -36,6 +36,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
+from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -45,7 +46,7 @@ from gridfm_datakit_distr.model.source import Source, negative_sequence, vsource
 from gridfm_datakit_distr.model.state import NetworkState, Origin
 from gridfm_datakit_distr.model.units import ALPHA
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
+from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions, load_network
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
     StateRegistry,
@@ -74,7 +75,6 @@ from gridfm_datakit_distr.scenarios.seeds import (
     scenario_seed,
 )
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
-from gridfm_datakit_distr.validate.setpoints import setpoint_report
 from gridfm_datakit_distr.variants.generate import VariantResult
 
 PFStatus = Literal["converged", "off_setpoint", "not_converged", "error"]
@@ -248,7 +248,7 @@ class VariantRunner:
         i: int,
         *,
         root: Path | None = None,
-        prepared: PreparedNetwork | None = None,
+        prepared: LoadedNetwork | None = None,
     ) -> None:
         """``prepared``: the variant's compiled network (``generate_variant(keep_prepared=True)``),
         taken over with its context; None compiles it again."""
@@ -262,7 +262,7 @@ class VariantRunner:
         self.network_id = network.id
         self.options = prepare_options(config)
         if prepared is None:
-            prepared = prepare_network(
+            prepared = load_network(
                 network, self.options, root, variant_id=variant.variant_id, edits=variant.script
             )
         elif (prepared.model.variant_id, prepared.options) != (variant.variant_id, self.options):

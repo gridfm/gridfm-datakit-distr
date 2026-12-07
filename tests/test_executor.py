@@ -336,13 +336,18 @@ def test_each_network_is_prepared_once_for_its_targets(
     again to collect them (each variant still compiles its own)."""
     monkeypatch.setattr(executor, "_SLOTS", {})
     calls: list[str] = []
-    prepare = executor.prepare_network
 
-    def counted(network: Network, *args: Any, **kwargs: Any) -> Any:
-        calls.append(network.id)
-        return prepare(network, *args, **kwargs)
+    def counted(name: str) -> Any:
+        real = getattr(executor, name)
 
-    monkeypatch.setattr(executor, "prepare_network", counted)
+        def call(network: Network, *args: Any, **kwargs: Any) -> Any:
+            calls.append(network.id)
+            return real(network, *args, **kwargs)
+
+        return call
+
+    for name in ("prepare_network", "load_network"):
+        monkeypatch.setattr(executor, name, counted(name))
     generate(config(), tmp_path / "out", catalog=catalog(tmp_path), root=tmp_path)
     assert sorted(calls) == ["t/feeder", "t/reg"]
 

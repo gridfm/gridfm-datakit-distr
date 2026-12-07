@@ -47,7 +47,7 @@ from gridfm_datakit_distr.model.source import vsource_of
 from gridfm_datakit_distr.model.units import PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.networks.catalog import Catalog, Network
 from gridfm_datakit_distr.networks.compile import compile_network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork
+from gridfm_datakit_distr.networks.prepare import LoadedNetwork
 
 RATING_COUNTS: dict[int, dict[float, int]] = {
     4: {25: 479, 50: 854, 100: 402, 150: 1, 200: 133, 300: 14, 315: 59, 500: 107, 750: 11,
@@ -241,7 +241,7 @@ def substation_loads(
 
 def upstream_of(
     network: Network,
-    prepared: PreparedNetwork,
+    prepared: LoadedNetwork,
     catalog: Catalog,
     root: Path | None = None,
     loads: Mapping[str, FeederLoads] | None = None,

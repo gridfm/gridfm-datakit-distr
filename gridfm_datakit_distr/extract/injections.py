@@ -13,24 +13,16 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
 from gridfm_datakit_distr.model.classes import SOURCE_CLASSES
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 
 
-def _is_source(element: Element) -> bool:
-    return element.element_class in SOURCE_CLASSES
-
-
-def injections(
-    ctx: DssContext, model: ElectricalModel, *, sources: bool = False
-) -> NDArray[np.complex128]:
-    """Net current (A) injected into each node by the PC elements (or by the sources).
-
-    With ``sources=False`` the loads, generators, PV and storage; with ``sources=True`` the
-    Vsources only. The model must come from the same compiled circuit.
+def injections(ctx: DssContext, model: ElectricalModel) -> NDArray[np.complex128]:
+    """Net current (A) injected into each node by the PC elements: loads, generators, PV and
+    storage, not the sources. The model must come from the same compiled circuit.
     """
     out = np.zeros(model.n_nodes, dtype=np.complex128)
     for element in model.elements:
-        if element.is_pd or _is_source(element) != sources:
+        if element.is_pd or element.element_class in SOURCE_CLASSES:
             continue
         ctx.activate_element(element.name)
         with ctx.engine_call(f"CktElement.Currents {element.name}"):
