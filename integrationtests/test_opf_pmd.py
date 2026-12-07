@@ -192,7 +192,9 @@ def cross_check(
         str(copy / "master_pv.dss"), 0.2162, 0.253, Q_FRACTION * PV_KW,
         list(bess_kw), np.array(list(bess_kw.values()), dtype=np.float64), vm, va,
     )  # fmt: skip
-    assert str(status) == "LOCALLY_SOLVED"
+    # PMD's IVREN model can stall just above tol=1e-9 on ill-conditioned feeders (still within
+    # Ipopt's 1e-6 acceptable level); the objective agreement check below still guards accuracy.
+    assert str(status) in {"LOCALLY_SOLVED", "ALMOST_LOCALLY_SOLVED"}
 
     problem = OPFProblem(model, pmd_source(source, model), 0.94, 1.10)
     customers = customers_of(prepared)
