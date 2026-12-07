@@ -18,7 +18,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.config.schema import PV, PVGIS, PVOrientation, PVProfile, Variants
+from gridfm_datakit_distr.config.schema import (
+    PV,
+    PVGIS,
+    PVGISLocation,
+    PVOrientation,
+    PVProfile,
+    Variants,
+)
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios import pvgis
@@ -185,11 +192,11 @@ def class_power(angle: int, aspect: int) -> Any:
     return lambda i: float((i + 7 * angle + aspect + 180) % 997)
 
 
-def answer(request: Any) -> io.BytesIO:
-    """PVGIS answering each request with the angles it was asked for."""
+def answer(request: Any, flat: bool = False) -> io.BytesIO:
+    """PVGIS answering each request with the angles it was asked for (``flat``: P = 1 W)."""
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
     angle, aspect = int(query["angle"][0]), int(query["aspect"][0])
-    doc = document(p=class_power(angle, aspect))
+    doc = document(p=(lambda i: 1.0) if flat else class_power(angle, aspect))
     doc["inputs"]["mounting_system"]["fixed"] |= {
         "slope": {"value": angle, "optimal": False},
         "azimuth": {"value": aspect, "optimal": False},
@@ -275,11 +282,11 @@ def test_an_oriented_dataset_reads_each_units_class_series(
     assert "PVGIS-SARAH3 and ERA5, slope 60°, azimuth 90° for `t/feeder`, `t/reg`" in card
     assert "PVGIS © European Communities, 2001-2026" in card
 
-    path = pvgis.series_path(asked[-1], tmp_path)
-    path.write_bytes(encode(document(p=lambda i: 1.0)))  # another series, recorded as fetched
-    path.with_name(path.name + ".sha256").write_text(
-        f"{pvgis.hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+    location = PVGISLocation(**LONDON)
+    last = next(
+        s for s in pvgis.class_settings(pv_config) if pvgis.request_url(s, location) == asked[-1]
     )
-    pvgis._cached.cache_clear()
+    monkeypatch.setattr(pvgis.urllib.request, "urlopen", lambda r, timeout: answer(r, flat=True))
+    pvgis.fetch_series(last, location, tmp_path, force=True)  # another series, fetched again
     with pytest.raises(GenerationError, match="not the one this dataset started with"):
         generate(config, out, catalog=test_catalog(tmp_path), root=tmp_path)

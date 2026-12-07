@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +53,59 @@ def test_master_prefix_cuts_before_the_marker(tmp_path: Path) -> None:
     path.write_bytes(b"stale")
     master_prefix(master, "redirect MonBus.dss")
     assert path.read_bytes() == NETWORK.encode()
+
+
+def test_master_prefix_from_threads_leaves_no_temporary_file(tmp_path: Path) -> None:
+    master = write(tmp_path, NETWORK + "redirect MonBus.dss\r\n" + SIMULATION)
+    found: list[Path] = []
+    errors: list[BaseException] = []
+
+    def cut() -> None:
+        try:
+            found.append(master_prefix(master, "redirect MonBus.dss"))
+        except BaseException as exc:  # reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=cut) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert {p.read_bytes() for p in found} == {NETWORK.encode()}
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["master.dss", "master.dss" + PREFIX_SUFFIX]
+
+
+def test_a_failed_master_prefix_write_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    master = write(tmp_path, NETWORK + "redirect MonBus.dss\r\n")
+
+    def full(src: object, dst: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(OSError, match="No space left"):
+        master_prefix(master, "redirect MonBus.dss")
+    assert [p.name for p in tmp_path.iterdir()] == ["master.dss"]
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a read-only folder")
+def test_master_prefix_in_a_read_only_cache(tmp_path: Path) -> None:
+    folder = tmp_path / "src"
+    master = write(folder, NETWORK + "redirect MonBus.dss\r\n")
+    path = master_prefix(master, "redirect MonBus.dss")
+    folder.chmod(0o555)
+    try:
+        assert master_prefix(master, "redirect MonBus.dss") == path  # up to date: not written
+        path.chmod(0o644)
+        path.write_bytes(b"stale")
+        with pytest.raises(CatalogError, match="cannot write the cut master"):
+            master_prefix(master, "redirect MonBus.dss")
+        assert sorted(p.name for p in folder.iterdir()) == ["master.dss", path.name]
+    finally:
+        folder.chmod(0o755)
 
 
 @pytest.mark.parametrize("marker_lines", [0, 2])

@@ -47,6 +47,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import PVGIS, PVGISLocation, PVOrientation, PVProfile
+from gridfm_datakit_distr.io.manifest import atomic_write_text
 from gridfm_datakit_distr.networks.cache import cache_root
 from gridfm_datakit_distr.networks.catalog import CatalogError, format_manifest, parse_manifest
 from gridfm_datakit_distr.networks.fetch import USER_AGENT
@@ -158,7 +159,9 @@ def fetch_series(
 ) -> tuple[Path, PVSeries, bool]:
     """The cached series of a location, downloaded if absent (``force``: downloaded again):
     its path, the series and whether it was downloaded. A cached copy is checked first and
-    never replaced without ``force``."""
+    never replaced without ``force``. The series is moved into place before its checksum is
+    recorded, so an interrupted download leaves no checksum of other bytes; this process's
+    series read before are read again."""
     url = request_url(pvgis, location)
     path = series_path(url, root)
     if path.is_file() and not force:
@@ -169,9 +172,13 @@ def fetch_series(
     _check_echo(doc, pvgis, location, url)
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(f".{path.name}.tmp")
-    staged.write_bytes(data)
-    _checksum_path(path).write_text(format_manifest({path.name: series.sha256}), encoding="utf-8")
-    staged.replace(path)
+    try:
+        staged.write_bytes(data)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+    atomic_write_text(_checksum_path(path), format_manifest({path.name: series.sha256}))
+    _cached.cache_clear()
     return path, series, True
 
 
@@ -433,9 +440,13 @@ _DAY = timedelta(days=1)
 
 def local_days(series: PVSeries) -> tuple[date, int]:
     """The first local date the series covers entirely and the number of such dates."""
-    end_s = series.start_s + 3600 * len(series.p_w)
-    start = datetime.fromtimestamp(series.start_s, UTC).astimezone(series.tz)
-    end = datetime.fromtimestamp(end_s, UTC).astimezone(series.tz)
+    return _local_days(series.start_s, len(series.p_w), series.tz)
+
+
+@functools.lru_cache(maxsize=256)  # once per series, not per scenario
+def _local_days(start_s: int, n_hours: int, tz: tzinfo) -> tuple[date, int]:
+    start = datetime.fromtimestamp(start_s, UTC).astimezone(tz)
+    end = datetime.fromtimestamp(start_s + 3600 * n_hours, UTC).astimezone(tz)
     first = start.date() if start.time() == datetime.min.time() else start.date() + _DAY
     return first, (end.date() - _DAY - first).days + 1
 

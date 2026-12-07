@@ -8,8 +8,10 @@ at an exact line, before the commands that run simulations and write files.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,7 +40,9 @@ class CompileRecord:
 
 def master_prefix(master: Path, stop_before: str) -> Path:
     """Write (atomically, if missing or different) and return the lines of ``master`` before the
-    line ``stop_before``, which must occur exactly once (compared stripped, ignoring case)."""
+    line ``stop_before``, which must occur exactly once (compared stripped, ignoring case). Safe
+    from several threads and processes; an up-to-date cut in a read-only cache is used as it is,
+    a missing or stale one there is a :class:`CatalogError`."""
     lines = master.read_bytes().splitlines(keepends=True)
     marker = stop_before.strip().lower()
     hits = [i for i, line in enumerate(lines) if line.decode("latin-1").strip().lower() == marker]
@@ -46,10 +50,22 @@ def master_prefix(master: Path, stop_before: str) -> Path:
         raise CatalogError(f"{master}: line {stop_before!r} occurs {len(hits)} times, expected 1")
     data = b"".join(lines[: hits[0]])
     path = master.with_name(master.name + PREFIX_SUFFIX)
-    if not path.is_file() or path.read_bytes() != data:
-        tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
-        tmp.write_bytes(data)
+    if path.is_file() and path.read_bytes() == data:
+        return path
+    # unique per writer, created with the default permissions (tempfile's are owner-only)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("xb") as f:
+            f.write(data)
         os.replace(tmp, path)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise CatalogError(
+                f"{master.parent}: cannot write the cut master {path.name} next to the master "
+                f"(the relative redirects need it there): {exc.strerror}"
+            ) from exc
+        raise
     return path
 
 

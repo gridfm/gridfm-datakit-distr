@@ -260,6 +260,39 @@ def test_fetch_caches_the_series_with_its_checksum(
     assert again.calls == []
 
 
+def test_a_forced_download_replaces_the_series_read_before(
+    tmp_path: Path, http: Callable[..., FakeHTTP]
+) -> None:
+    profile = PVProfile(
+        provider="pvgis",
+        pvgis=PVGIS(startyear=2020, endyear=2020, locations={"t/*": MANCHESTER}),
+    )
+    http([], encode(document()))
+    fetch_series(profile.pvgis, MANCHESTER, tmp_path)
+    before = pvgis.series_for(profile, "t/x", tmp_path)
+    assert isinstance(before, PVSeries)
+    http([], encode(document(p=lambda i: 1.0)))
+    fetch_series(profile.pvgis, MANCHESTER, tmp_path, force=True)
+    after = pvgis.series_for(profile, "t/x", tmp_path)
+    assert isinstance(after, PVSeries)
+    assert (before.p_w[5], after.p_w[5]) == (5.0, 1.0)
+    assert after.sha256 != before.sha256
+
+
+def test_a_failed_download_write_leaves_nothing(
+    tmp_path: Path, http: Callable[..., FakeHTTP], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http([], encode(document()))
+
+    def full(self: Path, target: Path) -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "replace", full)
+    with pytest.raises(OSError, match="No space left"):
+        fetch_series(one_year(), MANCHESTER, tmp_path)
+    assert list((tmp_path / "pvgis").iterdir()) == []  # no series, temporary file or checksum
+
+
 def test_a_changed_cached_series_is_an_error_never_a_silent_download(
     tmp_path: Path, http: Callable[..., FakeHTTP]
 ) -> None:
@@ -766,7 +799,7 @@ def test_a_pvgis_dataset_records_its_series(tmp_path: Path, http: Callable[..., 
     }
     config = GenerationConfig.model_validate(data)
     http([], encode(document(p=lambda i: float(i % 997))))
-    path, s, _ = fetch_series(config.scenarios.pv_profile.pvgis, MANCHESTER, tmp_path)
+    _, s, _ = fetch_series(config.scenarios.pv_profile.pvgis, MANCHESTER, tmp_path)
     out = tmp_path / "out"
     generate(config, out, catalog=test_catalog(tmp_path), root=tmp_path)
 
@@ -798,11 +831,8 @@ def test_a_pvgis_dataset_records_its_series(tmp_path: Path, http: Callable[..., 
     assert "53.48, -2.24 (Europe/London), 2020-2020, PVGIS-SARAH3 and ERA5" in card
     assert "synthetic clear-sky" not in card
 
-    path.write_bytes(encode(document(p=lambda i: 1.0)))  # another series, recorded as fetched
-    path.with_name(path.name + ".sha256").write_text(
-        f"{pvgis.hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
-    )
-    pvgis._cached.cache_clear()
+    http([], encode(document(p=lambda i: 1.0)))
+    fetch_series(config.scenarios.pv_profile.pvgis, MANCHESTER, tmp_path, force=True)
     with pytest.raises(GenerationError, match="not the one this dataset started with"):
         generate(config, out, catalog=test_catalog(tmp_path), root=tmp_path)
 

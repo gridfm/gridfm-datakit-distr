@@ -88,19 +88,26 @@ _SERIES: dict[tuple[str, str], LoadshapeSeries] = {}
 """The series this process read, by network and cache root: compiling EDP urban takes 30 s, and
 every variant's runner reads the same series (providers only index into them)."""
 _SERIES_LOCK = threading.Lock()
+"""Guards :data:`_SERIES` and :data:`_READ_LOCKS`; held only to look up or store."""
+_READ_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+"""One lock per key, held while that network is read (a few per process: never pruned)."""
 
 
 def read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
-    """The loads' loadshapes of ``network`` (:func:`_read_series`), read once per process."""
+    """The loads' loadshapes of ``network`` (:func:`_read_series`), read once per process:
+    threads asking for one network wait for its one read, other networks are read meanwhile."""
     key = (network.model_dump_json(), str(root))
     with _SERIES_LOCK:
-        cached = _SERIES.get(key)
-    if cached is None:
-        cached = _read_series(network, root)
+        read_lock = _READ_LOCKS.setdefault(key, threading.Lock())
+    with read_lock:
         with _SERIES_LOCK:
-            if len(_SERIES) >= MAX_CACHED_SERIES:
-                _SERIES.pop(next(iter(_SERIES)))  # the oldest
-            _SERIES[key] = cached
+            cached = _SERIES.get(key)
+        if cached is None:
+            cached = _read_series(network, root)
+            with _SERIES_LOCK:
+                if len(_SERIES) >= MAX_CACHED_SERIES:
+                    _SERIES.pop(next(iter(_SERIES)))  # the oldest
+                _SERIES[key] = cached
     return cached
 
 

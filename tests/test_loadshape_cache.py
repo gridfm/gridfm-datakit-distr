@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -38,3 +40,39 @@ def test_the_loadshapes_are_compiled_once(tmp_path: Path, monkeypatch: pytest.Mo
     })  # fmt: skip
     generate(cfg, tmp_path / "out", catalog=cat, root=tmp_path)
     assert len(compiled) == 1
+
+
+def test_threads_read_a_network_once_and_other_networks_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Threads asking for one network wait for the one read; a read of another network does
+    not wait for it."""
+    monkeypatch.setattr(network_loadshapes, "_SERIES", {})
+    other_started = threading.Event()
+    reads: list[str] = []
+
+    def read(network: Network, root: Path | None = None) -> Any:
+        reads.append(network.id)
+        if network.id == "t/slow":  # holds its read until the other network's has started
+            assert other_started.wait(timeout=10), "the other network's read was blocked"
+            time.sleep(0.05)
+        else:
+            other_started.set()
+        return network.id
+
+    monkeypatch.setattr(network_loadshapes, "_read_series", read)
+    slow = Network(id="t/slow", source="s", master="m.dss")
+    fast = Network(id="t/fast", source="s", master="m.dss")
+    results: list[Any] = []
+    threads = [
+        threading.Thread(target=lambda n=n: results.append(network_loadshapes.read_series(n)))
+        for n in [slow] * 4 + [fast]
+    ]
+    for t in threads[:4]:
+        t.start()
+    time.sleep(0.05)  # the slow reads are under way
+    threads[4].start()
+    for t in threads:
+        t.join(timeout=20)
+    assert sorted(results) == ["t/fast", *["t/slow"] * 4]
+    assert sorted(reads) == ["t/fast", "t/slow"]
