@@ -361,7 +361,7 @@ class PVTrip(_Config):
 
     @model_validator(mode="after")
     def _consistent(self) -> PVTrip:
-        # values, not keys: a stored config (model_dump) sets every key
+        # by value, not by key, so that model_dump() round-trips: it sets every key
         if self.mode == "national" and (self.ov_pu, self.uv_pu) != (TRIP_OV_UNION, TRIP_UV_UNION):
             raise ValueError("mode 'national' takes the country's settings: ov_pu and uv_pu unset")
         if self.uv_pu.support()[1] >= self.ov_pu.support()[0]:
@@ -439,7 +439,7 @@ class PV(_Config):
 
     @model_validator(mode="after")
     def _a_drawn_q_needs_unit_power_factor(self) -> PV:
-        # by value, as a stored config (model_dump) sets every key
+        # by value, not by key, so that model_dump() round-trips: it sets every key
         if self.reactive_mode == "uniform" and self.power_factor != Fixed(1.0):
             raise ValueError("reactive_mode 'uniform' draws q itself: power_factor must be 1")
         return self
@@ -548,8 +548,8 @@ class Profiles(_Config):
     @model_validator(mode="after")
     def _synthetic_needs_its_provider(self) -> Profiles:
         """Refuse a `synthetic` section that differs from its defaults under another provider.
-        By value, not by key presence: a default-valued section means "unset", and a stored
-        config (the manifest's resolved config) has every key, the defaults included."""
+        By value, not by key presence, so that model_dump() round-trips: a default-valued section
+        means "unset", and a dumped config (the manifest's resolved config) has every key."""
         if self.provider != "synthetic" and self.synthetic != SyntheticProfiles():
             raise ValueError(
                 f"synthetic is used only with provider 'synthetic', got provider {self.provider!r}"
@@ -745,7 +745,7 @@ class PVProfile(_Config):
 
     @model_validator(mode="after")
     def _sections_need_their_provider(self) -> PVProfile:
-        # values, not keys: a stored config (model_dump) sets every key
+        # by value, not by key, so that model_dump() round-trips: it sets every key
         if self.provider == "pvgis" and self.cloudiness != _CLOUDINESS:
             raise ValueError("cloudiness is used only with provider 'synthetic_clear_sky'")
         if self.provider != "pvgis" and self.pvgis.orientation.enabled:

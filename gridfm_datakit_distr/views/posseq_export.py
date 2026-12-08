@@ -32,14 +32,13 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from gridfm_datakit_distr.config.load import stored_config
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
-from gridfm_datakit_distr.io.writer import COMPRESSION
+from gridfm_datakit_distr.io.writer import COMPRESSION, parse_part_key
 from gridfm_datakit_distr.networks.catalog import safe_relative_path
 from gridfm_datakit_distr.views.datakit_layout import PartitionWriter
 from gridfm_datakit_distr.views.posseq import PosSeqView, SolvedBatch, VariantStatic
-from gridfm_datakit_distr.views.stored import VariantStore
+from gridfm_datakit_distr.views.stored import PosSeqSettings, VariantStore
 
 WORK_DIR = ".posseq-work"
 STATUS_FILE = "posseq_scenarios.parquet"
@@ -80,10 +79,13 @@ def export_posseq(
             f"incomplete in the dataset (failed, unfinished or no units; resume generate): "
             f"{', '.join(incomplete)}"
         )
-    return [_network(dataset, out, n, known[n], processes) for n in chosen]
+    settings = PosSeqSettings.from_manifest(manifest.config)
+    return [_network(dataset, out, n, known[n], processes, settings) for n in chosen]
 
 
-def _network(dataset: Path, out: Path, network_id: str, i: int, processes: int) -> NetworkExport:
+def _network(
+    dataset: Path, out: Path, network_id: str, i: int, processes: int, settings: PosSeqSettings
+) -> NetworkExport:
     target = out / network_id
     work = target / WORK_DIR
     shutil.rmtree(work, ignore_errors=True)
@@ -95,23 +97,20 @@ def _network(dataset: Path, out: Path, network_id: str, i: int, processes: int) 
         if processes > 1 and len(variants) > 1:
             work.mkdir(parents=True)
             context = multiprocessing.get_context("spawn")
-            tasks = [(dataset, work, i, k) for k in variants]
+            tasks = [(dataset, work, i, k, settings) for k in variants]
             with ProcessPoolExecutor(min(processes, len(tasks)), mp_context=context) as pool:
                 list(pool.map(_variant_task, tasks))
             for k in variants:  # in variant order: scenario_id order
                 with (work / f"v{k:04d}-meta.pkl").open("rb") as f:
-                    static, status, mapping = pickle.load(f)
+                    static, status, mapping, n_batches = pickle.load(f)
                 with (work / f"v{k:04d}-batches.pkl").open("rb") as f:
-                    while static is not None:
-                        try:
-                            writer.add(static, pickle.load(f))
-                        except EOFError:
-                            break
+                    for _ in range(n_batches):  # a truncated file raises EOFError
+                        writer.add(static, pickle.load(f))
                 statuses += status
                 mappings += mapping
         else:
             for k in variants:
-                _, status, mapping = _solve_variant(dataset, i, k, writer.add)
+                _, status, mapping = _solve_variant(dataset, i, k, settings, writer.add)
                 statuses += status
                 mappings += mapping
     finally:
@@ -127,21 +126,24 @@ def _network(dataset: Path, out: Path, network_id: str, i: int, processes: int) 
 def _variant_indices(dataset: Path, i: int) -> list[int]:
     """Indices of the variants of network ``i`` that the dataset holds."""
     parts = sorted((dataset / "variants/variants").glob(f"part-{i:05d}-*.parquet"))
-    return [int(p.stem.split("-")[2]) for p in parts]
+    return [parse_part_key(p)[1] for p in parts]
 
 
 def _solve_variant(
-    dataset: Path, i: int, k: int, emit: Callable[[VariantStatic, SolvedBatch], None]
+    dataset: Path,
+    i: int,
+    k: int,
+    settings: PosSeqSettings,
+    emit: Callable[[VariantStatic, SolvedBatch], None],
 ) -> tuple[VariantStatic | None, list[pa.Table], list[pa.Table]]:
     """Build and solve the view of variant ``k`` of network ``i``, handing each chunk's converged
     scenarios to ``emit``; returns the view's static arrays (None without a view), the status of
     every scenario whose full model converged, per chunk, and the view's mapping."""
-    config = stored_config(Manifest.load(dataset).config)
-    store = VariantStore(dataset, i, k, config)
+    store = VariantStore(dataset, i, k, settings)
     if store.first_state() is None:
         return None, [], []  # no scenario converged: nothing to export
     try:
-        view = PosSeqView(store.variant(), config)
+        view = PosSeqView(store.variant(), settings)
     except Exception as exc:  # e.g. no three-phase backbone: recorded per scenario
         message = f"{type(exc).__name__}: {exc}"
         failed = [
@@ -157,23 +159,31 @@ def _solve_variant(
             for _, sids in store.converged()
         ]
         return None, failed, []
+    static = view.static_data()  # its states fill as the chunks are solved
     statuses = []
     for _, scenarios in store.chunks():
         batch, status = view.solve_batch(scenarios)
         statuses.append(status)
         if batch.scenario_id.size:
-            emit(view.static_data(), batch)
-    return view.static_data(), statuses, [view.mapping_table()]
+            emit(static, batch)
+    return static, statuses, [view.mapping_table()]
 
 
-def _variant_task(task: tuple[Path, Path, int, int]) -> None:
-    """Solve variant ``k`` of network ``i`` into ``work``: its batches, then its static arrays,
-    statuses and mapping (process entry point)."""
-    dataset, work, i, k = task
+def _variant_task(task: tuple[Path, Path, int, int, PosSeqSettings]) -> None:
+    """Solve variant ``k`` of network ``i`` into ``work``: its batches, one pickle each, then its
+    static arrays, statuses, mapping and number of batches (process entry point)."""
+    dataset, work, i, k, settings = task
+    n_batches = 0
     with (work / f"v{k:04d}-batches.pkl").open("wb") as f:
-        result = _solve_variant(dataset, i, k, lambda _, batch: pickle.dump(batch, f))
+
+        def emit(_: VariantStatic, batch: SolvedBatch) -> None:
+            nonlocal n_batches
+            pickle.dump(batch, f)
+            n_batches += 1
+
+        static, status, mapping = _solve_variant(dataset, i, k, settings, emit)
     with (work / f"v{k:04d}-meta.pkl").open("wb") as f:
-        pickle.dump(result, f)
+        pickle.dump((static, status, mapping, n_batches), f)
 
 
 def _write(tables: list[pa.Table], table_schema: pa.Schema, path: Path) -> pa.Table:

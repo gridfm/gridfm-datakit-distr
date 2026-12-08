@@ -24,7 +24,6 @@ from gridfm_datakit_distr.config import (
     SelectedNetwork,
     load_config,
     select_networks,
-    stored_config,
     validate_config,
 )
 from gridfm_datakit_distr.config.reference import reference_markdown
@@ -375,51 +374,12 @@ def test_every_load_is_constant_power() -> None:
     )
 
 
-def test_a_stored_config_drops_the_keys_removed_since() -> None:
-    """A dataset's manifest written before a key was removed is still read."""
-    old = validate_config(MINIMAL).model_dump(mode="json")
-    old["labels"]["pf"] = True
-    old["labels"]["element_currents"] = False
-    old["settings"]["float_precision"] = "full"
-    old["normalisation"]["loads"]["model"] = "as_is"
-    assert stored_config(old) == validate_config(MINIMAL)
-    old["normalisation"]["loads"]["model"] = "constant_power"
-    old["networks"]["voltage_limits"]["preset"] = "uk_esqcr"
-    old["networks"]["neutral_representation"] = "as_is"
-    # the reserved, never-built features and the OPF stub of the v0.1.0 and v0.2.0 samples
-    old["variants"]["reconfiguration"] = {"enabled": False}
-    old["baselines"] = {"lindist_pf": False, "lindist_opf": False}
-    old["measurements"] = {"enabled": False}
-    old["labels"]["opf"].update(objectives=["min_import"], formulation="auto", max_cpu_time_s=60.0)
-    assert stored_config(old) == validate_config(MINIMAL)
-
-
-def test_a_stored_config_with_a_loadshape_provider_is_rebuilt() -> None:
+def test_a_config_with_a_loadshape_provider_round_trips() -> None:
     """The manifest stores every key, the default `synthetic` section included."""
     config = validate_config(with_("scenarios.profiles.provider", "network_loadshapes"))
     stored = config.model_dump(mode="json")
     assert "synthetic" in stored["scenarios"]["profiles"]
-    assert stored_config(stored) == config
-    stored["scenarios"]["profiles"]["provider"] = "edp_smart_meter"  # its removed alias
-    assert stored_config(stored) == config
-
-
-def test_a_stored_config_reads_after_an_unused_sections_defaults_change() -> None:
-    """A manifest stores the unused sections with the defaults of its version: a change of
-    those defaults since must not make it unreadable."""
-    data = with_("scenarios.profiles.provider", "network_loadshapes")
-    london = {"lat": 53.48, "lon": -2.24, "timezone": "Europe/London"}
-    data["scenarios"]["pv_profile"] = {"provider": "pvgis", "pvgis": {"locations": {"*": london}}}
-    config = validate_config(data)
-    stored = config.model_dump(mode="json")
-    first = next(iter(stored["scenarios"]["profiles"]["synthetic"]))
-    stored["scenarios"]["profiles"]["synthetic"][first] = "an earlier default"
-    stored["scenarios"]["pv_profile"]["cloudiness"] = {"kind": "fixed", "value": 0.5}
-    assert stored_config(stored) == config
-    clear = validate_config(MINIMAL).model_dump(mode="json")
-    first = next(k for k in clear["scenarios"]["pv_profile"]["pvgis"] if k != "orientation")
-    clear["scenarios"]["pv_profile"]["pvgis"][first] = "an earlier default"
-    assert stored_config(clear) == validate_config(MINIMAL)
+    assert GenerationConfig.model_validate(stored) == config
 
 
 def test_networks_must_have_distinct_seed_keys(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -32,6 +32,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
+from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.model.units import lower_triangle_str
 from gridfm_datakit_distr.networks.catalog import Network
@@ -183,6 +184,19 @@ class KronOutcome:
     message: str | None = None
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _Setpoints:
+    """Where the view's own network takes a scenario's set-points and gives its voltages."""
+
+    to_model: NDArray[np.intp]
+    """Position of each view node in the engine's node order."""
+    load_idx: list[int]
+    der_idx: list[int]
+    source: str
+    unbalance: Source | None
+    """The view's source, when it gets the full model's negative sequence."""
+
+
 class KronView:
     """The Kron view of a variant, solved with the full model's setpoints and network state."""
 
@@ -194,16 +208,17 @@ class KronView:
         *,
         root: Path | None = None,
     ) -> None:
-        self.runner = runner
         self.variant_id = variant.variant_id
         self._met: set[str] = set()
         self._new: dict[str, ElectricalModel] = {}
         full = runner.model
+        self.ctx, self.model = runner.ctx, full
+        """The view's engine and model: the full model's for a network without neutral node."""
+        self.nodes = [(n.bus, n.conductor, n.idx) for n in full.nodes]
+        self._setpoints: _Setpoints | None = None
+        """None for a network without neutral node: its own view, not solved again."""
         script = kron_script(runner.ctx, full)
-        self.identity = script is None
         if script is None:
-            kept = [n for n in full.nodes if n.conductor != "n"]
-            self.nodes = [(n.bus, n.conductor, n.idx) for n in kept]
             return
         prepared = load_network(
             network, runner.options, root, variant_id=variant.variant_id,
@@ -217,36 +232,42 @@ class KronView:
             raise KronError(f"{variant.variant_id}: the Kron view has other loads than the model")
         by_name = {n.opendss_node: n.idx for n in full.nodes}
         self.nodes = [(n.bus, n.conductor, by_name[n.opendss_node]) for n in self.model.nodes]
-        self._to_model = self.ctx.ynode_positions(n.opendss_node for n in self.model.nodes)
+        to_model = self.ctx.ynode_positions(n.opendss_node for n in self.model.nodes)
         api = self.ctx.api
-        self._load_idx = engine_indices(api.Loads.AllNames(), runner.load_elements)
-        self._der_idx = engine_indices(api.Generators.AllNames(), runner.der_generators)
-        self.ctx.api.Vsources.First()
-        self._source = str(self.ctx.api.Vsources.Name())
-        self._unbalance = (
+        load_idx = engine_indices(api.Loads.AllNames(), runner.load_elements)
+        der_idx = engine_indices(api.Generators.AllNames(), runner.der_generators)
+        api.Vsources.First()
+        source = str(api.Vsources.Name())
+        unbalance = (
             add_negative_sequence_source(self.ctx, self.model)
             if runner.unbalance is not None
             else None
         )
-        """The view's source, when it gets the full model's negative sequence."""
+        self._setpoints = _Setpoints(to_model, load_idx, der_idx, source, unbalance)
+
+    @property
+    def identity(self) -> bool:
+        """The network has no neutral node: it is its own Kron view."""
+        return self._setpoints is None
 
     def solve(self, outcome: ScenarioOutcome, state: NetworkState | None) -> KronOutcome:
         """The view of a scenario whose full model converged: same setpoints, same state."""
-        if self.identity:
+        own = self._setpoints
+        if own is None:
             return KronOutcome("converged", outcome.v)
         try:
             der_p, der_q = der_setpoints(
                 outcome.pv_p_w, outcome.pv_q_var, outcome.bess_p_w, outcome.dg_p_w
             )
             i_neg = None
-            if self._unbalance is not None and outcome.source_u2_angle_rad is not None:
+            if own.unbalance is not None and outcome.source_u2_angle_rad is not None:
                 i_neg = negative_sequence_current(
-                    self._unbalance, outcome.source_v_pu, outcome.source_u2,
+                    own.unbalance, outcome.source_v_pu, outcome.source_u2,
                     outcome.source_u2_angle_rad,
                 )  # fmt: skip
             set_setpoints(
-                self.ctx.api, self._load_idx, outcome.load_p_w, outcome.load_q_var, self._der_idx,
-                der_p, der_q, self._source, outcome.source_v_pu, i_neg,
+                self.ctx.api, own.load_idx, outcome.load_p_w, outcome.load_q_var, own.der_idx,
+                der_p, der_q, own.source, outcome.source_v_pu, i_neg,
             )  # fmt: skip
             self.ctx.command("Set ControlMode=OFF")
             if state is not None:
@@ -260,7 +281,7 @@ class KronView:
                 self._new[state.state_id] = model_at_state(self.model, self.ctx)
             if not setpoint_report(self.ctx).passes():
                 return KronOutcome("off_setpoint", None)
-            return KronOutcome("converged", self.ctx.ynode_voltages()[self._to_model])
+            return KronOutcome("converged", self.ctx.ynode_voltages()[own.to_model])
         except Exception as exc:  # recorded, never dropped
             return KronOutcome("error", None, f"{type(exc).__name__}: {exc}")
 
@@ -292,23 +313,16 @@ class KronView:
     def results_table(self, pairs: list[tuple[ScenarioOutcome, KronOutcome]]) -> pa.Table:
         """``views/kron/node_results`` of scenarios whose full model converged; empty for a
         Kron-native network (stored only as the mapping, outputs.md §7.1)."""
-        if self.identity:
+        if self.identity or not pairs:
             return schema.KRON_NODE_RESULTS.empty_table()
         n = len(self.nodes)
-        parts = []
-        for o, k in pairs:
-            if o.v is None:
-                continue
-            v = k.v if k.v is not None else np.full(n, np.nan + 0j)
-            parts.append(
-                pa.table(
-                    {
-                        "scenario_id": np.full(n, o.scenario_id, dtype=np.int64),
-                        "node_idx_kron": np.arange(n, dtype=np.int32),
-                        "v_re": pa.array(v.real, mask=np.isnan(v.real)),
-                        "v_im": pa.array(v.imag, mask=np.isnan(v.imag)),
-                        "view_status": [k.status] * n,
-                    }
-                ).cast(schema.KRON_NODE_RESULTS)
-            )
-        return pa.concat_tables(parts) if parts else schema.KRON_NODE_RESULTS.empty_table()
+        v = np.concatenate([k.v if k.v is not None else np.full(n, np.nan + 0j) for _, k in pairs])
+        return pa.table(
+            {
+                "scenario_id": np.repeat(np.array([o.scenario_id for o, _ in pairs], np.int64), n),
+                "node_idx_kron": np.tile(np.arange(n, dtype=np.int32), len(pairs)),
+                "v_re": pa.array(v.real, mask=np.isnan(v.real)),
+                "v_im": pa.array(v.imag, mask=np.isnan(v.imag)),
+                "view_status": np.repeat([k.status for _, k in pairs], n),
+            }
+        ).cast(schema.KRON_NODE_RESULTS)

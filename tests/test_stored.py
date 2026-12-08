@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.views import stored
-from gridfm_datakit_distr.views.stored import VariantStore
+from gridfm_datakit_distr.views.stored import PosSeqSettings, VariantStore
 from tests.test_executor import CONFIG, catalog
 
 
@@ -43,7 +44,7 @@ def test_the_store_reads_back_what_the_generation_computed(
     states = []
     for i in (0, 1):  # t/feeder, t/reg (regulated: one state per tap position met)
         for k in (0, 1):
-            store = VariantStore(out, i, k, cfg)
+            store = VariantStore(out, i, k, PosSeqSettings.from_config(cfg))
             variant = store.variant()
             loads = [
                 e.name for e in variant.model.elements if e.element_class == "load" and e.enabled
@@ -55,7 +56,7 @@ def test_the_store_reads_back_what_the_generation_computed(
                     assert np.array_equal(o.i_pd, computed[o.scenario_id])
                     seen += 1
             assert seen == 5
-            states.append(len(store._models))
+            states.append(len(store.states))
     assert max(states) > 1  # the regulated network: one model per tap position met
 
 
@@ -79,7 +80,7 @@ def test_the_store_reads_the_state_yprims_of_its_variant_only(
     found = 0
     for i in (0, 1):
         for k in (0, 1):
-            store = VariantStore(out, i, k, cfg)
+            store = VariantStore(out, i, k, PosSeqSettings.from_config(cfg))
             table = read.pop()  # None: a variant without tap-dependent elements has no file
             if table is not None:
                 assert set(table.column("variant_id").to_pylist()) == {store.variant_id}
@@ -98,19 +99,36 @@ def test_a_variant_without_converged_scenarios(tmp_path: Path) -> None:
         pq.write_table(
             meta.set_column(meta.schema.get_field_index("pf_status"), "pf_status", failed), path
         )
-    store = VariantStore(out, 0, 0, cfg)
+    store = VariantStore(out, 0, 0, PosSeqSettings.from_config(cfg))
     assert store.first_state() is None
     with pytest.raises(ValueError, match="no converged scenario"):
         store.variant()
 
 
-def test_a_variant_without_pv(tmp_path: Path) -> None:
-    """``scenarios/der`` parts without rows (no PV unit): no PV order, no PV output."""
+def test_a_variant_without_der(tmp_path: Path) -> None:
+    """``scenarios/der`` parts without rows (no DER unit): no DER order, no DER output."""
     cfg = GenerationConfig.model_validate({**CONFIG, "der": {"pv": {"penetration": 0.0}}})
     out = tmp_path / "out"
     generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
-    store = VariantStore(out, 0, 0, cfg)
-    assert store.variant().pv_generators == ()
+    store = VariantStore(out, 0, 0, PosSeqSettings.from_config(cfg))
+    assert store.variant().der_generators == ()
     scenarios = [o for _, chunk in store.chunks() for o in chunk]
     assert len(scenarios) == 5
-    assert all(o.pv_p_w is None and o.load_p_w.size > 0 for o in scenarios)
+    assert all(o.der_p_w is None and o.load_p_w.size > 0 for o in scenarios)
+
+
+def test_the_view_settings_of_a_manifest() -> None:
+    """The three settings the view reads, from today's config or an older manifest's; a key a
+    version did not write takes today's default."""
+    cfg = GenerationConfig.model_validate(CONFIG)
+    data = cfg.model_dump(mode="json")
+    tolerance = cfg.settings.validation_tolerance
+    assert PosSeqSettings.from_manifest(data) == PosSeqSettings.from_config(cfg)
+    assert PosSeqSettings.from_config(cfg).s_base_va is None  # auto
+    old = copy.deepcopy(data)  # as a v0.1.0 manifest: keys removed since, a configured base
+    old["networks"]["voltage_limits"] = {"preset": None, "vmin_pu": 0.95, "vmax_pu": 1.05}
+    old["labels"]["pf"] = True
+    old["baselines"] = {"lindist_pf": False}
+    old["normalisation"]["s_base_va"] = 1e6
+    assert PosSeqSettings.from_manifest(old) == PosSeqSettings(0.95, 1.05, 1e6, tolerance)
+    assert PosSeqSettings.from_manifest({}) == PosSeqSettings(0.94, 1.10, None, 1e-10)

@@ -52,12 +52,11 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.model.units import ALPHA, PHASES, SQRT3, wrap_deg
-from gridfm_datakit_distr.views.stored import StoredScenario, StoredVariant
+from gridfm_datakit_distr.views.stored import PosSeqSettings, StoredScenario, StoredVariant
 
 BASE_MVA = 100.0
 """Power base of the per-unit columns: MATPOWER's and graphkit's default ``baseMVA``."""
@@ -189,7 +188,6 @@ def find_backbone(model: ElectricalModel) -> Backbone:
             if v not in owner:
                 owner[v] = owner[u]
                 queue.append(v)
-    by_idx = {e.idx: e for e in model.elements}
     for e in multi:
         if sum(b in index for b in _terminal_buses(e, model) if b is not None) >= 2:
             raise PosSeqError(f"{e.name}: an element with more than two buses on the backbone")
@@ -198,7 +196,7 @@ def find_backbone(model: ElectricalModel) -> Backbone:
         if not (key[0] in index and key[1] in index):
             continue
         u, v = sorted(key, key=index.__getitem__)
-        classes = {by_idx[e].element_class for e in pairs[key]}
+        classes = {model.elements[e].element_class for e in pairs[key]}
         # a transformer group may hold jumpers (IEEE 37: phase b through an open-delta regulator)
         kind: Literal["line", "transformer"] = "transformer" if "transformer" in classes else "line"
         groups.append(Group(u, v, tuple(sorted(pairs[key])), kind))
@@ -229,11 +227,10 @@ def _bfs(start: list[str], adjacency: dict[str, list[str]]) -> list[str]:
 
 
 class ModelIndex:
-    """Lookups into a model: its elements by index and the phase nodes of every bus."""
+    """Lookups into a model: the phase nodes of every bus."""
 
     def __init__(self, model: ElectricalModel) -> None:
         self.model = model
-        self.elements = {e.idx: e for e in model.elements}
         self.phase_nodes: dict[str, dict[str, int]] = defaultdict(dict)
         for n in model.nodes:
             if n.conductor in PHASES:
@@ -249,7 +246,7 @@ class ModelIndex:
         }
         y = np.zeros((3 * len(buses), 3 * len(buses)), dtype=np.complex128)
         for idx in elements:
-            e = self.elements[idx]
+            e = self.model.elements[idx]
             if e.yprim is None:
                 raise PosSeqError(f"{e.name}: no primitive admittance")
             keep = [(r, position[k]) for r, k in enumerate(e.local_nodes()) if k in position]
@@ -311,9 +308,9 @@ def transformer_params(ix: ModelIndex, g: Group, v_ln: dict[str, float]) -> Tran
     if abs(angle - phi) > MAX_RESIDUAL_SHIFT_DEG:
         raise PosSeqError(f"{g.from_bus}-{g.to_bus}: phase shift {angle:.3f} deg (phase shifter)")
     rating = sum(
-        ix.elements[e].rating_va or 0.0
+        ix.model.elements[e].rating_va or 0.0
         for e in g.elements
-        if ix.elements[e].element_class == "transformer"
+        if ix.model.elements[e].element_class == "transformer"
     )
     s_ref = max(rating / 3, 1e3)
     z_own = h12 * s_ref / vt**2
@@ -353,7 +350,7 @@ class StateModel:
 @dataclass(frozen=True, slots=True, eq=False)
 class VariantStatic:
     """What datakit's tables of a variant repeat in every scenario: the buses and branches, and
-    the model of every network state met."""
+    the model of every network state met (:attr:`states` grows as the view solves new states)."""
 
     variant_id: str
     n_buses: int
@@ -431,7 +428,7 @@ class PosSeqOutcome:
 class PosSeqView:
     """The positive-sequence view of a variant, solved for its stored scenarios."""
 
-    def __init__(self, source: StoredVariant, config: GenerationConfig) -> None:
+    def __init__(self, source: StoredVariant, settings: PosSeqSettings) -> None:
         self.source = source
         self.variant_id = source.variant_id
         model = source.model
@@ -439,15 +436,13 @@ class PosSeqView:
         self._index = bb.index()
         self.v_ln = {n.bus: n.base_v_ln for n in model.nodes}
         self.v_ll = np.array([self.v_ln[b] * SQRT3 for b in bb.buses])
-        limits = config.networks.voltage_limits
         nominal = {n.bus: n.nominal_v_ln for n in model.nodes if n.conductor != "n"}
         scale = np.array([nominal[b] / self.v_ln[b] for b in bb.buses])
-        self.vm_limits = (limits.vmin_pu * scale, limits.vmax_pu * scale)
+        self.vm_limits = (settings.vmin_pu * scale, settings.vmax_pu * scale)
         """Per backbone bus, the limits (pu of each bus's nominal voltage) on the base of
         ``vn_kv``."""
         self.s_base_va = source.s_base_va
         ix = ModelIndex(model)
-        self._ix = ix
         self._lines = {j: line_params(ix, g) for j, g in enumerate(bb.groups) if g.kind == "line"}
         self._xf = {j: g for j, g in enumerate(bb.groups) if g.kind == "transformer"}
         initial = {j: transformer_params(ix, g, self.v_ln) for j, g in self._xf.items()}
@@ -461,11 +456,11 @@ class PosSeqView:
         self._realised = {e for g in bb.groups for e in g.elements}
         self._realised |= {e for _, es in bb.shunts for e in es}
         """Elements the view realises: its branches and shunts."""
-        self._demand, self._source_customers, self._source_pv = self._demand_rows()
+        self._by_name = {e.name: e for e in model.elements}
+        self._demand, self._source_customers, self._source_der = self._demand_rows()
         self._loaded = self._attached()
         self._der = self._der_owner()
-        phase = {(n.bus, n.conductor): n.idx for n in model.nodes}
-        self._phase_idx = np.array([[phase[(b, c)] for c in PHASES] for b in bb.buses])
+        self._phase_idx = np.array([[ix.phase_nodes[b][c] for c in PHASES] for b in bb.buses])
         self._v_ln = np.array([self.v_ln[b] for b in bb.buses])
         for j in self._lines:  # a line in per unit is symmetric only between equal bases
             vf, vt = self.v_ln[bb.groups[j].from_bus], self.v_ln[bb.groups[j].to_bus]
@@ -473,6 +468,8 @@ class PosSeqView:
                 raise PosSeqError(f"{bb.groups[j].from_bus}-{bb.groups[j].to_bus}: a line between "
                                   f"voltage bases {vf:g} V and {vt:g} V")  # fmt: skip
         self._exports: dict[str, Export] = {}
+        self._states: dict[str, StateModel] = {}
+        """The per-unit model of every state solved (:attr:`VariantStatic.states`)."""
 
     # ---------------------------------------------------------------------------- set-up
 
@@ -502,7 +499,7 @@ class PosSeqView:
         """MVA rating of a branch: sum over its elements (0 when unknown: unlimited)."""
         total = 0.0
         for idx in g.elements:
-            e = self._ix.elements[idx]
+            e = self.source.model.elements[idx]
             if g.kind == "transformer":
                 total += e.rating_va if e.element_class == "transformer" and e.rating_va else 0.0
             elif e.rating_a:
@@ -512,11 +509,11 @@ class PosSeqView:
 
     def _demand_rows(self) -> tuple[sp.csr_matrix, list[int], list[int]]:
         """``M`` with ``demand = M @ (V_local conj(I))`` over the extraction rows, and the
-        customers and PV units at the source bus.
+        customers and DER units at the source bus.
 
         At every bus but the source the demand is minus the power into the realised elements
         (what they deliver into the bus: power balance of the bus). At the source it is the power
-        into the other PD elements plus the setpoints of the customers and PV units there; any
+        into the other PD elements plus the setpoints of the customers and DER units there; any
         other power-conversion element at the source bus is refused.
         """
         source, bb = self.source, self.backbone
@@ -539,22 +536,21 @@ class PosSeqView:
                 cols.append(r)
                 vals.append(-1.0)
         m = sp.csr_matrix((vals, (rows, cols)), shape=(len(bb.buses), len(plan.element_idx)))
-        by_name = {e.name: e for e in model.elements}
         source_nodes = {n.idx for n in model.nodes if n.bus == bb.source}
 
         def at_source(name: str) -> bool:
-            return any(k in source_nodes for t in by_name[name].terminals for k in t)
+            return any(k in source_nodes for t in self._by_name[name].terminals for k in t)
 
         customers = [j for j, name in enumerate(source.customer_elements) if at_source(name)]
-        pv = [j for j, name in enumerate(source.pv_generators) if at_source(name)]
+        der = [j for j, name in enumerate(source.der_generators) if at_source(name)]
         known = {source.customer_elements[j] for j in customers}
-        known |= {source.pv_generators[j] for j in pv}
+        known |= {source.der_generators[j] for j in der}
         for e in model.elements:
             if e.is_pd or not e.enabled or e.element_class == "vsource":
                 continue
             if at_source(e.name) and e.name not in known:
                 raise PosSeqError(f"{e.name}: a power-conversion element at the source bus")
-        return m, customers, pv
+        return m, customers, der
 
     def _attached(self) -> NDArray[np.intp]:
         """Backbone buses where an element that the view does not realise is connected (on any
@@ -571,12 +567,11 @@ class PosSeqView:
         return np.array(sorted(attached), dtype=np.intp)
 
     def _der_owner(self) -> NDArray[np.int64]:
-        """Backbone bus of every DER unit (PV and storage: the rows of ``scenarios/der``)."""
+        """Backbone bus of every DER unit (the rows of ``scenarios/der``)."""
         model = self.source.model
-        by_name = {e.name: e for e in model.elements}
         out = []
-        for name in self.source.pv_generators:
-            bus = _terminal_buses(by_name[name], model)[0]
+        for name in self.source.der_generators:
+            bus = _terminal_buses(self._by_name[name], model)[0]
             assert bus is not None
             out.append(self._index[self.backbone.owner[bus]])
         return np.array(out, dtype=np.int64)
@@ -586,9 +581,9 @@ class PosSeqView:
     def _export_at(self, state_id: str) -> Export:
         """The per-unit model at ``state_id`` (cached)."""
         if state_id not in self._exports:
-            self._exports[state_id] = self._build_export(
-                ModelIndex(self.source.state_model(state_id))
-            )
+            export = self._build_export(ModelIndex(self.source.state_model(state_id)))
+            self._exports[state_id] = export
+            self._states[state_id] = export.model
         return self._exports[state_id]
 
     def _build_export(self, ix: ModelIndex) -> Export:
@@ -608,7 +603,7 @@ class PosSeqView:
                 q = transformer_params(ix, g, self.v_ln)
                 z, tap[j] = q.z_own * s_phase / q.s_ref_va, q.t
             r[j], x[j] = z.real, z.imag
-        yff, yft, ytf, ytt = branch_admittances(r, x, b, tap, np.zeros(m))
+        yff, yft, ytf, ytt = branch_admittances(r, x, b, tap)
         gs, bs = np.zeros(n), np.zeros(n)
         for bus, es in bb.shunts:
             y = shunt_admittance(ix, bus, es) * self.v_ln[bus] ** 2 / s_phase
@@ -647,9 +642,9 @@ class PosSeqView:
         d[self._loaded] = full[self._loaded]
         for j in self._source_customers:
             d[0] += outcome.load_p_w[j] + 1j * outcome.load_q_var[j]
-        if outcome.pv_p_w is not None and outcome.pv_q_var is not None:
-            for j in self._source_pv:
-                d[0] -= outcome.pv_p_w[j] + 1j * outcome.pv_q_var[j]
+        if outcome.der_p_w is not None and outcome.der_q_var is not None:
+            for j in self._source_der:
+                d[0] -= outcome.der_p_w[j] + 1j * outcome.der_q_var[j]
         return d
 
     def truth(self, outcome: StoredScenario) -> NDArray[np.complex128]:
@@ -701,7 +696,8 @@ class PosSeqView:
         )
 
     def static_data(self) -> VariantStatic:
-        """The variant's buses and branches, and the model of every state solved so far."""
+        """The variant's buses and branches, and the model of every state solved, so far and
+        later (the same mapping)."""
         return VariantStatic(
             variant_id=self.variant_id,
             n_buses=len(self.backbone.buses),
@@ -713,7 +709,7 @@ class PosSeqView:
             rate_mva=self.rate_mva,
             phi_deg=self._phi,
             s_base_mva=self.s_base_va / 1e6,
-            states={sid: e.model for sid, e in self._exports.items()},
+            states=self._states,
         )
 
     def solve_batch(self, scenarios: Sequence[StoredScenario]) -> tuple[SolvedBatch, pa.Table]:
@@ -733,10 +729,10 @@ class PosSeqView:
         shape = (len(done), len(self.backbone.buses))
         der = np.zeros((3, *shape))
         for k, (o, _) in enumerate(done):
-            if o.pv_p_w is not None and o.pv_q_var is not None and o.pv_p_avail_w is not None:
-                np.add.at(der[0, k], self._der, o.pv_p_w / 1e6)
-                np.add.at(der[1, k], self._der, o.pv_q_var / 1e6)
-                np.add.at(der[2, k], self._der, o.pv_p_avail_w / 1e6)
+            if o.der_p_w is not None and o.der_q_var is not None and o.der_p_avail_w is not None:
+                np.add.at(der[0, k], self._der, o.der_p_w / 1e6)
+                np.add.at(der[1, k], self._der, o.der_q_var / 1e6)
+                np.add.at(der[2, k], self._der, o.der_p_avail_w / 1e6)
 
         def rows(values: list[NDArray[np.complex128] | None]) -> NDArray[np.complex128]:
             return np.array(values, dtype=np.complex128).reshape(shape)
@@ -783,16 +779,11 @@ def _solve_pf(
 
 
 def branch_admittances(
-    r: NDArray[np.float64],
-    x: NDArray[np.float64],
-    b: NDArray[np.float64],
-    tap: NDArray[np.float64],
-    shift_deg: NDArray[np.float64],
+    r: NDArray[np.float64], x: NDArray[np.float64], b: NDArray[np.float64], tap: NDArray[np.float64]
 ) -> tuple[NDArray[np.complex128], ...]:
-    """Yff, Yft, Ytf, Ytt of MATPOWER branches (per unit): datakit's
-    ``utils/power_balance.compute_branch_admittances`` (shift in degrees here)."""
+    """Yff, Yft, Ytf, Ytt of MATPOWER branches without phase shift (per unit, the view's
+    branches: ``shift`` 0): datakit's ``utils/power_balance.compute_branch_admittances``."""
     ys = np.asarray(1.0 / (r + 1j * x), dtype=np.complex128)
-    t = tap * np.exp(1j * np.radians(shift_deg))
     ysh = 1j * b / 2
     yff = np.asarray((ys + ysh) / tap**2, dtype=np.complex128)
-    return yff, -ys / np.conj(t), -ys / t, np.asarray(ys + ysh, dtype=np.complex128)
+    return yff, -ys / tap, -ys / tap, np.asarray(ys + ysh, dtype=np.complex128)

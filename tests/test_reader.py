@@ -23,7 +23,7 @@ from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
-from gridfm_datakit_distr.views.stored import VariantStore
+from gridfm_datakit_distr.views.stored import PosSeqSettings, VariantStore
 from tests.test_executor import catalog, config
 
 
@@ -100,7 +100,7 @@ def _read_back(root: Path, cfg: GenerationConfig) -> dict[str, Any]:
     }
     currents = {}
     for i, k in itertools.product((0, 1), (0, 1)):
-        for _, scenarios in VariantStore(root, i, k, cfg).chunks():
+        for _, scenarios in VariantStore(root, i, k, PosSeqSettings.from_config(cfg)).chunks():
             currents.update({o.scenario_id: o.i_pd for o in scenarios})
     return {"y": y, "stats": stats, "currents": currents}
 

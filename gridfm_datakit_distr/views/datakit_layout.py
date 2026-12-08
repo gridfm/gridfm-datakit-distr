@@ -46,7 +46,7 @@ def compose_batch(
     states = [static.states[sid] for sid in batch.state_id]
     sid = batch.scenario_id
 
-    def per_bus(k: int) -> dict[str, NDArray[np.int64]]:
+    def per_row(k: int) -> dict[str, NDArray[np.int64]]:
         """``scenario``, ``load_scenario_idx`` of ``k`` rows per scenario."""
         return {
             datakit.SCENARIO_COLUMN: np.repeat(scenario, k),
@@ -63,7 +63,7 @@ def compose_batch(
     types = np.zeros((n, 3), dtype=np.int8)  # PQ, PV, REF: the source is the reference
     types[1:, 0], types[0, 2] = 1, 1
     bus = {
-        **per_bus(n),
+        **per_row(n),
         "bus": np.tile(np.arange(n, dtype=np.int64), s),
         "Pd": (batch.demand_va.real / 1e6).ravel(),
         "Qd": (batch.demand_va.imag / 1e6).ravel(),
@@ -93,7 +93,7 @@ def compose_batch(
     sf = v[:, f] * np.conj(yff * v[:, f] + yft * v[:, t]) * BASE_MVA
     st = v[:, t] * np.conj(ytt * v[:, t] + ytf * v[:, f]) * BASE_MVA
     branch = {
-        **per_bus(m),
+        **per_row(m),
         "idx": np.tile(np.arange(m, dtype=np.int64), s),
         "from_bus": np.tile(f, s),
         "to_bus": np.tile(t, s),
@@ -116,7 +116,7 @@ def compose_batch(
     for name, y in (("Yff", yff), ("Yft", yft), ("Ytf", ytf), ("Ytt", ytt)):
         branch[f"{name}_r"], branch[f"{name}_i"] = y.real.ravel(), y.imag.ravel()
     gen = {
-        **per_bus(1),
+        **per_row(1),
         "idx": np.zeros(s, dtype=np.int64),
         "bus": np.zeros(s, dtype=np.int64),
         "p_mw": pg[:, 0],

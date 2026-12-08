@@ -20,8 +20,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.config.load import ConfigError, stored_config, validate_config
-from gridfm_datakit_distr.config.schema import PV, PVGIS, PVGISLocation, PVProfile
+from gridfm_datakit_distr.config.load import ConfigError, validate_config
+from gridfm_datakit_distr.config.schema import PV, PVGIS, GenerationConfig, PVGISLocation, PVProfile
 from gridfm_datakit_distr.networks import fetch
 from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
 from gridfm_datakit_distr.scenarios import pvgis
@@ -694,10 +694,10 @@ def test_cloudiness_and_the_pvgis_section_need_their_provider() -> None:
     assert pvgis_profile(cloudiness={"distribution": "uniform", "low": 0.0, "high": 1.0})
 
 
-def test_a_stored_pvgis_config_reads_back(catalog: Catalog) -> None:
+def test_a_pvgis_config_round_trips(catalog: Catalog) -> None:
     placed = {"csiro_enwl/*": LONDON, "ieee13": LONDON}
     config = validate_config(with_pvgis(locations=placed, loss=10), catalog=catalog)
-    assert stored_config(config.model_dump(mode="json")) == config
+    assert GenerationConfig.model_validate(config.model_dump(mode="json")) == config
 
 
 # ------------------------------------------------------------------------------ CLI

@@ -38,7 +38,7 @@ from gridfm_datakit_distr.views.posseq import (
     projection,
     transformer_params,
 )
-from gridfm_datakit_distr.views.stored import StoredScenario, StoredVariant
+from gridfm_datakit_distr.views.stored import PosSeqSettings, StoredScenario, StoredVariant
 from tests.circuits import VARIANT_FEEDER, write_circuit
 
 CONFIG: dict[str, Any] = {
@@ -110,13 +110,12 @@ def view_of(runner: VariantRunner, cfg: GenerationConfig) -> PosSeqView:
         model=runner.model,
         plan=build_plan(runner.model),
         customer_elements=tuple(c.element for c in runner.customers),
-        pv_generators=tuple(u.generator for u in (runner.pv.units if runner.pv else ())),
-        frequency_hz=float(runner.ctx.api.Solution.Frequency()),
+        der_generators=tuple(u.generator for u in (runner.pv.units if runner.pv else ())),
         tolerance=runner.options.tolerance,
         s_base_va=float(s_base),
         state_model=runner.state_model,
     )
-    return PosSeqView(source, cfg)
+    return PosSeqView(source, PosSeqSettings.from_config(cfg))
 
 
 def currents(runner: VariantRunner, o: ScenarioOutcome) -> Any:
@@ -344,9 +343,9 @@ def test_der_enter_the_net_demand(tmp_path: Path) -> None:
     for k, (o, _) in enumerate(pairs):
         rows = slice(k * n, (k + 1) * n)
         der_p = bus.column("x_der_p_mw").to_numpy()[rows]
-        assert der_p.sum() == pytest.approx(o.pv_p_w.sum() / 1e6, rel=1e-12)
+        assert der_p.sum() == pytest.approx(o.der_p_w.sum() / 1e6, rel=1e-12)
         assert bus.column("x_der_p_avail_mw").to_numpy()[rows].sum() == pytest.approx(
-            o.pv_p_avail_w.sum() / 1e6, rel=1e-12
+            o.der_p_avail_w.sum() / 1e6, rel=1e-12
         )
     gen = datakit_of(view, pairs)["gen"]
     assert gen.column("is_slack_gen").to_pylist() == [1] * len(pairs)  # DER are no generators
