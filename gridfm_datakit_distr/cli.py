@@ -20,11 +20,16 @@ app = typer.Typer(
     add_completion=False,
 )
 
+CacheOpt = Annotated[
+    Path | None,
+    typer.Option("--cache", help="Cache directory (default: $GRIDFM_DISTR_CACHE or ~/.cache/...)."),
+]
+DatasetArg = Annotated[Path, typer.Argument(help="Dataset directory (with manifest.json).")]
+
 
 @app.callback()
 def main() -> None:
     """Generate PF/OPF datasets for three-phase unbalanced distribution networks."""
-    # An explicit callback keeps Typer in sub-command mode even with a single command.
 
 
 @app.command()
@@ -64,12 +69,7 @@ def fetch(
         ),
     ] = False,
     force: Annotated[bool, typer.Option("--force", help="Download even if cached.")] = False,
-    cache: Annotated[
-        Path | None,
-        typer.Option(
-            "--cache", help="Cache directory (default: $GRIDFM_DISTR_CACHE or ~/.cache/...)."
-        ),
-    ] = None,
+    cache: CacheOpt = None,
 ) -> None:
     """Download catalog sources (and a config's PVGIS series) into the cache and verify their
     checksums."""
@@ -161,12 +161,7 @@ def inspect(
         Path | None,
         typer.Option("--passport-dir", help="Also write the passport to <dir>/<network_id>.json."),
     ] = None,
-    cache: Annotated[
-        Path | None,
-        typer.Option(
-            "--cache", help="Cache directory (default: $GRIDFM_DISTR_CACHE or ~/.cache/...)."
-        ),
-    ] = None,
+    cache: CacheOpt = None,
 ) -> None:
     """Prepare a network (recipe, normalisation, base case) and print its summary."""
     from gridfm_datakit_distr.networks.catalog import CatalogError, load_catalog
@@ -202,12 +197,7 @@ def validate(
         Path | None,
         typer.Option("--golden", help="Golden-file directory for check C7 (a missing file fails)."),
     ] = None,
-    cache: Annotated[
-        Path | None,
-        typer.Option(
-            "--cache", help="Cache directory (default: $GRIDFM_DISTR_CACHE or ~/.cache/...)."
-        ),
-    ] = None,
+    cache: CacheOpt = None,
 ) -> None:
     """Run the conformance suite (C1-C7, bases, setpoints) and write the reports."""
     from gridfm_datakit_distr.networks.cache import is_fetched
@@ -252,6 +242,15 @@ def validate(
         raise typer.Exit(1)
 
 
+def _require_dataset(dataset: Path) -> None:
+    """Exit 2 unless ``dataset`` holds a dataset's manifest."""
+    from gridfm_datakit_distr.io.manifest import MANIFEST
+
+    if not (dataset / MANIFEST).exists():
+        typer.echo(f"error: {dataset} is not a dataset (no {MANIFEST})", err=True)
+        raise typer.Exit(2)
+
+
 def _ensure_cached(sources: list[Source], cache: Path | None) -> None:
     """Exit 1 unless every one of ``sources`` is fetched, its files unchanged since."""
     from gridfm_datakit_distr.networks.fetch import FetchError, ensure_cached
@@ -288,28 +287,18 @@ def generate(
             "--overwrite", help="Replace a dataset of another config (settings.overwrite)."
         ),
     ] = False,
-    cache: Annotated[
-        Path | None,
-        typer.Option(
-            "--cache", help="Cache directory (default: $GRIDFM_DISTR_CACHE or ~/.cache/...)."
-        ),
-    ] = None,
+    cache: CacheOpt = None,
 ) -> None:
     """Generate a dataset from a config, or resume it (same config); --dry-run counts it."""
-    from gridfm_datakit_distr.config.load import ConfigError, load_config
-    from gridfm_datakit_distr.networks.cache import is_fetched
+    from gridfm_datakit_distr.config.load import ConfigError, load_config, select_networks
+    from gridfm_datakit_distr.io.manifest import EXECUTION_ONLY
     from gridfm_datakit_distr.networks.catalog import load_catalog
     from gridfm_datakit_distr.networks.fetch import FetchError
-    from gridfm_datakit_distr.scenarios.profiles import profile_issues
-    from gridfm_datakit_distr.solve.executor import GenerationError, jobs_of
+    from gridfm_datakit_distr.scenarios.pvgis import PVGISError
+    from gridfm_datakit_distr.solve.executor import GenerationError, preflight
     from gridfm_datakit_distr.solve.executor import generate as run_generation
 
     catalog = load_catalog()
-    try:
-        config = load_config(config_path, catalog)
-    except ConfigError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(2) from exc
     updates: dict[str, object] = {}
     if data_dir is not None:
         updates["data_dir"] = str(data_dir)
@@ -317,77 +306,31 @@ def generate(
         updates["num_processes"] = processes
     if overwrite:
         updates["overwrite"] = True
-    if updates:  # execution settings only: not part of the config hash
-        config = config.model_copy(update={"settings": config.settings.model_copy(update=updates)})
-    jobs = jobs_of(config, catalog)
-    if config.variants.upstream.enabled:
-        from gridfm_datakit_distr.variants.upstream import upstream_issues
-
-        outside = upstream_issues([j.network for j in jobs])
-        if outside:
-            reason = f"applies to csiro_enwl feeders only, not {', '.join(outside)}"
-            error = ConfigError(str(config_path), [("variants.upstream.enabled", reason)])
-            typer.echo(f"error: {error}", err=True)
-            raise typer.Exit(2)
-    if config.networks.neutral_representation == "explicit":
-        kron = [
-            j.network.id for j in jobs if j.representation is None and j.network.neutral == "kron"
-        ]
-        if kron:  # `explicit` loads each network's own model: say when that has no neutral
-            typer.echo(
-                f"note: no explicit neutral in {', '.join(kron)} (Kron-reduced source model)"
-            )
-    missing = sorted(
-        {j.network.source for j in jobs if not is_fetched(catalog.source(j.network.source), cache)}
-    )
-    if missing:
-        typer.echo(f"error: run `gridfm_datakit_distr fetch {' '.join(missing)}` first", err=True)
-        raise typer.Exit(1)
-    from gridfm_datakit_distr.networks.fetch import verify_cached
-
-    try:  # before anything compiles a cached network (the profiles' check below does)
-        for source_id in sorted({j.network.source for j in jobs}):
-            verify_cached(catalog.source(source_id), cache)
-    except FetchError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(1) from exc
-    pv_profile = config.scenarios.pv_profile
-    if pv_profile.provider == "pvgis":
-        from gridfm_datakit_distr.scenarios.pvgis import PVGISError, missing_series
-
-        try:
-            unfetched = missing_series(pv_profile.pvgis, [j.network.id for j in jobs], cache)
-        except PVGISError as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(1) from exc
-        if unfetched:
-            typer.echo(
-                f"error: no PVGIS series for {', '.join(unfetched)}: run "
-                f"`gridfm_datakit_distr fetch --config {config_path}` first",
-                err=True,
-            )
-            raise typer.Exit(1)
-    unserved = profile_issues(config.scenarios.profiles, [j.network for j in jobs], cache)
-    if unserved:  # else every unit of these networks would fail
-        where = "scenarios.profiles.provider"
-        error = ConfigError(str(config_path), [(where, reason) for reason in unserved])
-        typer.echo(f"error: {error}", err=True)
-        raise typer.Exit(2)
-    out = Path(config.settings.data_dir) / config.dataset_name
-    if dry_run:
-        if config.variants.upstream.enabled:
-            from gridfm_datakit_distr.variants.upstream import substation_loads
-
-            try:
-                substation_loads([j.network.id for j in jobs], catalog, cache)
-            except ValueError as exc:
-                typer.echo(f"error: {exc}", err=True)
-                raise typer.Exit(1) from exc
-        typer.echo(_dry_run(config, jobs, cache, out), nl=False)
-        return
+    assert set(updates) <= set(EXECUTION_ONLY)  # not part of the config hash
     try:
-        manifest = run_generation(config, out, catalog=catalog, root=cache)
-    except (GenerationError, FetchError) as exc:  # FetchError: a cached file changed since fetch
+        config = load_config(config_path, catalog)
+        settings = config.settings.model_copy(update=updates)
+        config = config.model_copy(update={"settings": settings})
+        if config.networks.neutral_representation == "explicit":
+            kron = [
+                s.network_id
+                for s in select_networks(config.networks, catalog)
+                if s.representation is None and catalog.network(s.network_id).neutral == "kron"
+            ]
+            if kron:  # `explicit` loads each network's own model: say when that has no neutral
+                typer.echo(
+                    f"note: no explicit neutral in {', '.join(kron)} (Kron-reduced source model)"
+                )
+        checked = preflight(config, catalog, cache, require_fetched=True, source=str(config_path))
+        out = Path(config.settings.data_dir) / config.dataset_name
+        if dry_run:
+            typer.echo(_dry_run(config, checked.jobs, cache, out), nl=False)
+            return
+        manifest = run_generation(config, out, catalog=catalog, root=cache, preflight_data=checked)
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    except (GenerationError, FetchError, PVGISError) as exc:  # FetchError: a file changed
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
     failed = [u for u in manifest.units.values() if u.status != "done"]
@@ -430,7 +373,7 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
 
 @app.command()
 def stats(
-    dataset: Annotated[Path, typer.Argument(help="Dataset directory (with manifest.json).")],
+    dataset: DatasetArg,
     plots: Annotated[
         bool, typer.Option("--plots", help="Also write PNG figures (needs the 'plots' extra).")
     ] = False,
@@ -438,14 +381,12 @@ def stats(
     """Statistics of a generated dataset: summary, voltages, neutral voltage, unbalance (VUF),
     loadings and violation rates, and the OPF labels' statuses if any; writes
     <dataset>/stats/stats.json."""
-    from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
+    from gridfm_datakit_distr.io.manifest import Manifest
     from gridfm_datakit_distr.stats import plots as figures
     from gridfm_datakit_distr.stats.compute import summary, summary_text
     from gridfm_datakit_distr.stats.physics import physics, report_text, write_report
 
-    if not (dataset / MANIFEST).exists():
-        typer.echo(f"error: {dataset} is not a dataset (no {MANIFEST})", err=True)
-        raise typer.Exit(2)
+    _require_dataset(dataset)
     if plots and not figures.available():
         typer.echo("error: --plots needs matplotlib: install the 'plots' extra", err=True)
         raise typer.Exit(2)
@@ -463,7 +404,7 @@ def stats(
 
 @app.command()
 def croissant(
-    dataset: Annotated[Path, typer.Argument(help="Dataset directory (with manifest.json).")],
+    dataset: DatasetArg,
     validate: Annotated[
         bool,
         typer.Option(
@@ -474,11 +415,8 @@ def croissant(
 ) -> None:
     """Write <dataset>/croissant.json (Croissant 1.0 metadata) and validate it."""
     from gridfm_datakit_distr.io import croissant as metadata
-    from gridfm_datakit_distr.io.manifest import MANIFEST
 
-    if not (dataset / MANIFEST).exists():
-        typer.echo(f"error: {dataset} is not a dataset (no {MANIFEST})", err=True)
-        raise typer.Exit(2)
+    _require_dataset(dataset)
     path = metadata.write_croissant(dataset)
     typer.echo(f"croissant: {path}")
     if not validate:
@@ -498,7 +436,7 @@ def croissant(
 
 @app.command("export-posseq")
 def export_posseq(
-    dataset: Annotated[Path, typer.Argument(help="Dataset directory (with manifest.json).")],
+    dataset: DatasetArg,
     out: Annotated[
         Path, typer.Option("--out", help="Directory for <network_id>/raw (graphkit's data_path).")
     ],
@@ -512,12 +450,9 @@ def export_posseq(
     """Export the positive-sequence equivalent of a dataset in gridfm-datakit's layout (the input
     of the balanced GENCO), computed from the stored three-phase solutions; one directory per
     network. Exit 1 if a view raised an error."""
-    from gridfm_datakit_distr.io.manifest import MANIFEST
     from gridfm_datakit_distr.views.posseq_export import export_posseq as run_export
 
-    if not (dataset / MANIFEST).exists():
-        typer.echo(f"error: {dataset} is not a dataset (no {MANIFEST})", err=True)
-        raise typer.Exit(2)
+    _require_dataset(dataset)
     try:
         results = run_export(dataset, out, networks, processes)
     except ValueError as exc:

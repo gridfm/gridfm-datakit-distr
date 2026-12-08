@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import bisect
 import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +42,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.ids import CSIRO_FEEDER
 from gridfm_datakit_distr.model.source import vsource_of
 from gridfm_datakit_distr.model.units import PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.networks.catalog import Catalog, Network
@@ -92,8 +92,6 @@ MV_FAULT_VA = 250e6
 West's 11 kV networks, 250 MVA (13.1 kA at 11 kV), in its design standards EPD282 and ES281. A
 design level: the fault level at a given substation is at or below it."""
 
-_ID = re.compile(r"csiro_enwl/n(?P<net>\d+)_f(?P<feeder>\d+)")
-
 
 @dataclass(frozen=True, slots=True)
 class Upstream:
@@ -142,7 +140,7 @@ class Upstream:
 
 def in_scope(network_id: str) -> bool:
     """Whether ``variants.upstream`` applies to the network: a CSIRO feeder."""
-    return _ID.fullmatch(network_id) is not None
+    return CSIRO_FEEDER.fullmatch(network_id) is not None
 
 
 def rating_pmf(customers: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -208,11 +206,6 @@ def load_commands(site: Upstream) -> list[str]:
     ]
 
 
-def upstream_issues(networks: Sequence[Network]) -> list[str]:
-    """The networks ``variants.upstream`` cannot serve (outside its scope), sorted."""
-    return sorted(n.id for n in networks if not in_scope(n.id))
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class FeederLoads:
     """A feeder's enabled loads."""
@@ -232,8 +225,10 @@ def substation_loads(
     """The loads of every feeder of the substations of ``network_ids`` (those in scope), each
     feeder compiled once in its own context; ``ValueError`` naming every load that is not
     single-phase or three-phase wye, which ``variants.upstream`` cannot lump."""
-    nets = {m["net"] for nid in network_ids if (m := _ID.fullmatch(nid))}
-    feeders = sorted(n for n in catalog.networks if (m := _ID.fullmatch(n)) and m["net"] in nets)
+    nets = {m["net"] for nid in network_ids if (m := CSIRO_FEEDER.fullmatch(nid))}
+    feeders = sorted(
+        n for n in catalog.networks if (m := CSIRO_FEEDER.fullmatch(n)) and m["net"] in nets
+    )
     loads, refused = {}, []
     for feeder in feeders:
         ctx = DssContext.new()
@@ -258,14 +253,16 @@ def upstream_of(
     from ``loads`` (:func:`substation_loads`), else each sibling compiled in its own context.
     ``ValueError`` outside the scope, for a source that is not three-phase, or for a load that
     is not single-phase or three-phase wye."""
-    found = _ID.fullmatch(network.id)
+    found = CSIRO_FEEDER.fullmatch(network.id)
     if found is None:
         raise ValueError(f"{network.id}: variants.upstream applies to csiro_enwl feeders only")
     siblings = tuple(
         sorted(
             other
             for other in catalog.networks
-            if (m := _ID.fullmatch(other)) and m["net"] == found["net"] and other != network.id
+            if (m := CSIRO_FEEDER.fullmatch(other))
+            and m["net"] == found["net"]
+            and other != network.id
         )
     )
     if not siblings:

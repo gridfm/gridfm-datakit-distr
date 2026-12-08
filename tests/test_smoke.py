@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 import gridfm_datakit_distr
 from gridfm_datakit_distr.cli import app
 from gridfm_datakit_distr.networks import fetch
-from gridfm_datakit_distr.scenarios import profiles
+from gridfm_datakit_distr.solve import executor
 
 
 def test_version_is_pep440_like() -> None:
@@ -34,8 +34,8 @@ def test_the_cache_is_verified_before_anything_compiles_it(
     def compiled(*args: Any) -> list[str]:  # the profiles' check compiles cached networks
         pytest.fail("a cached network compiled before its checksums were verified")
 
-    monkeypatch.setattr(fetch, "verify_cached", changed)
-    monkeypatch.setattr(profiles, "profile_issues", compiled)
+    monkeypatch.setattr(executor, "verify_cached", changed)  # the generation's preflight
+    monkeypatch.setattr(executor, "profile_issues", compiled)
     config_path = tmp_path / "c.yaml"
     config_path.write_text(
         "dataset_name: d\nscenarios: {n_scenarios_per_variant: 1}\nsettings: {seed: 1}\n"

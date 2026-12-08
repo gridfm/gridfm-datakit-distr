@@ -19,7 +19,7 @@ import yaml
 from pydantic import ValidationError
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, Networks
-from gridfm_datakit_distr.model.ids import MAX_NETWORK_INDEX, network_key
+from gridfm_datakit_distr.model.ids import CSIRO_FEEDER, MAX_NETWORK_INDEX, network_key
 from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
 
 MAX_NETWORKS = MAX_NETWORK_INDEX + 1
@@ -82,6 +82,7 @@ def validate_config(
     selected, found = _selection(config.networks, catalog)
     ids = [s.network_id for s in selected]
     issues += found + _pv_locations(config, ids, catalog) + _trip_countries(config, ids, catalog)
+    issues += _upstream_scope(config, ids)
     if issues:
         raise ConfigError(source, issues)
     return config
@@ -198,6 +199,15 @@ def _trip_countries(config: GenerationConfig, selected: list[str], catalog: Cata
         except ValueError as exc:
             by_reason.setdefault(str(exc), []).append(n)
     return [("der.pv.trip.mode", f"{', '.join(n)}: {r}") for r, n in by_reason.items()]
+
+
+def _upstream_scope(config: GenerationConfig, selected: list[str]) -> list[Issue]:
+    """``variants.upstream`` applies to CSIRO feeders only."""
+    outside = sorted(n for n in selected if not CSIRO_FEEDER.fullmatch(n))
+    if not config.variants.upstream.enabled or not outside:
+        return []
+    reason = f"applies to csiro_enwl feeders only, not {', '.join(outside)}"
+    return [("variants.upstream.enabled", reason)]
 
 
 # ------------------------------------------------------------------ error formatting

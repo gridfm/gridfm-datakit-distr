@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 from pydantic import ValidationError
 
+from gridfm_datakit_distr.config.load import ConfigError, validate_config
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
@@ -210,9 +211,15 @@ def test_only_csiro_feeders_are_in_scope(tmp_path: Path) -> None:
     assert up.in_scope("csiro_enwl/n13_f1")
     assert not up.in_scope("ieee13")
     assert not up.in_scope("csiro_enwl/n13_f1x")
-    networks = [Network(id=i, source="s", master="m") for i in ("ieee13", "csiro_enwl/n01_f1",
-                                                                "edp/rural")]  # fmt: skip
-    assert up.upstream_issues(networks) == ["edp/rural", "ieee13"]
+    data = {
+        "dataset_name": "d", "scenarios": {"n_scenarios_per_variant": 1}, "settings": {"seed": 1},
+        "variants": {"upstream": {"enabled": True}},
+        "networks": {"include": ["ieee13", "csiro_enwl/n01_f1", "edp/rural"]},
+    }  # fmt: skip
+    with pytest.raises(ConfigError) as refused:  # with the config: no engine needed
+        validate_config(data)
+    reason = "applies to csiro_enwl feeders only, not edp/rural, ieee13"
+    assert refused.value.issues == [("variants.upstream.enabled", reason)]
     cat = catalog(tmp_path)
     other = Network(id="t/x", source="src", master="f1/master.dss")
     with pytest.raises(ValueError, match="csiro_enwl feeders only"):

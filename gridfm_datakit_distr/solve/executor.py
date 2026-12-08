@@ -29,7 +29,7 @@ import os
 import shutil
 import sys
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 
 from gridfm_datakit_distr import __version__
-from gridfm_datakit_distr.config.load import select_networks
+from gridfm_datakit_distr.config.load import ConfigError, select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.config.value_spec import ValueSpec
 from gridfm_datakit_distr.engine.context import DssContext
@@ -54,11 +54,13 @@ from gridfm_datakit_distr.io.model_parquet import source_tables
 from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.networks import cache
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.passport import build_passport
 from gridfm_datakit_distr.networks.prepare import load_network, prepare_network
-from gridfm_datakit_distr.scenarios.pvgis import series_record
+from gridfm_datakit_distr.scenarios.profiles import profile_issues
+from gridfm_datakit_distr.scenarios.pvgis import missing_series, series_record
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
     chunk_tables,
@@ -181,6 +183,64 @@ def jobs_of(config: GenerationConfig, catalog: Catalog) -> list[Job]:
     return jobs
 
 
+@dataclass(frozen=True, slots=True)
+class Preflight:
+    """A generation checked before anything is written (:func:`preflight`)."""
+
+    jobs: list[Job]
+    pvgis: dict[str, Any]
+    """Each network's PVGIS series record (:func:`series_record`) by network id; empty without
+    PVGIS."""
+    loads: dict[str, FeederLoads] | None
+    """The substations' loads (``variants.upstream``); None without."""
+
+
+def preflight(
+    config: GenerationConfig,
+    catalog: Catalog,
+    root: Path | None = None,
+    *,
+    require_fetched: bool = False,
+    source: str = "<config>",
+) -> Preflight:
+    """Every check of a generation that needs no output, each file read once: the jobs; with
+    ``require_fetched`` the sources fetched (:class:`GenerationError` naming the fetch); their
+    files unchanged (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the PVGIS series
+    cached (:class:`GenerationError`) and unchanged
+    (:class:`~gridfm_datakit_distr.scenarios.pvgis.PVGISError`); the load profile provider
+    serving every network (:class:`ConfigError` of ``source``); the substations' loads
+    (:class:`GenerationError`)."""
+    jobs = jobs_of(config, catalog)
+    sources = sorted({job.network.source for job in jobs})
+    if require_fetched:
+        missing = [s for s in sources if not cache.is_fetched(catalog.source(s), root)]
+        if missing:
+            raise GenerationError(f"run `gridfm_datakit_distr fetch {' '.join(missing)}` first")
+    for source_id in sources:  # before anything compiles a cached network
+        verify_cached(catalog.source(source_id), root)
+    ids = [job.network.id for job in jobs]
+    pvgis: dict[str, Any] = {}
+    profile = config.scenarios.pv_profile
+    if profile.provider == "pvgis":
+        unfetched = missing_series(profile.pvgis, ids, root)
+        if unfetched:
+            raise GenerationError(
+                f"no PVGIS series for {', '.join(unfetched)}: run "
+                f"`gridfm_datakit_distr fetch --config {source}` first"
+            )
+        pvgis = {network_id: series_record(profile.pvgis, network_id, root) for network_id in ids}
+    unserved = profile_issues(config.scenarios.profiles, [job.network for job in jobs], root)
+    if unserved:  # else every unit of these networks would fail
+        raise ConfigError(source, [("scenarios.profiles.provider", r) for r in unserved])
+    loads = None
+    if config.variants.upstream.enabled:
+        try:
+            loads = substation_loads(ids, catalog, root)
+        except ValueError as exc:
+            raise GenerationError(str(exc)) from exc
+    return Preflight(jobs, pvgis, loads)
+
+
 def plan_units(config: GenerationConfig, jobs: Sequence[Job]) -> list[Unit]:
     """Every unit of the dataset: chunks of ``chunk_size`` scenarios of every variant."""
     n, size = config.scenarios.n_scenarios_per_variant, config.settings.chunk_size
@@ -210,21 +270,15 @@ def generate(
     *,
     catalog: Catalog | None = None,
     root: Path | None = None,
+    preflight_data: Preflight | None = None,
 ) -> Manifest:
-    """Generate (or resume) the dataset of ``config`` in ``out``; returns its manifest."""
+    """Generate (or resume) the dataset of ``config`` in ``out``; returns its manifest.
+    ``preflight_data``: the config's :func:`preflight`, run here when None."""
     catalog = catalog or load_catalog()
-    jobs = jobs_of(config, catalog)
-    for source_id in sorted({job.network.source for job in jobs}):  # once, before any write
-        verify_cached(catalog.source(source_id), root)
-    loads = None
-    if config.variants.upstream.enabled:  # the substations' loads, checked before any write
-        try:
-            loads = substation_loads([job.network.id for job in jobs], catalog, root)
-        except ValueError as exc:
-            raise GenerationError(str(exc)) from exc
-    manifest = _open(config, out, jobs)
+    checked = preflight_data or preflight(config, catalog, root)
+    manifest = _open(config, out, checked.jobs)
     writer = DatasetWriter(out)
-    passports, jobs = _network_tables(config, jobs, catalog, root, writer, manifest, loads)
+    passports, jobs = _network_tables(config, checked, catalog, root, writer, manifest)
     manifest.add_units(plan_units(config, jobs))
     todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
     processes = config.settings.num_processes or os.cpu_count() or 1
@@ -300,12 +354,11 @@ def _open(config: GenerationConfig, out: Path, jobs: Sequence[Job]) -> Manifest:
 
 def _network_tables(
     config: GenerationConfig,
-    jobs: Sequence[Job],
+    checked: Preflight,
     catalog: Catalog,
     root: Path | None,
     writer: DatasetWriter,
     manifest: Manifest,
-    loads: Mapping[str, FeederLoads] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Job]]:
     """Passports and ``catalog/networks`` (the networks are loaded once here: a network that
     does not load stops the run before any unit); with ``der.dg``, the capacity of each
@@ -317,12 +370,10 @@ def _network_tables(
     is in the manifest."""
     options = prepare_options(config)
     passports, ready = [], []
-    pv_profile = config.scenarios.pv_profile
-    done = _done_networks(config, jobs, manifest)
-    for j, job in enumerate(jobs):
-        record = None
-        if pv_profile.provider == "pvgis":
-            record = series_record(pv_profile.pvgis, job.network.id, root)
+    done = _done_networks(config, checked.jobs, manifest)
+    for j, job in enumerate(checked.jobs):
+        record = checked.pvgis.get(job.network.id)
+        if record is not None:
             started = manifest.networks[j].get("pvgis", record)
             now, then = (  # one record, or one per orientation class
                 ", ".join(r["sha256"] for r in (x if isinstance(x, list) else [x]))
@@ -369,7 +420,7 @@ def _network_tables(
             job = replace(job, dg_kw=dg.kw)
         if config.variants.upstream.enabled:
             try:
-                site = upstream_of(job.network, prepared, catalog, root, loads)
+                site = upstream_of(job.network, prepared, catalog, root, checked.loads)
             except ValueError as exc:
                 raise GenerationError(str(exc)) from exc
             manifest.networks[j]["upstream"] = site.record()
