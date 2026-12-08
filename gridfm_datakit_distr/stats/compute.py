@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.reader import read_table_or_none
-from gridfm_datakit_distr.opf.support import SOLVED
+from gridfm_datakit_distr.opf.support import LABEL_STATUSES, SOLVED
 
 ACTIVE_COUNTS = {"vmin": "n_vmin_active", "vmax": "n_vmax_active", "rating": "n_rating_active"}
 CURTAILED_W = 1.0
@@ -43,10 +43,13 @@ class OPFSummary:
     solve_ms: tuple[float, float] | None = None
     """Median and 95th percentile of ``t_solve_s`` (ms) of the scenarios solved by Ipopt."""
     n_curtailed: int = 0
-    """Scenarios with ``curtailment_w`` above :data:`CURTAILED_W`."""
+    """Labelled scenarios (:data:`LABEL_STATUSES`) with ``curtailment_w`` above
+    :data:`CURTAILED_W`; the curtailment totals count the labelled scenarios too."""
     curtailment_total_w: float = 0.0
     curtailment_max_w: float = 0.0
-    active_constraints: dict[str, int] = field(default_factory=dict)
+    active_constraints: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(ACTIVE_COUNTS, 0)
+    )
     """``vmin``, ``vmax``, ``rating`` -> scenarios with at least one such bound active."""
 
     def to_dict(self) -> dict[str, Any]:
@@ -104,12 +107,13 @@ def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
     hold = np.array(column("controls_hold"), dtype=object)
     seconds, curtailment = numbers("t_solve_s"), numbers("curtailment_w")
     active = {k: numbers(c) for k, c in ACTIVE_COUNTS.items()}
+    labelled = np.isin(status, list(LABEL_STATUSES))  # an unsolved row's iterate is no label
     out: dict[str, OPFSummary] = {}
     for network_id in sorted(set(networks.tolist())):
         mine = networks == network_id
         v, h = Counter(verified[mine].tolist()), Counter(hold[mine].tolist())
         t = seconds[mine & (status == SOLVED) & ~np.isnan(seconds)] * 1e3
-        c = curtailment[mine & ~np.isnan(curtailment)]
+        c = curtailment[mine & labelled & ~np.isnan(curtailment)]
         out[network_id] = OPFSummary(
             statuses=Counter(status[mine].tolist()),
             classes=Counter(str(k) for k in classes[mine] if k is not None),

@@ -95,7 +95,8 @@ number, the violation rates and, per quantity, a summary (`n`, `mean`, `min`, `m
 OPF labels, `opf`, per network with rows in `opf/opf_meta`: scenarios by `statuses` and
 `classes`, `verified` and `controls_hold` (`true`/`false` counts), `solve_ms` (median and 95th
 percentile of `t_solve_s` with `Solve_Succeeded`, null without), `curtailment` (scenarios above
-1 W, total and largest `curtailment_w`) and `active_constraints` (scenarios with `vmin`, `vmax`
+1 W, total and largest `curtailment_w`, of the scenarios with a label: `Solve_Succeeded` or
+`fixed_feasible`) and `active_constraints` (scenarios with `vmin`, `vmax`
 or `rating` bounds active). `--plots` adds PNG figures.
 
 ---

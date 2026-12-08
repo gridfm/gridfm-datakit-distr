@@ -34,15 +34,18 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io.reader import VariantTables
-from gridfm_datakit_distr.io.writer import read_states
+from gridfm_datakit_distr.io.manifest import atomic_write_text
+from gridfm_datakit_distr.io.model_parquet import NODES, YPRIM_STATE
+from gridfm_datakit_distr.io.reader import StatePlanCache, VariantTables
+from gridfm_datakit_distr.io.writer import parse_part_key, part_key, read_states
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
+from gridfm_datakit_distr.model.extraction import ExtractionPlan
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
 from gridfm_datakit_distr.opf.support import coils, rated_transformers
@@ -75,7 +78,7 @@ class Histogram:
     lo: float
     hi: float
     bins: int
-    counts: NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    counts: NDArray[np.int64] = field(init=False)
     """``bins`` counts, then below ``lo`` and above ``hi``."""
     n: int = 0
     total: float = 0.0
@@ -83,8 +86,7 @@ class Histogram:
     maximum: float = float("-inf")
 
     def __post_init__(self) -> None:
-        if self.counts.size == 0:
-            self.counts = np.zeros(self.bins + 2, dtype=np.int64)
+        self.counts = np.zeros(self.bins + 2, dtype=np.int64)
 
     def add(self, values: NDArray[np.float64]) -> None:
         v = np.asarray(values, dtype=np.float64).ravel()
@@ -161,9 +163,10 @@ class NetworkStats:
 
 @dataclass(slots=True)
 class _Variant:
-    """Index arrays of one variant's model and its tables, to rebuild it at a network state."""
+    """Index arrays of one variant's model, and its model and plan at each network state."""
 
-    variant_id: str
+    key: tuple[int, int]
+    """Network and variant index."""
     nominal_v: NDArray[np.float64]
     conductor: NDArray[np.str_]
     pairs: NDArray[np.int64]
@@ -176,11 +179,9 @@ class _Variant:
     """(buses, 3) node indices of the three-phase buses."""
     element_class: NDArray[np.str_]
     rating_a: NDArray[np.float64]
-    rating_va: NDArray[np.float64]
-    stored: VariantTables
-    plans: dict[str, tuple[ExtractionPlan, _Rows]] = field(default_factory=dict)
-    """Per state: the extraction plan (Yprim blocks at the state) and its row layout; the
-    most recent ``MAX_CACHED_STATES``."""
+    states: StatePlanCache
+    rows: _Rows | None = None
+    """Row layout of the extraction plan, the same at every state (set at the first)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,61 +195,49 @@ class _Rows:
     weight, the group of its transformer, its phases over its rating."""
 
 
-def _variant(root: Path, key: str, variant_id: str) -> _Variant:
-    stored = VariantTables(root, key, variant_id, read_states(root, "states/yprim_state", key=key))
-    nodes, elements = stored.tables["variants/nodes"], stored.tables["variants/elements"]
-    conductor = np.array([str(c) for c in nodes.column("conductor").to_pylist()])
-    bus = [str(b) for b in nodes.column("bus").to_pylist()]
-    by_bus: dict[str, dict[str, int]] = {}
-    for k, (b, c) in enumerate(zip(bus, conductor.tolist(), strict=True)):
-        by_bus.setdefault(b, {})[c] = k
-    abc = [[d["a"], d["b"], d["c"]] for d in by_bus.values() if {"a", "b", "c"} <= set(d)]
-    order = np.argsort(elements.column("element_idx").to_numpy())
+def _variant(root: Path, i: int, k: int) -> _Variant:
+    key = part_key(i, k)
+    variants = pq.read_table(root / "variants" / "variants" / f"part-{key}.parquet")
+    variant_id = str(variants.column("variant_id")[0].as_py())
+    stored = VariantTables(root, key, variant_id, read_states(root, YPRIM_STATE, key=key))
     model = stored.model()  # buses, conductors and nominal voltages: the same at every state
-    convention = np.flatnonzero(nodes.column("ground_by_convention").to_numpy(zero_copy_only=False))
-    pairs = phase_neutral_pairs(model, set(convention.tolist()))
+    conductor = np.array([n.conductor for n in model.nodes])
+    by_bus: dict[str, dict[str, int]] = {}
+    for n in model.nodes:
+        by_bus.setdefault(n.bus, {})[n.conductor] = n.idx
+    abc = [[d["a"], d["b"], d["c"]] for d in by_bus.values() if {"a", "b", "c"} <= set(d)]
+    # stored, not recomputed: a model without its state's Yprims may ground otherwise
+    convention = stored.tables[NODES].column("ground_by_convention").to_numpy(zero_copy_only=False)
+    pairs = phase_neutral_pairs(model, set(np.flatnonzero(convention).tolist()))
     return _Variant(
-        variant_id=variant_id,
-        nominal_v=pc.coalesce(nodes.column("kv_nominal_ln"), nodes.column("kv_base_ln")).to_numpy()
-        * 1e3,
+        key=(i, k),
+        nominal_v=np.array([n.nominal_v_ln for n in model.nodes]),
         conductor=conductor,
         pairs=pairs,
         pair_nominal=pair_nominal_v(model, pairs),
         phase={c: np.flatnonzero(conductor[pairs[:, 0]] == c) for c in PHASE_LABELS},
         neutral=np.flatnonzero(conductor == "n"),
         abc=np.array(abc, dtype=np.intp).reshape(-1, 3),
-        element_class=np.array(elements.column("element_class").to_pylist())[order],
-        rating_a=np.array(elements.column("rating_a").to_pylist(), dtype=np.float64)[order],
-        rating_va=np.array(elements.column("rating_va").to_pylist(), dtype=np.float64)[order],
-        stored=stored,
+        element_class=np.array([e.element_class for e in model.elements]),
+        rating_a=np.array([e.rating_a for e in model.elements], dtype=np.float64),  # None: NaN
+        states=StatePlanCache(stored),
     )
 
 
 def _plan(m: _Variant, state_id: str) -> tuple[ExtractionPlan, _Rows]:
-    """The extraction plan of the variant at a state and its rows: built from the tables once,
-    then given each state's tap-dependent blocks (rows and other blocks are the same)."""
-    if state_id not in m.plans:
-        model = m.stored.model(state_id)
-        if m.plans:
-            known, rows = next(iter(m.plans.values()))
-            m.plans[state_id] = (known.at_state(model), rows)
-        else:
-            plan = build_plan(model)
-            select = plan.select.tocsr()
-            node = np.full(plan.element_idx.size, -1, dtype=np.intp)
-            filled = np.diff(select.indptr) > 0
-            node[filled] = select.indices
-            m.plans[state_id] = (plan, _rows(m, plan, model, node))
-        if len(m.plans) > MAX_CACHED_STATES:
-            m.plans.pop(next(iter(m.plans)))  # the oldest
-    return m.plans[state_id]
+    """The extraction plan of the variant at a state and its row layout."""
+    model, plan = m.states.at_state(state_id)
+    if m.rows is None:
+        m.rows = _rows(m, plan, model)
+    return plan, m.rows
 
 
-def _rows(
-    m: _Variant, plan: ExtractionPlan, model: ElectricalModel, node: NDArray[np.intp]
-) -> _Rows:
-    """Row layout of the element currents of the extraction plan (``node``: each row's node,
-    -1 at ground), and the coils of its rated transformers."""
+def _rows(m: _Variant, plan: ExtractionPlan, model: ElectricalModel) -> _Rows:
+    """Row layout of the element currents of the extraction plan, and the coils of its rated
+    transformers."""
+    select = plan.select.tocsr()
+    node = np.full(plan.element_idx.size, -1, dtype=np.intp)  # each row's node, -1 at ground
+    node[np.diff(select.indptr) > 0] = select.indices
     element = plan.element_idx
     conductor = np.where(node >= 0, m.conductor[np.maximum(node, 0)], "0")
     cls, amps = m.element_class[element], m.rating_a[element]
@@ -304,20 +293,24 @@ def physics(root: Path, vmin: float, vmax: float) -> dict[str, NetworkStats]:
     stats: dict[str, NetworkStats] = {}
     current: _Variant | None = None
     for part in sorted((root / "scenarios" / "node_results").glob("part-*.parquet")):
-        key = part.name[len("part-") : -len(".parquet")]
-        i, k, _ = key.split("-")
-        meta = pq.read_table(root / "scenarios" / "scenario_meta" / part.name)
+        i, k, _ = parse_part_key(part)
+        s = stats.setdefault(networks[i], NetworkStats(networks[i]))
+        meta = pq.read_table(
+            root / "scenarios" / "scenario_meta" / part.name,
+            columns=["scenario_id", "pf_status", "state_id"],
+        )
+        done = meta.filter(pc.equal(meta["pf_status"], pa.scalar("converged")))
+        if done.num_rows == 0:  # nothing to read
+            continue
         state_of = dict(
             zip(
-                meta.column("scenario_id").to_pylist(),
-                meta.column("state_id").to_pylist(),
+                done.column("scenario_id").to_pylist(),
+                done.column("state_id").to_pylist(),
                 strict=True,
             )
         )
-        variant_id = str(meta.column("variant_id")[0].as_py())
-        if current is None or current.variant_id != variant_id:  # one variant at a time
-            current = _variant(root, f"{i}-{k}", variant_id)
-        s = stats.setdefault(networks[int(i)], NetworkStats(networks[int(i)]))
+        if current is None or current.key != (i, k):  # one variant at a time
+            current = _variant(root, i, k)
         _add_chunk(s, current, part, state_of, vmin, vmax)
     return stats
 
@@ -416,8 +409,6 @@ def write_report(
     """``stats/stats.json`` (per network: violation rates, distribution summaries and the
     histograms' counts; with ``opf``, a top-level ``opf`` map: network -> its OPF summary, for
     every network with OPF rows, converged or not); returns its path."""
-    out = root / "stats"
-    out.mkdir(exist_ok=True)
     data: dict[str, Any] = {
         "voltage_limits_pu": [vmin, vmax],
         "ranges": {k: list(v) for k, v in RANGES.items()},
@@ -431,8 +422,8 @@ def write_report(
     }
     if opf:
         data["opf"] = {nid: o.to_dict() for nid, o in sorted(opf.items())}
-    path = out / "stats.json"
-    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    path = root / "stats" / "stats.json"
+    atomic_write_text(path, json.dumps(data, indent=1) + "\n")
     return path
 
 

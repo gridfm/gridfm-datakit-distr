@@ -198,7 +198,7 @@ def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.M
 
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
     first = next(m for m in meta if m["pf_status"] == "converged")
-    m = module._variant(stored, "00000-0000", first["variant_id"])
+    m = module._variant(stored, 0, 0)
     plan, _ = module._plan(m, first["state_id"])
     nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
     sid = first["scenario_id"]
@@ -235,17 +235,16 @@ def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
     meta = pq.read_table(stored / "scenarios" / "scenario_meta").to_pylist()
     nodes = pq.read_table(stored / "scenarios" / "node_results").to_pylist()
     seen = 0
-    for key in ("00000-0000", "00001-0000"):
-        variant = pq.read_table(stored / "variants" / "variants" / f"part-{key}.parquet")
-        vid = variant.column("variant_id")[0].as_py()
+    for i in (0, 1):
+        m = module._variant(stored, i, 0)
+        vid = m.states.stored.variant_id
         first = next(m for m in meta if m["variant_id"] == vid and m["pf_status"] == "converged")
-        m = module._variant(stored, key, vid)
         plan, layout = module._plan(m, first["state_id"])
         sid = first["scenario_id"]
         v = np.array([complex(r["v_re"], r["v_im"]) for r in nodes if r["scenario_id"] == sid])
         s = module.NetworkStats("t")
         module._loadings(s, layout, v[None, :], plan.currents(v)[None, :])
-        model = m.stored.model(first["state_id"])
+        model, _ = m.states.at_state(first["state_id"])
         expected = [
             transformer_loading(e, v)
             for e in model.elements
@@ -275,16 +274,13 @@ def test_the_statistics_read_a_delta_transformer_on_its_coils(tmp_path: Path) ->
     ctx, model = prepared.ctx, prepared.model
     v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
     plan = build_plan(model)
-    select = plan.select.tocsr()
-    node = np.full(plan.element_idx.size, -1, dtype=np.intp)
-    node[np.diff(select.indptr) > 0] = select.indices
     m = SimpleNamespace(
         conductor=np.array([n.conductor for n in model.nodes]),
         element_class=np.array([e.element_class for e in model.elements]),
         rating_a=np.array([e.rating_a or np.nan for e in model.elements]),
     )
     stats = module.NetworkStats("t/dd")
-    layout = module._rows(m, plan, model, node)  # type: ignore[arg-type]
+    layout = module._rows(m, plan, model)  # type: ignore[arg-type]
     module._loadings(stats, layout, v[None, :], plan.currents(v)[None, :])
     (dd,) = [e for e in model.elements if e.element_class == "transformer"]
     assert stats.histograms["transformer_loading"].maximum == pytest.approx(
@@ -302,7 +298,8 @@ OPF_ROWS = {  # per network, in scenario order
     "verified": [True, True, True, False, True, True, None, None, None, None],
     "controls_hold": [True, False, True, None, True, True, None, None, None, None],
     "t_solve_s": [0.1, 0.2, 0.3, 0.4, 0.01, 0.01, None, None, 5.0, 5.0],
-    "curtailment_w": [0.0, 1500.0, 6.4e-4, 2500.0, 0.0, 0.0, None, None, None, None],  # round-off
+    # round-off at 6.4e-4 W; the infeasible rows' iterates are no label: not counted
+    "curtailment_w": [0.0, 1500.0, 6.4e-4, 2500.0, 0.0, 0.0, None, None, 9000.0, 3000.0],
     "n_vmin_active": [0, 1, 0, 0, 0, 0, None, None, None, None],
     "n_vmax_active": [2, 0, 1, 3, 0, 0, None, None, None, None],
     "n_rating_active": [0, 0, 0, 1, 0, 0, None, None, None, None],
@@ -419,6 +416,16 @@ def test_the_opf_summary_of_a_synthetic_opf_meta(dataset: Path, tmp_path: Path) 
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "False"
+
+
+def test_an_empty_opf_summary_prints() -> None:
+    from collections import Counter
+
+    from gridfm_datakit_distr.stats.compute import OPFSummary, Summary, summary_text
+
+    s = Summary(name="d", schema_version="1.0.0", units=Counter(), scenarios={})
+    s.opf["t/a"] = OPFSummary()
+    assert "active vmin 0, vmax 0, rating 0; curtailed 0" in summary_text(s)
 
 
 def test_an_earlier_opf_meta_without_optional_columns(dataset: Path, tmp_path: Path) -> None:
