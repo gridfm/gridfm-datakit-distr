@@ -40,12 +40,16 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, to_plain
+from gridfm_datakit_distr.io.reader import rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.support import (
+    LABEL_STATUSES,
     TOLERANCE_PU,
     line_loading,
     rated_lines,
@@ -58,6 +62,7 @@ from gridfm_datakit_distr.opf.support import (
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.engine.context import DssContext
+    from gridfm_datakit_distr.io.reader import DatasetReader
 
 FloatArray = NDArray[np.float64]
 
@@ -125,6 +130,71 @@ class OPFScenarioSpec:
             + self.der_c1 @ p_w
             + self.der_c2 @ p_w**2
         )
+
+    @classmethod
+    def from_dataset(
+        cls, reader: DatasetReader, scenario_ids: Sequence[int]
+    ) -> dict[int, OPFScenarioSpec]:
+        """The spec of each scenario of ``scenario_ids`` with an OPF label (``opf_status``
+        ``Solve_Succeeded`` or ``fixed_feasible``), from the dataset's tables; the voltage bounds
+        are the manifest's ``networks.voltage_limits``. :attr:`s_base_va` is None: the dataset
+        does not store the NLP's power base. ``ValueError`` for a scenario without a label."""
+        ids = [int(s) for s in scenario_ids]
+        columns = ["scenario_id", "opf_status", "source_c1", "source_c2", "objective"]
+        labels = {
+            r["scenario_id"]: r for r in reader.rows("opf/opf_meta", ids, columns).to_pylist()
+        }
+        missing = [s for s in ids if labels.get(s, {}).get("opf_status") not in LABEL_STATUSES]
+        if missing:
+            raise ValueError(f"{reader.root}: no OPF label for scenarios {missing[:5]}")
+        columns = ["scenario_id", "element_idx", "der_type", "p_avail_w", "s_rated_va"]
+        units = rows_by_key(reader.rows("scenarios/der", ids, columns), "scenario_id")
+        columns = ["scenario_id", "element_idx", "p_w", "q_var", "q_max_var", "c1", "c2"]
+        dispatch = rows_by_key(reader.rows("opf/opf_der", ids, columns), "scenario_id")
+        wanted = pc.is_in(reader.meta["scenario_id"], pa.array(ids, pa.int64()))
+        meta = {r["scenario_id"]: r for r in reader.meta.filter(wanted).to_pylist()}
+        limits = reader.manifest.config["networks"]["voltage_limits"]
+        out: dict[int, OPFScenarioSpec] = {}
+        for sid in ids:
+            m, label = meta[sid], labels[sid]
+            der = {r["element_idx"]: r for r in units[sid].to_pylist()} if sid in units else {}
+            rows = dispatch[sid].to_pylist() if sid in dispatch else []
+            pv = [r for r in rows if der[r["element_idx"]]["der_type"] == "pv"]
+            dg = [r for r in rows if der[r["element_idx"]]["der_type"] == "dg"]
+            pv_units, dg_units = (
+                [der[r["element_idx"]] for r in pv],
+                [der[r["element_idx"]] for r in dg],
+            )
+            elements = reader.variant(m["variant_id"]).model.elements
+            out[sid] = cls(
+                pv_names=tuple(elements[r["element_idx"]].name for r in pv),
+                dg_names=tuple(elements[r["element_idx"]].name for r in dg),
+                pv_p_avail_w=_column(pv_units, "p_avail_w"),
+                pv_s_rated_va=_column(pv_units, "s_rated_va"),
+                pv_q_max_var=_column(pv, "q_max_var"),
+                dg_p_max_w=_column(dg_units, "p_avail_w"),
+                source_c1=float(label["source_c1"]),
+                source_c2=float(label["source_c2"]),
+                der_c1=_column(pv + dg, "c1"),
+                der_c2=_column(pv + dg, "c2"),
+                source_v_pu=float(m["source_v_pu"]),
+                vmin_pu=float(limits["vmin_pu"]),
+                vmax_pu=float(limits["vmax_pu"]),
+                label_objective=float(label["objective"]),
+                label_dispatch=OPFDispatch(
+                    _column(pv, "p_w"),
+                    _column(pv, "q_var"),
+                    _column(dg, "p_w"),
+                    _column(dg, "q_var"),
+                ),
+                source_u2=float(m["source_u2"] or 0.0),
+                source_u2_angle_rad=m["source_u2_angle_rad"],
+            )
+        return out
+
+
+def _column(rows: list[dict[str, Any]], key: str) -> FloatArray:
+    return np.array([r[key] for r in rows], dtype=np.float64)
 
 
 @dataclass(frozen=True, slots=True)

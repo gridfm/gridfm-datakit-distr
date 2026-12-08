@@ -121,7 +121,7 @@ def _same(a: object, b: object) -> bool:
     return bool(a == b)
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, weakref_slot=True)
 class ElectricalModel:
     """Nodes and elements of one network variant, at one network state."""
 

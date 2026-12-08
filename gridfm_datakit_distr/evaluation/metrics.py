@@ -27,6 +27,8 @@ Nothing here imports the engine or CasADi.
 from __future__ import annotations
 
 import math
+import threading
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
@@ -35,7 +37,9 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.io.reader import ScenarioData
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES, UPSTREAM_PREFIX
 from gridfm_datakit_distr.opf.support import rated_lines, rated_transformers, transformer_loading
@@ -216,6 +220,26 @@ def _layout(model: ElectricalModel) -> _Layout:
     )
 
 
+_LAYOUTS: BoundedCache[int, tuple[weakref.ref[ElectricalModel], _Layout]] = BoundedCache(
+    MAX_CACHED_STATES
+)
+"""The layouts of the models met most recently, by ``id``: the weak reference tells the model from
+a later one at the same address, and keeps none alive."""
+_LAYOUTS_LOCK = threading.Lock()
+
+
+def _cached_layout(model: ElectricalModel) -> _Layout:
+    """:func:`_layout` of ``model``, computed once per model object (not changed in place)."""
+    with _LAYOUTS_LOCK:
+        hit = _LAYOUTS.get(id(model))
+    if hit is not None and hit[0]() is model:
+        return hit[1]
+    layout = _layout(model)
+    with _LAYOUTS_LOCK:
+        _LAYOUTS.set(id(model), (weakref.ref(model), layout))
+    return layout
+
+
 def _violations(
     layout: _Layout, v: NDArray[np.complex128], vmin_pu: float, vmax_pu: float
 ) -> dict[str, bool | None]:
@@ -258,7 +282,8 @@ def evaluate_pf_scenario(
     :meth:`DatasetReader.state_model <gridfm_datakit_distr.io.reader.DatasetReader.state_model>`.
     ``ValueError`` if an enabled
     power-delivery element of the model has no Yprim, if the scenario has no power-flow label
-    or if the shapes differ."""
+    or if the shapes differ. What the metrics read of a model is computed once per model object:
+    change none in place between calls."""
     if scenario.v is None:
         raise ValueError(f"scenario {scenario.scenario_id} has no power-flow label")
     v_true = scenario.v
@@ -276,7 +301,7 @@ def evaluate_pf_scenario(
             f"{' ...' if len(missing) > 3 else ''}: pass model_at_state, the model at the "
             "scenario's network state"
         )
-    layout = _layout(model)
+    layout = _cached_layout(model)
     vp, vt = pair_voltages(v_pred, layout.pairs), pair_voltages(v_true, layout.pairs)
     vm = np.abs(np.abs(vp) - np.abs(vt)) / layout.nominal
     vc = np.abs(vp - vt) / layout.nominal

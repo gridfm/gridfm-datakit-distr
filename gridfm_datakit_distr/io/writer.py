@@ -80,6 +80,20 @@ def row_group_size(data: pa.Table) -> int | None:
     return None if per_group >= scenarios else per_group * rows
 
 
+def write_parquet(path: Path, data: pa.Table) -> None:
+    """Write ``data`` to ``path`` with the dataset's encoding (:func:`parquet_options`,
+    :func:`row_group_size`), atomically: a temporary file next to it, renamed over it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        pq.write_table(
+            data, tmp, row_group_size=row_group_size(data), **parquet_options(data.schema)
+        )
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def part_key(i: int, k: int, chunk: int | None = None) -> str:
     """``{i:05d}-{k:04d}`` or ``{i:05d}-{k:04d}-{chunk:05d}``."""
     return f"{i:05d}-{k:04d}" if chunk is None else f"{i:05d}-{k:04d}-{chunk:05d}"
@@ -114,16 +128,7 @@ class DatasetWriter:
         atomic_write_text(self.root / rel, text)
 
     def _write(self, rel: str, data: pa.Table) -> None:
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp")
-        try:
-            pq.write_table(
-                data, tmp, row_group_size=row_group_size(data), **parquet_options(data.schema)
-            )
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        write_parquet(self.root / rel, data)
 
     def consolidate_states(self) -> None:
         """Merge the chunk parts of each variant's states into its part

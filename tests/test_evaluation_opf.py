@@ -514,3 +514,50 @@ def test_the_uncontrolled_dispatch_is_infeasible(lv: Feeder, labelled: Labelled)
     )
     assert metrics.feasibility_rate == 0.5
     assert metrics.feasible_objective_gap_rel.count == 1
+
+
+def test_the_specs_of_a_dataset_evaluate_its_labels(tmp_path: Path) -> None:
+    """``OPFScenarioSpec.from_dataset`` reads each scenario's OPF from the stored tables: replayed
+    in the scenario's context, its label is feasible at its objective, with no dispatch error."""
+    pytest.importorskip("casadi")
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.model.ids import split_scenario_id
+    from gridfm_datakit_distr.opf.support import LABEL_STATUSES, SOLVED
+    from gridfm_datakit_distr.solve import executor
+    from tests.circuits import opf_catalog
+    from tests.test_opf_labels import config
+
+    catalog, out = opf_catalog(tmp_path), tmp_path / "out"
+    cfg = config(**{"networks.include": ["t/lv"]})
+    executor.generate(cfg, out, catalog=catalog, root=tmp_path)
+    reader = DatasetReader(out)
+    ids = reader.meta.column("scenario_id").to_pylist()
+    rows = reader.rows("opf/opf_meta", ids, ["scenario_id", "opf_status"]).to_pylist()
+    assert SOLVED in {r["opf_status"] for r in rows}  # solved labels, not only fixed ones
+    labelled = sorted(r["scenario_id"] for r in rows if r["opf_status"] in LABEL_STATUSES)
+    specs = OPFScenarioSpec.from_dataset(reader, labelled)
+    with pytest.raises(ValueError, match="no OPF label"):
+        OPFScenarioSpec.from_dataset(reader, [max(ids) + 1])
+    (job,) = executor.jobs_of(cfg, catalog)
+    try:
+        runner = executor._slot(99, executor.Task(job, 0, ()), cfg, tmp_path).runner
+        assert runner is not None
+        source = read_source(runner.ctx, runner.model)
+        for sc in reader.scenarios(labelled):
+            o = runner.run(split_scenario_id(sc.scenario_id)[2])  # its context holds the scenario
+            assert o.state_id == sc.state_id
+            spec = specs[sc.scenario_id]
+            # the stored source voltage (float32), as in a replay from the dataset: with the drawn
+            # one the source's power differs by ~1 W (a stiff source amplifies the rounding)
+            runner.ctx.api.Vsources.First()
+            runner.ctx.api.Vsources.PU(spec.source_v_pu)
+            assert spec.source_v_pu == pytest.approx(o.source_v_pu, rel=1e-7)
+            assert spec.pv_names == runner.der_generators  # PV only on this feeder
+            assert spec.s_base_va is None
+            label = spec.label_dispatch
+            e = evaluate_opf_dispatch(runner.ctx, reader.state_model(sc), source, spec, label)
+            assert e.feasible
+            assert e.dispatch == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            assert abs(e.objective_gap_rel) <= 1e-6, e.objective_gap_abs
+    finally:
+        executor._SLOTS.pop(99, None)

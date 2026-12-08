@@ -27,6 +27,7 @@ In ``held_out_source`` and ``wiring`` the train/val cut keeps networks together 
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 from collections import Counter
@@ -35,10 +36,12 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.io.schema import check_schema
+from gridfm_datakit_distr.io.writer import write_parquet
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.opf.support import LABEL_STATUSES
 
@@ -107,43 +110,38 @@ def make_splits(
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
     meta = read_table(dataset / "scenarios" / "scenario_meta", columns=columns)
     if only_labelled and task == "pf":
-        keep = [status == PF_LABEL_STATUS for status in meta.column("pf_status").to_pylist()]
-        meta = meta.filter(pa.array(keep, pa.bool_()))
+        meta = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
     elif only_labelled:
         opf = read_table(dataset / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
-        labelled = {
-            sid
-            for sid, status in zip(
-                opf.column("scenario_id").to_pylist(),
-                opf.column("opf_status").to_pylist(),
-                strict=True,
-            )
-            if status in OPF_LABEL_STATUSES
-        }
-        keep = [sid in labelled for sid in meta.column("scenario_id").to_pylist()]
-        meta = meta.filter(pa.array(keep, pa.bool_()))
-    catalog = pq.read_table(
-        dataset / "catalog" / "networks.parquet",
-        columns=["network_id", "source", "neutral_representation"],
-    ).to_pylist()
-    if regime == "held_out_source":
-        sources = {str(r["source"]) for r in catalog}
-        if test_source not in sources:
-            raise ValueError(f"test_source {test_source!r} is not a source of the dataset: "
-                             f"{sorted(sources)}")  # fmt: skip
-        tested = {r["network_id"] for r in catalog if r["source"] == test_source}
-    else:
-        tested = {r["network_id"] for r in catalog if r["neutral_representation"] == test_wiring}
+        opf = opf.filter(pc.is_in(opf["opf_status"], pa.array(sorted(OPF_LABEL_STATUSES))))
+        meta = meta.filter(pc.is_in(meta["scenario_id"], opf["scenario_id"].combine_chunks()))
+    tested: set[str] = set()
+    if regime in ("held_out_source", "wiring"):
+        catalog = pq.read_table(
+            dataset / "catalog" / "networks.parquet",
+            columns=["network_id", "source", "neutral_representation"],
+        ).to_pylist()
+        if regime == "held_out_source":
+            sources = {str(r["source"]) for r in catalog}
+            if test_source not in sources:
+                raise ValueError(f"test_source {test_source!r} is not a source of the dataset: "
+                                 f"{sorted(sources)}")  # fmt: skip
+            tested = {r["network_id"] for r in catalog if r["source"] == test_source}
+        else:
+            tested = {
+                r["network_id"] for r in catalog if r["neutral_representation"] == test_wiring
+            }
     # the stored share is float32: compare with the bounds rounded the same way (monotone)
     lo, hi = np.float32(test_der_min), np.float32(test_der_max)
+    shared = functools.cache(bucket)  # a key of a network or a variant recurs in each scenario
 
     def split_of(network_id: str, k: int, s: int, share: float) -> str:
         if regime == "in_distribution":
             return _cut(bucket(regime, network_id, k, s), fractions)
         if regime == "held_out_variants":
-            return _cut(bucket(regime, network_id, k), fractions)
+            return _cut(shared(regime, network_id, k), fractions)
         if regime == "held_out_feeders":
-            return _cut(bucket(regime, network_id), fractions)
+            return _cut(shared(regime, network_id), fractions)
         if regime == "der_bin":
             if lo <= np.float32(share) <= hi:
                 return "test"
@@ -152,7 +150,7 @@ def make_splits(
             if network_id in tested:
                 return "test"
             key = (network_id,) if val_by == "network" else (network_id, k)
-        return "val" if bucket(regime, *key) < val_fraction else "train"
+        return "val" if shared(regime, *key) < val_fraction else "train"
 
     rows: dict[str, list[object]] = {name: [] for name in SPLIT_SCHEMA.names}
     for sid, network_id, share in zip(
@@ -209,10 +207,10 @@ def _check_table(table: pa.Table, name: str) -> None:
 
 
 def write_splits(table: pa.Table, path: Path) -> Path:
-    """Write a split table (:data:`SPLIT_SCHEMA`) to the Parquet file ``path``; returns it."""
+    """Write a split table (:data:`SPLIT_SCHEMA`) to the Parquet file ``path``, atomically and
+    encoded as the dataset's tables; returns it."""
     _check_table(table, str(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, path)
+    write_parquet(path, table)
     return path
 
 

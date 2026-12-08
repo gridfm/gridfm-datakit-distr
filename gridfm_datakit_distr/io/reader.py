@@ -339,7 +339,7 @@ class DatasetReader:
 
         return self._states.get_or_set(state_id, read)
 
-    def _rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
+    def rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
         them (``part_key`` of each id's network, variant and chunk)."""
         by_key: dict[str, list[int]] = {}
@@ -361,7 +361,7 @@ class DatasetReader:
         """The OPF tables of scenarios ``ids`` (a dataset with ``labels.opf.enabled``):
         ``opf/opf_meta`` for each, ``opf/opf_der`` and ``opf/opf_node_results`` for the solved
         ones."""
-        return {name: self._rows(name, ids) for name in OPF_TABLES}
+        return {name: self.rows(name, ids) for name in OPF_TABLES}
 
     def scenarios(self, ids: Sequence[int]) -> Iterator[ScenarioData]:
         """The scenarios ``ids`` (in that order)."""
@@ -369,11 +369,11 @@ class DatasetReader:
         meta = {r["scenario_id"]: r for r in self.meta.filter(wanted).to_pylist()}
         drawn: dict[int, dict[int, complex]] = {}
         for name, sign in (("scenarios/loads", 1.0), ("scenarios/der", -1.0)):
-            t = self._rows(name, ids, ["scenario_id", "element_idx", "p_w", "q_var"])
+            t = self.rows(name, ids, ["scenario_id", "element_idx", "p_w", "q_var"])
             for r in t.to_pylist():
                 s = sign * complex(r["p_w"], r["q_var"])
                 drawn.setdefault(r["scenario_id"], {})[r["element_idx"]] = s
-        nodes = self._rows("scenarios/node_results", ids).sort_by(
+        nodes = self.rows("scenarios/node_results", ids).sort_by(
             [("scenario_id", "ascending"), ("node_idx", "ascending")]
         )
         sids = nodes.column("scenario_id").to_numpy()

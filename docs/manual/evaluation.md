@@ -135,6 +135,14 @@ costs (`opf/opf_meta.source_c1`, `source_c2`, `opf/opf_der.c1`, `c2`), the sourc
 base of the label's NLP: the power of ten at or below a tenth of the customers' total nominal
 `|S|`, at least 1 kVA (`opf.problem.power_base`, [OPF labels](opf.md)).
 
+`OPFScenarioSpec.from_dataset(reader, scenario_ids)` reads the specs of scenarios with an OPF
+label (`Solve_Succeeded` or `fixed_feasible`; `ValueError` for any other) from a
+`DatasetReader`, with the bounds of the manifest's `networks.voltage_limits`. The dataset does
+not store the NLP's power base: `s_base_va` is None (set it with `dataclasses.replace`). The
+engine context must hold the scenario as stored, its source voltage included
+(`scenario_meta.source_v_pu`, float32): at the unrounded value a stiff source delivers about
+1 W more or less, and the objective moves with it.
+
 Per scenario (`OPFScenarioEvaluation`):
 
 - `converged`, `setpoints_ok` (every load and generator at its set-point) and `feasible`

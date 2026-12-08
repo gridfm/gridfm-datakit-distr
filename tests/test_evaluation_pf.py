@@ -193,6 +193,24 @@ def test_a_tap_dependent_variant_needs_the_state_model(dataset: Path) -> None:
     assert plain.predicted == evaluate(dataset, feeder, feeder.v).predicted
 
 
+def test_the_layout_is_computed_once_per_model(
+    dataset: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gridfm_datakit_distr.evaluation import metrics
+
+    calls = []
+    layout = metrics._layout
+    monkeypatch.setattr(metrics, "_layout", lambda m: calls.append(m) or layout(m))
+    sc = scenarios(dataset, "t/feeder")[0]
+    model = state_model(dataset, sc)
+    first = evaluate(dataset, sc, sc.v, model=model)
+    again = evaluate(dataset, sc, sc.v, model=model)
+    assert len(calls) == 1
+    assert np.array_equal(first.all_vm, again.all_vm)
+    evaluate(dataset, sc, sc.v, model=state_model(dataset, sc))  # an equal model, another object
+    assert len(calls) == 2
+
+
 def test_inputs_are_checked(dataset: Path) -> None:
     sc = scenarios(dataset, "t/feeder")[0]
     other = scenarios(dataset, "t/reg")[0]
