@@ -172,8 +172,8 @@ def test_a_state_whose_controls_fail_is_not_registered(
     """The registry holds the states of the scenarios that reach the dataset; the failed scenario
     has neither a state nor an origin."""
     r = runner(tmp_path, CONTROLLED, config())
-    state, _ = r._controls(0)
-    monkeypatch.setattr(r, "_controls", lambda s: (state, SolveStatus(False, 7)))
+    failing = (r.initial_state, SolveStatus(False, 7), None)
+    monkeypatch.setattr(r, "_controls", lambda s, draws: failing)
     failed = r.run(0)
     assert (failed.pf_status, failed.state_id, failed.origin) == ("not_converged", None, None)
     assert not r.registry
@@ -193,9 +193,9 @@ def test_each_scenario_records_its_own_origin(
     settled = r.run(0)
     real = r._controls
 
-    def jittered(s: int) -> tuple[NetworkState, SolveStatus | None]:
-        state, status = real(s)
-        return dataclasses.replace(state, origin="static_settle+jitter"), status
+    def jittered(s: int, draws: Any) -> tuple[NetworkState, SolveStatus | None, str | None]:
+        state, status, note = real(s, draws)
+        return dataclasses.replace(state, origin="static_settle+jitter"), status, note
 
     monkeypatch.setattr(r, "_controls", jittered)
     again = r.run(0)

@@ -38,7 +38,6 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import pyarrow as pa
 
 from gridfm_datakit_distr import __version__
@@ -63,6 +62,7 @@ from gridfm_datakit_distr.scenarios.pvgis import series_record
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
     chunk_tables,
+    kron_ybus_table,
     state_tables,
     variant_tables,
     variant_ybus_table,
@@ -570,7 +570,7 @@ def _unit_tables(
         out["views/kron/node_results"] = (
             chunk_key, slot.kron.results_table(kron_pairs), schema.KRON_NODE_RESULTS,
         )  # fmt: skip
-        ybus = ybus_table(slot.kron.new_states())
+        ybus = kron_ybus_table(slot.kron.new_states())
         if ybus is not None:
             out["views/kron/ybus"] = (chunk_key, ybus, schema.YBUS_STATE)
     if unit.chunk == 0:  # the variant's own tables, once
@@ -591,23 +591,3 @@ def _backbone_owner(model: ElectricalModel) -> dict[str, str]:
         return find_backbone(model).owner
     except PosSeqError:
         return {}
-
-
-def ybus_table(states: dict[str, ElectricalModel]) -> pa.Table | None:
-    """``YBUS_STATE`` rows of the states' network admittances (None if no state)."""
-    parts = []
-    for sid, model in states.items():
-        y = model.ybus().tocoo()
-        parts.append(
-            pa.table(
-                {
-                    "state_id": [sid] * y.nnz,
-                    "row": y.row.astype(np.int32),
-                    "col": y.col.astype(np.int32),
-                    "g": y.data.real,
-                    "b": y.data.imag,
-                },
-                schema=schema.YBUS_STATE,
-            )
-        )
-    return pa.concat_tables(parts) if parts else None

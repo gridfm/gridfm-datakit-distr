@@ -18,11 +18,11 @@ from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.seeds import network_key, variant_seed
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
+from gridfm_datakit_distr.solve.tables import variants_table
 from gridfm_datakit_distr.variants import generate
 from gridfm_datakit_distr.variants.generate import (
     VariantError,
     generate_variant,
-    variants_table,
 )
 from gridfm_datakit_distr.variants.perturbation import (
     VariantSpec,

@@ -17,11 +17,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-import pyarrow as pa
 
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
-from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ids import variant_id
 from gridfm_datakit_distr.model.seeds import network_key, variant_seed
@@ -210,9 +208,3 @@ def generate_variant(
             )  # fmt: skip
         failures += [f"attempt {attempt}: {reason}" for reason in reasons]
     return VariantResult(network.id, k, fingerprint, "failed", None, (), tuple(failures), None)
-
-
-def variants_table(results: list[VariantResult]) -> pa.Table:
-    """``variants/variants`` rows of the accepted variants (outputs.md §4)."""
-    rows = [r.record() for r in results if r.status == "ok"]
-    return pa.Table.from_pylist(rows, schema=schema.VARIANTS)

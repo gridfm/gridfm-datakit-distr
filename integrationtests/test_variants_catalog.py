@@ -12,7 +12,8 @@ from gridfm_datakit_distr.config.schema import Variants
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.variants.generate import generate_variant, variants_table
+from gridfm_datakit_distr.solve.tables import variants_table
+from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 

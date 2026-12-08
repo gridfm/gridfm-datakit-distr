@@ -1,11 +1,12 @@
 """Tables of a variant and of a chunk of its scenarios (outputs.md §4-§6).
 
-``variant_tables``: the variant's row and its model (nodes, elements, terminals, tap-independent
-Yprims). ``variant_ybus_table``: the variant's network admittance as compiled. ``state_tables``: the
-states a chunk met (row, tap-dependent Yprims, the entries of their network admittance that differ
-from the variant's).
-``chunk_tables``: ``scenario_meta`` for every scenario; ``loads`` and ``der`` (setpoints) for every
-scenario with draws; ``node_results`` for converged scenarios only.
+``variants_table``: the accepted variants' rows. ``variant_tables``: the variant's row and its model
+(nodes, elements, terminals, tap-independent Yprims). ``variant_ybus_table``: the variant's network
+admittance as compiled. ``state_tables``: the states a chunk met (row, tap-dependent Yprims, the
+entries of their network admittance that differ from the variant's). ``kron_ybus_table``: the
+network admittances of the Kron view's states. ``chunk_tables``: ``scenario_meta`` for every
+scenario; ``loads`` and ``der`` (setpoints) for every scenario with draws; ``node_results`` for
+converged scenarios only.
 """
 
 from __future__ import annotations
@@ -23,7 +24,13 @@ from gridfm_datakit_distr.io import model_parquet, schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, der_setpoints
-from gridfm_datakit_distr.variants.generate import VariantResult, variants_table
+from gridfm_datakit_distr.variants.generate import VariantResult
+
+
+def variants_table(results: list[VariantResult]) -> pa.Table:
+    """``variants/variants`` rows of the accepted variants (outputs.md §4)."""
+    rows = [r.record() for r in results if r.status == "ok"]
+    return pa.Table.from_pylist(rows, schema=schema.VARIANTS)
 
 
 def variant_tables(
@@ -39,19 +46,37 @@ def variant_tables(
     return tables
 
 
+def _ybus_table(
+    ident: str, rows: NDArray[Any], cols: NDArray[Any], values: NDArray[Any], table: pa.Schema
+) -> pa.Table:
+    """Rows ``(ident, row, col, g, b)`` of admittance entries; the id's column is ``table``'s
+    first (``variant_id`` or ``state_id``)."""
+    return pa.table(
+        {
+            table.names[0]: [ident] * values.size,
+            "row": rows.astype(np.int32),
+            "col": cols.astype(np.int32),
+            "g": values.real,
+            "b": values.imag,
+        },
+        schema=table,
+    )
+
+
 def variant_ybus_table(variant_id: str, y: sp.csr_matrix) -> pa.Table:
     """``variants/ybus``: the non-zero entries of ``y``, the variant's network admittance."""
     coo = y.tocoo()
-    return pa.table(
-        {
-            "variant_id": [variant_id] * coo.nnz,
-            "row": coo.row.astype(np.int32),
-            "col": coo.col.astype(np.int32),
-            "g": coo.data.real,
-            "b": coo.data.imag,
-        },
-        schema=schema.VARIANT_YBUS,
-    )
+    return _ybus_table(variant_id, coo.row, coo.col, coo.data, schema.VARIANT_YBUS)
+
+
+def kron_ybus_table(states: Mapping[str, ElectricalModel]) -> pa.Table | None:
+    """``views/kron/ybus``: the non-zero entries of the states' network admittances (None
+    without a state)."""
+    parts = []
+    for sid, model in states.items():
+        y = model.ybus().tocoo()
+        parts.append(_ybus_table(sid, y.row, y.col, y.data, schema.YBUS_STATE))
+    return pa.concat_tables(parts) if parts else None
 
 
 def ybus_changes(
@@ -87,19 +112,7 @@ def state_tables(
         yprim = model_parquet.state_table(model, sid)
         if yprim is not None:
             yprims.append(yprim)
-        rows_y, cols_y, values = ybus_changes(model.ybus(), base)
-        ybus.append(
-            pa.table(
-                {
-                    "state_id": [sid] * values.size,
-                    "row": rows_y.astype(np.int32),
-                    "col": cols_y.astype(np.int32),
-                    "g": values.real,
-                    "b": values.imag,
-                },
-                schema=schema.YBUS_STATE,
-            )
-        )
+        ybus.append(_ybus_table(sid, *ybus_changes(model.ybus(), base), schema.YBUS_STATE))
     out = {
         "states/states": pa.Table.from_pylist(rows, schema=schema.STATES),
         "states/ybus": pa.concat_tables(ybus),
@@ -117,15 +130,8 @@ def chunk_tables(
     versions: dict[str, str],
 ) -> dict[str, pa.Table]:
     """The scenario-level tables of a chunk."""
-    index = {e.name: e.idx for e in runner.model.elements}
-    load_idx = np.array([index[e] for e in runner.load_elements], dtype=np.int32)
-    der_idx = np.array([index[g] for g in runner.der_generators], dtype=np.int32)
-    pv_units = runner.pv.units if runner.pv is not None else ()
-    bess_units = runner.storage.units if runner.storage is not None else ()
-    dg_units = runner.dg.units if runner.dg is not None else ()
-    der_type = ["pv"] * len(pv_units) + ["bess"] * len(bess_units) + ["dg"] * len(dg_units)
-    dg_max = np.array([1e3 * u.kw for u in dg_units])
-    rated = np.r_[[u.s_rated_va for u in pv_units], [1e3 * u.kw for u in bess_units], dg_max]
+    layout = runner.layout
+    load_idx, der_idx = layout.load_idx, layout.der_idx
     engines = json.dumps({k: v for k, v in versions.items() if k != "generator"}, sort_keys=True)
     meta = [
         {
@@ -180,18 +186,19 @@ def chunk_tables(
         p_avail = [a for a in (o.pv_p_avail_w, o.bess_p_w, o.dg_p_avail_w) if a is not None]
         der.append((o.scenario_id, p, q, np.concatenate(p_avail)))
         flags: list[bool | None] = [None] * der_idx.size  # null: storage, DG, no der.pv.trip
-        if o.pv_tripped is not None:
-            flags[: o.pv_tripped.size] = o.pv_tripped.tolist()
+        if o.pv_tripped is not None:  # per PV unit, the first DER generators
+            assert o.pv_tripped.size == layout.n_pv
+            flags[: layout.n_pv] = o.pv_tripped.tolist()
         tripped += flags
     tables["scenarios/der"] = pa.table(
         {
             "scenario_id": np.repeat(_ids(d[0] for d in der), der_idx.size),
             "element_idx": np.tile(der_idx, len(der)),
-            "der_type": pa.array(der_type * len(der), pa.string()),
+            "der_type": pa.array(list(layout.der_type) * len(der), pa.string()),
             "p_w": _cat([d[1] for d in der]),
             "q_var": _cat([d[2] for d in der]),
             "p_avail_w": _cat([d[3] for d in der]),
-            "s_rated_va": np.tile(rated, len(der)),
+            "s_rated_va": np.tile(layout.rated, len(der)),
             "tripped": pa.array(tripped, pa.bool_()),
         }
     ).cast(schema.DER)

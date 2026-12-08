@@ -26,7 +26,8 @@ runs it.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -191,6 +192,23 @@ def der_setpoints(
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class ChunkLayout:
+    """The columns of a variant's ``scenarios/loads`` and ``scenarios/der`` rows that are the same
+    for every scenario."""
+
+    load_idx: NDArray[np.int32]
+    """Element index of each load, in :attr:`VariantRunner.load_elements` order."""
+    der_idx: NDArray[np.int32]
+    """Element index of each DER generator, in :attr:`VariantRunner.der_generators` order."""
+    der_type: tuple[str, ...]
+    """``pv``, ``bess`` or ``dg`` per DER generator."""
+    rated: NDArray[np.float64]
+    """Rating per DER generator: PV's apparent power (VA), storage's and DG's active power (W)."""
+    n_pv: int
+    """PV units: the first ``n_pv`` DER generators."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class ScenarioOutcome:
     scenario_id: int
     network_id: str
@@ -301,6 +319,14 @@ class VariantRunner:
         self.der_generators = tuple(names)
         """The DER generators: PV units, storage units, then DG (the rows of
         ``scenarios/der``)."""
+        index = {e.name: e.idx for e in self.model.elements}
+        self.layout = ChunkLayout(
+            load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
+            der_idx=np.array([index[g] for g in self.der_generators], dtype=np.int32),
+            der_type=("pv",) * len(units) + ("bess",) * len(bess) + ("dg",) * len(dg),
+            rated=np.r_[[u.s_rated_va for u in units], [1e3 * u.kw for u in (*bess, *dg)]],
+            n_pv=len(units),
+        )
         n = len(self.customers)
         self.der_penetration = len(units) / n if n else 0.0
         thresholds = variant.perturbation.pv_trip
@@ -317,14 +343,14 @@ class VariantRunner:
         self._load_idx = engine_indices(self.ctx.api.Loads.AllNames(), self.load_elements)
         self._der_idx = engine_indices(self.ctx.api.Generators.AllNames(), self.der_generators)
         """Engine indices (1-based) of the customers' loads and the DER generators."""
-        self.registry: dict[str, NetworkState] = {}
-        """The distinct states of the scenarios that reached the dataset, by state id."""
         self.y_base = self.model.ybus()
         """Network admittance of the variant as compiled (S): ``variants/ybus``, the base of the
         entries stored per state."""
         self._states: BoundedCache[str, ElectricalModel] = BoundedCache(MAX_CACHED_STATES)
-        self._met: set[str] = set()
-        self._new: dict[str, ElectricalModel] = {}
+        """The models at the last states met, whatever the unit (:meth:`state_model`)."""
+        self._unit_states: dict[str, tuple[NetworkState, ElectricalModel]] = {}
+        """The distinct states the scenarios of the current unit reached, by state id, with their
+        model."""
         self._to_model = self.ctx.ynode_positions(n.opendss_node for n in self.model.nodes)
         self.ctx.api.Vsources.First()
         self._source = str(self.ctx.api.Vsources.Name())
@@ -334,16 +360,17 @@ class VariantRunner:
             else None
         )
         """The source, when the circuit holds its negative-sequence current source."""
-        self._draws: _Draws | None = None
-        """The current scenario's draws (the load-ramp fallback scales them)."""
-        self._note: str | None = None
-        """Why the current scenario's controls did not settle, when the fallback was tried."""
+
+    @property
+    def registry(self) -> dict[str, NetworkState]:
+        """The distinct states of the current unit's scenarios, by state id."""
+        return {sid: state for sid, (state, _) in self._unit_states.items()}
 
     def run(self, s: int) -> ScenarioOutcome:
         """Scenario ``s`` of the variant."""
         seed, net, k = self.config.settings.seed, self.net, self.k
         start = time.perf_counter()
-        draws = _Draws(np.zeros(0), np.zeros(0), None, None, 0.0, None)
+        draws: _Draws | None = None
         tripped: NDArray[np.bool_] | None = None
         try:
             loads = self.loads.draw(seed, net, k, s)
@@ -369,59 +396,46 @@ class VariantRunner:
                 tripped = np.zeros(len(pv.p_w) if pv is not None else 0, dtype=bool)
             while True:  # one pass without trip; with it, until no unit trips
                 self._set(draws)
-                self._draws, self._note = draws, None
-                state, status = self._controls(s)
+                state, status, note = self._controls(s, draws)
                 if status is not None and not status.converged:
                     return self._outcome(
                         s, draws, start, "not_converged", None, status.iterations,
-                        note=self._note, tripped=tripped,
+                        note=note, tripped=tripped,
                     )  # fmt: skip
                 status = self._solve()
-                new = self._new_trips(status, tripped) if self.trip is not None else None
-                if new is None:
+                report = setpoint_report(self.ctx) if status.converged else None
+                v: NDArray[np.complex128] | None = None  # of a converged solve at its setpoints
+                if report is not None and report.passes():
+                    v = self.ctx.ynode_voltages()[self._to_model]
+                if self.trip is None or v is None:  # a trip is decided on such solutions only
                     break
                 assert tripped is not None
+                new = self.trip.beyond(v) & ~tripped
+                if not new.any():
+                    break
                 tripped = tripped | new  # latched: tripped units stay out in every next pass
                 draws = _without(drawn, tripped)
-            self._at_state(state.state_id)  # the state's Yprims, rebuilt by this solve
-            state_id = state.state_id  # every route to a state gives the same content
-            self.registry.setdefault(state_id, state)  # once it reaches the dataset
-            if not status.converged:
+            solved = time.perf_counter()
+            model = self._at_state(state)  # the state's Yprims, rebuilt by this solve
+            extracted = time.perf_counter()
+            if report is None:
                 return self._outcome(
                     s, draws, start, "not_converged", state, status.iterations, tripped=tripped
                 )
-            report = setpoint_report(self.ctx)
-            if not report.passes():
+            if v is None:
                 return self._outcome(
                     s, draws, start, "off_setpoint", state, status.iterations,
                     n_off=len(report.off), tripped=tripped,
                 )  # fmt: skip
-            solved = time.perf_counter()
-            v = self.ctx.ynode_voltages()[self._to_model]
-            model = self._at_state(state_id)
-            extracted = time.perf_counter()
             return self._outcome(
                 s, draws, start, "converged", state, status.iterations,
-                rel=self._residual(s, model), v=v,
+                rel=self._residual(s, model, v), v=v,
                 t_solve_s=solved - start, t_extract_s=extracted - solved, tripped=tripped,
             )  # fmt: skip
         except Exception as exc:  # recorded, never dropped
             return self._outcome(s, draws, start, "error", None, 0, error=exc, tripped=tripped)
 
     # ------------------------------------------------------------------ steps
-
-    def _new_trips(
-        self, status: SolveStatus, tripped: NDArray[np.bool_] | None
-    ) -> NDArray[np.bool_] | None:
-        """The PV units not yet tripped that a converged solve at its setpoints puts beyond their
-        thresholds; None when there are none, or the solve is not such a state (a trip is
-        decided on power-flow solutions only)."""
-        assert self.trip is not None
-        assert tripped is not None
-        if not status.converged or not setpoint_report(self.ctx).passes():
-            return None
-        new = self.trip.beyond(self.ctx.ynode_voltages()[self._to_model]) & ~tripped
-        return new if new.any() else None
 
     def _set(self, draws: _Draws) -> None:
         pv = draws.pv
@@ -439,13 +453,13 @@ class VariantRunner:
             self._source, draws.v_src, i_neg,
         )  # fmt: skip
 
-    def _at_state(self, state_id: str) -> ElectricalModel:
-        """The model at the current (frozen, solved) state, kept for the last states; a state met
-        for the first time since :meth:`begin_unit` is also kept for :meth:`new_states`."""
-        model = self._states.get_or_set(state_id, lambda: model_at_state(self.model, self.ctx))
-        if state_id not in self._met:
-            self._met.add(state_id)
-            self._new[state_id] = model
+    def _at_state(self, state: NetworkState) -> ElectricalModel:
+        """The model at the current (frozen, solved) state, kept for the last states and, the
+        first time the unit meets the state, for :meth:`new_states` (every route to a state gives
+        the same content)."""
+        sid = state.state_id
+        model = self._states.get_or_set(sid, lambda: model_at_state(self.model, self.ctx))
+        self._unit_states.setdefault(sid, (state, model))
         return model
 
     def state_model(self, state_id: str) -> ElectricalModel:
@@ -454,32 +468,30 @@ class VariantRunner:
 
     def begin_unit(self) -> None:
         """Start a work unit: :meth:`new_states` then reports every state the unit meets, also
-        those met by earlier units of this runner (a unit's files do not depend on scheduling); the
-        registry restarts with the unit, so it does not grow with the runner's history."""
-        self.registry = {}
-        self._met = set()
-        self._new = {}
+        those met by earlier units of this runner (a unit's files do not depend on scheduling), and
+        does not grow with the runner's history."""
+        self._unit_states = {}
 
     def new_states(self) -> dict[str, tuple[NetworkState, ElectricalModel]]:
-        """States met since the last call or :meth:`begin_unit` (for the writer), with their
-        model."""
-        out = {sid: (self.registry[sid], model) for sid, model in self._new.items()}
-        self._new = {}
-        return out
+        """The states met since :meth:`begin_unit` (for the writer), with their model."""
+        return dict(self._unit_states)
 
-    def _residual(self, s: int, model: ElectricalModel) -> float | None:
+    def _residual(self, s: int, model: ElectricalModel, v: NDArray[np.complex128]) -> float | None:
         sid = scenario_id(self.i, self.k, s)
         if not check_this_scenario(sid, self.config.settings.residual_sample_rate):
             return None
-        v = self.ctx.ynode_voltages()[self._to_model]
         i_pc = injections(self.ctx, model)
         return residual(model, v, i_pc, tolerance=self.options.tolerance).rel
 
-    def _controls(self, s: int) -> tuple[NetworkState, SolveStatus | None]:
+    def _controls(
+        self, s: int, draws: _Draws
+    ) -> tuple[NetworkState, SolveStatus | None, str | None]:
+        """The state the scenario's controls reach, the status of the last settling solve (None
+        without one) and, when they did not settle, why (``pf_message``)."""
         controls, seed = self.config.controls, self.config.settings.seed
         if not self._settles:
             origin: Origin = "as_is" if controls.mode == "as_is" else "static_settle"
-            return replace(self.initial_state, origin=origin), None
+            return replace(self.initial_state, origin=origin), None, None
         apply_state(self.ctx, self.initial_state)  # every scenario settles from the same state
         self.ctx.command("Set Mode=Snap")
         rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
@@ -493,19 +505,17 @@ class VariantRunner:
                 rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
                 state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         if status is not None and not status.converged:
-            return self._ramp(s)
-        return state, status
+            return self._ramp(s, draws)
+        return state, status, None
 
-    def _ramp(self, s: int) -> tuple[NetworkState, SolveStatus | None]:
+    def _ramp(self, s: int, draws: _Draws) -> tuple[NetworkState, SolveStatus | None, str | None]:
         """Fallback when settling fails at the initial taps: OpenDSS moves the controls only after a
         converged solve, so a load the initial taps cannot carry never lets them move. The
         scenario's setpoints are raised from the initial state in :data:`RAMP_STEPS` equal steps
         with the controls active, the taps carried from step to step; then the controls settle
         as usual from the taps reached. Only the scenario's own draws enter: order-independent.
-        A failure sets ``self._note`` (the scenario's ``pf_message``)."""
+        A failure comes with its reason (the scenario's ``pf_message``)."""
         controls, seed, ctx = self.config.controls, self.config.settings.seed, self.ctx
-        draws = self._draws
-        assert draws is not None
         apply_state(ctx, self.initial_state)
         ctx.command("Set Mode=Snap")
         ctx.command(f"Set ControlMode=STATIC MaxControlIter={MAX_CONTROL_ITER}")
@@ -515,23 +525,24 @@ class VariantRunner:
             if not step_status.converged:
                 ctx.command("Set ControlMode=OFF")
                 self._set(draws)
-                self._note = (
-                    "settling failed at the initial taps; load ramp stopped at "
-                    f"{step}/{RAMP_STEPS} of the setpoints"
+                stopped = f"load ramp stopped at {step}/{RAMP_STEPS} of the setpoints"
+                return (
+                    self.initial_state,
+                    step_status,
+                    f"settling failed at the initial taps; {stopped}",
                 )
-                return self.initial_state, step_status
         rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
         args = (ctx, controls.mode, self.variant_id)
         jitter = controls.tap_jitter_steps
         state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
-        if status is not None and not status.converged:
-            self._note = "settling failed at the initial taps; after the load ramp too"
+        failed = status is not None and not status.converged
+        note = "settling failed at the initial taps; after the load ramp too" if failed else None
         ramped: Origin = (
             "static_settle+ramp+jitter"
             if state.origin == "static_settle+jitter"
             else "static_settle+ramp"
         )
-        return replace(state, origin=ramped), status
+        return replace(state, origin=ramped), status, note
 
     def _solve(self) -> SolveStatus:
         self.ctx.command("Set Mode=Snap")
@@ -542,13 +553,20 @@ class VariantRunner:
             self.ctx.command("Set Mode=Snap")
             return self.ctx.solve()
 
-    def _more_iterations(self) -> _Iterations:
-        return _Iterations(self.ctx, self.options.max_iterations)
+    @contextmanager
+    def _more_iterations(self) -> Iterator[None]:
+        """``MaxIterations`` x :data:`RETRY_FACTOR` inside the block."""
+        base = self.options.max_iterations
+        self.ctx.command(f"Set MaxIterations={base * RETRY_FACTOR}")
+        try:
+            yield
+        finally:
+            self.ctx.command(f"Set MaxIterations={base}")
 
     def _outcome(
         self,
         s: int,
-        draws: _Draws,
+        draws: _Draws | None,
         start: float,
         status: PFStatus,
         state: NetworkState | None,
@@ -570,6 +588,8 @@ class VariantRunner:
         if status != "converged" and tripped is not None and tripped.any():
             after = f"after tripping {int(tripped.sum())} PV unit(s)"
             message = after if message is None else f"{message}; {after}"
+        if draws is None:  # failed before its draws: none recorded
+            draws = _NO_DRAWS
         pv = draws.pv
         return ScenarioOutcome(
             scenario_id=scenario_id(self.i, self.k, s),
@@ -624,6 +644,10 @@ class _Draws:
     """Its angle (rad); None when not drawn."""
 
 
+_NO_DRAWS = _Draws(np.zeros(0), np.zeros(0), None, None, 0.0, None)
+"""The draws of a scenario that failed before drawing (``scenario_meta`` only)."""
+
+
 def _without(draws: _Draws, tripped: NDArray[np.bool_]) -> _Draws:
     """``draws`` with the tripped PV units at ``p = q = 0`` (available power kept)."""
     pv = draws.pv
@@ -643,16 +667,3 @@ def _scaled(draws: _Draws, factor: float) -> _Draws:
     return replace(
         draws, p_w=factor * draws.p_w, q_var=factor * draws.q_var, pv=pv, bess=bess, dg=dg
     )
-
-
-class _Iterations:
-    """``MaxIterations`` x RETRY_FACTOR inside the block."""
-
-    def __init__(self, ctx: DssContext, base: int) -> None:
-        self.ctx, self.base = ctx, base
-
-    def __enter__(self) -> None:
-        self.ctx.command(f"Set MaxIterations={self.base * RETRY_FACTOR}")
-
-    def __exit__(self, *exc: object) -> None:
-        self.ctx.command(f"Set MaxIterations={self.base}")
