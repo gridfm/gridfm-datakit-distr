@@ -467,16 +467,3 @@ def export_posseq(
     if errors:
         typer.echo(f"error: {errors} views raised; see posseq_scenarios.parquet", err=True)
         raise typer.Exit(1)
-
-
-@app.command("setup-julia")
-def setup_julia() -> None:
-    """Install and precompile Julia for the OPF cross-checks (needs the 'julia' extra).
-
-    Julia and PowerModelsDistribution only cross-check the OPF in tests: the OPF labels do not
-    use them."""
-    from gridfm_datakit_distr.opf.julia_env import setup
-
-    for key, value in setup().items():
-        shown = f"{value:.1f} s" if isinstance(value, float) else value
-        typer.echo(f"{key}: {shown}")

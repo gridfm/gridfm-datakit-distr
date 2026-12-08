@@ -14,7 +14,6 @@ extra is installed, or uv removes it).
 | [`stats`](#stats) | statistics of a dataset |
 | [`croissant`](#croissant) | rewrite and validate a dataset's Croissant metadata |
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
-| [`setup-julia`](#setup-julia) | install and precompile the Julia environment of the cross-checks |
 
 **Exit codes.** 0: done. 2: invalid input (config, unknown id, not a dataset, missing extra).
 1: the work failed (a download, a check, a unit). An unexpected exception prints a traceback.
@@ -152,10 +151,3 @@ it ([Outputs §7.2](outputs.md#72-positive-sequence-export-export-posseq-not-sto
 `--network` exports only that network (repeatable); `--processes` builds that many variants at a
 time (default 1). A network with failed or unfinished units is refused (exit 2): resume `generate`
 or leave it out with `--network`. Exit 1 if a view raised an error.
-
-## `setup-julia`
-
-Resolves, installs and precompiles the Julia environment (Julia and PowerModelsDistribution,
-`gridfm_datakit_distr/juliapkg.json`) used only by the OPF cross-check tests; prints the versions
-and timings. Needs the `julia` extra ([Installation](../installation.md#optional-extras)). OPF
-labels do not use Julia.

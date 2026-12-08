@@ -225,7 +225,7 @@ def agrees(objective: float, reference: float) -> bool:
 
 @pytest.fixture(scope="module")
 def julia() -> object:
-    from gridfm_datakit_distr.opf.julia_env import load_packages
+    from integrationtests.julia_env import load_packages
 
     jl = load_packages()
     jl.PowerModelsDistribution.silence_b()

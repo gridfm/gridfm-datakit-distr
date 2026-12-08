@@ -40,7 +40,7 @@ jobs:
         run: uv run --extra opf --extra julia pytest -m "network_data and slow and not julia and not perf"
       - name: Julia and PowerModelsDistribution
         if: ${{ !cancelled() }}
-        run: uv run --extra opf --extra julia gridfm_datakit_distr setup-julia
+        run: uv run --extra opf --extra julia python -m integrationtests.julia_env
       - name: Julia cross-checks
         if: ${{ !cancelled() }}
         env:

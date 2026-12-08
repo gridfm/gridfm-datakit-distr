@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.julia, pytest.mark.network_data, pytest.mark.slow]
 def test_pmd_parses_ieee13_and_its_power_flow_converges(
     network_master: Callable[[str], Path],
 ) -> None:
-    from gridfm_datakit_distr.opf.julia_env import load_packages, versions
+    from integrationtests.julia_env import load_packages, versions
 
     master = network_master("ieee13")
     jl = load_packages()

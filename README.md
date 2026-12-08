@@ -78,13 +78,6 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
     pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v1.0.1"
     ```
 
-4. Optional: Julia with PowerModelsDistribution, used only to cross-check the OPF
-
-    ```bash
-    pip install "gridfm-datakit-distr[julia] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v1.0.1"
-    gridfm_datakit_distr setup-julia
-    ```
-
 ### For Developers
 
 With [uv](https://docs.astral.sh/uv/) (creates `.venv` and installs the versions pinned in
