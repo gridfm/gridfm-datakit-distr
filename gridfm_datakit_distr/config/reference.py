@@ -86,8 +86,8 @@ cache.
 - Units are SI unless the key's name says otherwise (`_pu`, `kwp` in kW).
 
 **Dataset identity.** The dataset's `manifest.json` stores the resolved config, every default
-filled in; its `config_hash` covers every key except `settings.data_dir`, `num_processes`,
-`contexts_per_process` and `overwrite`. When `generate` resumes, refuses or overwrites a dataset:
+filled in; its `config_hash` covers every key except `settings.data_dir`, `num_processes` and
+`overwrite`. When `generate` resumes, refuses or overwrites a dataset:
 [Command-line reference](cli.md#generate).
 
 ## Value specs

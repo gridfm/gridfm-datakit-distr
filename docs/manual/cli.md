@@ -83,7 +83,6 @@ network without a golden file fails C7. Exit 1 if a network fails.
 | `--dry-run` | prepare every network and print the counts of scenarios, work units, nodes and customers; write nothing |
 | `--data-dir DIR` | overrides `settings.data_dir` |
 | `--processes N` | overrides `settings.num_processes` (default: one per CPU) |
-| `--contexts N` | overrides `settings.contexts_per_process`: up to N units of one variant at once in each process, one thread and OpenDSS context each |
 | `--overwrite` | sets `settings.overwrite` |
 | `--cache DIR` | cache directory |
 
@@ -107,11 +106,10 @@ from the one in its manifest.
   (`--overwrite`), which **deletes the directory** and starts again;
 - refused, and left untouched, when it is not empty and has no `manifest.json`.
 
-`config_hash` covers the whole resolved config except `data_dir`, `num_processes`,
-`contexts_per_process` and `overwrite`. So the process and context counts can change between runs
-of a dataset, and a dataset moved elsewhere resumes from its new `--data-dir`; nothing else can
-change (not `chunk_size`, not the scenario count). Never run two `generate` commands on the same
-directory at once.
+`config_hash` covers the whole resolved config except `data_dir`, `num_processes` and
+`overwrite`. So the process count can change between runs of a dataset, and a dataset moved
+elsewhere resumes from its new `--data-dir`; nothing else can change (not `chunk_size`, not the
+scenario count). Never run two `generate` commands on the same directory at once.
 
 **Output.** The units by status, the scenarios by power-flow status per network, the median and
 95th percentile of the solve time, the size on disk, and the dataset's path. Exit 1, with the first

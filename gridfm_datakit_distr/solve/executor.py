@@ -1,19 +1,21 @@
-"""Dataset generation: work units, processes x contexts, manifest and resume.
+"""Dataset generation: work units, worker processes, manifest and resume.
 
 A **unit** is a chunk of scenarios of one variant: ``scenarios [c * chunk_size, ...)`` of variant
 ``k`` of network ``i``. Its files are named by ``(i, k, c)`` and depend on nothing else (the seed
-tree; order-independent scenarios), so the dataset is the same whatever the number
-of processes and contexts and whatever the order of the units.
+tree; order-independent scenarios), so the dataset is the same whatever the number of processes
+and whatever the order of the units.
 
-A **task** is up to ``contexts_per_process`` units of the same variant, run by one process with
-one thread and one OpenDSS context per unit. A process keeps, per thread slot, the runner and the
-views of its last variant, so consecutive tasks of a variant do not rebuild them. Only the main
-process writes the manifest: after each task, the status of its units.
+Units run one at a time, in key order, in worker processes or, with one process, in the main
+process. What every unit of a run shares (config, jobs, versions) reaches a worker once, when it
+starts; a process keeps the runner and the views of its last variant, so consecutive units of a
+variant do not rebuild them. Only the main process writes the manifest: after each unit, its
+status.
 
 **Resume.** A dataset directory with a manifest of the same ``config_hash`` and versions resumes:
 ``done`` units are skipped, the others (re)run; a unit's files are written atomically under fixed
-names, so a rerun overwrites rather than duplicates. A failed unit's files are removed. Another
-config needs ``settings.overwrite`` (the directory is replaced) or another dataset name.
+names, so a rerun overwrites rather than duplicates. A failed unit's files are removed. A network
+whose units are all done is not prepared again: its passport is read back. Another config needs
+``settings.overwrite`` (the directory is replaced) or another dataset name.
 
 **Finalisation**, after the units: the state tables are merged with their scenario counts, then
 the dataset card and the Croissant metadata are written. (The positive-sequence view is computed
@@ -22,13 +24,13 @@ from a dataset by ``export-posseq``: ``views/posseq_export``.)
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
-import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
@@ -102,15 +104,8 @@ class Job:
     """(OV, UV) specs of the PV trip thresholds for the network's country (``der.pv.trip``);
     None: no trip."""
     targets: VariantTargets | None = field(default=None, repr=False)
-    """The network's perturbation targets, collected once by :func:`generate` (a function of the
-    network and the options, so not part of a slot's key); None: collected by the worker."""
-
-
-@dataclass(frozen=True, slots=True)
-class Task:
-    job: Job
-    variant_idx: int
-    units: tuple[Unit, ...]
+    """The network's perturbation targets, collected once by :func:`generate`; None: collected
+    by the worker."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +113,7 @@ class UnitResult:
     key: str
     status: UnitStatus
     message: str | None = None
-    peak_rss_mib: float | None = field(default_factory=lambda: peak_rss_mib())
+    peak_rss_mib: float | None = None
 
 
 def peak_rss_mib() -> float | None:
@@ -197,19 +192,6 @@ def plan_units(config: GenerationConfig, jobs: Sequence[Job]) -> list[Unit]:
     ]
 
 
-def plan_tasks(units: Sequence[Unit], jobs: Sequence[Job], width: int) -> list[Task]:
-    """Units grouped by variant into tasks of at most ``width`` units, in key order."""
-    by_idx = {job.network_idx: job for job in jobs}
-    groups: dict[tuple[int, int], list[Unit]] = {}
-    for u in sorted(units, key=lambda u: u.key):
-        groups.setdefault((u.network_idx, u.variant_idx), []).append(u)
-    tasks = []
-    for (i, k), members in groups.items():
-        for start in range(0, len(members), width):
-            tasks.append(Task(by_idx[i], k, tuple(members[start : start + width])))
-    return tasks
-
-
 def versions(config: GenerationConfig) -> dict[str, str]:
     """Generator and engine versions (they are part of a dataset's identity); CasADi's, read from
     the package metadata and never imported here, only with OPF labels."""
@@ -244,38 +226,47 @@ def generate(
     writer = DatasetWriter(out)
     passports, jobs = _network_tables(config, jobs, catalog, root, writer, manifest, loads)
     manifest.add_units(plan_units(config, jobs))
-    todo = [u for u in manifest.units.values() if u.status != "done"]
-    width = config.settings.contexts_per_process
-    tasks = plan_tasks(todo, jobs, width)
+    todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
     processes = config.settings.num_processes or os.cpu_count() or 1
-    units = {u.key: u for u in todo}
-    if processes == 1 or not tasks:
-        for task in tasks:
-            _record(manifest, units, run_task(task, config, out, root, manifest.config_hash))
-    else:
-        context = get_context("spawn")
-        with ProcessPoolExecutor(max_workers=processes, mp_context=context) as pool:
-            futures = [
-                pool.submit(run_task, task, config, out, root, manifest.config_hash)
-                for task in tasks
-            ]
-            try:
-                for future in as_completed(futures):
-                    _record(manifest, units, future.result())
-            except BrokenProcessPool as exc:  # a worker died: the units it ran stay pending
-                pool.shutdown(cancel_futures=True)
-                raise GenerationError(
-                    "a worker process died before its task ended. Workers are spawned: each "
-                    "imports the calling script again, so a script that calls generate() must "
-                    "protect the call with `if __name__ == '__main__':` (the CLI does). "
-                    "Otherwise the system may have killed it for memory: see `peak_rss_mib` of "
-                    "the done units in manifest.json and lower --processes; then resume."
-                ) from exc
-            except BaseException:  # Ctrl-C: stop, the queued tasks never run
-                pool.shutdown(cancel_futures=True)
-                raise
-    finalise(config, out, manifest, passports, jobs)
+    by_idx = {job.network_idx: job for job in jobs}
+    worker = _Worker(config, out, root, manifest.config_hash, manifest.versions, by_idx)
+    try:
+        if processes == 1 or not todo:
+            _init_worker(worker)
+            for unit in todo:
+                _record(manifest, run_unit(unit))
+        else:
+            _run_pool(manifest, worker, todo, processes)
+    finally:
+        _init_worker(None)  # release the last variant's OpenDSS context and OPF problems
+    finalise(out, manifest, passports)
     return manifest
+
+
+def _run_pool(manifest: Manifest, worker: _Worker, todo: Sequence[Unit], processes: int) -> None:
+    """Run ``todo`` in ``processes`` spawned workers, each given ``worker`` once."""
+    with ProcessPoolExecutor(
+        max_workers=processes,
+        mp_context=get_context("spawn"),
+        initializer=_init_worker,
+        initargs=(worker,),
+    ) as pool:
+        futures = [pool.submit(run_unit, unit) for unit in todo]
+        try:
+            for future in as_completed(futures):
+                _record(manifest, future.result())
+        except BrokenProcessPool as exc:  # a worker died: the units it ran stay pending
+            pool.shutdown(cancel_futures=True)
+            raise GenerationError(
+                "a worker process died before its unit ended. Workers are spawned: each "
+                "imports the calling script again, so a script that calls generate() must "
+                "protect the call with `if __name__ == '__main__':` (the CLI does). "
+                "Otherwise the system may have killed it for memory: see `peak_rss_mib` of "
+                "the done units in manifest.json and lower --processes; then resume."
+            ) from exc
+        except BaseException:  # Ctrl-C: stop, the queued units never run
+            pool.shutdown(cancel_futures=True)
+            raise
 
 
 def _open(config: GenerationConfig, out: Path, jobs: Sequence[Job]) -> Manifest:
@@ -320,18 +311,16 @@ def _network_tables(
     does not load stops the run before any unit); with ``der.dg``, the capacity of each
     network's dispatchable generators, recorded in the manifest and carried by its job; with
     ``variants.upstream``, its substation (other feeders, customers), recorded and carried
-    likewise; with
-    PVGIS, each network's series, recorded in the manifest and the passport (a resumed dataset
-    refuses a series other than the one it started with)."""
+    likewise; with PVGIS, each network's series, recorded in the manifest and the passport (a
+    resumed dataset refuses a series other than the one it started with). A network whose
+    units are all done (a resumed dataset) is not loaded: its passport is read back, the rest
+    is in the manifest."""
     options = prepare_options(config)
     passports, ready = [], []
     pv_profile = config.scenarios.pv_profile
+    done = _done_networks(config, jobs, manifest)
     for j, job in enumerate(jobs):
-        prepared = prepare_network(job.network, options, root)
-        targets = collect_targets(prepared)
-        job = replace(job, targets=targets)  # once, not per worker task
-        passport = build_passport(prepared, catalog)
-        manifest.networks[j]["country"] = passport["country"]
+        record = None
         if pv_profile.provider == "pvgis":
             record = series_record(pv_profile.pvgis, job.network.id, root)
             started = manifest.networks[j].get("pvgis", record)
@@ -344,6 +333,17 @@ def _network_tables(
                     f"{job.network.id}: the PVGIS series in the cache ({now}) is "
                     f"not the one this dataset started with ({then})"
                 )
+        written = writer.root / f"catalog/passports/{job.network.id}.json"
+        if job.network_idx in done and written.is_file():
+            passports.append(json.loads(written.read_text(encoding="utf-8")))
+            ready.append(job)
+            continue
+        prepared = prepare_network(job.network, options, root)
+        targets = collect_targets(prepared)
+        job = replace(job, targets=targets)  # once, not per worker
+        passport = build_passport(prepared, catalog)
+        manifest.networks[j]["country"] = passport["country"]
+        if record is not None:
             manifest.networks[j]["pvgis"] = passport["pv_series"] = record
         if job.pv_trip is not None:
             ov, uv = job.pv_trip
@@ -382,18 +382,21 @@ def _network_tables(
     return passports, ready
 
 
-def _record(manifest: Manifest, units: dict[str, Unit], results: Sequence[UnitResult]) -> None:
-    for r in results:
-        manifest.finish(units[r.key], r.status, r.message, r.peak_rss_mib)
+def _done_networks(config: GenerationConfig, jobs: Sequence[Job], manifest: Manifest) -> set[int]:
+    """Indices of the networks whose every unit the manifest records as done."""
+    pending = {
+        u.network_idx
+        for u in plan_units(config, jobs)
+        if (known := manifest.units.get(u.key)) is None or known.status != "done"
+    }
+    return {job.network_idx for job in jobs} - pending
 
 
-def finalise(
-    config: GenerationConfig,
-    out: Path,
-    manifest: Manifest,
-    passports: Sequence[dict[str, Any]],
-    jobs: Sequence[Job],
-) -> None:
+def _record(manifest: Manifest, r: UnitResult) -> None:
+    manifest.finish(manifest.units[r.key], r.status, r.message, r.peak_rss_mib)
+
+
+def finalise(out: Path, manifest: Manifest, passports: Sequence[dict[str, Any]]) -> None:
     """State tables merged, dataset card, Croissant metadata."""
     writer = DatasetWriter(out)
     writer.consolidate_states()
@@ -412,11 +415,27 @@ def finalise(
 # -------------------------------------------------------------------------------------- worker
 
 
+@dataclass(frozen=True, slots=True)
+class _Worker:
+    """What every unit of a run shares, given once to each process."""
+
+    config: GenerationConfig
+    out: Path
+    root: Path | None
+    digest: str
+    """The dataset's ``config_hash``."""
+    versions: dict[str, str]
+    """The dataset's versions (``scenario_meta.engine_versions``)."""
+    jobs: dict[int, Job]
+    """The jobs by network index."""
+
+
 @dataclass(slots=True)
 class _Slot:
-    """What one thread of a process keeps between tasks: its last variant's runner and views."""
+    """What a process keeps between units: its last variant's runner and views."""
 
-    key: tuple[str, ...] | None = None
+    key: tuple[str, str, int, int]
+    """(cache root, config hash, network index, variant index)."""
     variant: VariantResult | None = None
     runner: VariantRunner | None = None
     kron: KronView | None = None
@@ -425,49 +444,40 @@ class _Slot:
     """The backbone bus of each bus (``variants/nodes.backbone_bus``)."""
 
 
-_SLOTS: dict[int, _Slot] = {}
-_LOCK = threading.Lock()
+_WORKER: _Worker | None = None
+_SLOT: _Slot | None = None
 
 
-def run_task(
-    task: Task, config: GenerationConfig, out: Path, root: Path | None, digest: str
-) -> list[UnitResult]:
-    """Run the units of a task, one thread and context each (process entry point)."""
-    if len(task.units) == 1:
-        return [_run_unit(0, task, task.units[0], config, out, root, digest)]
-    with ThreadPoolExecutor(max_workers=len(task.units)) as pool:
-        futures = [
-            pool.submit(_run_unit, slot, task, unit, config, out, root, digest)
-            for slot, unit in enumerate(task.units)
-        ]
-        return [f.result() for f in futures]
+def _init_worker(worker: _Worker | None) -> None:
+    """Set the run this process serves (the pool's initializer); None ends it and drops the
+    kept variant, its OpenDSS context and OPF problems with it."""
+    global _WORKER, _SLOT
+    _WORKER, _SLOT = worker, None
 
 
-def _run_unit(
-    slot_idx: int,
-    task: Task,
-    unit: Unit,
-    config: GenerationConfig,
-    out: Path,
-    root: Path | None,
-    digest: str,
-) -> UnitResult:
-    writer = DatasetWriter(out)
+def run_unit(unit: Unit) -> UnitResult:
+    """Run a unit of the run set by :func:`_init_worker` (process entry point). A failure is
+    recorded, never raised, and leaves none of the unit's files."""
+    worker = _WORKER
+    assert worker is not None, "no run: _init_worker first"
+    status: UnitStatus = "done"
+    message = None
     try:
-        slot = _slot(slot_idx, task, config, root)
+        job = worker.jobs[unit.network_idx]
+        slot = _slot(job, unit.variant_idx, worker.config, worker.root, worker.digest)
         if slot.runner is None:
             assert slot.variant is not None
-            return UnitResult(
-                unit.key, "failed", f"variant failed: {'; '.join(slot.variant.failures)}"
-            )
-        tables = _unit_tables(slot, task, unit, config, digest)
-        for name, (key, table, expected) in sorted(tables.items()):
-            writer.write_part(name, key, table, expected)
-        return UnitResult(unit.key, "done")
+            status, message = "failed", f"variant failed: {'; '.join(slot.variant.failures)}"
+        else:
+            writer = DatasetWriter(worker.out)
+            tables = _unit_tables(slot, unit, worker.digest, worker.versions)
+            for name, (key, table, expected) in sorted(tables.items()):
+                writer.write_part(name, key, table, expected)
     except Exception as exc:  # recorded, never dropped; no partial unit stays
-        _remove_unit_files(out, unit)
+        _remove_unit_files(worker.out, unit)
         first = str(exc).splitlines()[0] if str(exc) else ""
-        return UnitResult(unit.key, "failed", f"{type(exc).__name__}: {first}")
+        status, message = "failed", f"{type(exc).__name__}: {first}"
+    return UnitResult(unit.key, status, message, peak_rss_mib())
 
 
 def _remove_unit_files(out: Path, unit: Unit) -> None:
@@ -483,32 +493,30 @@ def _remove_unit_files(out: Path, unit: Unit) -> None:
                 path.unlink()
 
 
-def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None) -> _Slot:
-    """The thread's runner and views for the task's variant, rebuilt when the variant changes."""
-    with _LOCK:
-        slot = _SLOTS.setdefault(slot_idx, _Slot())
-    network, k = task.job.network, task.variant_idx
-    options = prepare_options(config)
-    # everything a variant depends on (a process may serve several datasets, e.g. in tests)
-    base = (str(root), network.model_dump_json(), repr(options))
-    key = (*base, config.model_dump_json(), str(k), repr(task.job))  # DG, substation, trip
-    if slot.key == key:
-        return slot
-    slot.key, slot.runner, slot.kron, slot.opf = None, None, None, None
-    slot.backbone_owner = {}
-    targets = task.job.targets or collect_targets(load_network(network, options, root))
-    i, seed = task.job.network_idx, config.settings.seed
+def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest: str) -> _Slot:
+    """The process's runner and views for variant ``k`` of the job's network, rebuilt when the
+    variant changes. Within a run, the network index and the config hash ``digest`` fix
+    everything the variant depends on (network, options, DG, substation, trip settings)."""
+    global _SLOT
+    key = (str(root), digest, job.network_idx, k)
+    if _SLOT is not None and _SLOT.key == key:
+        return _SLOT
+    _SLOT = None  # the previous variant's context goes before the next one compiles
+    slot = _Slot(key)
+    network, options = job.network, prepare_options(config)
+    targets = job.targets or collect_targets(load_network(network, options, root))
+    i, seed = job.network_idx, config.settings.seed
     profiles = config.scenarios.profiles
     level = profiles.provider == "synthetic" and network.load_level
     spec = VariantSpec(
         config.variants,
         der=config.der.pv,
         storage=config.der.storage,
-        dg_kw=task.job.dg_kw,
-        upstream=task.job.upstream,
+        dg_kw=job.dg_kw,
+        upstream=job.upstream,
         load_level=profiles.synthetic.variant_scale if level else None,
         orientation=config.scenarios.pv_profile.pvgis.orientation,
-        pv_trip=task.job.pv_trip,
+        pv_trip=job.pv_trip,
     )
     variant = generate_variant(
         network, targets, spec, seed, k, options=options, root=root, keep_prepared=True
@@ -524,12 +532,12 @@ def _slot(slot_idx: int, task: Task, config: GenerationConfig, root: Path | None
 
             slot.opf = OPFLabeller(runner, config)
         slot.backbone_owner = _backbone_owner(runner.model)
-    slot.key = key
+    _SLOT = slot
     return slot
 
 
 def _unit_tables(
-    slot: _Slot, task: Task, unit: Unit, config: GenerationConfig, digest: str
+    slot: _Slot, unit: Unit, digest: str, versions: dict[str, str]
 ) -> dict[str, tuple[str, pa.Table, pa.Schema]]:
     """Every table of a unit: name -> (part key, table, schema)."""
     runner = slot.runner
@@ -548,13 +556,10 @@ def _unit_tables(
             kron_pairs.append((o, slot.kron.solve(o, state)))
         if slot.opf is not None:  # the runner's context still holds the scenario
             opf_rows.append(slot.opf.label(o))
-    i, k = task.job.network_idx, task.variant_idx
+    i, k = unit.network_idx, unit.variant_idx
     chunk_key, variant_key = part_key(i, k, unit.chunk), part_key(i, k)
     out: dict[str, tuple[str, pa.Table, pa.Schema]] = {}
-    engines = versions_of(runner)
-    if slot.opf is not None:
-        engines["casadi"] = version("casadi")
-    found = chunk_tables(runner, outcomes, config_hash=digest, versions=engines)
+    found = chunk_tables(runner, outcomes, config_hash=digest, versions=versions)
     if slot.opf is not None:
         found.update(slot.opf.tables(opf_rows))
     for name, table in found.items():
@@ -586,11 +591,6 @@ def _backbone_owner(model: ElectricalModel) -> dict[str, str]:
         return find_backbone(model).owner
     except PosSeqError:
         return {}
-
-
-def versions_of(runner: VariantRunner) -> dict[str, str]:
-    """The versions recorded in ``scenario_meta`` (from the runner's own engine)."""
-    return {"generator": __version__, "opendss": runner.ctx.engine_version()}
 
 
 def ybus_table(states: dict[str, ElectricalModel]) -> pa.Table | None:

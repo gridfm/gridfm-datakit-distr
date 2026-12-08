@@ -282,10 +282,6 @@ def generate(
         int | None,
         typer.Option("--processes", min=1, help="Overrides settings.num_processes."),
     ] = None,
-    contexts: Annotated[
-        int | None,
-        typer.Option("--contexts", min=1, help="Overrides settings.contexts_per_process."),
-    ] = None,
     overwrite: Annotated[
         bool,
         typer.Option(
@@ -319,8 +315,6 @@ def generate(
         updates["data_dir"] = str(data_dir)
     if processes is not None:
         updates["num_processes"] = processes
-    if contexts is not None:
-        updates["contexts_per_process"] = contexts
     if overwrite:
         updates["overwrite"] = True
     if updates:  # execution settings only: not part of the config hash

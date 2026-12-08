@@ -496,14 +496,13 @@ variant: a dataset has networks × variants × ⌈scenarios per variant / `chunk
 run prints the count). Units run in parallel, one per worker process: `--processes N`
 (`settings.num_processes`, default one per CPU). With fewer units than processes, the extra
 processes stay idle; a process that takes a unit of a variant it does not hold first compiles and
-checks that variant. `--contexts N` runs up to N units of the same variant at once in each
-process, one thread and OpenDSS context each.
+checks that variant.
 
 ```bash
 uv run gridfm_datakit_distr generate scripts/config/csiro_feeder.yaml --data-dir data --processes 4
 ```
 
-The data do not depend on the number of processes or contexts, nor on the order of the units
+The data do not depend on the number of processes, nor on the order of the units
 ([reproducibility](scenarios.md#seeds-and-reproducibility)). Memory is per process:
 `manifest.json` records, for every unit, the peak resident memory of the process that ran it
 (`peak_rss_mib`); size `--processes` on a short run.
@@ -518,7 +517,7 @@ OPF labels and the Kron view add their own solves. Measure on a short run. For s
 - Run `generate` detached (`tmux`, `nohup`, a batch job). Ctrl-C, a killed worker or a crash stops
   it; every file is written to a temporary name and renamed, and `manifest.json` records each
   finished unit, so the same command resumes where it stopped.
-- `--processes` and `--contexts` may differ between the runs of a dataset, and a moved dataset
+- `--processes` may differ between the runs of a dataset, and a moved dataset
   resumes from its new `--data-dir`; any other change makes another dataset
   ([rules](cli.md#generate)). To grow a dataset, generate a new one: with the same seed it repeats
   the smaller dataset's draws and solutions ([Scenarios](scenarios.md#seeds-and-reproducibility)).

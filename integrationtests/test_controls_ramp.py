@@ -33,9 +33,12 @@ def test_a_scenario_unreachable_at_the_initial_taps_converges_after_the_ramp(
     data["settings"].update(num_processes=1)
     cfg = GenerationConfig.model_validate(data)
     job = executor.jobs_of(cfg, load_catalog())[0]
-    slot = executor._slot(0, executor.Task(job, 0, ()), cfg, None)
-    assert slot.runner is not None
-    o = slot.runner.run(27)
+    try:
+        runner = executor._slot(job, 0, cfg, None, "").runner
+        assert runner is not None
+        o = runner.run(27)
+    finally:
+        executor._init_worker(None)
     assert o.pf_status == "converged"
     assert o.n_off_setpoint == 0
     assert o.origin is not None

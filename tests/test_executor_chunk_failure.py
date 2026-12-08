@@ -23,10 +23,10 @@ def test_chunk_zero_fails_chunk_one_succeeds_then_resume(
     gives the dataset of a run without it."""
     real = executor._unit_tables
 
-    def failing(slot: Any, task: Any, unit: Any, cfg: Any, digest: str) -> Any:
+    def failing(slot: Any, unit: Any, *args: Any) -> Any:
         if (unit.network_idx, unit.variant_idx, unit.chunk) == (0, 0, 0):
             raise RuntimeError("boom")
-        return real(slot, task, unit, cfg, digest)
+        return real(slot, unit, *args)
 
     cat, out, clean = catalog(tmp_path), tmp_path / "out", tmp_path / "clean"
     generate(config(), clean, catalog=cat, root=tmp_path)

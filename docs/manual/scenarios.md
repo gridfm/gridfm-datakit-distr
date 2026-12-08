@@ -440,8 +440,7 @@ quantity drawn (loads, PV, source voltage and unbalance, tap jitter, …). Hence
   of the others unchanged.
 
 **On one machine**, the same config, seed and library versions give the same tables value for value
-whatever the number of processes and contexts, except the measured wall times (`t_solve_s`,
-`t_extract_s`, and `opf_meta.t_solve_s`); `manifest.json` also differs in its execution settings and
-peak memory. **Across machines** with identical library versions, the power-flow voltages agree
+whatever the number of processes, except the measured wall times (`t_solve_s`, `t_extract_s`,
+and `opf_meta.t_solve_s`); `manifest.json` also differs in its execution settings and peak memory. **Across machines** with identical library versions, the power-flow voltages agree
 within 1e-9 pu (measured between a desktop and a cluster node), not bit for bit; OPF labels:
 [OPF reproducibility](opf.md#reproducibility).

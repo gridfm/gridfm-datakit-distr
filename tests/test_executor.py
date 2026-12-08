@@ -1,4 +1,4 @@
-"""Tests for the executor: units, processes x contexts, manifest, resume."""
+"""Tests for the executor: units, processes, manifest, resume."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import ctypes
 import json
 import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +30,6 @@ from gridfm_datakit_distr.solve.executor import (
     GenerationError,
     generate,
     jobs_of,
-    plan_tasks,
     plan_units,
 )
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
@@ -124,16 +122,13 @@ def same_dataset(a: Path, b: Path) -> None:
 # ------------------------------------------------------------------------------------- planning
 
 
-def test_units_and_tasks(tmp_path: Path) -> None:
+def test_units(tmp_path: Path) -> None:
     cfg = config()
     jobs = jobs_of(cfg, catalog(tmp_path))
     assert [(j.network_idx, j.network.id) for j in jobs] == [(0, "t/feeder"), (1, "t/reg")]
     units = plan_units(cfg, jobs)
     assert len(units) == 2 * 2 * 3  # networks x variants x chunks (2 + 2 + 1 scenarios)
     assert [(u.chunk, u.first, u.stop) for u in units[:3]] == [(0, 0, 2), (1, 2, 4), (2, 4, 5)]
-    tasks = plan_tasks(units, jobs, 2)
-    assert [len(t.units) for t in tasks] == [2, 1] * 4  # never across variants
-    assert all(len({(u.network_idx, u.variant_idx) for u in t.units}) == 1 for t in tasks)
 
 
 # ----------------------------------------------------------------------------------- generation
@@ -196,11 +191,11 @@ def test_a_dataset(tmp_path: Path) -> None:
     assert card.startswith("# d\n")
 
 
-def test_the_same_dataset_with_processes_and_contexts(tmp_path: Path) -> None:
-    """The same dataset with (1 process, 1 context) and (4 processes, 2 contexts)."""
+def test_the_same_dataset_with_several_processes(tmp_path: Path) -> None:
+    """The same dataset with 1 process and with 4."""
     cat = catalog(tmp_path)
     generate(config(), tmp_path / "a", catalog=cat, root=tmp_path)
-    parallel = config(num_processes=4, contexts_per_process=2)
+    parallel = config(num_processes=4)
     generate(parallel, tmp_path / "b", catalog=cat, root=tmp_path)
     same_dataset(tmp_path / "a", tmp_path / "b")
 
@@ -209,16 +204,16 @@ def test_an_interrupted_run_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     """No duplicates, and the dataset of an uninterrupted run."""
     cat = catalog(tmp_path)
     generate(config(), tmp_path / "full", catalog=cat, root=tmp_path)
-    real = executor._run_unit
+    real = executor.run_unit
     calls: list[str] = []
 
-    def crashing(*args: Any) -> Any:
+    def crashing(unit: Any) -> Any:
         if len(calls) == 5:
             raise KeyboardInterrupt
-        calls.append(args[2].key)
-        return real(*args)
+        calls.append(unit.key)
+        return real(unit)
 
-    monkeypatch.setattr(executor, "_run_unit", crashing)
+    monkeypatch.setattr(executor, "run_unit", crashing)
     out = tmp_path / "resumed"
     with pytest.raises(KeyboardInterrupt):
         generate(config(), out, catalog=cat, root=tmp_path)
@@ -227,11 +222,11 @@ def test_an_interrupted_run_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.undo()
     rerun: list[str] = []
 
-    def counting(*args: Any) -> Any:
-        rerun.append(args[2].key)
-        return real(*args)
+    def counting(unit: Any) -> Any:
+        rerun.append(unit.key)
+        return real(unit)
 
-    monkeypatch.setattr(executor, "_run_unit", counting)
+    monkeypatch.setattr(executor, "run_unit", counting)
     generate(config(), out, catalog=cat, root=tmp_path)
     assert set(rerun).isdisjoint(done)  # done units are not run again
     same_dataset(tmp_path / "full", out)
@@ -240,9 +235,9 @@ def test_an_interrupted_run_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_an_interrupted_pool_stops_and_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ctrl-C with several processes: the queued tasks are cancelled, not run unrecorded."""
+    """Ctrl-C with several processes: the queued units are cancelled, not run unrecorded."""
     cat = catalog(tmp_path)
-    cfg = config(num_processes=2, chunk_size=1)  # 20 units, one task each
+    cfg = config(num_processes=2, chunk_size=1)  # 20 units
     real = executor._record
 
     def interrupted(*args: Any) -> None:
@@ -313,28 +308,31 @@ def test_the_first_manifest_written_lists_the_networks(
     assert [n["network_id"] for n in written[0]] == [j.network.id for j in jobs]
 
 
-def test_a_slot_is_rebuilt_for_another_job_of_the_same_network(
+def test_a_slot_serves_one_variant_of_one_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What a job carries beyond the network and the config (its DG capacity, substation, trip
-    settings) is part of the variant: a slot does not serve one job's variant to another."""
-    monkeypatch.setattr(executor, "_SLOTS", {})
+    """The units of a variant share its runner; another variant, another run (config hash or
+    cache) or the end of ``generate`` drops it."""
+    monkeypatch.setattr(executor, "_SLOT", None)
     cfg = config()
     job = jobs_of(cfg, catalog(tmp_path))[0]
-    first = executor._slot(0, executor.Task(job, 0, ()), cfg, tmp_path)
-    variant = first.variant
-    again = executor._slot(0, executor.Task(job, 0, ()), cfg, tmp_path)
-    assert again.variant is variant  # the same job: reused
-    other = executor._slot(0, executor.Task(replace(job, dg_kw=5.0), 0, ()), cfg, tmp_path)
-    assert other.variant is not variant
+    copy_root = tmp_path / "copy"
+    catalog(copy_root)
+    first = executor._slot(job, 0, cfg, tmp_path, "h")
+    assert executor._slot(job, 0, cfg, tmp_path, "h") is first  # the same variant: reused
+    for other in ((job, 1, cfg, tmp_path, "h"), (job, 0, cfg, tmp_path, "g"),
+                  (job, 0, cfg, copy_root, "h")):  # fmt: skip
+        assert executor._slot(*other).variant is not first.variant
+    generate(cfg, tmp_path / "out", catalog=catalog(tmp_path), root=tmp_path)
+    assert executor._SLOT is None
+    assert executor._WORKER is None
 
 
 def test_each_network_is_prepared_once_for_its_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The perturbation targets travel with the job: no worker task compiles the base network
-    again to collect them (each variant still compiles its own)."""
-    monkeypatch.setattr(executor, "_SLOTS", {})
+    """The perturbation targets travel with the job: no worker compiles the base network again
+    to collect them (each variant still compiles its own)."""
     calls: list[str] = []
 
     def counted(name: str) -> Any:
@@ -352,15 +350,50 @@ def test_each_network_is_prepared_once_for_its_targets(
     assert sorted(calls) == ["t/feeder", "t/reg"]
 
 
+def test_a_resume_does_not_prepare_a_done_network_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Network 0 done, network 1 pending: the resume prepares and sizes the DG of network 1 only,
+    reads network 0's passport back, and ends with the dataset of an uninterrupted run."""
+    data = copy.deepcopy(CONFIG)
+    data["der"] = {**data["der"], "dg": {"enabled": True}}
+    data["variants"]["n_variants"] = 1
+    cfg, cat = GenerationConfig.model_validate(data), catalog(tmp_path)
+    generate(cfg, tmp_path / "full", catalog=cat, root=tmp_path)
+    out = tmp_path / "out"
+    generate(cfg, out, catalog=cat, root=tmp_path)
+    stopped = Manifest.load(out)
+    for u in stopped.units.values():
+        if u.network_id == "t/reg":
+            stopped.finish(u, "pending")
+    calls: list[tuple[str, str]] = []
+
+    def counted(name: str) -> Any:
+        real = getattr(executor, name)
+
+        def call(network: Network, *args: Any, **kwargs: Any) -> Any:
+            calls.append((name, network.id))
+            return real(network, *args, **kwargs)
+
+        return call
+
+    for name in ("prepare_network", "dg_capacity"):
+        monkeypatch.setattr(executor, name, counted(name))
+    manifest = generate(cfg, out, catalog=cat, root=tmp_path)
+    assert sorted(calls) == [("dg_capacity", "t/reg"), ("prepare_network", "t/reg")]
+    assert {u.status for u in manifest.units.values()} == {"done"}
+    same_dataset(tmp_path / "full", out)
+
+
 def test_failed_units_are_recorded_without_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = executor._unit_tables
 
-    def failing(slot: Any, task: Any, unit: Any, cfg: Any, digest: str) -> Any:
-        if task.job.network.id == "t/reg":
+    def failing(slot: Any, unit: Any, *args: Any) -> Any:
+        if unit.network_id == "t/reg":
             raise RuntimeError("boom")
-        return real(slot, task, unit, cfg, digest)
+        return real(slot, unit, *args)
 
     cat, out = catalog(tmp_path), tmp_path / "out"
     generate(config(), out, catalog=cat, root=tmp_path)

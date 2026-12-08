@@ -2,8 +2,8 @@
 and the work units with their status. Written atomically after every change.
 
 ``config_hash`` covers what determines the data: the resolved config without the execution
-settings (``data_dir``, ``num_processes``, ``contexts_per_process``, ``overwrite``). A run with
-another hash is a different dataset (resume needs the same hash).
+settings (``data_dir``, ``num_processes``, ``overwrite``). A run with another hash is a different
+dataset (resume needs the same hash).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from gridfm_datakit_distr.io.schema import SCHEMA_VERSION
 
 UnitStatus = Literal["pending", "done", "failed"]
 MANIFEST = "manifest.json"
-EXECUTION_ONLY = ("data_dir", "num_processes", "contexts_per_process", "overwrite")
+EXECUTION_ONLY = ("data_dir", "num_processes", "overwrite")
 
 
 def config_hash(config: dict[str, Any]) -> str:

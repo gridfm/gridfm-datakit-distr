@@ -49,7 +49,6 @@ settings:
   data_dir: ./data
   seed: 42
   num_processes: 4
-  contexts_per_process: 1
   chunk_size: 500
   residual_sample_rate: 0.01
   overwrite: false

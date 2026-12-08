@@ -540,7 +540,7 @@ def test_the_specs_of_a_dataset_evaluate_its_labels(tmp_path: Path) -> None:
         OPFScenarioSpec.from_dataset(reader, [max(ids) + 1])
     (job,) = executor.jobs_of(cfg, catalog)
     try:
-        runner = executor._slot(99, executor.Task(job, 0, ()), cfg, tmp_path).runner
+        runner = executor._slot(job, 0, cfg, tmp_path, "").runner
         assert runner is not None
         source = read_source(runner.ctx, runner.model)
         for sc in reader.scenarios(labelled):
@@ -560,4 +560,4 @@ def test_the_specs_of_a_dataset_evaluate_its_labels(tmp_path: Path) -> None:
             assert e.dispatch == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             assert abs(e.objective_gap_rel) <= 1e-6, e.objective_gap_abs
     finally:
-        executor._SLOTS.pop(99, None)
+        executor._init_worker(None)

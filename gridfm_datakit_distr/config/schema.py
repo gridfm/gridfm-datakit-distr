@@ -925,10 +925,9 @@ class Views(_Config):
 
 
 class Settings(_Config):
-    """How the run is executed and written. `data_dir`, `num_processes`, `contexts_per_process`
-    and `overwrite` are execution-only: the dataset does not depend on them, they are outside the
-    config hash, and `generate` overrides them with `--data-dir`, `--processes`, `--contexts` and
-    `--overwrite`."""
+    """How the run is executed and written. `data_dir`, `num_processes` and `overwrite` are
+    execution-only: the dataset does not depend on them, they are outside the config hash, and
+    `generate` overrides them with `--data-dir`, `--processes` and `--overwrite`."""
 
     data_dir: str = Field(
         default="./data",
@@ -941,7 +940,7 @@ class Settings(_Config):
         description="Root of the seed tree. Every draw is keyed by the seed, the network id, the "
         "variant and scenario indices and the quantity, never by the order of work: on one "
         "machine the same config, seed and versions give the same tables, but for the measured "
-        "wall times, for any number of processes and contexts ([Scenarios](scenarios.md), "
+        "wall times, for any number of processes ([Scenarios](scenarios.md), "
         "Reproducibility in [OPF labels](opf.md)); a network's draws do not depend on the other "
         "networks selected; more variants or scenarios keep the existing ones; changing one "
         "quantity's spec does not shift the draws of another.",
@@ -951,13 +950,6 @@ class Settings(_Config):
         ge=1,
         description="Worker processes; null: one per CPU core (`os.cpu_count()`); 1: in the "
         "main process.",
-    )
-    contexts_per_process: int = Field(
-        default=1,
-        ge=1,
-        description="Threads per process, each with its own OpenDSS context and one chunk of the "
-        "same variant: more than 1 helps only when a variant has several chunks "
-        "(`n_scenarios_per_variant` > `chunk_size`).",
     )
     chunk_size: int = Field(
         default=500,

@@ -63,8 +63,8 @@ cache.
 - Units are SI unless the key's name says otherwise (`_pu`, `kwp` in kW).
 
 **Dataset identity.** The dataset's `manifest.json` stores the resolved config, every default
-filled in; its `config_hash` covers every key except `settings.data_dir`, `num_processes`,
-`contexts_per_process` and `overwrite`. When `generate` resumes, refuses or overwrites a dataset:
+filled in; its `config_hash` covers every key except `settings.data_dir`, `num_processes` and
+`overwrite`. When `generate` resumes, refuses or overwrites a dataset:
 [Command-line reference](cli.md#generate).
 
 ## Value specs
@@ -401,17 +401,15 @@ positive-sequence view is not one: ``export-posseq`` computes it from a dataset.
 
 ## `settings`
 
-How the run is executed and written. `data_dir`, `num_processes`, `contexts_per_process`
-and `overwrite` are execution-only: the dataset does not depend on them, they are outside the
-config hash, and `generate` overrides them with `--data-dir`, `--processes`, `--contexts` and
-`--overwrite`.
+How the run is executed and written. `data_dir`, `num_processes` and `overwrite` are
+execution-only: the dataset does not depend on them, they are outside the config hash, and
+`generate` overrides them with `--data-dir`, `--processes` and `--overwrite`.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `settings.data_dir` | string of at least 1 character | `./data` | Parent directory of the dataset, `<data_dir>/<dataset_name>`; a relative path is relative to the working directory. |
-| `settings.seed` | integer ≥ 0 | required | Root of the seed tree. Every draw is keyed by the seed, the network id, the variant and scenario indices and the quantity, never by the order of work: on one machine the same config, seed and versions give the same tables, but for the measured wall times, for any number of processes and contexts ([Scenarios](scenarios.md), Reproducibility in [OPF labels](opf.md)); a network's draws do not depend on the other networks selected; more variants or scenarios keep the existing ones; changing one quantity's spec does not shift the draws of another. |
+| `settings.seed` | integer ≥ 0 | required | Root of the seed tree. Every draw is keyed by the seed, the network id, the variant and scenario indices and the quantity, never by the order of work: on one machine the same config, seed and versions give the same tables, but for the measured wall times, for any number of processes ([Scenarios](scenarios.md), Reproducibility in [OPF labels](opf.md)); a network's draws do not depend on the other networks selected; more variants or scenarios keep the existing ones; changing one quantity's spec does not shift the draws of another. |
 | `settings.num_processes` | integer ≥ 1 or null | null | Worker processes; null: one per CPU core (`os.cpu_count()`); 1: in the main process. |
-| `settings.contexts_per_process` | integer ≥ 1 | `1` | Threads per process, each with its own OpenDSS context and one chunk of the same variant: more than 1 helps only when a variant has several chunks (`n_scenarios_per_variant` > `chunk_size`). |
 | `settings.chunk_size` | integer ≥ 1 | `500` | Scenarios per work unit: one Parquet part per scenario table, the unit of scheduling, resume and failure, held in memory until written. |
 | `settings.residual_sample_rate` | number ≥ 0 and ≤ 1 | `0.01` | Share of converged scenarios whose full Kirchhoff (KCL) residual is computed and stored in `scenario_meta.residual_rel` (null elsewhere), chosen by a hash of the scenario id; it never changes a status. |
 | `settings.overwrite` | boolean | `false` | Delete and regenerate the dataset in `<data_dir>/<dataset_name>` when it has another config hash or versions; `false` refuses. A directory that is not a dataset (no `manifest.json`) is never touched. |

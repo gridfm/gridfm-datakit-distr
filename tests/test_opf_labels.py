@@ -619,7 +619,6 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
     """A regulated network meets a new state in most scenarios: the labeller keeps only the most
     recent states' problems, and a rebuilt problem gives the same labels."""
     from gridfm_datakit_distr.opf import labels
-    from gridfm_datakit_distr.solve import executor
     from tests.test_executor import CONFIG as EXECUTOR_CONFIG
     from tests.test_executor import catalog as executor_catalog
 
@@ -638,7 +637,6 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
         sizes.append(len(self._problems))
         return problem
 
-    monkeypatch.setattr(executor, "_SLOTS", {})  # a new labeller, not the first run's
     monkeypatch.setattr(labels, "MAX_CACHED_PROBLEMS", 1, raising=False)
     monkeypatch.setattr(labels.OPFLabeller, "_problem", recording)
     generate(cfg, tmp_path / "b", catalog=cat, root=tmp_path)
