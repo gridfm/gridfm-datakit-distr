@@ -224,6 +224,23 @@ def test_violations_and_report(dataset: Path) -> None:
     assert {"voltage.png", "vuf.png", "neutral_voltage.png"} <= figures
 
 
+def test_the_report_keeps_count_arrays_on_one_line(
+    dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``stats.json`` parses to what ``json.dumps(indent=1)`` gives, in a few lines: each list of
+    numbers (the histograms' counts) on one line, not one line per bin."""
+    from gridfm_datakit_distr.stats import physics as module
+
+    stats = physics(dataset, 0.94, 1.10)
+    text = write_report(tmp_path, stats, 0.94, 1.10).read_text(encoding="utf-8")
+    monkeypatch.setattr(module, "_json", lambda data: json.dumps(data, indent=1))
+    old = write_report(tmp_path, stats, 0.94, 1.10).read_text(encoding="utf-8")
+    assert json.dumps(json.loads(text)) == json.dumps(json.loads(old))  # NaN-safe equality
+    assert len(old.splitlines()) > 10_000  # one line per bin
+    assert len(text.splitlines()) < 200
+    assert '"voltage_limits_pu": [0.94,1.1],' in text
+
+
 def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
     """The statistics' transformer loading of a scenario is the per-phase loading the OPF bounds
     (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`)."""

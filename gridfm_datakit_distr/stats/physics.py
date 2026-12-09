@@ -423,8 +423,21 @@ def write_report(
     if opf:
         data["opf"] = {nid: o.to_dict() for nid, o in sorted(opf.items())}
     path = root / "stats" / "stats.json"
-    atomic_write_text(path, json.dumps(data, indent=1) + "\n")
+    atomic_write_text(path, _json(data) + "\n")
     return path
+
+
+def _json(value: Any, indent: str = "") -> str:
+    """``json.dumps(value, indent=1)`` with each list of numbers on one line: the histograms'
+    counts take a line each, not one per bin."""
+    inner = indent + " "
+    if isinstance(value, dict) and value:
+        items = [f"{inner}{json.dumps(str(k))}: {_json(v, inner)}" for k, v in value.items()]
+        return "{\n" + ",\n".join(items) + f"\n{indent}}}"
+    if isinstance(value, list | tuple) and not all(isinstance(x, int | float) for x in value):
+        items = [inner + _json(v, inner) for v in value]
+        return "[\n" + ",\n".join(items) + f"\n{indent}]"
+    return json.dumps(value, separators=(",", ":"))
 
 
 def report_text(stats: dict[str, NetworkStats]) -> str:
