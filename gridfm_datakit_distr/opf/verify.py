@@ -118,7 +118,7 @@ def verify(
         if solved is None:
             return Verification(False, "power flow not converged", False, np.nan, np.nan, None)
         v, report = solved
-        hold = _controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
+        hold = controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
     base_v = model.base_v()
     dv = voltage_gap(v, result.v, base_v, bounds.conventional)
     excess_max = voltage_excess(model, v, bounds.pairs, bounds.vpn_lo_v, bounds.vpn_hi_v)
@@ -174,9 +174,9 @@ def voltage_gap(
     return float(np.max(np.abs(gap) / base_v))
 
 
-def _controls_hold(ctx: DssContext, variant_id: str) -> bool:
-    """Whether the controls keep the frozen state at the solved dispatch: one more solve with
-    ``ControlMode=STATIC`` from it, then the frozen state and ``ControlMode=OFF`` back."""
+def controls_hold(ctx: DssContext, variant_id: str) -> bool:
+    """Whether the controls keep the frozen state at the dispatch ``ctx`` holds: one more solve
+    with ``ControlMode=STATIC`` from it, then the frozen state and ``ControlMode=OFF`` back."""
     frozen = read_state(ctx, variant_id, "as_is")
     try:
         ctx.command(f"Set ControlMode=STATIC MaxControlIter={MAX_CONTROL_ITER}")

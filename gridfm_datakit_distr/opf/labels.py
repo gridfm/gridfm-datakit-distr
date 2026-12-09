@@ -6,8 +6,8 @@ states), solves it from a flat start and, if solved, verifies the dispatch in Op
 runner's context, which still holds the scenario. Every scenario gets a row (outputs.md §8):
 
 - the Ipopt status of the solve (``Solve_Succeeded`` is a label);
-- ``fixed_feasible`` for a class-A scenario with nothing free: its power flow is the label, verified
-  in OpenDSS, with no NLP built or solved;
+- ``fixed_feasible`` for a class-A scenario with nothing free: its power flow is the label, already
+  solved and checked in OpenDSS, with no NLP built or solved and no second solve;
 - ``not_supported`` with the reason, for a network outside the OPF's scope (opf.md);
 - ``no_pf_label`` for a scenario without a power-flow label (not solved);
 - ``error`` with the exception, if building, solving or verifying raised.
@@ -60,7 +60,8 @@ from gridfm_datakit_distr.opf.support import (
     transformer_loading,
     unsupported_reason,
 )
-from gridfm_datakit_distr.opf.verify import Verification, verify
+from gridfm_datakit_distr.opf.verify import Verification, controls_hold, verify
+from gridfm_datakit_distr.scenarios.controls import has_controls
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner
 
 ACTIVE_REL = 1e-6
@@ -237,7 +238,11 @@ class OPFLabeller:
             dg_q_var=np.zeros(n_dg),
             pv_s_rated_va=self.s_rated_va,
         )
-        check = verify(self.runner.ctx, model, self.bounds, result)
+        # No second solve: o is OpenDSS's converged solution at its setpoints, every PV unit and DG
+        # at zero in the context, and class A checked every bound on o.v, more tightly than verify.
+        ctx = self.runner.ctx
+        hold = controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
+        check = Verification(True, None, True, 0.0, 0.0, hold)
         active = self._active(self.bounds, o.v, model)
         return OPFRow(
             o.scenario_id, FIXED_FEASIBLE, "A", None, result, check, 0.0, costs, q_max, active,

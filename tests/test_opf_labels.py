@@ -30,6 +30,7 @@ from gridfm_datakit_distr.opf.labels import (
     OPFRow,
 )
 from gridfm_datakit_distr.opf.problem import SOLVED
+from gridfm_datakit_distr.opf.verify import Verification
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
 from tests.circuits import dg_catalog
@@ -206,6 +207,90 @@ def test_a_variant_without_pv_is_labelled_without_a_solve(
     assert nodes.column("v_re").equals(pf.column("v_re"))  # the power flow's voltages
     # with nothing to dispatch, the objective is the power the source delivers in the power flow
     assert all(np.isfinite(r["objective"]) and r["objective"] > 0 for r in opf)
+
+
+def spy_fixed_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[tuple[Verification, Verification, int]], Counter[str]]:
+    """While ``generate`` runs: per ``fixed_feasible`` row, its verification, ``verify``'s of the
+    same dispatch afterwards (re-solved in OpenDSS) and the OpenDSS solves ``label`` made; and
+    the ``solved_dispatch`` calls made inside ``label`` (``counts["dispatch"]``)."""
+    from gridfm_datakit_distr.engine.context import DssContext
+    from gridfm_datakit_distr.opf import verify as verify_module
+
+    counts = Counter[str]()
+    real_solve, real_dispatch, real_label = (
+        DssContext.solve, verify_module.solved_dispatch, OPFLabeller.label,
+    )  # fmt: skip
+
+    def solve(self: DssContext) -> Any:
+        counts["solve"] += 1
+        return real_solve(self)
+
+    def dispatch(*args: Any, **kwargs: Any) -> Any:
+        counts["dispatch"] += counts["inside"]
+        return real_dispatch(*args, **kwargs)
+
+    seen: list[tuple[Verification, Verification, int]] = []
+
+    def label(self: OPFLabeller, o: ScenarioOutcome) -> OPFRow:
+        before = counts["solve"]
+        counts["inside"] = 1
+        try:
+            row = real_label(self, o)
+        finally:
+            counts["inside"] = 0
+        n_solves = counts["solve"] - before
+        if row.status == FIXED_FEASIBLE and row.result is not None and row.verification:
+            model = self.runner.state_model(str(o.state_id))
+            ref = verify_module.verify(self.runner.ctx, model, self.bounds, row.result)
+            seen.append((row.verification, ref, n_solves))
+        return row
+
+    monkeypatch.setattr(DssContext, "solve", solve)
+    monkeypatch.setattr(verify_module, "solved_dispatch", dispatch)
+    monkeypatch.setattr(OPFLabeller, "label", label)
+    return seen, counts
+
+
+def test_a_fixed_label_is_not_solved_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without controls, a ``fixed_feasible`` row costs no OpenDSS solve: the power flow is
+    already OpenDSS's solution at the dispatch, and its verification is what ``verify`` finds."""
+    seen, counts = spy_fixed_rows(monkeypatch)
+    data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"]})
+    generate(data, tmp_path / "out", catalog=catalog(tmp_path), root=tmp_path)
+    assert len(seen) == 8
+    assert counts["dispatch"] == 0
+    for check, ref, n_solves in seen:
+        assert n_solves == 0
+        assert check == Verification(True, None, True, 0.0, 0.0, None)
+        assert (ref.verified, ref.controls_hold, ref.max_bound_excess_pu) == (True, None, 0.0)
+        assert ref.max_dv_pu <= 1e-12
+
+
+def test_a_fixed_label_on_a_regulated_network_reports_controls_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With regulators, a ``fixed_feasible`` row's only solve is the controls' check, and it finds
+    what ``verify`` finds after re-solving the dispatch."""
+    from tests.test_executor import CONFIG as EXECUTOR_CONFIG
+    from tests.test_executor import catalog as executor_catalog
+
+    seen, counts = spy_fixed_rows(monkeypatch)
+    data = copy.deepcopy(EXECUTOR_CONFIG)
+    data["labels"] = {"opf": {"enabled": True}}
+    data["networks"] = {"include": ["t/reg"]}
+    data["der"] = {"pv": {"penetration": 0.0}}
+    generate(GenerationConfig.model_validate(data), tmp_path / "out",
+             catalog=executor_catalog(tmp_path), root=tmp_path)  # fmt: skip
+    assert seen
+    assert counts["dispatch"] == 0
+    for check, ref, n_solves in seen:
+        assert n_solves == 1  # ControlMode=STATIC, the controls' check
+        assert isinstance(check.controls_hold, bool)
+        assert check == Verification(True, None, True, 0.0, 0.0, ref.controls_hold)
+        assert (ref.verified, ref.max_bound_excess_pu) == (True, 0.0)
+        assert ref.max_dv_pu <= 1e-12
 
 
 @pytest.mark.parametrize(
