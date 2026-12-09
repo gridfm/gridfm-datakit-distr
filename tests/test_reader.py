@@ -178,6 +178,45 @@ def test_a_state_stores_only_its_changes(dataset: Path) -> None:
     assert changed  # t/reg's settled taps differ from the compiled ones
 
 
+def test_a_variant_is_read_once_for_its_states(
+    dataset: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``variant`` then ``state_model`` of its scenarios: one ``VariantTables`` and one read of
+    ``variants/nodes`` per variant, and the same models as a ``VariantTables`` given the states."""
+    from gridfm_datakit_distr.io import reader as reader_module
+
+    built: Counter[str] = Counter()
+    nodes: Counter[str] = Counter()
+    real_init, real_part = reader_module.VariantTables.__init__, reader_module._part
+
+    def init(self: VariantTables, root: Path, key: str, variant_id: str, *args: Any) -> None:
+        built[variant_id] += 1
+        real_init(self, root, key, variant_id, *args)
+
+    def part(root: Path, table: str, key: str) -> Any:
+        nodes[key] += table == "variants/nodes"
+        return real_part(root, table, key)
+
+    monkeypatch.setattr(reader_module.VariantTables, "__init__", init)
+    monkeypatch.setattr(reader_module, "_part", part)
+    reader = DatasetReader(dataset)
+    scenarios = [sc for sc in reader.scenarios(reader.meta.column("scenario_id").to_pylist())
+                 if sc.state_id is not None]  # fmt: skip
+    for sc in scenarios:
+        model = reader.state_model(sc)
+        assert model is reader.state_model(sc)
+    variants = {sc.variant.variant_id for sc in scenarios}
+    assert len(variants) >= 2
+    assert dict(built) == dict.fromkeys(variants, 1)
+    assert sorted(nodes.values()) == [1] * len(variants)
+    monkeypatch.undo()
+    yprim_state = read_states(dataset, "states/yprim_state")
+    for sc in scenarios:
+        key = sc.variant.part_key
+        expected = VariantTables(dataset, key, sc.variant.variant_id, yprim_state)
+        assert (reader.state_model(sc).ybus() != expected.model(sc.state_id).ybus()).nnz == 0
+
+
 def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:
     """No ids, or only ids without node results (failed power flows): no voltages, no error."""
     assert list(DatasetReader(dataset).scenarios([])) == []

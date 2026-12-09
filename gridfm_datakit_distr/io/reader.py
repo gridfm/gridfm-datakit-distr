@@ -130,22 +130,35 @@ class VariantTables:
         self, root: Path, key: str, variant_id: str, yprim_state: pa.Table | None = None
     ) -> None:
         """``key``: the variant's part key (:func:`part_key`); ``yprim_state``: the variant's
-        ``states/yprim_state`` (:func:`read_states`), None to rebuild without states."""
-        self.variant_id = variant_id
+        ``states/yprim_state`` (:func:`read_states`), None to read it from ``root`` when a state
+        is first asked for."""
+        self.root, self.key, self.variant_id = root, key, variant_id
         self.tables = {name: _part(root, name, key) for name in VARIANT_TABLES}
         self._base: ElectricalModel | None = None
+        self._states_read = yprim_state is not None
         self._state_rows: dict[str, pa.Table] | None = None
-        if yprim_state is not None:  # cut once per variant: filtering per state is quadratic
-            mine = yprim_state.filter(pc.equal(yprim_state["variant_id"], pa.scalar(variant_id)))
-            self._state_rows = rows_by_key(mine, "state_id")
+        """Each state's ``states/yprim_state`` rows; None until read, or with none stored."""
+        if yprim_state is not None:
+            self._state_rows = self._rows_of(yprim_state)
+
+    def _rows_of(self, yprim_state: pa.Table) -> dict[str, pa.Table]:
+        # cut once per variant: filtering per state is quadratic
+        mine = yprim_state.filter(pc.equal(yprim_state["variant_id"], pa.scalar(self.variant_id)))
+        return rows_by_key(mine, "state_id")
 
     def model(self, state_id: str | None = None) -> ElectricalModel:
         """The model at ``state_id``, with the tap-dependent Yprims of that state; without a state
-        (or without ``yprim_state``) the tap-dependent elements have none. Rebuilt from the
-        tables once; a state only replaces the tap-dependent Yprims."""
+        (or without a stored ``states/yprim_state``) the tap-dependent elements have none.
+        Rebuilt from the tables once; a state only replaces the tap-dependent Yprims."""
         if self._base is None:
             self._base = from_tables(self.tables, self.variant_id)
-        if state_id is None or self._state_rows is None:
+        if state_id is None:
+            return self._base
+        if not self._states_read:
+            self._states_read = True
+            stored = read_states(self.root, YPRIM_STATE, key=self.key)
+            self._state_rows = None if stored is None else self._rows_of(stored)
+        if self._state_rows is None:
             return self._base
         return with_state_yprims(self._base, self._state_rows.get(state_id), state_id)
 
@@ -282,12 +295,10 @@ class DatasetReader:
         variant, state_id = scenario.variant, scenario.state_id
         if state_id is None:
             return variant.model
-
-        def tables() -> VariantTables:
-            states = read_states(self.root, YPRIM_STATE, key=variant.part_key)
-            return VariantTables(self.root, variant.part_key, variant.variant_id, states)
-
-        stored = self._tables.get_or_set(variant.variant_id, tables)
+        stored = self._tables.get_or_set(  # variant()'s, unless dropped since
+            variant.variant_id,
+            lambda: VariantTables(self.root, variant.part_key, variant.variant_id),
+        )
         return self._models.get_or_set(
             (variant.variant_id, state_id), lambda: stored.model(state_id)
         )
@@ -301,7 +312,11 @@ class DatasetReader:
         mine = self.meta.filter(pc.equal(self.meta["variant_id"], pa.scalar(variant_id)))
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
-        model = VariantTables(self.root, key, variant_id).model()
+        # shared with state_model, which reads the states on first use
+        stored = self._tables.get_or_set(
+            variant_id, lambda: VariantTables(self.root, key, variant_id)
+        )
+        model = stored.model()
         y_base = (
             schema.VARIANT_YBUS.empty_table()
             if self._whole_states
