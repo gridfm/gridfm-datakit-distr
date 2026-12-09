@@ -21,6 +21,7 @@ from gridfm_datakit_distr.evaluation.opf import (
     aggregate_opf,
     dispatch_error,
     evaluate_opf_dispatch,
+    evaluate_opf_scenario,
 )
 from gridfm_datakit_distr.evaluation.splits import (
     OPF_LABEL_STATUSES,
@@ -50,6 +51,7 @@ __all__ = [
     "aggregate_pf",
     "dispatch_error",
     "evaluate_opf_dispatch",
+    "evaluate_opf_scenario",
     "evaluate_pf_scenario",
     "make_splits",
     "read_splits",

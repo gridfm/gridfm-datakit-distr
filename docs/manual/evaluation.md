@@ -1,9 +1,10 @@
 # Evaluation
 
 How to split a dataset for a benchmark and score predictions against its labels:
-`gridfm_datakit_distr.evaluation`. The splits and the power-flow metrics read the stored tables
-and import neither OpenDSS nor CasADi; the OPF metrics solve a power flow in OpenDSS. Baseline
-models are out of scope for this repository: it provides the protocol, not the models.
+`gridfm_datakit_distr.evaluation`. The splits, the power-flow metrics and the OPF metrics of
+`evaluate_opf_scenario` read the stored tables and import neither OpenDSS nor CasADi;
+`evaluate_opf_dispatch` solves the OPF's power flow in OpenDSS. Baseline models are out of scope
+for this repository: it provides the protocol, not the models.
 
 ## Splits
 
@@ -122,8 +123,8 @@ print(json.dumps(aggregate_pf(evaluations).to_dict(), indent=1))
 ## OPF metrics
 
 A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit and dispatchable
-generator, W and var) is checked by an OpenDSS power flow, as the labels are
-([OPF labels](opf.md)). `evaluate_opf_dispatch` sets the dispatch on an engine context that holds
+generator, W and var) is checked by a power flow: in OpenDSS, as the labels are
+([OPF labels](opf.md)), or on the stored tables. `evaluate_opf_dispatch` sets the dispatch on an engine context that holds
 the scenario (loads, storage set-points and source voltage set, controls frozen, the label
 tolerance), solves with the controls off, measures the solution, and gives the generators back
 their outputs. `OPFScenarioSpec` holds what the scenario's OPF needs, all of it stored in the
@@ -142,6 +143,30 @@ not store the NLP's power base: `s_base_va` is None (set it with `dataclasses.re
 engine context must hold the scenario as stored, its source voltage included
 (`scenario_meta.source_v_pu`, float32): at the unrounded value a stiff source delivers about
 1 W more or less, and the objective moves with it.
+
+`evaluate_opf_scenario` scores a dispatch without OpenDSS. It sets the dispatch on a stored
+scenario (`DatasetReader.scenarios`; loads and storage as stored), solves the power flow on the
+admittance of the scenario's network state with the stored source, as the closed loop does
+(`validate.closed_loop.fixed_point`), and measures the solution as `evaluate_opf_dispatch` does.
+The fixed point holds every load and generator at constant power, so `setpoints_ok` is true
+whenever it converges: OpenDSS's switch to constant impedance below `vminpu` has no counterpart
+here. On the test networks the two agree within 1e-6 pu on the excesses and 1e-5 of the
+objective. As for the power-flow metrics, pass the model at the scenario's network state
+(`model_at_state`) for a variant with regulated transformers.
+
+```python
+from gridfm_datakit_distr.evaluation import OPFScenarioSpec, aggregate_opf, evaluate_opf_scenario
+
+test_opf = opf_splits.filter(pc.equal(opf_splits["split"], "test"))["scenario_id"].to_pylist()
+specs = OPFScenarioSpec.from_dataset(reader, test_opf)
+evaluations = []
+for sc in reader.scenarios(test_opf):
+    spec = specs[sc.scenario_id]
+    predicted = predict_dispatch(sc, spec)  # your model: an OPFDispatch, in the spec's unit order
+    model = reader.state_model(sc)
+    evaluations.append(evaluate_opf_scenario(sc, spec, predicted, model_at_state=model))
+print(json.dumps(aggregate_opf(evaluations).to_dict(), indent=1))
+```
 
 Per scenario (`OPFScenarioEvaluation`):
 

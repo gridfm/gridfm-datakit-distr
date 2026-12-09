@@ -1,10 +1,11 @@
-"""OPF evaluation metrics: a predicted dispatch checked by an OpenDSS power flow.
+"""OPF evaluation metrics: a predicted dispatch checked by a power flow.
 
 The predicted set-points of the PV units and dispatchable generators are set on a context that
 holds the scenario (loads, storage set-points and source voltage set, controls frozen, the label
-tolerance), the power flow is solved with the controls off, and the solution is measured
-against the OPF's bounds (:mod:`gridfm_datakit_distr.opf.problem`), each as an excess per unit
-(0 within the bound):
+tolerance) and the power flow is solved with the controls off (:func:`evaluate_opf_dispatch`),
+or set on a stored scenario and solved on its tables without OpenDSS
+(:func:`evaluate_opf_scenario`); the solution is measured against the OPF's bounds
+(:mod:`gridfm_datakit_distr.opf.problem`), each as an excess per unit (0 within the bound):
 
 - voltage: ``|V_p - V_n|`` outside ``[vmin_pu, vmax_pu]`` of the pair's nominal voltage
   (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`), per unit of that voltage;
@@ -29,14 +30,14 @@ generators, compared with the label's: gaps are signed, negative when the predic
 The dispatch error needs no power flow (:func:`dispatch_error`).
 
 Importing this module imports neither the engine nor CasADi; :func:`evaluate_opf_dispatch`
-needs an engine context.
+needs an engine context, :func:`evaluate_opf_scenario` does not.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -45,7 +46,7 @@ import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, to_plain
-from gridfm_datakit_distr.io.reader import rows_by_key
+from gridfm_datakit_distr.io.reader import ScenarioData, rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.support import (
@@ -59,6 +60,7 @@ from gridfm_datakit_distr.opf.support import (
     voltage_excess,
     vpn_bounds,
 )
+from gridfm_datakit_distr.validate.closed_loop import fixed_point
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.engine.context import DssContext
@@ -289,8 +291,8 @@ def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: flo
 
 @dataclass(frozen=True, slots=True)
 class OPFScenarioEvaluation:
-    """One predicted dispatch after an OpenDSS power flow (excesses per unit, NaN where the
-    power flow did not converge; the objective in the label's units)."""
+    """One predicted dispatch after a power flow (excesses per unit, NaN where the power flow
+    did not converge; the objective in the label's units)."""
 
     converged: bool
     setpoints_ok: bool
@@ -325,26 +327,93 @@ def evaluate_opf_dispatch(
     model without the Yprim of an enabled power-delivery element."""
     from gridfm_datakit_distr.opf.verify import solved_dispatch  # needs the engine
 
+    _check_inputs(model, spec, predicted)
+    names = spec.pv_names + spec.dg_names
+    with solved_dispatch(ctx, model, names, predicted.p_w, predicted.q_var) as solved:
+        pass
+    if solved is None:
+        return _score(model, source, spec, predicted, None, False, tol_pu)
+    v, report = solved
+    return _score(model, source, spec, predicted, v, report.passes(), tol_pu)
+
+
+def evaluate_opf_scenario(
+    scenario: ScenarioData,
+    spec: OPFScenarioSpec,
+    predicted: OPFDispatch,
+    *,
+    model_at_state: ElectricalModel | None = None,
+    tol_pu: float = TOLERANCE_PU,
+) -> OPFScenarioEvaluation:
+    """Evaluate ``predicted`` in a stored scenario (``DatasetReader.scenarios``) without OpenDSS:
+    the scenario's draws with the PV units and generators of ``spec`` at the dispatch (storage
+    and loads as stored), solved by
+    :func:`~gridfm_datakit_distr.validate.closed_loop.fixed_point` on the admittance of its
+    network state and the stored source, then measured as :func:`evaluate_opf_dispatch` does.
+    The fixed point keeps every load and generator at constant power, so ``setpoints_ok`` is
+    True whenever it converges: OpenDSS's switch to constant impedance below ``vminpu`` has no
+    counterpart here. ``model_at_state`` is the model at the scenario's network state
+    (``DatasetReader.state_model``), required when the variant has tap-dependent elements;
+    the variant's model by default. The source voltage is the scenario's, as stored (float32),
+    which :meth:`OPFScenarioSpec.from_dataset` also reads. ``ValueError`` on dispatches of the
+    wrong size, a model without the Yprim of an enabled power-delivery element, a unit of
+    ``spec`` that is not a load or generator of the variant, a scenario without a network state
+    or source voltage, or a spec whose source differs from the scenario's."""
+    model = model_at_state if model_at_state is not None else scenario.variant.model
+    _check_inputs(model, spec, predicted)
+    if scenario.y_state is None or scenario.source_e is None:
+        raise ValueError(f"scenario {scenario.scenario_id} has no state or no source voltage")
+    stored = (scenario.source_v_pu, scenario.source_u2 or 0.0, scenario.source_u2_angle_rad)
+    if stored != (spec.source_v_pu, spec.source_u2, spec.source_u2_angle_rad):
+        raise ValueError(f"scenario {scenario.scenario_id}: the spec's source differs from the "
+                         "scenario's")  # fmt: skip
+    var = scenario.variant
+    units = {e.name: e.idx for e in model.elements if e.idx in var.branches}
+    unknown = [n for n in spec.pv_names + spec.dg_names if n not in units]
+    if unknown:
+        raise ValueError(f"{var.variant_id}: {', '.join(unknown[:3])} not a load or generator "
+                         "of the variant")  # fmt: skip
+    drawn = dict(scenario.s_drawn)  # drawn power: a generator's is minus its output
+    for name, p, q in zip(spec.pv_names + spec.dg_names, predicted.p_w, predicted.q_var,
+                          strict=True):  # fmt: skip
+        drawn[units[name]] = -complex(p, q)
+    source = Source(nodes=var.source_nodes, y_s=var.y_s, e_v=var.e_v)
+    try:
+        v, _ = fixed_point(replace(scenario, s_drawn=drawn))
+    except ValueError:  # no fixed point, or a unit drawing power with no voltage across it
+        return _score(model, source, spec, predicted, None, False, tol_pu)
+    return _score(model, source, spec, predicted, v, True, tol_pu)
+
+
+def _check_inputs(model: ElectricalModel, spec: OPFScenarioSpec, predicted: OPFDispatch) -> None:
     _check(spec, predicted, "predicted")
     _check(spec, spec.label_dispatch, "label_dispatch")
     missing = [e.name for e in model.elements if e.enabled and e.is_pd and e.yprim is None]
     if missing:
         raise ValueError(f"{model.variant_id}: no Yprim for {', '.join(missing[:3])}: pass the "
                          "model at the scenario's network state")  # fmt: skip
-    names = spec.pv_names + spec.dg_names
-    with solved_dispatch(ctx, model, names, predicted.p_w, predicted.q_var) as solved:
-        pass
+
+
+def _score(
+    model: ElectricalModel,
+    source: Source,
+    spec: OPFScenarioSpec,
+    predicted: OPFDispatch,
+    v: NDArray[np.complex128] | None,
+    setpoints_ok: bool,
+    tol_pu: float,
+) -> OPFScenarioEvaluation:
+    """The evaluation of ``predicted`` at the solved node voltages ``v`` (V; None: the power
+    flow did not converge)."""
     zero_tol = tol_pu * spec.s_base_va if spec.s_base_va is not None else 0.0
     inverter = inverter_excess(spec, predicted, zero_tol)
     control = control_bound_excess(spec, predicted, zero_tol)
     dispatch = dispatch_error(predicted, spec.label_dispatch)
-    if solved is None:
+    if v is None:
         nan = math.nan
         return OPFScenarioEvaluation(
             False, False, False, nan, nan, nan, inverter, control, nan, nan, nan, dispatch
         )
-    v, report = solved
-    setpoints_ok = report.passes()
     voltage = voltage_excess(model, v, *vpn_bounds(model, spec.vmin_pu, spec.vmax_pu))
     transformers = [transformer_loading(e, v) for e in rated_transformers(model)]
     transformer = max(max(transformers, default=0.0) - 1.0, 0.0)

@@ -561,3 +561,195 @@ def test_the_specs_of_a_dataset_evaluate_its_labels(tmp_path: Path) -> None:
             assert abs(e.objective_gap_rel) <= 1e-6, e.objective_gap_abs
     finally:
         executor._init_worker(None)
+
+
+# ------------------------------------------- from the stored tables, against OpenDSS (CasADi)
+
+
+@dataclass
+class Stored:
+    name: str
+    root: Path
+    out: Path
+    config: Any
+    catalog: Any
+    labelled: list[int]
+    """The scenarios with an OPF label."""
+
+
+STORED: dict[str, dict[str, Any]] = {
+    # PV with a drawn reactive power, storage, DG with a drawn availability, unbalanced source
+    "dg": {
+        "networks": {"include": ["t/dg"]},
+        "variants": {"n_variants": 1},
+        "der": {
+            "pv": {"penetration": 0.8, "reactive_mode": "uniform"},
+            "storage": {"share": 0.5},
+            "dg": {"enabled": True},
+        },
+        "scenarios": {
+            "n_scenarios_per_variant": 6,
+            "dg_profile": {"availability": {"distribution": "choice", "values": [0.0, 0.5, 1.0],
+                                            "weights": [0.3, 0.3, 0.4]}},
+            "source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.02},
+        },
+        "labels": {"opf": {"enabled": True, "costs": "sampled"}},
+        "settings": {"seed": 5, "num_processes": 1},
+    },
+    # regulators: the model at each scenario's network state
+    "reg": {
+        "networks": {"include": ["t/reg"]},
+        "variants": {"n_variants": 2},
+        "der": {"pv": {"penetration": 0.5}},
+        "controls": {"tap_jitter_steps": 1},
+        "scenarios": {"n_scenarios_per_variant": 5},
+        "labels": {"opf": {"enabled": True}},
+        "settings": {"seed": 11, "chunk_size": 2, "num_processes": 1},
+    },
+}  # fmt: skip
+
+
+@pytest.fixture(scope="module", params=sorted(STORED))
+def stored(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Stored:
+    """A generated dataset with OPF labels."""
+    pytest.importorskip("casadi")
+    from gridfm_datakit_distr.config.schema import GenerationConfig
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.opf.support import LABEL_STATUSES
+    from gridfm_datakit_distr.solve.executor import generate
+    from tests.circuits import dg_catalog
+    from tests.test_executor import catalog as executor_catalog
+
+    name = request.param
+    root = tmp_path_factory.mktemp(f"opf_eval_{name}")
+    cfg = GenerationConfig.model_validate({"dataset_name": "d", **STORED[name]})
+    catalog = dg_catalog(root) if name == "dg" else executor_catalog(root)
+    out = root / "out"
+    generate(cfg, out, catalog=catalog, root=root)
+    reader = DatasetReader(out)
+    ids = reader.meta.column("scenario_id").to_pylist()
+    rows = reader.rows("opf/opf_meta", ids, ["scenario_id", "opf_status"]).to_pylist()
+    labelled = sorted(r["scenario_id"] for r in rows if r["opf_status"] in LABEL_STATUSES)
+    assert labelled
+    return Stored(name, root, out, cfg, catalog, labelled)
+
+
+def beyond(spec: OPFScenarioSpec, scale: float) -> OPFDispatch:
+    """PV units at ``scale`` times their rating and generators at ``scale`` times their capacity
+    (1 kW if out of service), no reactive power."""
+    n_pv, n_dg = len(spec.pv_names), len(spec.dg_names)
+    dg = np.where(spec.dg_p_max_w > 0, spec.dg_p_max_w, 1e3)
+    return OPFDispatch(scale * spec.pv_s_rated_va, np.zeros(n_pv), scale * dg, np.zeros(n_dg))
+
+
+UNDEFINED = ("voltage_excess_pu", "transformer_excess_pu", "line_excess_pu", "objective_pred",
+             "objective_gap_abs", "objective_gap_rel")  # fmt: skip
+"""NaN without a power flow."""
+
+
+def test_the_stored_tables_evaluate_as_opendss_does(stored: Stored) -> None:
+    """``evaluate_opf_scenario`` on the stored tables gives what ``evaluate_opf_dispatch`` gives
+    in OpenDSS, the scenario replayed in its context at the stored source voltage: on the label
+    (feasible), on a dispatch beyond every rating (violations) and on one drawing 1e4 times the
+    ratings (no power flow)."""
+    from gridfm_datakit_distr.evaluation import evaluate_opf_scenario
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.model.ids import split_scenario_id
+    from gridfm_datakit_distr.solve import executor
+
+    reader = DatasetReader(stored.out)
+    specs = OPFScenarioSpec.from_dataset(reader, stored.labelled)
+    (job,) = executor.jobs_of(stored.config, stored.catalog)
+    dg = reader.manifest.networks[0].get("dg") or {}  # P^max, from the generation's preflight
+    job = replace(job, dg_kw=dg["p_max_w"] / 1e3 if dg.get("p_max_w") else None)
+    pairs: list[tuple[str, OPFScenarioEvaluation, OPFScenarioEvaluation]] = []
+    try:
+        for sc in reader.scenarios(stored.labelled):
+            _, k, s = split_scenario_id(sc.scenario_id)
+            runner = executor._slot(job, k, stored.config, stored.root, "").runner
+            assert runner is not None
+            assert runner.run(s).state_id == sc.state_id  # its context holds the scenario
+            spec = specs[sc.scenario_id]
+            runner.ctx.api.Vsources.First()  # the stored (float32) source voltage
+            runner.ctx.api.Vsources.PU(spec.source_v_pu)
+            source = read_source(runner.ctx, runner.model)
+            model = reader.state_model(sc)
+            if stored.name == "reg":  # the variant's model lacks the regulators' Yprims
+                with pytest.raises(ValueError, match="no Yprim"):
+                    evaluate_opf_scenario(sc, spec, spec.label_dispatch)
+            cases = {"label": spec.label_dispatch, "beyond": beyond(spec, 1.5),
+                     "diverging": beyond(spec, -1e4)}  # fmt: skip
+            for case, d in cases.items():
+                free = evaluate_opf_scenario(sc, spec, d, model_at_state=model)
+                ref = evaluate_opf_dispatch(runner.ctx, model, source, spec, d)
+                pairs.append((case, free, ref))
+    finally:
+        executor._init_worker(None)
+    assert len(pairs) == 3 * len(stored.labelled)
+    for case, free, ref in pairs:
+        assert (free.converged, free.feasible) == (ref.converged, ref.feasible), case
+        assert free.setpoints_ok == free.converged  # constant power: at its set-points
+        assert free.inverter_excess_pu == ref.inverter_excess_pu
+        assert free.control_bound_excess_pu == ref.control_bound_excess_pu
+        assert free.dispatch == ref.dispatch
+        if case == "diverging":
+            assert not free.converged
+            assert all(math.isnan(getattr(free, name)) for name in UNDEFINED)
+            assert free.inverter_excess_pu == pytest.approx(1e4 - 1)
+            continue
+        assert free.converged
+        assert free.feasible == (case == "label")
+        for name in ("voltage_excess_pu", "transformer_excess_pu", "line_excess_pu"):
+            assert abs(getattr(free, name) - getattr(ref, name)) < 1e-6, (case, name)
+        assert free.objective_pred == pytest.approx(ref.objective_pred, rel=1e-5)
+        assert abs(free.objective_gap_rel - ref.objective_gap_rel) < 1e-5
+    if stored.name == "dg":  # PV and DG beyond their ratings raise the voltages there
+        assert all(f.voltage_excess_pu > 1e-2 for case, f, _ in pairs if case == "beyond")
+
+
+def test_a_stored_scenario_refuses_what_it_cannot_evaluate(stored: Stored) -> None:
+    from gridfm_datakit_distr.evaluation import evaluate_opf_scenario
+    from gridfm_datakit_distr.io.reader import DatasetReader
+
+    reader = DatasetReader(stored.out)
+    sid = stored.labelled[0]
+    spec = OPFScenarioSpec.from_dataset(reader, [sid])[sid]
+    (sc,) = reader.scenarios([sid])
+    model, label = reader.state_model(sc), spec.label_dispatch
+    assert evaluate_opf_scenario(sc, spec, label, model_at_state=model).feasible
+    unknown = replace(spec, pv_names=("Generator.nowhere", *spec.pv_names[1:]))
+    with pytest.raises(ValueError, match="not a load or generator"):
+        evaluate_opf_scenario(sc, unknown, label, model_at_state=model)
+    with pytest.raises(ValueError, match="source differs"):
+        evaluate_opf_scenario(sc, replace(spec, source_v_pu=spec.source_v_pu + 1e-3), label,
+                              model_at_state=model)  # fmt: skip
+    with pytest.raises(ValueError, match="no state"):
+        evaluate_opf_scenario(replace(sc, y_state=None), spec, label, model_at_state=model)
+    short = replace(label, pv_p_w=label.pv_p_w[1:])
+    with pytest.raises(ValueError, match=r"predicted\.pv_p_w"):
+        evaluate_opf_scenario(sc, spec, short, model_at_state=model)
+
+
+def test_a_stored_scenario_evaluates_without_engine_or_casadi(stored: Stored) -> None:
+    """The labels evaluate from the tables alone: importing OpenDSS or CasADi would fail."""
+    code = (
+        "import sys\n"
+        "for name in ('casadi', 'opendssdirect', 'dss'):\n"
+        "    sys.modules[name] = None  # an import of it raises\n"
+        "from pathlib import Path\n"
+        "from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario\n"
+        "from gridfm_datakit_distr.io.reader import DatasetReader\n"
+        "reader = DatasetReader(Path(sys.argv[1]))\n"
+        "ids = [int(x) for x in sys.argv[2:]]\n"
+        "specs = OPFScenarioSpec.from_dataset(reader, ids)\n"
+        "for sc in reader.scenarios(ids):\n"
+        "    spec, model = specs[sc.scenario_id], reader.state_model(sc)\n"
+        "    e = evaluate_opf_scenario(sc, spec, spec.label_dispatch, model_at_state=model)\n"
+        "    assert e.feasible, e\n"
+        "bad = [m for m in sys.modules if m.startswith('gridfm_datakit_distr.engine')]\n"
+        "assert not bad, bad\n"
+    )
+    args = [str(stored.out), *map(str, stored.labelled)]
+    done = subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True,
+                          check=False)  # fmt: skip
+    assert done.returncode == 0, done.stderr
