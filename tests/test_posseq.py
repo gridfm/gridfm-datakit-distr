@@ -28,7 +28,6 @@ from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
 from gridfm_datakit_distr.views import posseq
-from gridfm_datakit_distr.views.balance import power_balance
 from gridfm_datakit_distr.views.datakit_layout import compose_batch
 from gridfm_datakit_distr.views.posseq import (
     A1,
@@ -39,6 +38,7 @@ from gridfm_datakit_distr.views.posseq import (
     transformer_params,
 )
 from gridfm_datakit_distr.views.stored import PosSeqSettings, StoredScenario, StoredVariant
+from tests.balance import power_balance
 from tests.circuits import VARIANT_FEEDER, write_circuit
 
 CONFIG: dict[str, Any] = {

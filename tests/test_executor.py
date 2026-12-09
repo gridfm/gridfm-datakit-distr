@@ -33,8 +33,8 @@ from gridfm_datakit_distr.solve.executor import (
     plan_units,
 )
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
-from gridfm_datakit_distr.views.balance import power_balance
 from gridfm_datakit_distr.views.posseq_export import export_posseq
+from tests.balance import power_balance
 from tests.circuits import VARIANT_FEEDER, write_circuit
 
 # A regulator bank with controllers (the states vary with tap jitter) and a lateral.

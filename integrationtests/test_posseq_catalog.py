@@ -12,8 +12,8 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.solve.executor import generate
-from gridfm_datakit_distr.views.balance import power_balance
 from gridfm_datakit_distr.views.posseq_export import export_posseq
+from tests.balance import power_balance
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 
