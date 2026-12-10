@@ -6,12 +6,13 @@ explicit neutral. It is the distribution counterpart of
 [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 
 - **The truth, per conductor.** OpenDSS solves the full three-phase model. Every node (phases and
-  neutral) gets its voltage, and the admittance of every element and of the network is stored, so
-  currents, flows and injections follow exactly.
+  neutral) gets its voltage, and the primitive admittance of every element is stored (the network
+  admittance is assembled from them), so currents, flows and injections follow exactly.
 - **Real networks.** A catalog of IEEE test feeders, 128 four-wire ENWL feeders (CSIRO) and EDP
   MV/LV networks, downloaded with checksums and checked by a conformance suite.
-- **Variety.** Variants (line lengths, neutral impedances, earthing, phases of customers, rooftop
-  PV) and scenarios (load profiles, PV output, source voltage, regulator and capacitor states).
+- **Variety.** Variants (line lengths, neutral impedances, earthing, source impedance, phases of
+  customers, rooftop PV) and scenarios (load profiles, PV output, source voltage, regulator and
+  capacitor states).
 - **Physics-checked labels.** A scenario counts as converged only if every load and generator
   delivers its setpoint; a sample of scenarios gets its Kirchhoff residual recorded. Failures are
   recorded, never dropped.

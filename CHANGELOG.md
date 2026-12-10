@@ -7,11 +7,28 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-10
+
+Schema 2.0.0 (from 1.0.0 in 1.0.1). Datasets begun with an earlier generator do not resume: the
+config layout, its hash and the generator version all differ. A seed no longer reproduces the
+draws of 1.0.x, and the readers refuse a dataset of schema 1.0.0.
+
 ### Added
 
 - `variants.source_impedance_scale`: a factor per variant on the voltage source's
   `Z1`, `Z2`, `Z0`, on every network (default 1: no edit), recorded as `source_impedance_scale`
   in `variants/variants.perturbation`.
+- Engine-free Kron view, `views.kron` ([Outputs §7.1](docs/manual/outputs.md)): `kron_reduce`
+  slices a stored scenario to its phase nodes (every neutral at 0 V: the phase-node principal
+  submatrix of `Y_state`), and `kron_solve` solves it with the closed-loop fixed point and reports
+  the gap to the stored four-wire voltages, without OpenDSS.
+- Engine-free OPF dispatch evaluation: `evaluate_opf_scenario` scores a predicted dispatch on a
+  stored scenario without OpenDSS or CasADi (the closed-loop fixed point on the admittance of the
+  scenario's network state and the stored source), with the scoring of `evaluate_opf_dispatch`.
+  `OPFScenarioSpec.from_dataset` builds the spec of each labelled scenario from the stored tables;
+  the NLP's power base is not stored, so its `s_base_va` is unset.
+- `DatasetReader.state_model` (the model at a scenario's network state, with that state's Yprims)
+  and `DatasetReader.rows` (the rows of a scenario-level table for given scenario ids).
 
 ### Changed
 
@@ -55,14 +72,54 @@ All notable changes to this project are documented in this file. The format is b
   the `VariantStream` and `ScenarioStream` enums, which are gone. Every drawn value changes: a seed
   no longer reproduces the perturbations and scenarios of a 1.0.x dataset. The `seed` columns,
   fingerprints of the variant and scenario sequences, are unchanged.
+- The config loader reads YAML 1.2 floats with an exponent (`1e-10`, `1.0e3`) as floats; PyYAML
+  (YAML 1.1) read them as text, which the float fields refused. Other scalars resolve as before.
+- OPF evaluation: `evaluate_opf_dispatch` shares with the label verification the OpenDSS power
+  flow at a dispatch and the voltage-bound and rating excesses it measures, and accepts on a unit
+  of scale 0 the round-off the NLP leaves there when `OPFScenarioSpec.s_base_va` is given, so a
+  verified label is feasible. `OPFMetrics` summarises objective gaps and dispatch errors with
+  `ValueSummary` (count, mean, min, p05, p50, p95, p99, max; signed) instead of `ErrorSummary`'s
+  absolute values.
+- `stats/stats.json` stores histogram counts merged to 200 bins (`ranges` gives the stored count;
+  the quantiles and plots still use the 4000 or 5000 bins in memory) and writes each list of
+  numbers on one line.
+- Performance: a `fixed_feasible` OPF label is verified without re-solving its power flow in
+  OpenDSS (the controls check still runs); `DatasetReader` reads each variant's tables once, the
+  state Yprims when a state is first asked for; a worker runs one unit per call, in key order and
+  without threads, and receives the run's config and jobs once; a resumed dataset does not load
+  the networks whose units are all done.
+
+### Fixed
+
+- The closed-loop solve (`validate/closed_loop.py`, used by `kron_solve` and
+  `evaluate_opf_scenario`) orders its factorisation on the symmetric pattern and pivots on the
+  diagonal, so each step is a Kron reduction. SuperLU's off-diagonal pivots left the common mode
+  of `ieee123` bus 610 (a delta-delta secondary) moving by 1e-6 pu, and scenario 1 (seed 5, PV
+  0.5) found no fixed point; it now settles in 9 iterations. The round-off floor of the step drops
+  from up to 1e-8 pu to 1e-13 pu or below on every catalog network; tolerances and the iteration
+  are unchanged.
+- The OPF summary of `stats` sums `curtailment_w` over the labelled rows only (`Solve_Succeeded`,
+  `fixed_feasible`), not the last iterate of failed solves; a default OPF summary prints without
+  raising, and `stats.json` is written atomically.
+- `VariantStatic` of `export-posseq` is a snapshot of the states solved so far, not the view's own
+  growing dict of state models.
+- Cache writes: cut masters are written through a temporary file per writer, removed when the
+  write fails, and a stale or missing cut in a read-only cache is reported as such; threads
+  asking for one network's loadshapes wait for a single read.
+- Config parsing: a strict normal given from Python keeps its strict lower bound; a YAML mapping
+  key that is a list or a mapping is reported as invalid YAML instead of crashing the loader;
+  choice values must be numbers, also without a floor, and are stored as floats.
+- Loadshapes: the coincident-peak base loads and the `network_loadshapes` series apply the same
+  guards. A shape without points (OpenDSS reads it as one multiplier 0, a load silently off), a Q
+  curve of another length and a non-positive, fractional or mixed interval raise, and so do loads
+  whose means sum to no power, instead of dividing by zero.
 
 ### Removed
 
 - The inline Kron view: `generate` no longer re-solves each scenario in a second OpenDSS context
   nor writes `views/kron/{nodes,node_results,ybus}`; the `views` config section (its only key was
-  `kron`) is gone, so a config that sets it fails as an unknown key. `views/kron.py` now computes
-  the view from a dataset without OpenDSS (`kron_solve`, [Outputs §7.1](docs/manual/outputs.md)):
-  `V_n = 0` is the phase-node principal submatrix of `Y_state`.
+  `kron`) is gone, so a config that sets it fails as an unknown key. The view is computed from a
+  dataset instead (`views.kron`, under Added).
 - PVGIS PV output: `scenarios.pv_profile.provider: pvgis`, the `scenarios.pv_profile.pvgis`
   section (locations, orientation classes), `fetch --config` and the `tzdata` dependency. The
   `scenarios/scenario_meta.pv_time_utc_s` column and the `pv_orientation` entry of
@@ -79,6 +136,17 @@ All notable changes to this project are documented in this file. The format is b
   `manifest.json` `networks[].country`, and the `pv_trip` record in the passport and
   `manifest.json` `networks[]` are gone; each variant's drawn pair stays in
   `variants/variants.perturbation`.
+- `settings.contexts_per_process` and `generate --contexts`: each worker process runs one unit at a
+  time.
+- The `setup-julia` command and `opf.julia_env`: the Julia environment of the
+  PowerModelsDistribution cross-check tests moves to `integrationtests/`
+  (`python -m integrationtests.julia_env`), and installing juliacall no longer pulls in PMD.
+- `validate --golden` and check C7: the golden-file check moves to
+  `integrationtests/golden_check.py` (files regenerated with
+  `python -m integrationtests.golden.regenerate`); `validate` runs C1-C6, voltage bases and
+  setpoints.
+- `validate.balance` (`power_balance`, the bus balance of a positive-sequence export, used only by
+  tests) moves to `tests/`.
 
 ### Migration from schema 1.0.0 to 2.0.0
 
@@ -121,6 +189,9 @@ state tables).
   or `yprim_state` argument); `views/stored` and `stats/physics` read the variant, the catalog
   and each chunk's node voltages (`io.reader.node_voltages`, one checked block per scenario)
   through it, chunk by chunk as before.
+- `variants/variants.perturbation` records `pv_power_factor` per unit only when the power factor is
+  drawn, as `pv_reactive_fraction` and `pv_reactive_threshold` already were: a fixed
+  `pv.reactive.power_factor` other than 1 is no longer stored per unit.
 
 ## [1.0.1] - 2026-12-07
 
@@ -307,7 +378,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.1.0...v0.2.0

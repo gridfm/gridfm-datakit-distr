@@ -9,7 +9,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.12-blue)
 ![Data schema](https://img.shields.io/badge/data%20schema-2.0.0-blue)
-![Status](https://img.shields.io/badge/status-1.0.1-brightgreen)
+![Status](https://img.shields.io/badge/status-2.0.0-brightgreen)
 
 ---
 
@@ -27,17 +27,18 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 
 * **Three-phase truth per conductor**: OpenDSS (through [DSS-Extensions](https://dss-extensions.org/))
   solves the full model, neutral included. Networks are compiled by OpenDSS itself, never
-  re-parsed. Every node gets its voltage, and the admittance of every element and of the network
-  is stored, so currents, flows and injections follow exactly.
+  re-parsed. Every node gets its voltage, and the primitive admittance of every element is stored
+  (the network admittance is assembled from them), so currents, flows and injections follow
+  exactly.
 * **Real distribution networks**: IEEE test feeders, the IEEE European LV feeder, 128 four-wire
   ENWL LV feeders (CSIRO) and EDP's MV/LV networks. They are downloaded with checksums, each
   carries its licence and citation in the catalog, and each is checked by a conformance suite
   (convergence, Kirchhoff residual, admittance consistency, phases, neutral; golden files for a
   reference set of 35): all pass but one CSIRO feeder, `n13_f4`, which does not converge at its
   nominal loads.
-* **Structural variants**: line lengths, neutral impedances, earthing resistances, phases of
-  single-phase customers, rooftop PV placement and size, battery storage and dispatchable
-  generators (both off by default).
+* **Structural variants**: line lengths, neutral impedances, earthing resistances, source
+  impedances, phases of single-phase customers, rooftop PV placement and size, battery storage
+  and dispatchable generators (both off by default).
 * **Operating scenarios**: synthetic or measured load profiles, PV output from time of day and
   cloud cover, source voltage, regulator taps and capacitor states settled per scenario from
   jittered starting taps.
@@ -66,16 +67,16 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 2. Install gridfm-datakit-distr
 
     ```bash
-    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v1.0.1"
+    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.0.0"
     ```
 
-    `@v1.0.1` is the latest release (data schema 1.0.0). The main branch writes data schema
-    2.0.0, which this documentation describes.
+    `@v2.0.0` is the latest release; it writes data schema 2.0.0, which this documentation
+    describes.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 
     ```bash
-    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v1.0.1"
+    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.0.0"
     ```
 
 ### For Developers
@@ -211,12 +212,12 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 - **manifest.json**: the resolved config, its hash, the engine versions and the status of every
   work unit (for resume).
 - **README.md**: the dataset card. **croissant.json** (its Croissant 1.0 metadata) is written on
-  demand by `gridfm-datakit-distr croissant <dataset>`.
+  demand by `gridfm_datakit_distr croissant <dataset>`.
 - **catalog/**: the networks, with their provenance, licence and citation.
 - **variants/**: per variant, the nodes (one per conductor), the elements and their terminals, the
-  primitive admittances, the source and the network admittance matrix.
-- **states/**: per network state (taps, capacitor steps), the network admittance matrix and the
-  state-dependent primitive admittances.
+  primitive admittances and the source.
+- **states/**: per network state (taps, capacitor steps), the state-dependent primitive
+  admittances.
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER
   setpoints.
 - **opf/**: with an `opf` section, per scenario the OPF status, the dispatch of the PV units
