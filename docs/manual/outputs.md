@@ -12,7 +12,7 @@ This document is the contract between the generator and its consumers (models, b
 
 | Level | Key | Changes when | Examples |
 |---|---|---|---|
-| Network | `network_id` | never (source data) | catalog entry, passport |
+| Network | `network_id` | never (source data) | catalog entry |
 | Variant | `variant_id` | topology, line/neutral/grounding parameters, phase allocation of customers change | nodes, elements, tap-independent Yprim |
 | Network state | `state_id` | tap positions or capacitor states change | tap-dependent Yprim (the network admittance matrix is assembled from the Yprims) |
 | Scenario | `scenario_id` | every sample | loads, DER outputs, PF/OPF solutions |
@@ -54,7 +54,6 @@ This document is the contract between the generator and its consumers (models, b
   croissant.json                   # Croissant metadata (generated)
   catalog/
     networks.parquet
-    passports/<network_id>.json
   variants/
     variants/part-*.parquet
     nodes/part-*.parquet
@@ -103,18 +102,14 @@ or `rating` bounds active). `--plots` adds PNG figures.
 | `original_format` | string | `opendss` (others converted upstream) |
 | `converter` | string, nullable | tool and version if converted (e.g. DiTTo) |
 | `license` | string | SPDX id or free text |
+| `citation` | string | how to cite the source (from the catalog) |
 | `n_buses`, `n_nodes`, `n_elements` | int32 | after normalisation |
 | `neutral_representation` | string | `explicit`, `kron`, `mixed` |
 | `has_split_phase` | bool | North-American secondaries present |
 | `s_base_va` | float64 | per-feeder power base (VA), `normalisation.s_base_va` (by default `auto`, set per network): scale of the positive-sequence export's source limits and balance tolerance |
 | `frequency_hz` | float64 | base frequency |
 | `engine_version` | string | DSS C-API / AltDSS version string |
-| `passport_path` | string | relative path |
 | `source_sha256` | string | checksum of the fetched archive |
-
-### `catalog/passports/<network_id>.json`
-
-Free-form but must contain: `network_id`, `source_url`, `license`, `citation`, `checksums`, `original_format`, `converter`, `normalisation` (list of applied normalisations with parameters, e.g. `{"loads.vminpu": 0.6, "loads.vmaxpu": 1.5}`), `neutral_representation`, `slack_definition`, `known_differences` (vs other engines), `excluded_elements` (if any).
 
 ---
 

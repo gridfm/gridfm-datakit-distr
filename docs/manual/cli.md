@@ -52,10 +52,10 @@ three times, after 1, 2 and 4 s.
 
 ## `inspect`
 
-`inspect NETWORK_ID [--passport-dir DIR] [--cache DIR]` compiles the network with its catalog
+`inspect NETWORK_ID [--cache DIR]` compiles the network with its catalog
 recipe, normalises it, solves its base case and prints its summary: licence, recipe, buses, nodes
 and elements, neutral representation, voltage levels, power base, total load, normalisation,
-base case and checks. `--passport-dir` also writes the passport to `<DIR>/<network_id>.json`.
+base case and checks.
 
 ## `validate`
 

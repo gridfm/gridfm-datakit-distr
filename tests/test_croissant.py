@@ -54,7 +54,8 @@ def test_record_sets_follow_the_schema(dataset: Path) -> None:
     digest = hashlib.sha256((dataset / "catalog" / "networks.parquet").read_bytes()).hexdigest()
     assert (catalog["@type"], catalog["sha256"]) == ("cr:FileObject", digest)
     assert files["scenarios/node_results-files"]["includes"] == "scenarios/node_results/*.parquet"
-    assert "passports-files" in files
+    assert not any("passport" in d for d in files)
+    assert doc["citeAs"] == "-"  # catalog/networks.citation of the test source
     assert all(doc[k] == PLACEHOLDER for k in RAI_PLACEHOLDERS)
     assert doc["rai:dataCollectionType"] == "Simulation"
 

@@ -18,5 +18,5 @@ Nothing of these is shipped in the package: `fetch` downloads them, with checksu
 cache, and a generated dataset records what it used.
 
 - **Catalog network models** (sources `epri_ieee`, `csiro_enwl`, `edp`): each source's licence and
-  citation are in [docs/manual/networks.md](docs/manual/networks.md) and in the passport of every
-  network (`catalog/passports/` of a dataset).
+  citation are in [docs/manual/networks.md](docs/manual/networks.md) and in the network table of
+  every dataset (`catalog/networks.parquet`).

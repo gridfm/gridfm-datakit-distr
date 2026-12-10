@@ -14,8 +14,8 @@ status.
 **Resume.** A dataset directory with a manifest of the same ``config_hash`` and versions resumes:
 ``done`` units are skipped, the others (re)run; a unit's files are written atomically under fixed
 names, so a rerun overwrites rather than duplicates. A failed unit's files are removed. A network
-whose units are all done is not prepared again: its passport is read back. Another config needs
-``settings.overwrite`` (the directory is replaced) or another dataset name.
+whose units are all done is not loaded again: its row of ``catalog/networks`` is read back. Another
+config needs ``settings.overwrite`` (the directory is replaced) or another dataset name.
 
 **Finalisation**, after the units: the state tables are merged with their scenario counts, then
 the dataset card and the Croissant metadata are written. (The positive-sequence view is computed
@@ -25,7 +25,6 @@ from a dataset by ``export-posseq``: ``views/posseq_export``; the Kron view by
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sys
@@ -37,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from multiprocessing import get_context
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
@@ -50,13 +49,12 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card, networks_table
 from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.reader import read_table_or_none
+from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.networks import cache
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
-from gridfm_datakit_distr.networks.passport import build_passport
-from gridfm_datakit_distr.networks.prepare import customers_of, load_network, prepare_network
+from gridfm_datakit_distr.networks.prepare import customers_of, load_network, network_record
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
@@ -222,7 +220,7 @@ def generate(
     checked = preflight_data or preflight(config, catalog, root)
     manifest = _open(config, out, checked.jobs)
     writer = DatasetWriter(out)
-    passports, jobs = _network_tables(config, checked, catalog, root, writer, manifest)
+    jobs = _network_tables(config, checked, catalog, root, writer, manifest)
     manifest.add_units(plan_units(config, jobs))
     todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
     processes = config.settings.num_processes or os.cpu_count() or 1
@@ -237,7 +235,7 @@ def generate(
             _run_pool(manifest, worker, todo, processes)
     finally:
         _init_worker(None)  # release the last variant's OpenDSS context and OPF problems
-    finalise(out, manifest, passports)
+    finalise(out, manifest)
     return manifest
 
 
@@ -303,41 +301,39 @@ def _network_tables(
     root: Path | None,
     writer: DatasetWriter,
     manifest: Manifest,
-) -> tuple[list[dict[str, Any]], list[Job]]:
-    """Passports and ``catalog/networks`` (the networks are loaded once here: a network that
-    does not load stops the run before any unit); with ``der.dg``, the capacity of each
-    network's dispatchable generators, recorded in the manifest and carried by its job. A
-    network whose units are all done (a resumed dataset) is not loaded: its
-    passport is read back, the rest is in the manifest."""
+) -> list[Job]:
+    """``catalog/networks`` (the networks are loaded once here: a network that does not load
+    stops the run before any unit); with ``der.dg``, the capacity of each network's dispatchable
+    generators, recorded in the manifest and carried by its job. A network whose units are all
+    done (a resumed dataset) is not loaded: its row is read back, the rest is in the manifest."""
     options = prepare_options(config)
-    passports, ready = [], []
+    records, ready = [], []
     done = _done_networks(config, checked.jobs, manifest)
+    written = read_table_or_none(writer.root / "catalog" / "networks")
+    known = {} if written is None else {r["network_id"]: r for r in written.to_pylist()}
     for j, job in enumerate(checked.jobs):
-        written = writer.root / f"catalog/passports/{job.network.id}.json"
-        if job.network_idx in done and written.is_file():
-            passports.append(json.loads(written.read_text(encoding="utf-8")))
+        if job.network_idx in done and job.network.id in known:
+            records.append(known[job.network.id])
             ready.append(job)
             continue
-        prepared = prepare_network(job.network, options, root)
-        targets = collect_targets(prepared)
+        loaded = load_network(job.network, options, root)
+        records.append(network_record(loaded, catalog.source(job.network.source)))
+        targets = collect_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
-        passport = build_passport(prepared, catalog)
-        writer.write_json(f"catalog/passports/{job.network.id}.json", passport)
-        passports.append(passport)
         if config.labels.opf.enabled:  # the reason a network has no OPF labels, once
             from gridfm_datakit_distr.opf.support import unsupported_reason
 
-            manifest.networks[j]["opf_not_supported"] = unsupported_reason(prepared.model)
+            manifest.networks[j]["opf_not_supported"] = unsupported_reason(loaded.model)
         if config.der.dg.enabled:
-            dg = dg_capacity(targets, customers_of(prepared), config.der.dg.capacity_scale)
+            dg = dg_capacity(targets, customers_of(loaded), config.der.dg.capacity_scale)
             manifest.networks[j]["dg"] = dg.record()
             job = replace(job, dg_kw=dg.kw)
         ready.append(job)
     manifest.save()
     writer.write_table(
-        "catalog/networks", networks_table(passports, manifest.networks), schema.CATALOG_NETWORKS
+        "catalog/networks", networks_table(records, manifest.networks), schema.CATALOG_NETWORKS
     )
-    return passports, ready
+    return ready
 
 
 def _done_networks(config: GenerationConfig, jobs: Sequence[Job], manifest: Manifest) -> set[int]:
@@ -354,7 +350,7 @@ def _record(manifest: Manifest, r: UnitResult) -> None:
     manifest.finish(manifest.units[r.key], r.status, r.message, r.peak_rss_mib)
 
 
-def finalise(out: Path, manifest: Manifest, passports: Sequence[dict[str, Any]]) -> None:
+def finalise(out: Path, manifest: Manifest) -> None:
     """State tables merged, dataset card, Croissant metadata."""
     writer = DatasetWriter(out)
     writer.consolidate_states()
@@ -366,7 +362,8 @@ def finalise(out: Path, manifest: Manifest, passports: Sequence[dict[str, Any]])
     opf_statuses = (
         None if opf is None else Counter(str(s) for s in opf.column("opf_status").to_pylist())
     )
-    writer.write_text("README.md", dataset_card(manifest, passports, statuses, opf_statuses))
+    networks = read_table(out / "catalog" / "networks").to_pylist()
+    writer.write_text("README.md", dataset_card(manifest, networks, statuses, opf_statuses))
     write_croissant(out)
 
 

@@ -29,7 +29,7 @@ class LoadNormalisationError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class LoadNormalisation:
-    """What :func:`normalize_loads` did, for the passport."""
+    """What :func:`normalize_loads` did, for ``inspect``."""
 
     vminpu: float
     vmaxpu: float
@@ -77,7 +77,7 @@ def normalize_loads(
 
 @dataclass(frozen=True, slots=True)
 class BaseLoads:
-    """What :func:`loads_at_coincident_peak` did, for the passport."""
+    """What :func:`loads_at_coincident_peak` did, for ``inspect``."""
 
     n_loads: int
     total_kw_before: float

@@ -72,6 +72,12 @@ state tables).
 - `variants/nodes.backbone_bus` is gone: generation no longer computes the positive-sequence
   backbone (`solve/` and `io/` import nothing of `views/`). The export's own
   `posseq_mapping.parquet` (`backbone_bus`, `aggregated_buses`) maps each bus to its backbone bus.
+- Network passports are gone (`catalog/passports/`, `networks/passport.py`,
+  `inspect --passport-dir`). `catalog/networks` keeps the provenance: it gains `citation` (from
+  the catalog) and drops `passport_path`. `generate` no longer diagnoses each network (neutral
+  and phase reports, base-case setpoints): its row is built from the loaded network, and
+  `inspect <id>` prints the full diagnosis, unchanged. `io.card.networks_table` and
+  `dataset_card` take these rows.
 
 ## [1.0.1] - 2026-12-07
 

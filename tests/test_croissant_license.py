@@ -10,4 +10,4 @@ def test_a_licence_url_is_kept() -> None:
     url = "https://www.enwl.co.uk/licence"
     assert _license(url) == url
     assert _license("http://example.org/terms") == "http://example.org/terms"
-    assert _license("free text, see the passport") == "free text, see the passport"
+    assert _license("free text, see the source") == "free text, see the source"

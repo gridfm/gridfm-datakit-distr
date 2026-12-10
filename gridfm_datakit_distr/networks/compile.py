@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.networks.cache import file_sha256, master_path
+from gridfm_datakit_distr.networks.cache import master_path
 from gridfm_datakit_distr.networks.catalog import CatalogError, Network
 from gridfm_datakit_distr.normalize.loads import BaseLoads, loads_at_coincident_peak
 
@@ -25,7 +25,7 @@ PREFIX_SUFFIX = ".prefix.dss"
 
 @dataclass(frozen=True, slots=True)
 class CompileRecord:
-    """How a network was compiled, for the passport."""
+    """How a network was compiled, for ``inspect``."""
 
     network_id: str
     master: Path
@@ -34,11 +34,6 @@ class CompileRecord:
     load_actions: tuple[str, ...]
     """Actions of ``DssContext.load`` (``CalcVoltageBases`` if some bus had no base)."""
     base_loads: BaseLoads | None
-
-    @property
-    def master_sha256(self) -> str:
-        """SHA-256 of :attr:`master`, read when asked (passports), not at every compile."""
-        return file_sha256(self.master)
 
 
 def master_prefix(master: Path, stop_before: str) -> Path:

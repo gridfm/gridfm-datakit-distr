@@ -3,8 +3,8 @@
 ``croissant.json`` describes the dataset in MLCommons Croissant 1.0 (JSON-LD): one file set per
 partitioned table (``<table>/*.parquet``), one file object with its SHA-256 per single-file table,
 one record set per table with the columns its files store (``io/schema.py`` for this schema
-version; an earlier dataset lacks the columns added since), the passports as a JSON file set,
-licences and citations from the passports, and the Responsible-AI fields: those this generator
+version; a list column is a repeated field), licences and citations from ``catalog/networks``, and
+the Responsible-AI fields: those this generator
 knows (how the data were made), the others as placeholders for the publisher. Nothing in it
 depends on the date or the machine, so it is the same for the same dataset. Validation
 (``validate``) needs the optional ``mlcroissant``.
@@ -67,9 +67,9 @@ PARQUET = "application/x-parquet"
 PLACEHOLDER = "To be completed by the publisher before release."
 RAI_KNOWN = {
     "rai:dataCollection": (
-        "Simulated. Published distribution network models (see each network's passport: source, "
-        "licence, recipe) are perturbed into variants and solved in OpenDSS for sampled loads, "
-        "rooftop PV and source voltages (gridfm-datakit-distr)."
+        "Simulated. Published distribution network models (see catalog/networks: source, "
+        "licence, citation, checksum) are perturbed into variants and solved in OpenDSS for "
+        "sampled loads, rooftop PV and source voltages (gridfm-datakit-distr)."
     ),
     "rai:dataCollectionType": "Simulation",
 }
@@ -128,10 +128,7 @@ def croissant(root: Path) -> dict[str, Any]:
     """The Croissant metadata of the dataset in ``root``."""
     manifest = Manifest.load(root)
     config = manifest.config
-    passports = [
-        json.loads(p.read_text(encoding="utf-8"))
-        for p in sorted((root / "catalog" / "passports").rglob("*.json"))
-    ]
+    catalog = pq.read_table(root / "catalog" / "networks.parquet").to_pylist()
     distribution: list[dict[str, Any]] = []
     record_sets: list[dict[str, Any]] = []
     for name in {**schema.SCENARIO_TABLES, **schema.TABLES}:
@@ -164,15 +161,8 @@ def croissant(root: Path) -> dict[str, Any]:
                 "field": [_field(name, f, reference) for f in stored],
             }
         )
-    pattern = "catalog/passports/**/*.json"
-    if any(root.glob(pattern)):
-        distribution.append({
-            "@type": "cr:FileSet", "@id": "passports-files", "name": "passports-files",
-            "description": "network passports", "encodingFormat": "application/json",
-            "includes": pattern,
-        })  # fmt: skip
     networks = [n["network_id"] for n in manifest.networks]
-    citations = sorted({str(p["citation"]) for p in passports if p.get("citation")})
+    citations = sorted({str(n["citation"]) for n in catalog if n["citation"]})
     description = (
         f"Power-flow dataset of {len(networks)} three-phase unbalanced distribution network(s) "
         f"({', '.join(networks)}), {config['variants']['n_variants']} variant(s) each, "
@@ -190,7 +180,7 @@ def croissant(root: Path) -> dict[str, Any]:
         "name": config["dataset_name"],
         "description": description,
         "version": manifest.schema_version,
-        "license": sorted({_license(str(p["license"])) for p in passports}),
+        "license": sorted({_license(str(n["license"])) for n in catalog}),
         "citeAs": "\n\n".join(citations),
         "keywords": ["power flow", "distribution network", "three-phase", "unbalanced", "OpenDSS"],
         "distribution": distribution,

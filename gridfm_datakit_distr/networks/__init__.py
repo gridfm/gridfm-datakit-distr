@@ -1,1 +1,1 @@
-"""Network catalog, checksummed fetch, passports and licences."""
+"""Network catalog, checksummed fetch, preparation and licences."""

@@ -211,14 +211,14 @@ class LoadNormalisation(_Config):
 
 
 class Normalisation(_Config):
-    """Normalisation applied to every network and variant after compilation, recorded in the
-    passports (`catalog/passports`)."""
+    """Normalisation applied to every network and variant after compilation, printed by
+    `inspect`."""
 
     loads: LoadNormalisation = LoadNormalisation()
     s_base_va: SBase = Field(
         default="auto",
-        description="Power base (VA) of each network: `catalog/networks.s_base_va` and the "
-        "passports, and in `export-posseq` the source generator's limits and the balance "
+        description="Power base (VA) of each network: `catalog/networks.s_base_va`, and in "
+        "`export-posseq` the source generator's limits and the balance "
         "tolerance of the positive-sequence view (itself per unit on 100 MVA). `auto`: per "
         "network, the rating "
         "of the largest transformer with a winding in the source zone, else the total nominal "

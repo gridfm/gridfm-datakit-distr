@@ -14,7 +14,8 @@ the conformance suite. Sources and checksums: `gridfm_datakit_distr/networks/cat
 
 Nothing of them is in the repository: [`fetch`](cli.md#fetch) downloads a source into the network
 cache and verifies every file against its SHA-256 manifest. Every network carries its licence and
-citation in its passport and in the dataset card.
+citation in the dataset's network table ([Outputs §3](outputs.md#3-network-level)) and in the
+dataset card.
 
 ## How a network is prepared
 
@@ -33,9 +34,9 @@ Every command that uses a network (`inspect`, `validate`, `generate`) prepares i
 4. **Base case.** Solved with the controls off and the taps as compiled; its convergence,
    Kirchhoff residual and setpoints are reported.
 
-`inspect <id>` prints the result; `inspect <id> --passport-dir DIR` writes the network's passport
-([Outputs §3](outputs.md#3-network-level)): provenance, licence, recipe, normalisation, known
-differences.
+`inspect <id>` prints the result: licence, recipe, size, neutral, normalisation, base case and
+checks. It is not stored; a dataset keeps one row per network in `catalog/networks`
+([Outputs §3](outputs.md#3-network-level)).
 
 ## Selecting networks
 
@@ -101,8 +102,8 @@ the profile window (the shortest multi-point loadshape: 168 h rural, 24 h urban,
 one-point shapes count as constants), divided by the sum of the loads' means. Base kW at the peak
 is OpenDSS's own convention (`Load.kW` "normally" the maximum; its per-load `Cfactor` relates
 average to peak), which the other sources follow. `c` is 1.48 (rural), 1.32 (urban) and 1.73
-(industrial), recorded per network in the passport (`normalisation`, step `base_loads`:
-`coincident_peak_ratio`, `window_h`).
+(industrial), printed per network by `inspect` (`normalisation`, `base loads`: coincident peak /
+mean and window).
 A peak over a window of one day to three weeks is a lower bound of the year's. Only these
 networks (EDP and the European LV feeder) carry loadshapes ([Scenarios](scenarios.md#loads)).
 

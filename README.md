@@ -31,7 +31,7 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   is stored, so currents, flows and injections follow exactly.
 * **Real distribution networks**: IEEE test feeders, the IEEE European LV feeder, 128 four-wire
   ENWL LV feeders (CSIRO) and EDP's MV/LV networks. They are downloaded with checksums, each
-  carries a passport (provenance, licence, recipe), and each is checked by a conformance suite
+  carries its licence and citation in the catalog, and each is checked by a conformance suite
   (convergence, Kirchhoff residual, admittance consistency, phases, neutral; golden files for a
   reference set of 35): all pass but one CSIRO feeder, `n13_f4`, which does not converge at its
   nominal loads.
@@ -208,7 +208,7 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 - **manifest.json**: the resolved config, its hash, the engine versions and the status of every
   work unit (for resume).
 - **README.md**, **croissant.json**: the dataset card and its Croissant 1.0 metadata.
-- **catalog/**: the networks, with their passports.
+- **catalog/**: the networks, with their provenance, licence and citation.
 - **variants/**: per variant, the nodes (one per conductor), the elements and their terminals, the
   primitive admittances, the source and the network admittance matrix.
 - **states/**: per network state (taps, capacitor steps), the network admittance matrix and the

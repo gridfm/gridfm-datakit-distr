@@ -302,11 +302,11 @@ def test_consolidation_checks_each_part_against_its_own_states(
 def test_dataset_card(tmp_path: Path) -> None:
     config = GenerationConfig.model_validate(CONFIG).model_dump(mode="json")
     manifest = Manifest.create(tmp_path, config, {"generator": __version__})
-    passport = {
+    network = {
         "network_id": "ieee13", "source": "epri_ieee", "license": "BSD-3-Clause",
-        "counts": {"nodes": 41}, "neutral_representation": "kron", "citation": "IEEE PES",
+        "n_nodes": 41, "neutral_representation": "kron", "citation": "IEEE PES",
     }  # fmt: skip
-    text = dataset_card(manifest, [passport], Counter({"converged": 5, "not_converged": 1}))
+    text = dataset_card(manifest, [network], Counter({"converged": 5, "not_converged": 1}))
     assert text.startswith("# t\n")
     assert "| `ieee13` | epri_ieee | BSD-3-Clause | 41 | kron |" in text
     assert "Scenarios: 6 (converged 5, not_converged 1)" in text

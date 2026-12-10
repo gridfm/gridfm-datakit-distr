@@ -1,10 +1,9 @@
 """Extraction, residual (C2), solver Y (C3), coverage (C4), phases (C5), neutral (C6), bases,
-load setpoints, passports, golden files (C7)."""
+load setpoints, catalog rows and ``inspect``, golden files (C7)."""
 
 from __future__ import annotations
 
 import functools
-import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,13 +13,13 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
+from gridfm_datakit_distr.io.schema import CATALOG_NETWORKS
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import base_variant_id
 from gridfm_datakit_distr.model.units import SQRT3
 from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
-from gridfm_datakit_distr.networks.passport import build_passport
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import inspect_text, network_record, prepare_network
 from gridfm_datakit_distr.normalize.bases import check_bases, fix_bases
 from gridfm_datakit_distr.normalize.loads import normalize_loads
 from gridfm_datakit_distr.normalize.neutral import check_neutral, classify_neutral
@@ -153,16 +152,17 @@ def test_load_setpoints(network_master: Callable[[str], Path], network_id: str) 
 
 
 @pytest.mark.parametrize("network_id", NETWORKS)
-def test_passport(network_master: Callable[[str], Path], network_id: str) -> None:
-    """Passports are written for every network and report passing checks."""
+def test_catalog_row_and_inspect(network_master: Callable[[str], Path], network_id: str) -> None:
+    """Every network has a complete ``catalog/networks`` row and ``inspect`` reports passing
+    checks."""
     network_master(network_id)
-    passport = build_passport(prepare_network(_catalog().network(network_id)), _catalog())
-    required = {"network_id", "source_url", "license", "citation", "checksums",
-                "original_format", "converter", "normalisation", "neutral_representation",
-                "slack_definition", "known_differences", "excluded_elements"}  # fmt: skip
-    assert required <= set(passport)
-    assert json.loads(json.dumps(passport)) == passport
-    assert all(passport["checks"].values()), passport["checks"]
+    network = _catalog().network(network_id)
+    prepared = prepare_network(network)
+    source = _catalog().source(network.source)
+    row = network_record(prepared, source)
+    assert set(row) | {"network_idx", "representation"} == set(CATALOG_NETWORKS.names)
+    text = inspect_text(prepared, source.license)
+    assert text.endswith("checks: all pass\n"), text.rsplit("\n", 3)[-3:]
 
 
 GOLDEN_DIR = Path(__file__).parent / "golden"

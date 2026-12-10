@@ -3,18 +3,24 @@
 :func:`load_network` (what generation needs): compile with the catalog recipe and a variant's
 edits; load normalisation; solve (C1); extraction (unsupported elements raise, C4); voltage
 bases (buses on a wrong level are re-based, then the circuit is solved and extracted again,
-since bases enter the stopping test). :func:`diagnose_network` adds what passports and the
+since bases enter the stopping test). :func:`diagnose_network` adds what ``inspect`` and the
 conformance suite report: voltage bases after the fix, power base, neutral (C6) and phase (C5)
 reports, setpoints of the base case. Hard failures raise; check outcomes are reported, not
 raised. :func:`customers_of`: the enabled loads of a loaded network with their nominal powers.
+:func:`network_record`: a loaded network's row of ``catalog/networks``; :func:`inspect_text`: the
+summary of a diagnosed network that ``inspect`` prints.
 """
 
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
+from typing import Any
+
+import numpy as np
 
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
 from gridfm_datakit_distr.engine.setpoints import SetpointReport, setpoint_report
@@ -22,8 +28,8 @@ from gridfm_datakit_distr.extract.extract_electrical import declared_line_amps, 
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import base_variant_id
 from gridfm_datakit_distr.model.topology import galvanic_zones
-from gridfm_datakit_distr.model.units import SQRT3
-from gridfm_datakit_distr.networks.catalog import Network
+from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
+from gridfm_datakit_distr.networks.catalog import Network, Source
 from gridfm_datakit_distr.networks.compile import CompileRecord, compile_network
 from gridfm_datakit_distr.normalize.bases import BaseReport, check_bases, fix_bases, s_base_va
 from gridfm_datakit_distr.normalize.loads import LoadNormalisation, normalize_loads
@@ -63,7 +69,7 @@ class LoadedNetwork:
 
 @dataclass(frozen=True, slots=True)
 class PreparedNetwork(LoadedNetwork):
-    """A loaded network with everything its passport reports."""
+    """A loaded network with its reports (``inspect``, the conformance suite)."""
 
     bases: BaseReport
     s_base: tuple[float, str]
@@ -191,3 +197,107 @@ def customers_of(prepared: LoadedNetwork) -> tuple[Customer, ...]:
             )
         i = api.Loads.Next()
     return tuple(sorted(out, key=lambda c: c.element))
+
+
+def network_record(loaded: LoadedNetwork, source: Source) -> dict[str, Any]:
+    """The row of ``catalog/networks`` of a network right after :func:`load_network` (its context
+    unchanged since), but for its index and representation in the dataset (``manifest.json``):
+    provenance from its catalog ``source``, counts, neutral representation, power base,
+    frequency and engine version."""
+    ctx, model, opts = loaded.ctx, loaded.model, loaded.options
+    zones = galvanic_zones([n.bus for n in model.nodes], model.elements)
+    s_base = s_base_va(ctx, model, zones)[0] if opts.s_base_va is None else opts.s_base_va
+    return {
+        "network_id": loaded.network.id,
+        "source": source.id,
+        "original_format": "opendss",
+        "converter": None,
+        "license": source.license,
+        "citation": source.citation,
+        "n_buses": len({n.bus for n in model.nodes}),
+        "n_nodes": model.n_nodes,
+        "n_elements": len(model.elements),
+        "neutral_representation": classify_neutral(model, zones).representation,
+        "has_split_phase": any(n.conductor in ("s1", "s2") for n in model.nodes),
+        "s_base_va": float(s_base),
+        "frequency_hz": float(ctx.api.Solution.Frequency()),
+        "engine_version": ctx.engine_version(),
+        "source_sha256": source.manifest_sha256,
+    }
+
+
+def inspect_text(prepared: PreparedNetwork, license: str) -> str:
+    """Human summary of a diagnosed network (``gridfm_datakit_distr inspect``): recipe, counts,
+    neutral, voltage levels, power base, load, normalisation, base case and checks."""
+    network, model, ctx = prepared.network, prepared.model, prepared.ctx
+    classes = Counter(e.element_class for e in model.elements)
+    levels: dict[float, list[float]] = {}  # nominal kV LN rounded -> [kV LN, zones]
+    for zone in prepared.bases.zones:
+        if zone.nominal_kv_ln is not None:
+            levels.setdefault(round(zone.nominal_kv_ln, 9), [zone.nominal_kv_ln, 0])[1] += 1
+    neutral = prepared.neutral
+    kinds = Counter(z.kind for z in neutral.zones)
+    p = q = 0.0
+    n_loads = 0
+    with ctx.engine_call("Loads"):
+        i = ctx.api.Loads.First()
+        while i > 0:
+            p, q, n_loads = p + ctx.api.Loads.kW(), q + ctx.api.Loads.kvar(), n_loads + 1
+            i = ctx.api.Loads.Next()
+    stop = network.master_stop_before
+    lines = [
+        f"{network.id} ({network.source}; licence: {license})",
+        f"master: {network.master}" + (f" (up to '{stop}')" if stop else ""),
+        f"recipe: {len(prepared.compiled.extra_commands)} extra commands, "
+        f"base loads {network.base_loads}",
+        f"buses {len({n.bus for n in model.nodes})}, nodes {model.n_nodes}, elements "
+        f"{len(model.elements)} (+{len(prepared.excluded)} disabled)",
+        "elements: " + ", ".join(f"{k} {v}" for k, v in sorted(classes.items())),
+        f"neutral: {neutral.representation} (zones: "
+        + ", ".join(f"{v} {k}" for k, v in sorted(kinds.items()))
+        + f"); grounded neutrals {len(neutral.grounded_neutrals)}, floating islands "
+        f"{len(neutral.floating_islands)}",
+        f"split phase: {'yes' if any(n.conductor in ('s1', 's2') for n in model.nodes) else 'no'}",
+        "voltage levels (kV LL): "
+        + ", ".join(
+            f"{kv * SQRT3:.4g}" + (f" (x{zones:g})" if zones > 1 else "")
+            for kv, zones in (levels[k] for k in sorted(levels, reverse=True))
+        ),
+        f"s_base: {prepared.s_base[0] / 1e3:.6g} kVA ({prepared.s_base[1]})",
+        f"total load: {p:.6g} kW, {q:.6g} kvar ({n_loads} loads)",
+        "normalisation:",
+    ]
+    b = prepared.compiled.base_loads
+    if b is not None:
+        lines.append(f"  base loads: {network.base_loads} ({b.n_loads} loads, "
+                     f"{b.total_kw_before:.6g} -> {b.total_kw:.6g} kW, coincident peak / mean "
+                     f"{b.coincident_peak_ratio:.6g} over {b.window_h:g} h)")  # fmt: skip
+    loads = prepared.loads
+    before = ", ".join(f"model {k}: {v}" for k, v in loads.models_before.items())
+    lines += [
+        f"  loads: constant_power, vminpu {loads.vminpu}, vmaxpu {loads.vmaxpu} "
+        f"({loads.n_loads} loads; before: {before})",
+        f"  voltage bases: {len(prepared.base_fix)} buses re-based; max deviation "
+        f"{prepared.bases_as_loaded.max_deviation:.1e} as loaded, "
+        f"{prepared.bases.max_deviation:.1e} after",
+    ]
+    pu = np.abs(ctx.ynode_voltages()) / model.base_v()
+    phase = np.array([n.conductor in PHASE_LABELS for n in model.nodes], dtype=bool)
+    vmin, vmax = (pu[phase].min(), pu[phase].max()) if phase.any() else (np.nan, np.nan)
+    solve = prepared.solve
+    lines.append(
+        f"base case (taps as compiled): {'converged' if solve.converged else 'NOT converged'} in "
+        f"{solve.iterations} iterations (Tolerance {prepared.options.tolerance:g}); setpoints max "
+        f"deviation {prepared.setpoints.max_rel:.0e}, {len(prepared.setpoints.off)} off; phase "
+        f"voltages {vmin:.4f}-{vmax:.4f} pu"
+    )
+    checks = {
+        "C1_converged": solve.converged,
+        "C5_phases": prepared.phases.passes(),
+        "C6_neutral": prepared.neutral.passes(network.neutral),
+        "bases": prepared.bases.passes(),
+        "setpoints": prepared.setpoints.passes(),
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    lines.append("checks: " + ("all pass" if not failed else "FAIL " + ", ".join(failed)))
+    return "\n".join(lines) + "\n"

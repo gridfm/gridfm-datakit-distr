@@ -66,7 +66,7 @@ data/ieee13_small/
   manifest.json     resolved config, its hash, versions, every work unit's status
   README.md         dataset card: networks, licences, counts by status
   croissant.json    MLCommons Croissant 1.0 metadata of every table
-  catalog/          the networks and their passports (provenance, licence, recipe)
+  catalog/          the networks (provenance, licence, citation, size)
   variants/         per variant: nodes, elements, terminals, admittances, source
   states/           per network state (taps, capacitor steps): the admittances it changes
   scenarios/        per scenario: status, node voltages, load and PV setpoints

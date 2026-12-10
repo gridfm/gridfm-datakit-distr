@@ -159,7 +159,7 @@ class DssContext:
 
     def load(self, master: Path, extra_commands: Sequence[str] = ()) -> tuple[str, ...]:
         """Compile a circuit from its master file; return the commands added on this method's
-        own initiative (for the passport): ``("CalcVoltageBases",)`` or ``()``.
+        own initiative (for ``inspect``): ``("CalcVoltageBases",)`` or ``()``.
 
         Runs ``Clear``, ``Redirect "<absolute master path>"`` and ``extra_commands``; then, if
         some bus has no voltage base, ``CalcVoltageBases``. Relative includes resolve against

@@ -136,6 +136,7 @@ CATALOG_NETWORKS = pa.schema(
         _required("original_format", pa.string()),
         _nullable("converter", pa.string()),
         _required("license", pa.string()),
+        _required("citation", pa.string()),
         _required("n_buses", pa.int32()),
         _required("n_nodes", pa.int32()),
         _required("n_elements", pa.int32()),
@@ -144,10 +145,11 @@ CATALOG_NETWORKS = pa.schema(
         _required("s_base_va", pa.float64()),
         _required("frequency_hz", pa.float64()),
         _required("engine_version", pa.string()),
-        _required("passport_path", pa.string()),
         _required("source_sha256", pa.string()),
     ]
 )
+"""``catalog/networks``: one row per network of the dataset, its provenance (catalog source,
+licence, citation, checksum of the fetched files) and what was compiled."""
 
 # ---------------------------------------------------------------- scenario level (outputs.md §6)
 

@@ -106,16 +106,11 @@ def fetch(
 @app.command()
 def inspect(
     network_id: Annotated[str, typer.Argument(help="Network id, e.g. ieee13, csiro_enwl/n02_f5.")],
-    passport_dir: Annotated[
-        Path | None,
-        typer.Option("--passport-dir", help="Also write the passport to <dir>/<network_id>.json."),
-    ] = None,
     cache: CacheOpt = None,
 ) -> None:
     """Prepare a network (recipe, normalisation, base case) and print its summary."""
     from gridfm_datakit_distr.networks.catalog import CatalogError, load_catalog
-    from gridfm_datakit_distr.networks.passport import build_passport, inspect_text, write_passport
-    from gridfm_datakit_distr.networks.prepare import prepare_network
+    from gridfm_datakit_distr.networks.prepare import inspect_text, prepare_network
 
     catalog = load_catalog()
     try:
@@ -123,11 +118,9 @@ def inspect(
     except CatalogError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    _ensure_cached([catalog.source(network.source)], cache)
-    passport = build_passport(prepare_network(network, root=cache), catalog)
-    typer.echo(inspect_text(passport), nl=False)
-    if passport_dir is not None:
-        typer.echo(f"passport: {write_passport(passport, passport_dir)}")
+    source = catalog.source(network.source)
+    _ensure_cached([source], cache)
+    typer.echo(inspect_text(prepare_network(network, root=cache), source.license), nl=False)
 
 
 @app.command()

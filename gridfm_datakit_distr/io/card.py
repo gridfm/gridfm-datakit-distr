@@ -13,44 +13,31 @@ from gridfm_datakit_distr.io.manifest import Manifest
 
 
 def networks_table(
-    passports: Sequence[Mapping[str, Any]], networks: Sequence[Mapping[str, Any]]
+    records: Sequence[Mapping[str, Any]], networks: Sequence[Mapping[str, Any]]
 ) -> pa.Table:
-    """``catalog/networks`` from the passports of the dataset's networks (manifest order)."""
-    by_id = {p["network_id"]: p for p in passports}
-    rows = []
-    for n in networks:
-        p = by_id[n["network_id"]]
-        rows.append(
-            {
-                "network_id": p["network_id"],
-                "network_idx": n["network_idx"],
-                "representation": n.get("representation"),
-                "source": p["source"],
-                "original_format": p["original_format"],
-                "converter": p["converter"],
-                "license": p["license"],
-                "n_buses": p["counts"]["buses"],
-                "n_nodes": p["counts"]["nodes"],
-                "n_elements": p["counts"]["elements"],
-                "neutral_representation": p["neutral_representation"],
-                "has_split_phase": p["has_split_phase"],
-                "s_base_va": float(p["s_base_va"]),
-                "frequency_hz": float(p["frequency_hz"]),
-                "engine_version": p["engine_version"],
-                "passport_path": f"catalog/passports/{p['network_id']}.json",
-                "source_sha256": p["checksums"]["source_manifest_sha256"],
-            }
-        )
+    """``catalog/networks`` from the records of the dataset's networks
+    (:func:`~gridfm_datakit_distr.networks.prepare.network_record`, or rows read back), in
+    manifest order, with each network's index and representation."""
+    by_id = {r["network_id"]: r for r in records}
+    rows = [
+        {
+            **by_id[n["network_id"]],
+            "network_idx": n["network_idx"],
+            "representation": n.get("representation"),
+        }
+        for n in networks
+    ]
     return pa.Table.from_pylist(rows, schema=schema.CATALOG_NETWORKS)
 
 
 def dataset_card(
     manifest: Manifest,
-    passports: Sequence[Mapping[str, Any]],
+    networks: Sequence[Mapping[str, Any]],
     statuses: Counter[str],
     opf_statuses: Counter[str] | None = None,
 ) -> str:
-    """The dataset's ``README.md``; ``opf_statuses`` with OPF labels."""
+    """The dataset's ``README.md`` from its manifest and its ``catalog/networks`` rows;
+    ``opf_statuses`` with OPF labels."""
     config = manifest.config
     name = config["dataset_name"]
     units = Counter(u.status for u in manifest.units.values())
@@ -67,10 +54,10 @@ def dataset_card(
         "| Network | Source | Licence | Nodes | Neutral |",
         "|---|---|---|---|---|",
     ]
-    for p in passports:
+    for n in networks:
         lines.append(
-            f"| `{p['network_id']}` | {p['source']} | {p['license']} | {p['counts']['nodes']} | "
-            f"{p['neutral_representation']} |"
+            f"| `{n['network_id']}` | {n['source']} | {n['license']} | {n['n_nodes']} | "
+            f"{n['neutral_representation']} |"
         )
     total = sum(statuses.values())
     lines += [
@@ -117,7 +104,7 @@ def dataset_card(
         "## Citation",
         "",
     ]
-    for citation in sorted({p["citation"] for p in passports}):
+    for citation in sorted({n["citation"] for n in networks}):
         lines.append(f"- {citation}")
     return "\n".join(lines) + "\n"
 

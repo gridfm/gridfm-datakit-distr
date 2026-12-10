@@ -189,7 +189,11 @@ def test_a_dataset(tmp_path: Path) -> None:
     }
     assert owner["b4"] == "b2"  # VARIANT_FEEDER's lateral
     assert owner["x"] == "a"  # REGULATED's lateral
-    assert json.loads((out / "catalog" / "passports" / "t" / "reg.json").read_text())
+    networks = pq.read_table(out / "catalog" / "networks.parquet")
+    schema.check_schema(networks, schema.CATALOG_NETWORKS, "catalog/networks")
+    assert networks.column("network_id").to_pylist() == ["t/feeder", "t/reg"]
+    assert set(networks.column("citation").to_pylist()) == {"-"}  # the test source's
+    assert not (out / "catalog" / "passports").exists()
     card = (out / "README.md").read_text(encoding="utf-8")
     assert card.startswith("# d\n")
 
@@ -346,7 +350,14 @@ def test_each_network_is_prepared_once_for_its_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The perturbation targets travel with the job: no worker compiles the base network again
-    to collect them (each variant still compiles its own)."""
+    to collect them (each variant still compiles its own). Generation runs no diagnosis
+    (``catalog/networks`` comes from the loaded network)."""
+    from gridfm_datakit_distr.networks import prepare
+
+    def diagnose(*args: Any) -> Any:
+        raise AssertionError("generate diagnosed a network")
+
+    monkeypatch.setattr(prepare, "diagnose_network", diagnose)
     calls: list[str] = []
 
     def counted(name: str) -> Any:
@@ -358,8 +369,7 @@ def test_each_network_is_prepared_once_for_its_targets(
 
         return call
 
-    for name in ("prepare_network", "load_network"):
-        monkeypatch.setattr(executor, name, counted(name))
+    monkeypatch.setattr(executor, "load_network", counted("load_network"))
     generate(config(), tmp_path / "out", catalog=catalog(tmp_path), root=tmp_path)
     assert sorted(calls) == ["t/feeder", "t/reg"]
 
@@ -368,7 +378,8 @@ def test_a_resume_does_not_prepare_a_done_network_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Network 0 done, network 1 pending: the resume prepares and sizes the DG of network 1 only,
-    reads network 0's passport back, and ends with the dataset of an uninterrupted run."""
+    reads network 0's row of ``catalog/networks`` back, and ends with the dataset of an
+    uninterrupted run."""
     data = copy.deepcopy(CONFIG)
     data["der"] = {**data["der"], "dg": {"enabled": True}}
     data["variants"]["n_variants"] = 1
@@ -381,13 +392,13 @@ def test_a_resume_does_not_prepare_a_done_network_again(
         if u.network_id == "t/reg":
             stopped.finish(u, "pending")
     prepared: list[str] = []
-    real = executor.prepare_network
+    real = executor.load_network
 
     def counted(network: Network, *args: Any, **kwargs: Any) -> Any:
         prepared.append(network.id)
         return real(network, *args, **kwargs)
 
-    monkeypatch.setattr(executor, "prepare_network", counted)
+    monkeypatch.setattr(executor, "load_network", counted)
     manifest = generate(cfg, out, catalog=cat, root=tmp_path)
     assert prepared == ["t/reg"]  # its DG sized from it; the done network's record kept
     assert {u.status for u in manifest.units.values()} == {"done"}
@@ -487,8 +498,8 @@ def test_export_refuses_a_network_id_that_leaves_the_output(
 
 
 def test_a_configured_power_base_is_the_datasets(tmp_path: Path) -> None:
-    """A number for ``normalisation.s_base_va`` is every network's power base: in
-    ``catalog/networks`` and the passports."""
+    """A number for ``normalisation.s_base_va`` is every network's power base, in
+    ``catalog/networks``."""
     data = copy.deepcopy(CONFIG)
     data["networks"]["include"] = ["t/feeder"]
     data["variants"]["n_variants"] = 1
@@ -497,8 +508,6 @@ def test_a_configured_power_base_is_the_datasets(tmp_path: Path) -> None:
     generate(GenerationConfig.model_validate(data), out, catalog=catalog(tmp_path), root=tmp_path)
     networks = pq.read_table(out / "catalog" / "networks.parquet")
     assert networks.column("s_base_va").to_pylist() == [2.5e5]
-    passport = json.loads((out / "catalog" / "passports" / "t" / "feeder.json").read_text())
-    assert (passport["s_base_va"], passport["s_base_origin"]) == (2.5e5, "configured")
 
 
 def test_a_network_without_a_view_exports_its_errors(tmp_path: Path) -> None:
