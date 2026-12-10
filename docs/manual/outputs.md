@@ -89,9 +89,10 @@ This document is the contract between the generator and its consumers (models, b
 ```
 
 `stats/stats.json` ([`stats`](cli.md#stats)): `voltage_limits_pu`; `ranges`, the low, high and
-bin count of each quantity's histogram; `networks`, per network with converged scenarios: their
+bin count (200) of each quantity's histogram; `networks`, per network with converged scenarios: their
 number, the violation rates and, per quantity, a summary (`n`, `mean`, `min`, `max`, `p01`, `p05`,
-`p50`, `p95`, `p99`) and the histogram's counts (the bins, then below and above the range); with
+`p50`, `p95`, `p99`; the quantiles from 4000 or 5000 bins over the same range) and the histogram's
+counts (the bins, then below and above the range); with
 OPF labels, `opf`, per network with rows in `opf/opf_meta`: scenarios by `statuses` and
 `classes`, `verified` and `controls_hold` (`true`/`false` counts), `solve_ms` (median and 95th
 percentile of `t_solve_s` with `Solve_Succeeded`, null without), `curtailment` (scenarios above

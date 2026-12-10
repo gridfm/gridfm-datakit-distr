@@ -22,7 +22,8 @@ Per network, over the converged scenarios:
   transformer above 1, a neutral conductor above its line's ampacity.
 
 Distributions are fixed-bin histograms (quantiles to within one bin; exact count, minimum, maximum
-and mean), so a dataset of any size is read in one pass with bounded memory.
+and mean), so a dataset of any size is read in one pass with bounded memory. ``stats.json`` stores
+their counts merged to ``STORED_BINS`` bins; the quantiles are computed from the finer ones.
 """
 
 from __future__ import annotations
@@ -60,6 +61,8 @@ RANGES = {
     "transformer_loading": (0.0, 5.0, 5000),
 }
 """Histogram range and bins of each quantity: (low, high, bins); values outside are counted."""
+STORED_BINS = 200
+"""Bins of each histogram in ``stats.json``: its :data:`RANGES` bins merged (200 divides them)."""
 QUANTILES = (0.01, 0.05, 0.5, 0.95, 0.99)
 REPORTED = ("vm_a", "vm_b", "vm_c", "neutral_v", "vuf", "line_loading", "transformer_loading")
 
@@ -122,6 +125,11 @@ class Histogram:
         before = cumulative[k - 1] if k > 0 else below
         inside = (rank - before) / max(self.counts[k], 1)
         return float(np.clip(self.lo + (k + inside) * width, self.minimum, self.maximum))
+
+    def stored_counts(self) -> list[int]:
+        """The counts merged to :data:`STORED_BINS` bins, then below ``lo`` and above ``hi``."""
+        merged = self.counts[: self.bins].reshape(STORED_BINS, -1).sum(axis=1)
+        return [*merged.tolist(), *self.counts[self.bins :].tolist()]
 
     def summary(self) -> dict[str, Any]:
         if not self.n:
@@ -407,15 +415,16 @@ def write_report(
     opf: Mapping[str, OPFSummary] | None = None,
 ) -> Path:
     """``stats/stats.json`` (per network: violation rates, distribution summaries and the
-    histograms' counts; with ``opf``, a top-level ``opf`` map: network -> its OPF summary, for
-    every network with OPF rows, converged or not); returns its path."""
+    histograms' counts in :data:`STORED_BINS` bins; with ``opf``, a top-level ``opf`` map:
+    network -> its OPF summary, for every network with OPF rows, converged or not); returns its
+    path."""
     data: dict[str, Any] = {
         "voltage_limits_pu": [vmin, vmax],
-        "ranges": {k: list(v) for k, v in RANGES.items()},
+        "ranges": {k: [lo, hi, STORED_BINS] for k, (lo, hi, _) in RANGES.items()},
         "networks": {
             nid: {
                 **s.summary(),
-                "histograms": {k: h.counts.tolist() for k, h in s.histograms.items()},
+                "histograms": {k: h.stored_counts() for k, h in s.histograms.items()},
             }
             for nid, s in sorted(stats.items())
         },

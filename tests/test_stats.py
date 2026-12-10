@@ -12,7 +12,14 @@ import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.solve.executor import generate
-from gridfm_datakit_distr.stats.physics import ALPHA, Histogram, physics, report_text, write_report
+from gridfm_datakit_distr.stats.physics import (
+    ALPHA,
+    STORED_BINS,
+    Histogram,
+    physics,
+    report_text,
+    write_report,
+)
 from gridfm_datakit_distr.stats.plots import write_plots
 from tests.circuits import VARIANT_FEEDER
 from tests.test_executor import catalog, config
@@ -27,6 +34,10 @@ def test_histogram_quantiles() -> None:
     width = 2.0 / 4000
     for q in (0.01, 0.5, 0.99):
         assert abs(h.quantile(q) - np.quantile(values, q)) <= width
+    # stored: STORED_BINS bins over the same range, then below and above
+    stored = h.stored_counts()
+    assert stored[:STORED_BINS] == np.histogram(values, STORED_BINS, (0.0, 2.0))[0].tolist()
+    assert stored[STORED_BINS:] == [0, 0]
     assert (h.n, h.minimum, h.maximum) == (20_000, values.min(), values.max())
     assert h.total / h.n == pytest.approx(values.mean())
     h.add(np.array([-1.0, 3.0, np.nan]))  # outside the range: counted, not binned; NaN ignored
@@ -236,9 +247,28 @@ def test_the_report_keeps_count_arrays_on_one_line(
     monkeypatch.setattr(module, "_json", lambda data: json.dumps(data, indent=1))
     old = write_report(tmp_path, stats, 0.94, 1.10).read_text(encoding="utf-8")
     assert json.dumps(json.loads(text)) == json.dumps(json.loads(old))  # NaN-safe equality
-    assert len(old.splitlines()) > 10_000  # one line per bin
+    assert len(old.splitlines()) > 2_000  # one line per bin
     assert len(text.splitlines()) < 200
     assert '"voltage_limits_pu": [0.94,1.1],' in text
+
+
+def test_the_report_stores_merged_counts_and_the_fine_quantiles(
+    dataset: Path, tmp_path: Path
+) -> None:
+    """``stats.json`` holds each histogram in :data:`STORED_BINS` bins; its summaries are the
+    in-memory histograms', whose quantiles come from the finer bins."""
+    stats = physics(dataset, 0.94, 1.10)
+    data = json.loads(write_report(tmp_path, stats, 0.94, 1.10).read_text(encoding="utf-8"))
+    assert data["ranges"]["vm"] == [0.0, 2.0, STORED_BINS]
+    for nid, s in stats.items():
+        stored = data["networks"][nid]
+        assert stored["histograms"]
+        for name, h in s.histograms.items():
+            counts = stored["histograms"][name]
+            assert len(counts) == STORED_BINS + 2
+            assert sum(counts) == h.n
+            assert counts[-2:] == h.counts[-2:].tolist()
+            assert stored["distributions"][name] == h.summary()
 
 
 def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
