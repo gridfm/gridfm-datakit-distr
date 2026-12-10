@@ -38,7 +38,7 @@ test fails instead of skipping when its source is not fetched. Lint and types:
 |---|---|---|
 | `opf` | `pip install "gridfm-datakit-distr[opf] @ …"` or `uv sync --extra opf` | OPF labels (CasADi with its bundled Ipopt): [OPF labels](manual/opf.md) |
 | `plots` | `pip install "gridfm-datakit-distr[plots] @ …"` | `stats --plots` |
-| `croissant` | `pip install "gridfm-datakit-distr[croissant] @ …"`; for development, in its own environment: its type stubs break the project's type checking | `croissant <dataset>`: validation with mlcroissant |
+| `croissant` | `pip install "gridfm-datakit-distr[croissant] @ …"`; for development, in its own environment: its type stubs break the project's type checking | `croissant <dataset> --validate`: validation with mlcroissant |
 | `julia` | in a checkout: `uv sync --extra julia`, then `uv run --extra julia python -m integrationtests.julia_env` (installs and precompiles the Julia environment, prints its versions) | Julia 1.10 and PowerModelsDistribution (about 1 GB), only for the OPF cross-check tests |
 | `docs` | `uv sync --extra docs` | this site: `uv run --extra docs mkdocs serve` |
 

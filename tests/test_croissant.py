@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
+from typer.testing import CliRunner
 
+from gridfm_datakit_distr.cli import app
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.croissant import (
     CONFORMS_TO,
@@ -28,10 +30,14 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("croissant")
     out = root / "out"
     generate(config(), out, catalog=catalog(root), root=root)
+    assert not (out / "croissant.json").exists()  # opt-in: written by the CLI only
     return out
 
 
-def test_the_executor_writes_it(dataset: Path) -> None:
+def test_the_cli_writes_it(dataset: Path) -> None:
+    result = CliRunner().invoke(app, ["croissant", str(dataset)])
+    assert result.exit_code == 0, result.output
+    assert "valid" not in result.output  # validation is opt-in
     doc = json.loads((dataset / "croissant.json").read_text(encoding="utf-8"))
     assert doc == croissant(dataset)  # deterministic: no date, no machine
     assert doc["conformsTo"] == CONFORMS_TO

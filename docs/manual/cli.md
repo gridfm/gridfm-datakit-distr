@@ -12,7 +12,7 @@ extra is installed, or uv removes it).
 | [`validate`](#validate) | run the conformance suite on networks |
 | [`generate`](#generate) | generate, resume or count a dataset |
 | [`stats`](#stats) | statistics of a dataset |
-| [`croissant`](#croissant) | rewrite and validate a dataset's Croissant metadata |
+| [`croissant`](#croissant) | write (and optionally validate) a dataset's Croissant metadata |
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
 
 **Exit codes.** 0: done. 2: invalid input (config, unknown id, not a dataset, missing extra).
@@ -126,8 +126,8 @@ every network with OPF rows. It reads `opf/opf_meta` only, so it works without t
 
 ## `croissant`
 
-`croissant DATASET [--validate/--no-validate]` rewrites `<dataset>/croissant.json` (MLCommons
-Croissant 1.0; `generate` writes it too) and validates it with mlcroissant, which needs the
+`croissant DATASET [--validate]` writes `<dataset>/croissant.json` (MLCommons Croissant 1.0;
+`generate` does not write it). `--validate` also validates it with mlcroissant, which needs the
 `croissant` extra ([Installation](../installation.md#optional-extras)). Exit 2 if the extra is
 missing, 1 if the metadata are invalid.
 

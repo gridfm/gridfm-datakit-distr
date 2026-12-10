@@ -352,11 +352,11 @@ def croissant(
         bool,
         typer.Option(
             "--validate/--no-validate",
-            help="Validate with mlcroissant (needs the 'croissant' extra).",
+            help="Also validate it with mlcroissant (needs the 'croissant' extra).",
         ),
-    ] = True,
+    ] = False,
 ) -> None:
-    """Write <dataset>/croissant.json (Croissant 1.0 metadata) and validate it."""
+    """Write <dataset>/croissant.json (Croissant 1.0 metadata); --validate checks it."""
     from gridfm_datakit_distr.io import croissant as metadata
 
     _require_dataset(dataset)

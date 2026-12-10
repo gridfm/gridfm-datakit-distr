@@ -78,6 +78,8 @@ state tables).
   and phase reports, base-case setpoints): its row is built from the loaded network, and
   `inspect <id>` prints the full diagnosis, unchanged. `io.card.networks_table` and
   `dataset_card` take these rows.
+- `croissant.json` is opt-in: `generate` no longer writes it; `croissant <dataset>` writes it, and
+  validates it with mlcroissant only with `--validate` (the default was to validate).
 
 ## [1.0.1] - 2026-12-07
 

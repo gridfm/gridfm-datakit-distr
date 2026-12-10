@@ -65,7 +65,6 @@ interrupted run loses nothing. A changed config or version is refused unless you
 data/ieee13_small/
   manifest.json     resolved config, its hash, versions, every work unit's status
   README.md         dataset card: networks, licences, counts by status
-  croissant.json    MLCommons Croissant 1.0 metadata of every table
   catalog/          the networks (provenance, licence, citation, size)
   variants/         per variant: nodes, elements, terminals, admittances, source
   states/           per network state (taps, capacitor steps): the admittances it changes
@@ -539,7 +538,7 @@ OPF labels add their own solves. Measure on a short run. For scale: 10⁶ snapsh
 | the run stops with a dead worker process | a worker was killed, e.g. by the out-of-memory killer | resume with fewer `--processes` |
 | `export-posseq`: `incomplete in the dataset` | a network with failed or unfinished units | resume `generate`, or `--network` for the complete ones |
 | `--plots needs matplotlib` | `plots` extra missing | install it ([Installation](../installation.md#optional-extras)) |
-| `croissant`: `validation needs mlcroissant` | `croissant` extra missing | install it ([Installation](../installation.md#optional-extras)), or `--no-validate` |
+| `croissant`: `validation needs mlcroissant` | `croissant` extra missing | install it ([Installation](../installation.md#optional-extras)), or drop `--validate` |
 
 ## 8. Where next
 

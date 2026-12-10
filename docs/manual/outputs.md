@@ -51,7 +51,7 @@ This document is the contract between the generator and its consumers (models, b
                                    # chunk list + status
                                    # and peak memory of the process that ran each chunk (MiB)
   README.md                        # dataset card (generated)
-  croissant.json                   # Croissant metadata (generated)
+  croissant.json                   # Croissant metadata (written by `croissant`, on demand)
   catalog/
     networks.parquet
   variants/

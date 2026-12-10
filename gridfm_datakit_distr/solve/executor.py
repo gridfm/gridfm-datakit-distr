@@ -18,9 +18,9 @@ whose units are all done is not loaded again: its row of ``catalog/networks`` is
 config needs ``settings.overwrite`` (the directory is replaced) or another dataset name.
 
 **Finalisation**, after the units: the state tables are merged with their scenario counts, then
-the dataset card and the Croissant metadata are written. (The positive-sequence view is computed
-from a dataset by ``export-posseq``: ``views/posseq_export``; the Kron view by
-``views/kron``.)
+the dataset card is written. (The Croissant metadata are written on demand by ``croissant``; the
+positive-sequence view is computed from a dataset by ``export-posseq``: ``views/posseq_export``;
+the Kron view by ``views/kron``.)
 """
 
 from __future__ import annotations
@@ -47,7 +47,6 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card, networks_table
-from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
 from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
@@ -351,7 +350,7 @@ def _record(manifest: Manifest, r: UnitResult) -> None:
 
 
 def finalise(out: Path, manifest: Manifest) -> None:
-    """State tables merged, dataset card, Croissant metadata."""
+    """State tables merged, dataset card."""
     writer = DatasetWriter(out)
     writer.consolidate_states()
     meta = read_table_or_none(out / "scenarios" / "scenario_meta", columns=["pf_status"])
@@ -364,7 +363,6 @@ def finalise(out: Path, manifest: Manifest) -> None:
     )
     networks = read_table(out / "catalog" / "networks").to_pylist()
     writer.write_text("README.md", dataset_card(manifest, networks, statuses, opf_statuses))
-    write_croissant(out)
 
 
 # -------------------------------------------------------------------------------------- worker

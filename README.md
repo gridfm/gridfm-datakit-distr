@@ -51,9 +51,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
   penetration) and power-flow and OPF metrics ([Evaluation](docs/manual/evaluation.md)).
 * **Compact, reproducible outputs**: Parquet tables per variant, network state and scenario, with
-  Croissant metadata. On one machine the same config, seed and versions give the same tables,
-  whatever the number of processes, but for the measured wall times. 10⁶ snapshots of CSIRO LV
-  feeders: about 0.3 h on 32 cores and 60 GB (extrapolated from 10⁵).
+  Croissant metadata on demand. On one machine the same config, seed and versions give the same
+  tables, whatever the number of processes, but for the measured wall times. 10⁶ snapshots of
+  CSIRO LV feeders: about 0.3 h on 32 cores and 60 GB (extrapolated from 10⁵).
 * **[gridfm-graphkit](https://github.com/gridfm/gridfm-graphkit)**: `export-posseq` writes the
   positive-sequence equivalent of a dataset in gridfm-datakit's format, readable by GENCO.
 
@@ -207,7 +207,8 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 
 - **manifest.json**: the resolved config, its hash, the engine versions and the status of every
   work unit (for resume).
-- **README.md**, **croissant.json**: the dataset card and its Croissant 1.0 metadata.
+- **README.md**: the dataset card. **croissant.json** (its Croissant 1.0 metadata) is written on
+  demand by `gridfm-datakit-distr croissant <dataset>`.
 - **catalog/**: the networks, with their provenance, licence and citation.
 - **variants/**: per variant, the nodes (one per conductor), the elements and their terminals, the
   primitive admittances, the source and the network admittance matrix.
