@@ -140,7 +140,10 @@ class OPFScenarioSpec:
         """The spec of each scenario of ``scenario_ids`` with an OPF label (``opf_status``
         ``Solve_Succeeded`` or ``fixed_feasible``), from the dataset's tables; the voltage bounds
         are the manifest's ``networks.voltage_limits``. :attr:`s_base_va` is None: the dataset
-        does not store the NLP's power base. ``ValueError`` for a scenario without a label."""
+        does not store the NLP's power base, nor the nominal loads it comes from, and a guess
+        too high would pass outputs the label's verification rejects. Its labels need none: the
+        OPF fixes a unit of scale 0 with equal bounds, at exactly 0. ``ValueError`` for a
+        scenario without a label."""
         ids = [int(s) for s in scenario_ids]
         columns = ["scenario_id", "opf_status", "source_c1", "source_c2", "objective"]
         labels = {

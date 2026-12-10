@@ -749,3 +749,21 @@ def test_a_stored_scenario_evaluates_without_engine_or_casadi(stored: Stored) ->
     done = subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True,
                           check=False)  # fmt: skip
     assert done.returncode == 0, done.stderr
+
+
+def test_a_unit_of_scale_zero_is_labelled_exactly_zero(stored: Stored) -> None:
+    """Why a dataset's labels evaluate without the NLP's power base (``s_base_va`` None, which the
+    dataset does not store): a generator out of service is fixed with equal bounds, which Ipopt
+    takes out of the problem, so its label is exactly 0, not the round-off of a free variable."""
+    from gridfm_datakit_distr.io.reader import DatasetReader
+
+    reader = DatasetReader(stored.out)
+    specs = OPFScenarioSpec.from_dataset(reader, stored.labelled)
+    off = [
+        (s.label_dispatch.p_w[k], s.label_dispatch.q_var[k])
+        for s in specs.values()
+        for k in np.flatnonzero(np.r_[s.pv_s_rated_va, s.dg_p_max_w] == 0)
+    ]
+    assert all(p == 0.0 and q == 0.0 for p, q in off)
+    if stored.name == "dg":  # availability 0 drawn for some
+        assert off

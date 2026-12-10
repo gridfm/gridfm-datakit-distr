@@ -139,10 +139,19 @@ base of the label's NLP: the power of ten at or below a tenth of the customers' 
 `OPFScenarioSpec.from_dataset(reader, scenario_ids)` reads the specs of scenarios with an OPF
 label (`Solve_Succeeded` or `fixed_feasible`; `ValueError` for any other) from a
 `DatasetReader`, with the bounds of the manifest's `networks.voltage_limits`. The dataset does
-not store the NLP's power base: `s_base_va` is None (set it with `dataclasses.replace`). The
-engine context must hold the scenario as stored, its source voltage included
-(`scenario_meta.source_v_pu`, float32): at the unrounded value a stiff source delivers about
-1 W more or less, and the objective moves with it.
+not store the NLP's power base: `s_base_va` is None (set it with `dataclasses.replace`). Nor
+can it be recovered from the tables: the customers' nominal loads it comes from are not stored
+(`scenarios/loads` holds each scenario's drawn powers, `catalog/networks.s_base_va` the
+normalisation's base), and a base guessed from the drawn loads can land a power of ten too
+high, which would pass outputs on a unit of scale 0 that the label's verification rejects. A
+dataset's own labels need none: the OPF fixes a unit whose scale is 0 (a generator out of
+service, `p_max = 0`) with equal bounds, which Ipopt takes out of the problem, so its label is
+exactly 0 (710 such labels on IEEE 37, all zero), and every PV unit has a positive rating; the
+labels evaluate feasible with `s_base_va` None. A predicted dispatch has to put such units at
+exactly 0 too (their `scenarios/der.p_avail_w` is 0). The engine context must hold the scenario
+as stored, its source voltage included (`scenario_meta.source_v_pu`, float32): at the
+unrounded value a stiff source delivers about 1 W more or less (up to 50 W behind IEEE 37's
+230 kV source), and the objective moves with it.
 
 `evaluate_opf_scenario` scores a dispatch without OpenDSS. It sets the dispatch on a stored
 scenario (`DatasetReader.scenarios`; loads and storage as stored), solves the power flow on the
