@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import pickle
 import subprocess
 import sys
 from dataclasses import replace
@@ -395,6 +396,23 @@ def test_the_truth_is_rotated_by_the_vector_group(tmp_path: Path) -> None:
         assert gap.max() < 1.0  # without the rotation: 30 degrees
         assert np.abs(np.abs(p.v) - np.abs(p.truth)).max() < 0.05
         assert p.truth[0] == pytest.approx(abs(p.truth[0]))  # the source at angle 0
+
+
+def test_static_data_is_a_snapshot_of_the_states_solved(tmp_path: Path) -> None:
+    """``VariantStatic`` does not change after it is taken: solving new states shows in the next
+    one only, and it pickles (the parallel export's meta file)."""
+    runner, cfg = runner_of(tmp_path, BANK)
+    view = view_of(runner, cfg)
+    before = view.static_data()
+    o = stored(runner, runner.run(0))
+    view.solve(o)
+    after = view.static_data()
+    assert dict(before.states) == {}
+    assert set(after.states) == {o.state_id}
+    restored = pickle.loads(pickle.dumps(after))
+    np.testing.assert_array_equal(
+        restored.states[o.state_id].ybus_g, after.states[o.state_id].ybus_g
+    )
 
 
 def test_a_scenario_does_not_depend_on_the_ones_before(tmp_path: Path) -> None:

@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -350,7 +350,7 @@ class StateModel:
 @dataclass(frozen=True, slots=True, eq=False)
 class VariantStatic:
     """What datakit's tables of a variant repeat in every scenario: the buses and branches, and
-    the model of every network state met (:attr:`states` grows as the view solves new states)."""
+    the model of every network state solved when it was taken (:meth:`PosSeqView.static_data`)."""
 
     variant_id: str
     n_buses: int
@@ -365,7 +365,7 @@ class VariantStatic:
     """Vector-group shift removed from every branch."""
     s_base_mva: float
     """Limits of the source's generator (±)."""
-    states: dict[str, StateModel]
+    states: Mapping[str, StateModel]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -468,8 +468,6 @@ class PosSeqView:
                 raise PosSeqError(f"{bb.groups[j].from_bus}-{bb.groups[j].to_bus}: a line between "
                                   f"voltage bases {vf:g} V and {vt:g} V")  # fmt: skip
         self._exports: dict[str, Export] = {}
-        self._states: dict[str, StateModel] = {}
-        """The per-unit model of every state solved (:attr:`VariantStatic.states`)."""
 
     # ---------------------------------------------------------------------------- set-up
 
@@ -583,7 +581,6 @@ class PosSeqView:
         if state_id not in self._exports:
             export = self._build_export(ModelIndex(self.source.state_model(state_id)))
             self._exports[state_id] = export
-            self._states[state_id] = export.model
         return self._exports[state_id]
 
     def _build_export(self, ix: ModelIndex) -> Export:
@@ -696,8 +693,8 @@ class PosSeqView:
         )
 
     def static_data(self) -> VariantStatic:
-        """The variant's buses and branches, and the model of every state solved, so far and
-        later (the same mapping)."""
+        """The variant's buses and branches, and the model of every state solved so far (a copy:
+        take another after solving new states)."""
         return VariantStatic(
             variant_id=self.variant_id,
             n_buses=len(self.backbone.buses),
@@ -709,7 +706,7 @@ class PosSeqView:
             rate_mva=self.rate_mva,
             phi_deg=self._phi,
             s_base_mva=self.s_base_va / 1e6,
-            states=self._states,
+            states={sid: e.model for sid, e in self._exports.items()},
         )
 
     def solve_batch(self, scenarios: Sequence[StoredScenario]) -> tuple[SolvedBatch, pa.Table]:

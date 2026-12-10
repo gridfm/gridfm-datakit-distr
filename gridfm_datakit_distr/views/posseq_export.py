@@ -159,14 +159,13 @@ def _solve_variant(
             for _, sids in store.converged()
         ]
         return None, failed, []
-    static = view.static_data()  # its states fill as the chunks are solved
     statuses = []
     for _, scenarios in store.chunks():
         batch, status = view.solve_batch(scenarios)
         statuses.append(status)
         if batch.scenario_id.size:
-            emit(static, batch)
-    return static, statuses, [view.mapping_table()]
+            emit(view.static_data(), batch)  # with the states solved so far: the batch's
+    return view.static_data(), statuses, [view.mapping_table()]
 
 
 def _variant_task(task: tuple[Path, Path, int, int, PosSeqSettings]) -> None:
