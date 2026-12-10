@@ -269,14 +269,6 @@ def test_from_tables_reads_only_the_model_tables() -> None:
     assert model_parquet.from_tables(tables, model.variant_id, "s1") == model
 
 
-def test_the_backbone_bus_is_written_with_the_nodes() -> None:
-    model = small_model()
-    nodes = model_parquet.variant_level_tables(model, {"n1": "src"})[model_parquet.NODES]
-    assert nodes.column("backbone_bus").to_pylist() == [None, "src", None]
-    nodes = model_parquet.variant_level_tables(model)[model_parquet.NODES]
-    assert nodes.column("backbone_bus").null_count == model.n_nodes
-
-
 def test_the_source_round_trips() -> None:
     nodes = [Node(k, "src", c, f"src.{k + 1}", 0.23, is_source=True) for k, c in enumerate("abc")]
     vsource = Element(0, "Vsource.source", "vsource", False, [[0, 1, 2], [GROUND] * 3])

@@ -34,11 +34,8 @@ YPRIM = "variants/yprim"
 YPRIM_STATE = "states/yprim_state"
 
 
-def _nodes_table(
-    model: ElectricalModel, backbone_owner: Mapping[str, str] | None = None
-) -> pa.Table:
+def _nodes_table(model: ElectricalModel) -> pa.Table:
     nodes = model.nodes
-    owner = backbone_owner or {}
     convention = {i for zone in conventional_zones(model) for i in zone}
     return pa.table(
         {
@@ -54,7 +51,6 @@ def _nodes_table(
             "x_ground_ohm": [n.x_ground_ohm for n in nodes],
             "is_source": [n.is_source for n in nodes],
             "ground_by_convention": [n.idx in convention for n in nodes],
-            "backbone_bus": [owner.get(n.bus) for n in nodes],
         },
         schema=schema.NODES,
     )
@@ -126,16 +122,12 @@ def _yprim_columns(variant_id: str, elements: list[Element]) -> dict[str, np.nda
     }
 
 
-def variant_level_tables(
-    model: ElectricalModel, backbone_owner: Mapping[str, str] | None = None
-) -> dict[str, pa.Table]:
+def variant_level_tables(model: ElectricalModel) -> dict[str, pa.Table]:
     """Nodes, elements, terminals and the tap-independent Yprims of ``model``; the tap-dependent
-    Yprims belong to network states (:func:`state_table`). ``backbone_owner``: the bus each bus
-    aggregates to in the positive-sequence view (``variants/nodes.backbone_bus``; null for a bus
-    it does not name, or for all without it)."""
+    Yprims belong to network states (:func:`state_table`)."""
     pd = [e for e in model.elements if e.is_pd]
     return {
-        NODES: _nodes_table(model, backbone_owner),
+        NODES: _nodes_table(model),
         ELEMENTS: _elements_table(model),
         TERMINALS: _terminals_table(model),
         YPRIM: pa.table(

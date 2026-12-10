@@ -44,7 +44,6 @@ NODES = pa.schema(
         _nullable("x_ground_ohm", pa.float64()),
         _required("is_source", pa.bool_()),
         _required("ground_by_convention", pa.bool_()),
-        _nullable("backbone_bus", pa.string()),
     ]
 )
 

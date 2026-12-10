@@ -159,11 +159,6 @@ def test_a_dataset(tmp_path: Path) -> None:
     feeder = {r["origin"] for r in rows if r["network_id"] == "t/feeder" and r["origin"]}
     assert "static_settle+jitter" in reg
     assert feeder == {"static_settle"}  # no regulator to jitter
-    nodes = pq.read_table(out / "variants" / "nodes")
-    buses, backbone = nodes.column("bus").to_pylist(), nodes.column("backbone_bus").to_pylist()
-    owner = dict(zip(buses, backbone, strict=True))
-    assert owner["b4"] == "b2"  # VARIANT_FEEDER's lateral
-    assert owner["x"] == "a"  # REGULATED's lateral
     assert not (out / "views").exists()  # the truth only
     assert not (out / "scenarios" / "element_results").exists()  # never stored: Yprim · V
     exports = export_posseq(out, tmp_path / "export", processes=2)
@@ -186,9 +181,28 @@ def test_a_dataset(tmp_path: Path) -> None:
             tables[kind] = written
         balance = power_balance(tables["bus"], tables["branch"])
         assert balance.max() < 1e-6  # MW: datakit's power balance on the exported tables
+    owner = {  # the backbone bus each lateral bus aggregates to: the export's own mapping
+        bus: row["backbone_bus"]
+        for r in exports
+        for row in pq.read_table(r.raw_dir.parent / "posseq_mapping.parquet").to_pylist()
+        for bus in json.loads(row["aggregated_buses"])
+    }
+    assert owner["b4"] == "b2"  # VARIANT_FEEDER's lateral
+    assert owner["x"] == "a"  # REGULATED's lateral
     assert json.loads((out / "catalog" / "passports" / "t" / "reg.json").read_text())
     card = (out / "README.md").read_text(encoding="utf-8")
     assert card.startswith("# d\n")
+
+
+def test_generation_imports_no_view() -> None:
+    """The views are computed from a dataset, after it: generation and the dataset I/O do not
+    depend on them."""
+    code = (
+        "import sys, gridfm_datakit_distr.solve.executor, gridfm_datakit_distr.io.reader\n"
+        "bad = [m for m in sys.modules if m.startswith('gridfm_datakit_distr.views')]\n"
+        "assert not bad, bad\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_the_same_dataset_with_several_processes(tmp_path: Path) -> None:
@@ -488,8 +502,8 @@ def test_a_configured_power_base_is_the_datasets(tmp_path: Path) -> None:
 
 
 def test_a_network_without_a_view_exports_its_errors(tmp_path: Path) -> None:
-    """A single-phase network has no three-phase backbone: it generates, its nodes have no
-    ``backbone_bus``, and the export records the error of every scenario's view."""
+    """A single-phase network has no three-phase backbone: it generates, and the export records
+    the error of every scenario's view."""
     cat = catalog(tmp_path)
     write_circuit(
         tmp_path / "src" / "one",
@@ -507,9 +521,6 @@ def test_a_network_without_a_view_exports_its_errors(tmp_path: Path) -> None:
     out = tmp_path / "out"
     manifest = generate(config(), out, catalog=cat, root=tmp_path)
     assert {u.status for u in manifest.units.values()} == {"done"}
-    assert set(pq.read_table(out / "variants" / "nodes").column("backbone_bus").to_pylist()) == {
-        None
-    }
     stale = tmp_path / "export" / "t" / "one" / "raw"
     stale.mkdir(parents=True)  # an earlier export's tables
     [result] = export_posseq(out, tmp_path / "export")

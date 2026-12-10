@@ -178,7 +178,6 @@ and 123, a zone tied to ground only by cable capacitance on IEEE 37).
 | `r_ground_ohm`, `x_ground_ohm` | float64, nullable | grounding impedance if any |
 | `is_source` | bool | node of the source (slack) bus |
 | `ground_by_convention` | bool | the node's voltage to ground is not a label: its zone (the nodes joined by lines, switches, capacitors, reactors and one transformer winding) is tied to ground by nothing but OpenDSS's anti-float admittance of the windings, a numerical convention. Only voltage differences between nodes of the zone are labels there, in `scenarios/node_results` and `opf/opf_node_results` alike; the OPF bounds and verifies the phase-to-phase voltages of such a zone (§8). Example: bus 610 of IEEE 123, behind a delta-delta transformer. A zone that line capacitance ties to ground is not marked (its voltage to ground is physical) |
-| `backbone_bus` | string, nullable | three-phase backbone bus this node aggregates to in the positive-sequence export (§7.2); null without a three-phase backbone |
 
 ### `variants/elements/part-*.parquet`
 

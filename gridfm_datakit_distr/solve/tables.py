@@ -10,7 +10,7 @@ draws; ``node_results`` for converged scenarios only.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -25,18 +25,15 @@ from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, 
 from gridfm_datakit_distr.variants.generate import VariantResult
 
 
-def variant_tables(
-    result: VariantResult, source: Source, backbone_owner: Mapping[str, str] | None = None
-) -> dict[str, pa.Table]:
+def variant_tables(result: VariantResult, source: Source) -> dict[str, pa.Table]:
     """``variants/variants`` (the variant's row with its voltage ``source``) and the variant's
-    model tables; ``backbone_owner``: the backbone bus of each bus
-    (``variants/nodes.backbone_bus``)."""
+    model tables."""
     if result.model is None:
         raise ValueError(f"{result.variant_id} failed: no tables")
     row = {**result.record(), **model_parquet.source_columns(result.model, source)}
     tables = {"variants/variants": pa.Table.from_pylist([row], schema=schema.VARIANTS)}
     # tap-dependent Yprims: per state
-    tables.update(model_parquet.variant_level_tables(result.model, backbone_owner))
+    tables.update(model_parquet.variant_level_tables(result.model))
     return tables
 
 

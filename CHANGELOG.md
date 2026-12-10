@@ -69,6 +69,9 @@ state tables).
   `config_hash`: constant over a dataset, they are in `manifest.json` (`versions`,
   `schema_version`, `config_hash`; `DatasetReader.manifest`). `chunk_tables` takes no
   `config_hash`/`versions`.
+- `variants/nodes.backbone_bus` is gone: generation no longer computes the positive-sequence
+  backbone (`solve/` and `io/` import nothing of `views/`). The export's own
+  `posseq_mapping.parquet` (`backbone_bus`, `aggregated_buses`) maps each bus to its backbone bus.
 
 ## [1.0.1] - 2026-12-07
 

@@ -52,7 +52,6 @@ from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
 from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
-from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.networks import cache
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
@@ -65,7 +64,6 @@ from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
-from gridfm_datakit_distr.views.posseq import PosSeqError, find_backbone
 
 if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels
     from gridfm_datakit_distr.opf.labels import OPFLabeller, OPFRow
@@ -397,8 +395,6 @@ class _Slot:
     variant: VariantResult | None = None
     runner: VariantRunner | None = None
     opf: OPFLabeller | None = None
-    backbone_owner: dict[str, str] = field(default_factory=dict)
-    """The backbone bus of each bus (``variants/nodes.backbone_bus``)."""
 
 
 _WORKER: _Worker | None = None
@@ -484,7 +480,6 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
             from gridfm_datakit_distr.opf.labels import OPFLabeller
 
             slot.opf = OPFLabeller(runner, config)
-        slot.backbone_owner = _backbone_owner(runner.model)
     _SLOT = slot
     return slot
 
@@ -514,16 +509,7 @@ def _unit_tables(slot: _Slot, unit: Unit) -> dict[str, tuple[str, pa.Table, pa.S
         out[name] = (chunk_key, table, schema.TABLES[name])
     if unit.chunk == 0:  # the variant's own tables, once
         source = read_source(runner.ctx, runner.model)
-        found_v = variant_tables(slot.variant, source, slot.backbone_owner)
+        found_v = variant_tables(slot.variant, source)
         for name, table in found_v.items():
             out[name] = (variant_key, table, schema.TABLES[name])
     return out
-
-
-def _backbone_owner(model: ElectricalModel) -> dict[str, str]:
-    """The backbone bus each bus aggregates to; empty when the network has no three-phase
-    backbone from its source (``backbone_bus`` is then null)."""
-    try:
-        return find_backbone(model).owner
-    except PosSeqError:
-        return {}
