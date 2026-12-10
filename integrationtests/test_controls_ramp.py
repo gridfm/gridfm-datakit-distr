@@ -20,8 +20,9 @@ REPO = Path(__file__).resolve().parents[1]
 def test_a_scenario_unreachable_at_the_initial_taps_converges_after_the_ramp(
     network_master: Callable[[str], Path],
 ) -> None:
-    """Scenario 27 of variant 0 (seed 42, load scale U(0.2, 1.2)): 1.28 times the nominal load; the
-    first settling solve at taps 1.0 does not converge, the ramp lets the regulators rise."""
+    """Scenario 20 of variant 0 (seed 42, load scale U(0.2, 1.2)): 1.11 times the variant's
+    nominal load; the first settling solve at taps 1.0 does not converge, the ramp lets the
+    regulators rise."""
     network_master("ieee34")
     data = load_config(REPO / "scripts" / "config" / "health.yaml").model_dump(mode="json")
     data["networks"]["include"] = ["ieee34"]
@@ -36,7 +37,7 @@ def test_a_scenario_unreachable_at_the_initial_taps_converges_after_the_ramp(
     try:
         runner = executor._slot(job, 0, cfg, None, "").runner
         assert runner is not None
-        o = runner.run(27)
+        o = runner.run(20)
     finally:
         executor._init_worker(None)
     assert o.pf_status == "converged"
