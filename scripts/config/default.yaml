@@ -12,10 +12,10 @@ variants:
     line_length_scale: {distribution: uniform, low: 0.9, high: 1.1} # one factor per line
     neutral_impedance_scale: 1.0 # factor on the neutral impedances of four-wire lines
     grounding_resistance_ohm: null # null keeps the source's earthing resistances
+    source_impedance_scale: 1.0 # factor on the voltage source's impedance (upstream grid strength)
   phase_reallocation:
     enabled: true # moves a share of single-phase customers to another phase
     fraction: 0.2 # share of single-phase customers moved to another phase
-  # upstream: {enabled: true} # CSIRO feeders: their substation's transformer, MV network and other feeders
 
 der:
   pv:

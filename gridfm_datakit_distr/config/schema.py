@@ -247,6 +247,12 @@ class Admittance(_Config):
         "and grounding reactors, except the neutral's bond at a source. null: the source's "
         "values.",
     )
+    source_impedance_scale: PositiveSpec = Field(
+        default=Fixed(1.0),
+        description="Factor on the impedance of the voltage source (the `Vsource`'s `Z1`, `Z2` "
+        "and `Z0`), drawn per variant: its short-circuit power divided by the factor, a weaker "
+        "(above 1) or stronger (below 1) upstream grid. Applies to every network.",
+    )
 
 
 class PhaseReallocation(_Config):
@@ -265,21 +271,6 @@ class PhaseReallocation(_Config):
     )
 
 
-class Upstream(_Config):
-    """The MV/LV substation behind the source of the CSIRO feeders
-    ([Variants](variants.md#upstream-substation)), whose source is an ideal LV source: per
-    variant, a transformer rating drawn from those of ENWL substations with as many customers;
-    the source gets the transformer's and the MV network's impedances, and the other feeders of
-    the substation become loads at the source bus, scaled per scenario with the customers."""
-
-    enabled: bool = Field(
-        default=False,
-        description="Give every variant its substation. Only for `csiro_enwl` networks "
-        "(`generate` refuses others) and the `synthetic` load provider. `false` (default): the "
-        "source as loaded, and every output is the same as without this section.",
-    )
-
-
 class Variants(_Config):
     """Perturbed copies of each network ([Variants](variants.md)). Each variant draws from its own
     streams; its base case must converge and pass the Kirchhoff residual check, else it is redrawn,
@@ -295,7 +286,6 @@ class Variants(_Config):
     )
     admittance: Admittance = Admittance()
     phase_reallocation: PhaseReallocation = PhaseReallocation()
-    upstream: Upstream = Upstream()
 
 
 TRIP_OV_UNION = Choice((1.10, 1.14), (0.5, 0.5))
@@ -494,13 +484,12 @@ class SyntheticProfiles(_Config):
     variant_scale: PositiveSpec = Field(
         default=LogUniform(1 / 2.64, 2.64),
         description="Load level `L` of a network, drawn per variant: a factor on every nominal "
-        "load of the variant, the other feeders' loads of `variants.upstream` included; "
-        "recorded as `variant_scale` in `variants/variants.perturbation`. The networks with "
-        "catalog `load_level: false` keep `L = 1`: measured nominal loads (EDP) and MV feeders "
-        "(IEEE 13, 34, 37, 123, 8500) ([Networks](networks.md#load-level)). Default log-uniform "
-        "on [1/2.64, 2.64], median 1: the spread of the peak load per customer across measured "
-        "feeders ([Scenarios](scenarios.md#loads)). "
-        "`1`: no load level (every network at its nominal level).",
+        "load of the variant; recorded as `variant_scale` in `variants/variants.perturbation`. "
+        "The networks with catalog `load_level: false` keep `L = 1`: measured nominal loads "
+        "(EDP) and MV feeders (IEEE 13, 34, 37, 123, 8500) ([Networks](networks.md#load-level)). "
+        "Default log-uniform on [1/2.64, 2.64], median 1: the spread of the peak load per "
+        "customer across measured feeders ([Scenarios](scenarios.md#loads)). `1`: no load level "
+        "(every network at its nominal level).",
     )
     global_scale: NonNegativeSpec = Field(
         default=Uniform(0.1, 1.2),
@@ -810,14 +799,4 @@ class GenerationConfig(_Config):
         units the power flow tripped."""
         if self.der.pv.trip.enabled and self.labels.opf.enabled:
             raise ValueError("der.pv.trip and labels.opf cannot both be enabled")
-        return self
-
-    @model_validator(mode="after")
-    def _upstream_needs_synthetic_loads(self) -> GenerationConfig:
-        """The other feeders of a substation follow the synthetic provider's global factor."""
-        if self.variants.upstream.enabled and self.scenarios.profiles.provider != "synthetic":
-            raise ValueError(
-                "variants.upstream needs scenarios.profiles.provider 'synthetic', got "
-                f"{self.scenarios.profiles.provider!r}"
-            )
         return self

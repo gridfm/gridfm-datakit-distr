@@ -12,6 +12,8 @@
   in a bus spec are solid by construction.
 - Loads: enabled single-phase loads with one phase conductor (to neutral or ground) at a bus that
   has another phase; phase-to-phase loads are not moved.
+- Source: the Vsource's sequence impedances ``Z1``, ``Z2``, ``Z0`` (ohm, as the engine reports
+  them, to full precision) and its admittance ``Y_s``.
 """
 
 from __future__ import annotations
@@ -21,8 +23,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, ComplexMatrix
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
+from gridfm_datakit_distr.model.source import vsource_of
 from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.model.units import PHASES
 from gridfm_datakit_distr.networks.prepare import LoadedNetwork
@@ -97,6 +101,27 @@ class CustomerTarget:
         return self.element.split(".", 1)[1]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class SourceTarget:
+    """The voltage source, whose impedance ``variants.admittance.source_impedance_scale``
+    scales."""
+
+    element: str
+    """``Vsource.<name>``."""
+    z_ohm: tuple[complex, complex, complex]
+    """``Z1``, ``Z2``, ``Z0`` (ohm)."""
+    y_s: ComplexMatrix
+    """Admittance of the unperturbed source (S, :func:`read_source`)."""
+
+    def edit(self, scale: float) -> str:
+        """The command giving the source ``scale`` times its impedance."""
+        z = " ".join(
+            f"{k}=[{scale * v.real!r}, {scale * v.imag!r}]"
+            for k, v in zip(("Z1", "Z2", "Z0"), self.z_ohm, strict=True)
+        )
+        return f"Edit {self.element} {z}"
+
+
 @dataclass(frozen=True, slots=True)
 class VariantTargets:
     lines: tuple[LineTarget, ...]
@@ -105,13 +130,31 @@ class VariantTargets:
     """Movable single-phase loads (phase reallocation)."""
     customers: tuple[CustomerTarget, ...] = ()
     """Every enabled load (PV placement)."""
+    source: SourceTarget | None = None
+    """The voltage source; None only in targets built without a network (tests)."""
 
 
 def collect_targets(prepared: LoadedNetwork) -> VariantTargets:
     """The perturbation targets of a prepared (unperturbed) network, each kind sorted by name."""
     return VariantTargets(
-        _lines(prepared), _groundings(prepared), _loads(prepared), _customers(prepared)
+        _lines(prepared),
+        _groundings(prepared),
+        _loads(prepared),
+        _customers(prepared),
+        _source(prepared),
     )
+
+
+def _source(prepared: LoadedNetwork) -> SourceTarget:
+    ctx, model = prepared.ctx, prepared.model
+    name = vsource_of(model).name
+
+    def ohm(key: str) -> complex:  # "[R, X]"
+        r, x = ctx.command(f"? {name}.{key}").strip("[] ").replace(",", " ").split()
+        return complex(float(r), float(x))
+
+    z = (ohm("Z1"), ohm("Z2"), ohm("Z0"))
+    return SourceTarget(name, z, read_source(ctx, model).y_s)
 
 
 def _customers(prepared: LoadedNetwork) -> tuple[CustomerTarget, ...]:

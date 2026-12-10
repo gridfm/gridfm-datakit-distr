@@ -57,9 +57,8 @@ housing unit of 24 residential LV feeders of FeederBW (Netze BW, Zenodo
 half-hourly load per customer at Electricity North West's substations from 0.43 to 2.10 kW (5–95 %
 range), while at `L = 1` the middle half of the catalog's CSIRO feeders lies within 1.10–1.23 kW
 on the FeederBW index. Each variant therefore draws a load level `L`
-(`scenarios.profiles.synthetic.variant_scale`) that multiplies every nominal load of the variant,
-the other feeders' loads of the [substation](variants.md#upstream-substation) included, and is
-recorded as `variant_scale` in `variants/variants.perturbation`. A variant stands for a network of
+(`scenarios.profiles.synthetic.variant_scale`) that multiplies every nominal load of the variant
+and is recorded as `variant_scale` in `variants/variants.perturbation`. A variant stands for a network of
 the same topology with other customers. The default, log-uniform on [1/k, k] with k = 2.64, has
 median 1 (half the variants below their nominal level, half above) and mean
 (k − 1/k) / (2 ln k) = 1.165, so the mean load is about 16 % above that of `L = 1`; summed over
@@ -74,9 +73,9 @@ against 0.80 kW). k is the widest of the measured ratios to the CSIRO feeders' m
   coincident peak, and the IEEE MV feeders (13, 34, 37, 123, 8500), whose loads are spot or
   aggregate loads over many substation areas while `L` is measured on LV feeders of one area
   each. A loadshape provider draws none either.
-- `L` does not enter the variant's checks (the base case at the nominal loads), the dispatchable
-  generators' capacity or the substation's rating: they stay as without it, so heavier networks
-  meet the same transformer and DG as lighter ones.
+- `L` does not enter the variant's checks (the base case at the nominal loads) or the dispatchable
+  generators' capacity: they stay as without it, so heavier networks meet the same DG as lighter
+  ones.
 - Why not a wider `g` instead: `g` drawn over a wider range gives every network the same spread of
   states around its own peak, so the networks stay alike, and it stretches `g`, time against the
   network's own peak, beyond 1.2 times that peak.
@@ -264,9 +263,8 @@ we found (secondary sources) bound the negative sequence only.
 `u2` is the ratio behind the source impedance, not at the source bus: there the drop of the source
 current across the source impedance, itself unbalanced by single-phase loads, moves the ratio by up
 to about 2e-4 on the stiff CSIRO sources and 5e-5 on IEEE 13 (at 0.5–2 % drawn; at no load the bus
-has the drawn ratio). With the substation's impedance
-([`variants.upstream`](variants.md#upstream-substation)) the offset grows: up to 6.6e-3 on CSIRO
-network 13, feeder 1, at 0–2 % drawn, whose other feeders load one phase most. The stored `source_u2` and `source_u2_angle_rad` and the source tables give
+has the drawn ratio); it grows with the source impedance
+([`source_impedance_scale`](variants.md#source-impedance)). The stored `source_u2` and `source_u2_angle_rad` and the source tables give
 the source exactly, as the power flow and the OPF see it.
 
 For coverage of the background unbalance that real supply voltages carry from upstream, set

@@ -9,9 +9,9 @@ within 216.2 to 253.0 V, cost `economic`. The objectives must agree within 1e-6 
 
 The same check runs with each of three options on, then with all three: storage units at every
 eighth load at fixed set-points, half discharging and half charging (PMD: generators with
-``pmin = pmax`` and no cost); the substation behind the source (``variants.upstream`` at the
-median rating for the network's customers: the source's sequence impedances and the other
-feeders' nominal loads, given to both through the same OpenDSS commands); a negative-sequence
+``pmin = pmax`` and no cost); a weaker upstream grid (``variants.admittance.
+source_impedance_scale``: the source's sequence impedances times :data:`SOURCE_SCALE`, given to
+both through the same OpenDSS command); a negative-sequence
 source voltage (PMD: the ideal voltages of its virtual source bus set to the own
 :func:`scenario_e`).
 """
@@ -36,13 +36,7 @@ from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, OPFResult, economic
-from gridfm_datakit_distr.variants.upstream import (
-    load_commands,
-    rating_pmf,
-    source_edit,
-    source_impedance,
-    upstream_of,
-)
+from gridfm_datakit_distr.variants.targets import collect_targets
 
 pytestmark = [pytest.mark.julia, pytest.mark.network_data, pytest.mark.slow]
 
@@ -50,6 +44,8 @@ PV_KW = 30.0
 Q_FRACTION = 0.44
 BESS_KW = 5.0
 U2, U2_ANGLE_RAD = 0.02, 1.1
+SOURCE_SCALE = 10.0
+"""Factor on the CSIRO sources' impedance: from about 72 MVA of short-circuit power to 7.2."""
 REL_TOL = 1e-6
 JULIA = r"""
 function opf_pmd(path::String, vmin_kv::Float64, vmax_kv::Float64, qmax::Float64,
@@ -123,19 +119,11 @@ def pmd_source(source: Source, model: object) -> Source:
     )
 
 
-def substation_commands(network_id: str) -> list[str]:
-    """The substation of ``variants.upstream`` at the median rating for the network's customers,
-    the other feeders' loads at their nominal powers."""
-    catalog = load_catalog()
-    network = catalog.network(network_id)
-    site = upstream_of(network, prepare_network(network), catalog)
-    ratings, p = rating_pmf(site.customers)
-    kva = float(ratings[np.searchsorted(np.cumsum(p), 0.5)])
-    commands = source_edit(site.vsource, *source_impedance(kva, site.kv_ll)) + load_commands(site)
-    return commands + [
-        f"Edit {name} kW={p_w / 1e3!r} kvar={q_var / 1e3!r}"
-        for name, p_w, q_var in zip(site.loads, site.p_w, site.q_var, strict=True)
-    ]
+def source_commands(network_id: str) -> list[str]:
+    """The edit giving the network's source :data:`SOURCE_SCALE` times its impedance."""
+    source = collect_targets(prepare_network(load_catalog().network(network_id))).source
+    assert source is not None
+    return [source.edit(SOURCE_SCALE)]
 
 
 def without_short_circuit_levels(dss: str) -> str:
@@ -153,7 +141,7 @@ def cross_check(
     tmp_path: Path,
     *,
     storage: bool = False,
-    upstream: bool = False,
+    source_impedance: bool = False,
     u2: float = 0.0,
 ) -> tuple[float, Callable[[float], OPFResult]]:
     """PMD's objective (W) on the feeder with the options on, and the own solve of the same
@@ -173,8 +161,8 @@ def cross_check(
                 "vminpu=0.6 vmaxpu=1.5"
             )
     dss = master.read_text()
-    if upstream:
-        commands += substation_commands(network_id)
+    if source_impedance:
+        commands += source_commands(network_id)
         dss = without_short_circuit_levels(dss)
     copy = tmp_path / "feeder"
     shutil.copytree(master.parent, copy)
@@ -258,15 +246,15 @@ def test_the_own_opf_matches_pmd_with_free_reactive_power(
 
 OPTIONS: dict[str, dict[str, Any]] = {
     "storage": {"storage": True},
-    "upstream": {"upstream": True},
+    "source_impedance": {"source_impedance": True},
     "unbalance": {"u2": U2},
-    "combined": {"storage": True, "upstream": True, "u2": U2},
+    "combined": {"storage": True, "source_impedance": True, "u2": U2},
 }
 
 
 @pytest.mark.parametrize("case", list(OPTIONS))
 @pytest.mark.parametrize("network_id", ["csiro_enwl/n14_f6", "csiro_enwl/n05_f8"])
-def test_the_own_opf_matches_pmd_with_storage_substation_and_unbalance(
+def test_the_own_opf_matches_pmd_with_storage_source_impedance_and_unbalance(
     julia: object,
     network_master: Callable[[str], Path],
     network_id: str,

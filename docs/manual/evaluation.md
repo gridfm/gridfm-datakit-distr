@@ -80,7 +80,7 @@ those of the dataset statistics (`stats/stats.json`):
   `V_p - V_n`, each phase node to its bus's neutral (to ground at a bus without one;
   phase-to-phase in a zone whose voltage to ground is a numerical convention). Reported on every
   pair (`all_*`) and on the customers' pairs (`customer_*`): the pairs whose phase node is a node of
-  an enabled load, without the loads standing for the substation's other feeders.
+  an enabled load.
 - **Per-phase error**: the magnitude error of the pairs of phases `a`, `b` and `c` (`phase_vm_pu`).
 - **Neutral voltage error**: `||V_n_pred| - |V_n_true||` and `|V_n_pred - V_n_true|` of every
   neutral node to ground, per unit of its nominal line-to-neutral voltage. A three-wire network has

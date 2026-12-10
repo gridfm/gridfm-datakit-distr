@@ -35,7 +35,6 @@ from gridfm_datakit_distr.variants.perturbation import (
     sample_perturbation,
 )
 from gridfm_datakit_distr.variants.targets import VariantTargets
-from gridfm_datakit_distr.variants.upstream import sequence_admittance
 
 MAX_ATTEMPTS = 3
 EDIT_TOL = 1e-12
@@ -101,8 +100,8 @@ def physics_failures(prepared: LoadedNetwork) -> list[str]:
 def readback_mismatches(
     p: Perturbation, targets: VariantTargets, prepared: LoadedNetwork
 ) -> list[str]:
-    """Grounding resistances, load connections, DER units and the substation (source
-    admittance, lumped loads) of ``prepared`` that differ from ``p``."""
+    """Grounding resistances, load connections, DER units and the source admittance of
+    ``prepared`` that differ from ``p``."""
     api, model = prepared.ctx.api, prepared.model
     out = []
     for g in targets.groundings:
@@ -137,33 +136,12 @@ def readback_mismatches(
         generator = generator_name(prefix, load)
         if nodes_of(generator) is None or nodes_of(generator) != nodes_of(load):
             out.append(f"{generator}: not on the nodes of {load}")
-    if p.upstream is not None:
-        out += _substation_mismatches(p, prepared)
-    return out
-
-
-def _substation_mismatches(p: Perturbation, prepared: LoadedNetwork) -> list[str]:
-    """The source's admittance against the one its sequence impedances give, and the lumped
-    loads on their nodes."""
-    up = p.upstream
-    assert up is not None
-    out = []
-    y = sequence_admittance(up.z1_ohm, up.z0_ohm)
-    y_s = read_source(prepared.ctx, prepared.model).y_s
-    deviation = float(np.abs(y_s - y).max() / np.abs(y).max())
-    if deviation > EDIT_TOL:
-        out.append(f"{up.site.vsource}: admittance deviates by {deviation:.1e} from Z1, Z0")
-    model = prepared.model
-    elements = {e.name: e for e in model.elements}
-    for k, load in enumerate(up.site.loads):
-        e = elements.get(load)
-        nodes = None if e is None else [
-            model.nodes[n].opendss_node if n != GROUND else "0" for n in e.terminals[0]
-        ]  # fmt: skip
-        bus, *conductors = up.site.bus1(k).split(".")
-        expected = [f"{bus}.{c}" for c in conductors] + (["0"] if len(conductors) == 1 else [])
-        if nodes != expected:
-            out.append(f"{load}: nodes {nodes}, expected {expected}")
+    if p.source_impedance != 1.0 and targets.source is not None:
+        y0 = targets.source.y_s / p.source_impedance
+        y_s = read_source(prepared.ctx, model).y_s
+        deviation = float(np.abs(y_s - y0).max() / np.abs(y0).max())
+        if deviation > EDIT_TOL:
+            out.append(f"{targets.source.element}: admittance deviates by {deviation:.1e}")
     return out
 
 

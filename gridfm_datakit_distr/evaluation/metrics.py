@@ -7,8 +7,7 @@ The quantities are those of :mod:`gridfm_datakit_distr.stats.physics`:
   to ground is a numerical convention), per unit of each pair's nominal voltage
   (:func:`~gridfm_datakit_distr.model.pairs.pair_nominal_v`). The errors are
   ``||V_pred| - |V_true|| / V_nom`` (magnitude) and ``|V_pred - V_true| / V_nom`` (complex), on
-  every pair and on the customers' pairs: those whose phase node is a node of an enabled customer
-  load (every load but the substation's other feeders, ``Load.upstream_feeders_*``);
+  every pair and on the customers' pairs: those whose phase node is a node of an enabled load;
 - per phase (``a``, ``b``, ``c``): the magnitude error of the pairs of that phase node;
 - neutral: ``||V_n_pred| - |V_n_true||`` and ``|V_n_pred - V_n_true|`` of every neutral node to
   ground, per unit of its nominal line-to-neutral voltage (none on a three-wire network);
@@ -41,13 +40,12 @@ from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
-from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES, UPSTREAM_PREFIX
+from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES
 from gridfm_datakit_distr.opf.support import rated_lines, rated_transformers, transformer_loading
 from gridfm_datakit_distr.stats.physics import vuf
 
 FloatArray = NDArray[np.float64]
 VIOLATIONS = ("voltage", "thermal", "neutral", "any")
-"""Loads standing for the substation's other feeders: not customers."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +191,6 @@ def _layout(model: ElectricalModel) -> _Layout:
         n
         for e in model.elements
         if e.enabled and e.element_class == "load"
-        and not e.name.lower().startswith(UPSTREAM_PREFIX.lower())
         for n in e.local_nodes()
         if n != GROUND
     }  # fmt: skip

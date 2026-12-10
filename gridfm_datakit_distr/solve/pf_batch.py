@@ -282,24 +282,11 @@ class VariantRunner:
         elif (prepared.model.variant_id, prepared.options) != (variant.variant_id, self.options):
             raise ValueError(f"{variant.variant_id}: the compiled network is another variant's")
         self.ctx, self.model = prepared.ctx, prepared.model
-        loads = customers_of(prepared)
-        substation = variant.perturbation.upstream
-        lumped = substation.loads if substation is not None else {}
-        self.customers = tuple(c for c in loads if c.element not in lumped)
-        """The customers: every enabled load but the substation's other feeders."""
-        self.load_elements = tuple(c.element for c in loads)
-        """Every enabled load in name order, the customers and the other feeders' loads
-        (``scenarios/loads`` rows, the OPF's loads)."""
-        drawn = (*(c.element for c in self.customers), *sorted(lumped))
-        if sorted(drawn) != list(self.load_elements):
-            raise ValueError(f"{variant.variant_id}: other feeders' loads that are not enabled")
-        position = {e: j for j, e in enumerate(drawn)}
-        self._to_load_order = np.array([position[e] for e in self.load_elements], dtype=np.intp)
-        """Draws (the customers', then the other feeders' loads) to :attr:`load_elements` order."""
+        self.customers = customers_of(prepared)
+        """The customers: every enabled load, in name order."""
+        self.load_elements = tuple(c.element for c in self.customers)
+        """Their elements (``scenarios/loads`` rows, the OPF's loads)."""
         level = variant.perturbation.variant_scale
-        self._lumped = level * np.array([lumped[e] for e in sorted(lumped)], dtype=np.float64)
-        """Nominal (P (W), Q (var)) of the other feeders' loads times the variant's load level,
-        scaled per scenario by the global load factor."""
         self.loads = make_provider(config.scenarios.profiles, self.customers, network, root, level)
         units = pv_units(variant.perturbation, config.der.pv)
         profile = config.scenarios.pv_profile
@@ -368,11 +355,6 @@ class VariantRunner:
         try:
             loads = self.loads.draw(seed, net, k, s)
             p_w, q_var = loads.p_w, loads.q_var
-            if self._lumped.size:  # the provider is synthetic (config check)
-                g = loads.global_scale
-                assert g is not None
-                p_w = np.r_[p_w, g * self._lumped[:, 0]][self._to_load_order]
-                q_var = np.r_[q_var, g * self._lumped[:, 1]][self._to_load_order]
             pv = self.pv.draw(seed, net, k, s, loads.time_s) if self.pv is not None else None
             rng = scenario_rng(seed, net, k, s, ScenarioStream.SOURCE_VOLTAGE)
             v_src = float(self.config.scenarios.source_voltage_pu.sample(rng))

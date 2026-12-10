@@ -165,6 +165,7 @@ resistance) keeps the source's values and draws nothing.
 | `variants.admittance.line_length_scale` | value spec, > 0 | `{distribution: uniform, low: 0.9, high: 1.1}` | Factor on each line's length (switches excluded): its series impedance and shunt admittance scale with it. |
 | `variants.admittance.neutral_impedance_scale` | value spec, > 0 | `1.0` | Factor β on the neutral of every line with a neutral conductor: its self impedance times β, the phase-neutral mutual impedances times √β. No effect on networks without an explicit neutral. |
 | `variants.admittance.grounding_resistance_ohm` | value spec, > 0 or null | null | Resistance (Ω) of every earth electrode: `Rneut` of grounded wye windings and grounding reactors, except the neutral's bond at a source. null: the source's values. |
+| `variants.admittance.source_impedance_scale` | value spec, > 0 | `1.0` | Factor on the impedance of the voltage source (the `Vsource`'s `Z1`, `Z2` and `Z0`), drawn per variant: its short-circuit power divided by the factor, a weaker (above 1) or stronger (below 1) upstream grid. Applies to every network. |
 
 ### `variants.phase_reallocation`
 
@@ -175,18 +176,6 @@ phase of their bus, with their neutral; phase-to-phase loads stay. Drawn per var
 |---|---|---|---|
 | `variants.phase_reallocation.enabled` | boolean | `true` | Reallocate in each variant; `false` ignores `fraction`. |
 | `variants.phase_reallocation.fraction` | number ≥ 0 and ≤ 1 | `0.2` | Share of the eligible loads moved (rounded to the nearest count), each to one of the other phases of its bus, chosen uniformly. |
-
-### `variants.upstream`
-
-The MV/LV substation behind the source of the CSIRO feeders
-([Variants](variants.md#upstream-substation)), whose source is an ideal LV source: per
-variant, a transformer rating drawn from those of ENWL substations with as many customers;
-the source gets the transformer's and the MV network's impedances, and the other feeders of
-the substation become loads at the source bus, scaled per scenario with the customers.
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `variants.upstream.enabled` | boolean | `false` | Give every variant its substation. Only for `csiro_enwl` networks (`generate` refuses others) and the `synthetic` load provider. `false` (default): the source as loaded, and every output is the same as without this section. |
 
 ## `der`
 
@@ -280,7 +269,7 @@ are not used.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `scenarios.profiles.synthetic.variant_scale` | value spec, > 0 | `{distribution: log_uniform, low: 0.3787878787878788, high: 2.64}` | Load level `L` of a network, drawn per variant: a factor on every nominal load of the variant, the other feeders' loads of `variants.upstream` included; recorded as `variant_scale` in `variants/variants.perturbation`. The networks with catalog `load_level: false` keep `L = 1`: measured nominal loads (EDP) and MV feeders (IEEE 13, 34, 37, 123, 8500) ([Networks](networks.md#load-level)). Default log-uniform on [1/2.64, 2.64], median 1: the spread of the peak load per customer across measured feeders ([Scenarios](scenarios.md#loads)). `1`: no load level (every network at its nominal level). |
+| `scenarios.profiles.synthetic.variant_scale` | value spec, > 0 | `{distribution: log_uniform, low: 0.3787878787878788, high: 2.64}` | Load level `L` of a network, drawn per variant: a factor on every nominal load of the variant; recorded as `variant_scale` in `variants/variants.perturbation`. The networks with catalog `load_level: false` keep `L = 1`: measured nominal loads (EDP) and MV feeders (IEEE 13, 34, 37, 123, 8500) ([Networks](networks.md#load-level)). Default log-uniform on [1/2.64, 2.64], median 1: the spread of the peak load per customer across measured feeders ([Scenarios](scenarios.md#loads)). `1`: no load level (every network at its nominal level). |
 | `scenarios.profiles.synthetic.global_scale` | value spec, ≥ 0 | `{distribution: uniform, low: 0.1, high: 1.2}` | Factor `g` on every nominal load, drawn per scenario. |
 | `scenarios.profiles.synthetic.local_sigma` | number ≥ 0 | `0.3` | Sigma of the per-customer factor `m = exp(sigma z - sigma²/2)`, `z` standard normal, of mean 1 (so the mean load is `L · E[g] · P_nominal`); 0: no per-customer noise. |
 | `scenarios.profiles.synthetic.power_factor` | value spec, > 0 and ≤ 1 | `{distribution: uniform, low: 0.9, high: 0.99}` | Power factor `pf` of each load, drawn per customer and scenario. |

@@ -47,8 +47,7 @@ class VariantStream(IntEnum):
     """Which PV customers get a storage unit (``der.storage.share``)."""
     STORAGE_SIZE = 11
     """Power rating of each storage unit, drawn only when ``der.storage.kw`` is a value spec."""
-    UPSTREAM_RATING = 12
-    """Rating of the substation's transformer (``variants.upstream``)."""
+    # 12 reserved (formerly UPSTREAM_RATING); never renumber
     LOAD_LEVEL = 13
     """Load level ``L`` of the variant's synthetic loads
     (``scenarios.profiles.synthetic.variant_scale``)."""
@@ -56,6 +55,8 @@ class VariantStream(IntEnum):
     PV_TRIP = 16
     """Over- and under-voltage trip thresholds of the variant's PV units (``der.pv.trip``), each
     from its own child of this stream."""
+    SOURCE_IMPEDANCE = 17
+    """Factor on the voltage source's impedance (``variants.admittance.source_impedance_scale``)."""
 
 
 class ScenarioStream(IntEnum):

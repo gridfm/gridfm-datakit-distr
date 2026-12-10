@@ -156,5 +156,5 @@ nothing drawn, for two reasons:
   `Z1`, `Z2` and `Z0`, where OpenDSS takes the last one given), so the conformance suite has no
   cross-engine check (C8). Engine agreement is checked through the OPF labels: each dispatch is
   verified in OpenDSS ([OPF labels](opf.md)), and the OPF is cross-checked against PMD on small
-  CSIRO feeders, also with storage, the upstream substation and a negative-sequence source
+  CSIRO feeders, also with storage, a scaled source impedance and a negative-sequence source
   (`integrationtests/test_opf_pmd.py`, Julia).

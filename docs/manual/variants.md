@@ -6,13 +6,12 @@ Variant `k` of network `n` is stored as `n/v{k:04d}` with what was drawn
 ([Outputs §4](outputs.md#4-variant-level)). Keys: [`variants`](config.md#variants),
 [`variants.admittance`](config.md#variantsadmittance),
 [`variants.phase_reallocation`](config.md#variantsphase_reallocation), [`der.pv`](config.md#derpv),
-[`der.storage`](config.md#derstorage), [`der.dg`](config.md#derdg),
-[`variants.upstream`](config.md#variantsupstream).
+[`der.storage`](config.md#derstorage), [`der.dg`](config.md#derdg).
 
 **Defaults.** 4 variants per network, each with every line length scaled by its own factor
 uniform in 0.9–1.1, 20 % of the movable single-phase customers moved to another phase, and PV at a
-share of the customers drawn uniformly in 0–0.8; no storage, no dispatchable generators and no
-upstream substation. Earthing resistances and neutral impedances stay as in the source. The source network itself is never a variant; this gives one variant equal to it:
+share of the customers drawn uniformly in 0–0.8; no storage, no dispatchable generators and the
+source impedance as compiled. Earthing resistances and neutral impedances stay as in the source. The source network itself is never a variant; this gives one variant equal to it:
 
 ```yaml
 variants:
@@ -32,12 +31,12 @@ fixes it).
 |---|---|---|---|
 | Line length | `variants.admittance.line_length_scale` | every enabled line that is not a switch | the length × a factor `a`: series impedance and shunt admittance scale by exactly `a` |
 | Neutral impedance | `variants.admittance.neutral_impedance_scale` | lines with neutral conductors (models with an explicit neutral) | the neutral self impedances × `β`, the phase-neutral mutual impedances × `√β`, so the line stays passive for any `β > 0`; capacitances unchanged |
+| Source impedance | `variants.admittance.source_impedance_scale` | the voltage source (every network) | its `Z1`, `Z2`, `Z0` × a factor `s`, one per variant: its admittance and short-circuit power divided by exactly `s`, [below](#source-impedance) |
 | Earthing resistance | `variants.admittance.grounding_resistance_ohm` | existing earth electrodes: wye transformer windings grounded through `Rneut ≥ 0`, grounding reactors (neutral to ground) | their resistance (Ω); `null` keeps the source's |
 | Phase reallocation | `variants.phase_reallocation` | enabled single-phase loads with one phase conductor, at a bus that has another phase | `fraction` of them (rounded), chosen uniformly, each moved to one of the other phases of its bus, chosen uniformly; its neutral connection is kept |
 | Rooftop PV | `der.pv` | every enabled load (a *customer*) | PV units: [below](#rooftop-pv) |
 | Storage | `der.storage` | the customers with PV | storage units: [below](#storage) |
 | Dispatchable generators | `der.dg` | every 4th customer | not drawn: the same units in every variant, [below](#dispatchable-generators) |
-| Upstream substation | `variants.upstream` | the source of a CSIRO feeder | the transformer rating, hence the source's impedances; the other feeders as loads at the source bus: [below](#upstream-substation) |
 
 Not perturbed: switches (impedance and state; topology never changes), a grounding reactor that
 bonds the neutral to a source's star point (CSIRO's `Reactor.grounding`, which carries the whole
@@ -155,83 +154,27 @@ places them in every variant of every network. What the paper does not fix is ou
   (nothing reached at the largest `P` of the scan), `not_converged` (the power flow diverges
   before a limit is reached) or `off_setpoint`.
 
-## Upstream substation
+## Source impedance
 
-The CSIRO feeders are supplied by an almost ideal LV source (`ISC3 = ISC1 = 100000` A at
-0.416 kV), without the MV/LV transformer, the MV network or the other feeders of their
-substation, so voltage drop and PV voltage rise are measured from a stiff point.
-`variants.upstream.enabled` (off by default) gives every variant its substation. It applies to
-the `csiro_enwl` networks only, whose substation's other feeders are in the catalog, and with
-the `synthetic` load provider only; `generate` refuses other networks before any work. No
-transformer element, node or bus is added: the source keeps its bus, base and role as slack.
-
-- **Rating.** Drawn per variant from the ratings of Electricity North West's distribution
-  transformers whose substation has about as many customers as the network (its customers: the
-  loads of all its feeders). The table counts 18 133 single-transformer substations of 25 kVA and
-  above, from ENWL's open data (CC BY 4.0): the distribution-transformer capacity register joined
-  on the substation number with the smart-meter installation counts (`TOTAL CUSTOMERS`). A
-  network draws from the substations whose customer count lies in the same octave as its own,
-  `[2^k, 2^(k+1))`, the last bin from 512 up; only the counts are in the package
-  (`gridfm_datakit_distr.variants.upstream.RATING_COUNTS`). For the 42 to 883 customers of the
-  catalog's networks the most frequent ratings are 500 kVA (from 32 to 512 customers) and
-  1000 kVA (from 512).
-- **Transformer impedance.** The short-circuit impedance `z_k` is the minimum of IEC 60076-5:2006
-  Table 1 for the rating: 4.0 % up to 630 kVA, 5.0 % from 631 to 1250 kVA, 6.0 % from 1251 to
-  2500 kVA. The resistance is `r = P_k / S_r`, `P_k` the maximum load losses of Regulation (EU)
-  548/2014 Annex I Table I.1, Tier 2 (liquid-immersed, from 1 July 2021), linear between its
-  rows as the Regulation prescribes; the reactance is `x = sqrt(z_k² - r²)`. For example:
-
-    | Rating (kVA) | `z_k` | `r` | `x` | X/R |
-    |---|---|---|---|---|
-    | 315 | 4.0 % | 0.89 % | 3.90 % | 4.4 |
-    | 500 | 4.0 % | 0.78 % | 3.92 % | 5.0 |
-    | 750 | 5.0 % | 0.75 % | 4.94 % | 6.6 |
-    | 800 | 5.0 % | 0.75 % | 4.94 % | 6.6 |
-    | 1000 | 5.0 % | 0.76 % | 4.94 % | 6.5 |
-
-- **MV network.** 250 MVA at the MV bus with the transformer's X/R: 250 MVA (13.1 kA at 11 kV)
-  is the design fault level of ENWL's 11 kV networks in its design standards EPD282 and ES281, a
-  level the fault level at a given substation does not exceed; the X/R is an assumption. Second
-  order: 0.32 % on the base of an 800 kVA unit, against its 5 %.
-- **The source.** The Vsource gets `Z1 = Z2 = Z_T + Z_MV` and `Z0 = Z_T` (Ω at its base voltage,
-  0.416 kV, the base of the feeder's other impedances, not the 433 V no-load secondary voltage of
-  standard UK 11 kV/LV transformers, ENA TS 35-1): a Dyn transformer blocks the MV network's zero
-  sequence. With the neutral bonded to the source's star point, as in the CSIRO models, this
-  equals a Dyn transformer fed by the MV network at every node, neutrals included, to 3e-8 pu
-  (measured on CSIRO network 13, feeder 1, with the other feeders' loads).
-  `variants/source_yprim` holds the resulting admittance; the slack, the bases, the source
-  unbalance ([Scenarios](scenarios.md#source-voltage)) and the OPF act on it as on any source.
-  There is no transformer element, so no transformer loading among the labels.
-- **Other feeders.** Three single-phase loads at the source bus, `Load.upstream_feeders_a`, `_b`
-  and `_c`, each from a phase to the neutral (to ground in a model without one). In every scenario
-  each draws `L · g` times the sum of the nominal P and Q of the other feeders' loads on its
-  phase (a third of a three-phase load's on each phase, as OpenDSS draws a three-phase wye
-  load), `L` the variant's load level (`scenarios.profiles.synthetic.variant_scale`) and `g` the
-  scenario's global load factor (`scenarios.profiles.synthetic.global_scale`,
-  [Scenarios](scenarios.md#loads)). They are
-  not customers: no PV, storage, DG, phase move or per-customer factor, and `der_penetration`
-  does not count them. The other feeders are compiled once per dataset in OpenDSS; their names,
-  the customer count and the per-phase sums are in `manifest.json` (`networks[].upstream`).
-  `generate` refuses a substation with a delta or phase-to-phase load before any work (the
-  catalog has none).
-- **Record.** `variants/variants.perturbation`, key `upstream`: `rating_kva`, `z1_ohm` and
-  `z0_ohm` (`[R, X]`, Ω) and `loads` (each lumped load's nominal `[P (W), Q (var)]`); the lumped
-  loads' set-points are rows of `scenarios/loads` ([Outputs §6](outputs.md#scenariosloads)).
-
-Not modelled: PV and per-customer variation on the other feeders (they follow `L · g` only), the
-transformer's no-load losses and magnetising current, its taps. The DG capacity
-([above](#dispatchable-generators)) is computed at the source as loaded, balanced. On five CSIRO
-feeders the substation at the median rating, with the other feeders at their nominal loads, would
-raise it by 3 to 25 % (2 to 68 % over the ratings of the table): their loads lower the source bus
-voltage. A 2 % negative sequence would move it by -37 to +19 %, depending on its angle.
+The catalog's sources are Thevenin equivalents of the upstream grid, some of them almost ideal (the
+CSIRO feeders: `ISC3 = ISC1 = 100000` A at 0.416 kV), so voltage drop and PV voltage rise are
+measured from a fixed, often stiff, point. `variants.admittance.source_impedance_scale` (fixed at 1
+by default: nothing drawn, no edit) draws a factor `s` per variant from its own stream and gives
+the Vsource `s` times its compiled `Z1`, `Z2` and `Z0` (Ω, read from the engine at full precision):
+its admittance, `variants/source_yprim`, is the compiled one divided by `s`, and its short-circuit
+power too. It applies to every network: no element, node or base is added, and the slack, the
+source unbalance ([Scenarios](scenarios.md#source-voltage)) and the OPF act on it as on any
+source. Above 1 the upstream grid is weaker, below 1 stiffer; the factor is recorded as
+`source_impedance_scale` in `variants/variants.perturbation`. No source gives a distribution for
+it: choose one for coverage, e.g. `{distribution: log_uniform, low: 0.5, high: 20}`.
 
 ## Checks and failures
 
 1. **The edits are read back.** A variant is the network compiled with its catalog recipe plus an
    OpenDSS edit script. After compiling it, every line's Yprim must match the drawn perturbation
-   within 1e-12 (relative), as must the source admittance against the substation's `Z1` and
-   `Z0`, and the earthing resistances, load connections, PV and storage units, dispatchable
-   generators and the other feeders' loads must be exactly as drawn. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
+   within 1e-12 (relative), as must the source admittance against the compiled one divided by
+   the drawn factor, and the earthing resistances, load connections, PV and storage units and
+   dispatchable generators must be exactly as drawn. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
    redrawn.
 2. **The base case must hold.** With its nominal loads and no DER output, the variant must converge
    (C1) and pass the Kirchhoff residual check (C2) ([conformance suite](networks.md#conformance-suite)).

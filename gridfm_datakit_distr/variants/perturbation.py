@@ -11,12 +11,10 @@ Each quantity draws from its own stream of the variant's seed, in name order:
 - grounding resistance: ``R`` of a grounding reactor, ``Rneut`` of a grounded wye winding;
 - phase reallocation: ``round(fraction · n)`` of the ``n`` eligible single-phase loads, chosen
   uniformly, each moved to one of the other phases of its bus, neutral kept;
-- the substation (``variants.upstream``, :mod:`~gridfm_datakit_distr.variants.upstream`): the
-  transformer rating; the source's sequence impedances follow from it, and the other feeders
-  are added as loads at the source bus;
+- source impedance: ``Edit Vsource.x Z1=.. Z2=.. Z0=..``, each the compiled one times ``s``: the
+  source's admittance divided by ``s`` exactly, on every network;
 - the load level ``L`` (``scenarios.profiles.synthetic.variant_scale``): a factor on the
-  variant's nominal loads, applied by the synthetic provider and to the substation's lumped
-  loads; no edit;
+  variant's nominal loads, applied by the synthetic provider; no edit;
 - the PV units' trip thresholds (``der.pv.trip``): one over- and one under-voltage threshold for
   the variant, each from its own child of the stream; no edit.
 
@@ -47,13 +45,6 @@ from gridfm_datakit_distr.model.units import (
     lower_triangle_str,
 )
 from gridfm_datakit_distr.variants.targets import CustomerTarget, LineTarget, VariantTargets
-from gridfm_datakit_distr.variants.upstream import (
-    Upstream,
-    draw_rating,
-    load_commands,
-    source_edit,
-    source_impedance,
-)
 
 _IDENTITY = Fixed(1.0)
 _NO_PV = Fixed(0.0)
@@ -62,33 +53,6 @@ DG_EVERY = 4
 _PV_KWP_BOUNDS = (4.0, 10.0, 150.0)
 _STORAGE_KW = (4.0, 8.0, 25.0, 100.0)
 """SMART-DS customer batteries: the rating (kW) in each band of PV kWp between the bounds."""
-
-
-@dataclass(frozen=True, slots=True)
-class Substation:
-    """The drawn substation of a variant (``variants.upstream``)."""
-
-    site: Upstream
-    rating_kva: float
-    z1_ohm: complex
-    """Positive- (and negative-) sequence impedance of the source (ohm)."""
-    z0_ohm: complex
-    """Zero-sequence impedance of the source (ohm)."""
-
-    @property
-    def loads(self) -> dict[str, tuple[float, float]]:
-        """Lumped load -> nominal (P (W), Q (var)) of the other feeders on its phase."""
-        site = self.site
-        return {e: (site.p_w[k], site.q_var[k]) for k, e in enumerate(site.loads)}
-
-    def record(self) -> dict[str, object]:
-        """The ``upstream`` entry of ``variants.perturbation``."""
-        return {
-            "rating_kva": self.rating_kva,
-            "z1_ohm": [self.z1_ohm.real, self.z1_ohm.imag],
-            "z0_ohm": [self.z0_ohm.real, self.z0_ohm.imag],
-            "loads": {e: list(pq) for e, pq in self.loads.items()},
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,8 +88,8 @@ class Perturbation:
     dg_kw: dict[str, float] = field(default_factory=dict)
     """Customer load -> capacity ``P^max`` of its dispatchable generator (kW), not drawn: the
     network's."""
-    upstream: Substation | None = None
-    """The substation behind the source (``variants.upstream``); None: the source as loaded."""
+    source_impedance: float = 1.0
+    """Factor on the source's impedance (1: not drawn)."""
     variant_scale: float = 1.0
     """Load level ``L``: factor on every nominal load of the variant (1: not drawn)."""
     pv_trip: tuple[float, float] | None = None
@@ -153,8 +117,8 @@ class Perturbation:
             data["pv_penetration"] = self.pv_penetration
         if self.storage_share:
             data["storage_share"] = self.storage_share
-        if self.upstream is not None:
-            data["upstream"] = self.upstream.record()
+        if self.source_impedance != 1.0:
+            data["source_impedance_scale"] = self.source_impedance
         if self.variant_scale != 1.0:
             data["variant_scale"] = self.variant_scale
         if self.pv_trip is not None:
@@ -165,7 +129,7 @@ class Perturbation:
 @dataclass(frozen=True, slots=True)
 class VariantSpec:
     """What the variants of a network draw: the config's ``variants`` and, when set, its DER,
-    substation, load level and PV trip."""
+    load level and PV trip."""
 
     variants: Variants = field(default_factory=Variants)
     der: PV | None = None
@@ -174,8 +138,6 @@ class VariantSpec:
     """The storage units of the customers with PV."""
     dg_kw: float | None = None
     """A dispatchable generator of that capacity (kW) at each of :func:`dg_sites`."""
-    upstream: Upstream | None = None
-    """The network's substation."""
     load_level: ValueSpec | None = None
     """The load level ``L``."""
     pv_trip: tuple[ValueSpec, ValueSpec] | None = None
@@ -228,12 +190,10 @@ def sample_perturbation(
     share, storage_kw = _storage(variant.storage, targets, kwp, seed, net, k, attempt)
     dg_kw = variant.dg_kw
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
-    substation = None
-    upstream = variant.upstream
-    if upstream is not None:
-        rng = variant_rng(seed, net, k, VariantStream.UPSTREAM_RATING, attempt)
-        kva = draw_rating(upstream.customers, rng)
-        substation = Substation(upstream, kva, *source_impedance(kva, upstream.kv_ll))
+    source = 1.0
+    if spec.source_impedance_scale != _IDENTITY:
+        rng = variant_rng(seed, net, k, VariantStream.SOURCE_IMPEDANCE, attempt)
+        source = float(spec.source_impedance_scale.sample(rng))
     level = 1.0
     load_level = variant.load_level
     if load_level is not None and load_level != _IDENTITY:
@@ -259,7 +219,7 @@ def sample_perturbation(
         storage_share=share,
         storage_kw=storage_kw,
         dg_kw=dg,
-        upstream=substation,
+        source_impedance=source,
         variant_scale=level,
         pv_trip=trip,
     )
@@ -344,7 +304,7 @@ def edit_script(
     """OpenDSS commands realising ``p``: lines, grounding points, loads, PV units, storage units,
     then dispatchable generators (on their customer's nodes, after its phase move; output set per
     scenario; constant power within the load window ``window``, pu), each in name order; then the
-    substation: the source's impedances and the other feeders' loads (power set per scenario)."""
+    source's impedance."""
     script = []
     for t in targets.lines:
         alpha = p.line_length.get(t.element, 1.0)
@@ -374,9 +334,10 @@ def edit_script(
                     f"kV={c.kv!r} conn={c.conn} kW=0 kvar=0 model=1 vminpu={window[0]!r} "
                     f"vmaxpu={window[1]!r}"
                 )
-    if p.upstream is not None:
-        up = p.upstream
-        script += source_edit(up.site.vsource, up.z1_ohm, up.z0_ohm) + load_commands(up.site)
+    if p.source_impedance != 1.0:
+        if targets.source is None:
+            raise ValueError("a source impedance factor needs the targets' source")
+        script.append(targets.source.edit(p.source_impedance))
     return script
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 
 BASE_TAG = "base"
 """Variant tag of an unperturbed network as loaded from its source (conformance, inspection)."""
@@ -14,8 +13,6 @@ MAX_NETWORK_INDEX = (1 << NETWORK_BITS) - 1
 MAX_VARIANT_INDEX = 9999
 """Variant ids keep four digits (``v{k:04d}``), inside the 16-bit field."""
 MAX_SCENARIO_INDEX = (1 << SCENARIO_BITS) - 1
-CSIRO_FEEDER = re.compile(r"csiro_enwl/n(?P<net>\d+)_f(?P<feeder>\d+)")
-"""Network id of a CSIRO feeder, ``csiro_enwl/nNN_fM``: ``net`` names its substation."""
 
 
 def network_key(network_id: str) -> int:

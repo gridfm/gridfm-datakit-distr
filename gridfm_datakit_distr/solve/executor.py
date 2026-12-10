@@ -72,12 +72,6 @@ from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
-from gridfm_datakit_distr.variants.upstream import (
-    FeederLoads,
-    Upstream,
-    substation_loads,
-    upstream_of,
-)
 from gridfm_datakit_distr.views.posseq import PosSeqError, find_backbone
 
 if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels
@@ -98,8 +92,6 @@ class Job:
     dg_kw: float | None = None
     """Capacity of the network's dispatchable generators (kW), computed once by
     :func:`generate`; None: no DG."""
-    upstream: Upstream | None = None
-    """The network's substation (``variants.upstream``), read once by :func:`generate`."""
     pv_trip: tuple[ValueSpec, ValueSpec] | None = None
     """(OV, UV) specs of the PV trip thresholds for the network's country (``der.pv.trip``);
     None: no trip."""
@@ -186,8 +178,6 @@ class Preflight:
     """A generation checked before anything is written (:func:`preflight`)."""
 
     jobs: list[Job]
-    loads: dict[str, FeederLoads] | None
-    """The substations' loads (``variants.upstream``); None without."""
 
 
 def preflight(
@@ -201,8 +191,7 @@ def preflight(
     """Every check of a generation that needs no output, each file read once: the jobs; with
     ``require_fetched`` the sources fetched (:class:`GenerationError` naming the fetch); their
     files unchanged (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the load profile
-    provider serving every network (:class:`ConfigError` of ``source``); the substations' loads
-    (:class:`GenerationError`)."""
+    provider serving every network (:class:`ConfigError` of ``source``)."""
     jobs = jobs_of(config, catalog)
     sources = sorted({job.network.source for job in jobs})
     if require_fetched:
@@ -211,17 +200,10 @@ def preflight(
             raise GenerationError(f"run `gridfm_datakit_distr fetch {' '.join(missing)}` first")
     for source_id in sources:  # before anything compiles a cached network
         verify_cached(catalog.source(source_id), root)
-    ids = [job.network.id for job in jobs]
     unserved = profile_issues(config.scenarios.profiles, [job.network for job in jobs], root)
     if unserved:  # else every unit of these networks would fail
         raise ConfigError(source, [("scenarios.profiles.provider", r) for r in unserved])
-    loads = None
-    if config.variants.upstream.enabled:
-        try:
-            loads = substation_loads(ids, catalog, root)
-        except ValueError as exc:
-            raise GenerationError(str(exc)) from exc
-    return Preflight(jobs, loads)
+    return Preflight(jobs)
 
 
 def plan_units(config: GenerationConfig, jobs: Sequence[Job]) -> list[Unit]:
@@ -345,9 +327,8 @@ def _network_tables(
 ) -> tuple[list[dict[str, Any]], list[Job]]:
     """Passports and ``catalog/networks`` (the networks are loaded once here: a network that
     does not load stops the run before any unit); with ``der.dg``, the capacity of each
-    network's dispatchable generators, recorded in the manifest and carried by its job; with
-    ``variants.upstream``, its substation (other feeders, customers), recorded and carried
-    likewise. A network whose units are all done (a resumed dataset) is not loaded: its
+    network's dispatchable generators, recorded in the manifest and carried by its job. A
+    network whose units are all done (a resumed dataset) is not loaded: its
     passport is read back, the rest is in the manifest."""
     options = prepare_options(config)
     passports, ready = [], []
@@ -385,13 +366,6 @@ def _network_tables(
                 raise GenerationError(str(exc)) from exc
             manifest.networks[j]["dg"] = dg.record()
             job = replace(job, dg_kw=dg.kw)
-        if config.variants.upstream.enabled:
-            try:
-                site = upstream_of(job.network, prepared, catalog, root, checked.loads)
-            except ValueError as exc:
-                raise GenerationError(str(exc)) from exc
-            manifest.networks[j]["upstream"] = site.record()
-            job = replace(job, upstream=site)
         ready.append(job)
     manifest.save()
     writer.write_table(
@@ -513,7 +487,7 @@ def _remove_unit_files(out: Path, unit: Unit) -> None:
 def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest: str) -> _Slot:
     """The process's runner and OPF labeller for variant ``k`` of the job's network, rebuilt
     when the variant changes. Within a run, the network index and the config hash ``digest`` fix
-    everything the variant depends on (network, options, DG, substation, trip settings)."""
+    everything the variant depends on (network, options, DG, trip settings)."""
     global _SLOT
     key = (str(root), digest, job.network_idx, k)
     if _SLOT is not None and _SLOT.key == key:
@@ -530,7 +504,6 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         der=config.der.pv,
         storage=config.der.storage,
         dg_kw=job.dg_kw,
-        upstream=job.upstream,
         load_level=profiles.synthetic.variant_scale if level else None,
         pv_trip=job.pv_trip,
     )

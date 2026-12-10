@@ -19,6 +19,15 @@ All notable changes to this project are documented in this file. The format is b
   section (locations, orientation classes), `fetch --config` and the `tzdata` dependency. The
   `scenarios/scenario_meta.pv_time_utc_s` column and the `pv_orientation` entry of
   `variants/variants.perturbation` are gone. PV output is the synthetic clear sky.
+- `variants.upstream` (the CSIRO-only MV/LV substation: ENWL rating table, transformer and MV
+  impedances, the sibling feeders lumped as `Load.upstream_feeders_*` at the source bus) and
+  `manifest.json` `networks[].upstream`. Stream code `UPSTREAM_RATING` (12) is retired.
+
+### Added
+
+- `variants.admittance.source_impedance_scale`: a factor per variant on the voltage source's
+  `Z1`, `Z2`, `Z0`, on every network (default 1: no edit), recorded as `source_impedance_scale`
+  in `variants/variants.perturbation`.
 
 ## [1.0.1] - 2026-12-07
 

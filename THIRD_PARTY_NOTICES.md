@@ -12,14 +12,6 @@ in its docstring.
 The Apache License 2.0 text is in `LICENSE`. If the project's own licence changes, a copy of the
 Apache License 2.0 stays with these files.
 
-# Third-party data
-
-Numbers derived from other parties' data. Only the derived numbers are in this repository.
-
-| File | Origin | Licence | Derivation |
-|---|---|---|---|
-| `gridfm_datakit_distr/variants/upstream.py` (`RATING_COUNTS`) | SP Electricity North West Open Data Portal: the distribution-transformer capacity register (`sp-enw-capacity-distribution-tx`) and the smart-meter installation counts per substation (`smart-meter-installation`), both published under CC BY 4.0 | CC BY 4.0 | the two joined on the substation number; single-transformer substations with a customer count, ratings of 25 kVA and above; counted per rating and per octave of the customer count |
-
 # External data fetched at runtime
 
 Nothing of these is shipped in the package: `fetch` downloads them, with checksums, into a local
