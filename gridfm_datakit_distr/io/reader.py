@@ -32,7 +32,7 @@ from gridfm_datakit_distr.io.model_parquet import (
     YPRIM,
     YPRIM_STATE,
     from_tables,
-    source_from_tables,
+    source_from_row,
     with_state_yprims,
 )
 from gridfm_datakit_distr.io.writer import part_key, read_states
@@ -41,10 +41,12 @@ from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import unit_branches
-from gridfm_datakit_distr.model.source import scenario_e
+from gridfm_datakit_distr.model.source import Source, scenario_e
 
-VARIANT_TABLES = (NODES, ELEMENTS, TERMINALS, YPRIM)
-"""The tables of a variant's model (Yprims of the tap-independent elements)."""
+VARIANTS = "variants/variants"
+VARIANT_TABLES = (VARIANTS, NODES, ELEMENTS, TERMINALS, YPRIM)
+"""The tables of a variant: its row (with its voltage source) and its model (Yprims of the
+tap-independent elements)."""
 UNIT_CLASSES = ("load", "generator")
 MAX_CACHED_VARIANTS = 8
 """Variants a reader keeps (the most recently read); network states: ``MAX_CACHED_STATES``."""
@@ -146,6 +148,10 @@ class VariantTables:
         # cut once per variant: filtering per state is quadratic
         mine = yprim_state.filter(pc.equal(yprim_state["variant_id"], pa.scalar(self.variant_id)))
         return rows_by_key(mine, "state_id")
+
+    def source(self) -> Source:
+        """The variant's voltage source (its ``variants/variants`` row)."""
+        return source_from_row(self.tables[VARIANTS].to_pylist()[0])
 
     def model(self, state_id: str | None = None) -> ElectricalModel:
         """The model at ``state_id``, with the tap-dependent Yprims of that state; without a state
@@ -273,9 +279,7 @@ class DatasetReader:
             variant_id, lambda: VariantTables(self.root, key, variant_id)
         )
         model = stored.model()
-        source = source_from_tables(
-            _part(self.root, "variants/source", key), _part(self.root, "variants/source_yprim", key)
-        )
+        source = stored.source()
         branches = {}
         for e in model.elements:
             if e.enabled and e.element_class in UNIT_CLASSES:

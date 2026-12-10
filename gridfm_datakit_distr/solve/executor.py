@@ -50,7 +50,6 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card, networks_table
 from gridfm_datakit_distr.io.croissant import write_croissant
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.model_parquet import source_tables
 from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -230,7 +229,7 @@ def generate(
     todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
     processes = config.settings.num_processes or os.cpu_count() or 1
     by_idx = {job.network_idx: job for job in jobs}
-    worker = _Worker(config, out, root, manifest.config_hash, manifest.versions, by_idx)
+    worker = _Worker(config, out, root, manifest.config_hash, by_idx)
     try:
         if processes == 1 or not todo:
             _init_worker(worker)
@@ -385,8 +384,6 @@ class _Worker:
     root: Path | None
     digest: str
     """The dataset's ``config_hash``."""
-    versions: dict[str, str]
-    """The dataset's versions (``scenario_meta.engine_versions``)."""
     jobs: dict[int, Job]
     """The jobs by network index."""
 
@@ -430,7 +427,7 @@ def run_unit(unit: Unit) -> UnitResult:
             status, message = "failed", f"variant failed: {'; '.join(slot.variant.failures)}"
         else:
             writer = DatasetWriter(worker.out)
-            tables = _unit_tables(slot, unit, worker.digest, worker.versions)
+            tables = _unit_tables(slot, unit)
             for name, (key, table, expected) in sorted(tables.items()):
                 writer.write_part(name, key, table, expected)
     except Exception as exc:  # recorded, never dropped; no partial unit stays
@@ -492,9 +489,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     return slot
 
 
-def _unit_tables(
-    slot: _Slot, unit: Unit, digest: str, versions: dict[str, str]
-) -> dict[str, tuple[str, pa.Table, pa.Schema]]:
+def _unit_tables(slot: _Slot, unit: Unit) -> dict[str, tuple[str, pa.Table, pa.Schema]]:
     """Every table of a unit: name -> (part key, table, schema)."""
     runner = slot.runner
     assert runner is not None
@@ -510,7 +505,7 @@ def _unit_tables(
     i, k = unit.network_idx, unit.variant_idx
     chunk_key, variant_key = part_key(i, k, unit.chunk), part_key(i, k)
     out: dict[str, tuple[str, pa.Table, pa.Schema]] = {}
-    found = chunk_tables(runner, outcomes, config_hash=digest, versions=versions)
+    found = chunk_tables(runner, outcomes)
     if slot.opf is not None:
         found.update(slot.opf.tables(opf_rows))
     for name, table in found.items():
@@ -518,8 +513,8 @@ def _unit_tables(
     for name, table in state_tables(runner.new_states()).items():
         out[name] = (chunk_key, table, schema.TABLES[name])
     if unit.chunk == 0:  # the variant's own tables, once
-        found_v = variant_tables(slot.variant, slot.backbone_owner)
-        found_v.update(source_tables(runner.model, read_source(runner.ctx, runner.model)))
+        source = read_source(runner.ctx, runner.model)
+        found_v = variant_tables(slot.variant, source, slot.backbone_owner)
         for name, table in found_v.items():
             out[name] = (variant_key, table, schema.TABLES[name])
     return out

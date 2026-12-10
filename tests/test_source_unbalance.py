@@ -298,11 +298,10 @@ def test_the_positive_sequence_view_keeps_v1_at_its_source(
     bus = pq.read_table(result.raw_dir / datakit.FILES["bus"] / "scenario_partition=0")
     ref = bus.filter(pc.equal(bus["REF"], 1)).to_pylist()
     assert ref
-    source = table(out, "variants/source").to_pylist()
+    variants = table(out, "variants/variants").to_pylist()
     nodes = {r["node_idx"]: r for r in table(out, "variants/nodes").to_pylist()
              if r["variant_id"] == "t/lv/v0000"}  # fmt: skip
-    idx = [r["node_idx"] for r in sorted(source, key=lambda r: r["position"])
-           if r["variant_id"] == "t/lv/v0000"]  # fmt: skip
+    idx = next(r["source_node_idx"] for r in variants if r["variant_id"] == "t/lv/v0000")
     base = nodes[idx[0]]["kv_base_ln"] * 1e3
     v = table(out, "scenarios/node_results").to_pylist()
     gap = 0.0

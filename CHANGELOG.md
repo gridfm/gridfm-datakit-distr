@@ -57,6 +57,18 @@ state tables).
   (`ScenarioData.y_state`, cached per variant and state) and `ElectricalModel.ybus`. Equal bit
   for bit to the 1.0 tables' matrix (measured on IEEE 13, IEEE 123 and CSIRO n01_f1, 72
   scenarios with jittered taps). `VariantData.y_base` is gone.
+- `variants/source` and `variants/source_yprim` are folded into `variants/variants`, one row per
+  variant, as typed list columns (no JSON): `source_element_idx` (int32), `source_positions`
+  (list of int8), `source_node_idx` (list of int32), `source_e_re`, `source_e_im` (list of
+  float64; one item per conductor), `source_yprim_row`, `source_yprim_col` (list of int16:
+  positions) and `source_yprim_g`, `source_yprim_b` (list of float64; one item per non-zero
+  entry of `Y_s`). `model_parquet.source_columns` / `source_from_row` replace `source_tables` /
+  `source_from_tables`; `solve.tables.variants_table` is gone (`variant_tables` takes the
+  source).
+- `scenarios/scenario_meta` drops `generator_version`, `schema_version`, `engine_versions` and
+  `config_hash`: constant over a dataset, they are in `manifest.json` (`versions`,
+  `schema_version`, `config_hash`; `DatasetReader.manifest`). `chunk_tables` takes no
+  `config_hash`/`versions`.
 
 ## [1.0.1] - 2026-12-07
 

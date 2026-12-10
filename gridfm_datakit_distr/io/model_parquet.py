@@ -7,8 +7,8 @@ non-zero entries; ratings are stored as float32 (outputs.md §4), so they round-
 when representable in float32. When reading, an enabled PD element without stored entries gets
 an all-zero Yprim (a tap-dependent one when its state is given); PC elements, disabled PD
 elements and tap-dependent elements read without their state get ``None``. The voltage source
-(:class:`~gridfm_datakit_distr.model.source.Source`) has its own tables, ``variants/source`` and
-``variants/source_yprim``.
+(:class:`~gridfm_datakit_distr.model.source.Source`) is stored in the variant's row of
+``variants/variants`` (:func:`source_columns`, :func:`source_from_row`).
 """
 
 from __future__ import annotations
@@ -280,48 +280,38 @@ def with_state_yprims(
     )
 
 
-def source_tables(model: ElectricalModel, source: Source) -> dict[str, pa.Table]:
-    """``variants/source`` and ``variants/source_yprim`` rows of ``source`` (outputs.md §4)."""
+def source_columns(model: ElectricalModel, source: Source) -> dict[str, Any]:
+    """The ``source_*`` columns of the variant's ``variants/variants`` row (outputs.md §4): the
+    Vsource, the position and node of each conductor of its terminal 1 with its ideal voltage,
+    and the non-zero entries of ``Y_s`` by position."""
     vs = vsource_of(model)
     positions = np.array([vs.terminals[0].index(int(n)) for n in source.nodes], dtype=np.int8)
-    n = positions.size
     rows, cols = np.nonzero(source.y_s)
-    vid = model.variant_id
+    y = source.y_s[rows, cols]
     return {
-        "variants/source": pa.table(
-            {
-                "variant_id": [vid] * n,
-                "element_idx": np.full(n, vs.idx, dtype=np.int32),
-                "position": positions,
-                "node_idx": source.nodes.astype(np.int32),
-                "e_re": source.e_v.real,
-                "e_im": source.e_v.imag,
-            },
-            schema=schema.SOURCE,
-        ),
-        "variants/source_yprim": pa.table(
-            {
-                "variant_id": [vid] * rows.size,
-                "row": positions[rows].astype(np.int16),
-                "col": positions[cols].astype(np.int16),
-                "g": source.y_s[rows, cols].real,
-                "b": source.y_s[rows, cols].imag,
-            },
-            schema=schema.SOURCE_YPRIM,
-        ),
+        "source_element_idx": vs.idx,
+        "source_positions": positions.tolist(),
+        "source_node_idx": source.nodes.tolist(),
+        "source_e_re": source.e_v.real.tolist(),
+        "source_e_im": source.e_v.imag.tolist(),
+        "source_yprim_row": positions[rows].tolist(),
+        "source_yprim_col": positions[cols].tolist(),
+        "source_yprim_g": y.real.tolist(),
+        "source_yprim_b": y.imag.tolist(),
     }
 
 
-def source_from_tables(source: pa.Table, source_yprim: pa.Table) -> Source:
-    """The :class:`Source` of one variant from its ``variants/source`` and
-    ``variants/source_yprim`` rows (:func:`source_tables`)."""
-    source = source.sort_by("position")
-    position = {p: k for k, p in enumerate(source.column("position").to_pylist())}
+def source_from_row(row: Mapping[str, Any]) -> Source:
+    """The :class:`Source` of a variant's ``variants/variants`` row (:func:`source_columns`)."""
+    position = {p: k for k, p in enumerate(row["source_positions"])}
     y_s = np.zeros((len(position), len(position)), dtype=np.complex128)
-    for r in source_yprim.to_pylist():
-        y_s[position[r["row"]], position[r["col"]]] = complex(r["g"], r["b"])
+    for r, c, g, b in zip(
+        row["source_yprim_row"], row["source_yprim_col"], row["source_yprim_g"],
+        row["source_yprim_b"], strict=True,
+    ):  # fmt: skip
+        y_s[position[r], position[c]] = complex(g, b)
     return Source(
-        nodes=np.asarray(source.column("node_idx").to_numpy(), dtype=np.int64),
+        nodes=np.asarray(row["source_node_idx"], dtype=np.int64),
         y_s=y_s,
-        e_v=source.column("e_re").to_numpy() + 1j * source.column("e_im").to_numpy(),
+        e_v=np.asarray(row["source_e_re"]) + 1j * np.asarray(row["source_e_im"]),
     )

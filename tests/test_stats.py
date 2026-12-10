@@ -185,11 +185,11 @@ def test_loadings_from_recomputed_currents(tmp_path: Path, monkeypatch: pytest.M
     computed: dict[int, Any] = {}
     chunk_tables = executor.chunk_tables
 
-    def spy(runner: Any, outcomes: Any, **kwargs: Any) -> Any:
+    def spy(runner: Any, outcomes: Any) -> Any:
         for o in outcomes:
             if o.pf_status == "converged":
                 computed[o.scenario_id] = build_plan(runner.state_model(o.state_id)).currents(o.v)
-        return chunk_tables(runner, outcomes, **kwargs)
+        return chunk_tables(runner, outcomes)
 
     monkeypatch.setattr(executor, "chunk_tables", spy)
     stored = tmp_path / "stored"

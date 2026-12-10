@@ -13,12 +13,13 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, LogUniform
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.seeds import network_key, variant_seed
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
-from gridfm_datakit_distr.solve.tables import variants_table
+from gridfm_datakit_distr.solve.tables import variant_tables
 from gridfm_datakit_distr.variants import generate
 from gridfm_datakit_distr.variants.generate import (
     VariantError,
@@ -240,8 +241,11 @@ def test_the_edit_check_catches_the_units_trap(
 
 def test_records(base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets) -> None:
     network, root, _ = base
-    result = generate_variant(network, targets, VariantSpec(variants()), SEED, 5, root=root)
+    result = generate_variant(
+        network, targets, VariantSpec(variants()), SEED, 5, root=root, keep_prepared=True
+    )
     assert result.model is not None
+    assert result.prepared is not None
     row = result.record()
     assert row["variant_id"] == "t/var/v0005"
     assert row["network_id"] == "t/var"
@@ -262,9 +266,11 @@ def test_records(base: tuple[Network, Path, PreparedNetwork], targets: VariantTa
         "grounding_resistance_ohm",
         "phase_reallocation",
     }
-    table = variants_table([result])
+    source = read_source(result.prepared.ctx, result.model)
+    table = variant_tables(result, source)["variants/variants"]
     schema.check_schema(table, schema.VARIANTS, "variants/variants")
     assert table.num_rows == 1
+    assert table.column("source_node_idx").to_pylist() == [source.nodes.tolist()]
 
 
 def test_failed_checks_are_resampled_then_recorded(
@@ -292,7 +298,8 @@ def test_failed_checks_are_resampled_then_recorded(
     assert failed.status == "failed"
     assert failed.model is None
     assert len(failed.failures) == 3
-    assert variants_table([failed]).num_rows == 0  # failures go to the manifest
+    with pytest.raises(ValueError, match="failed"):  # failures go to the manifest
+        failed.record()
 
 
 def test_an_edit_that_misses_its_target_raises(

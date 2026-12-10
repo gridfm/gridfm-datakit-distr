@@ -6,13 +6,15 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 
 from gridfm_datakit_distr.config.schema import Variants
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.solve.tables import variants_table
+from gridfm_datakit_distr.solve.tables import variant_tables
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
@@ -58,12 +60,19 @@ def test_variants_pass_c1_c2(
     network_master(network_id)
     network = load_catalog().network(network_id)
     targets = collect_targets(prepare_network(network))
-    results = [generate_variant(network, targets, VariantSpec(EXAMPLE), 11, k) for k in range(3)]
+    results = [
+        generate_variant(network, targets, VariantSpec(EXAMPLE), 11, k, keep_prepared=True)
+        for k in range(3)
+    ]
     assert len(results) == 3
     for r in results:
         assert r.status == "ok", r.failures
         assert r.perturbation is not None
         assert set(json.loads(r.perturbation.to_json())) - {"attempt"} == kinds
-    table = variants_table(results)
+    table = pa.concat_tables(
+        variant_tables(r, read_source(r.prepared.ctx, r.model))["variants/variants"]
+        for r in results
+        if r.prepared is not None and r.model is not None
+    )
     schema.check_schema(table, schema.VARIANTS, "variants/variants")
     assert table.column("variant_id").to_pylist() == [f"{network_id}/v{k:04d}" for k in range(3)]

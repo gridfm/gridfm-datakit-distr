@@ -16,9 +16,11 @@ import pytest
 
 from gridfm_datakit_distr import __version__
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import dataset_card
 from gridfm_datakit_distr.io.manifest import Manifest, Unit, config_hash
+from gridfm_datakit_distr.io.model_parquet import variant_level_tables
 from gridfm_datakit_distr.io.writer import DatasetWriter, part_key
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
@@ -203,8 +205,7 @@ def test_chunk_tables(tmp_path: Path) -> None:
     runner, result, outcomes = run_chunk(
         tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 1.0}}, controls={"mode": "as_is"},
     )  # fmt: skip
-    versions = {"generator": __version__, "opendss": "x"}
-    tables = chunk_tables(runner, outcomes, config_hash="h", versions=versions)
+    tables = chunk_tables(runner, outcomes)
     for name, table in tables.items():
         schema.check_schema(table, schema.SCENARIO_TABLES[name], name)
     converged = sum(o.pf_status == "converged" for o in outcomes)
@@ -214,7 +215,8 @@ def test_chunk_tables(tmp_path: Path) -> None:
     assert tables["scenarios/node_results"].num_rows == converged * len(runner.model.nodes)
     assert tables["scenarios/loads"].num_rows == 6 * len(runner.customers)
     assert tables["scenarios/der"].num_rows == 6 * 6
-    v = variant_tables(result)
+    v = variant_tables(result, read_source(runner.ctx, runner.model))
+    assert set(v) == {"variants/variants", *variant_level_tables(runner.model)}
     for name, table in v.items():
         schema.check_schema(table, schema.TABLES[name], name)
 

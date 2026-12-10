@@ -144,7 +144,7 @@ CSIRO feeders: `ISC3 = ISC1 = 100000` A at 0.416 kV), so voltage drop and PV vol
 measured from a fixed, often stiff, point. `variants.admittance.source_impedance_scale` (fixed at 1
 by default: nothing drawn, no edit) draws a factor `s` per variant from its own stream and gives
 the Vsource `s` times its compiled `Z1`, `Z2` and `Z0` (Ω, read from the engine at full precision):
-its admittance, `variants/source_yprim`, is the compiled one divided by `s`, and its short-circuit
+its admittance (`variants/variants.source_yprim_*`) is the compiled one divided by `s`, and its short-circuit
 power too. It applies to every network: no element, node or base is added, and the slack, the
 source unbalance ([Scenarios](scenarios.md#source-voltage)) and the OPF act on it as on any
 source. Above 1 the upstream grid is weaker, below 1 stiffer; the factor is recorded as

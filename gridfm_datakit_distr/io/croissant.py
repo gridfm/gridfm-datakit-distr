@@ -96,6 +96,19 @@ def _data_type(t: pa.DataType) -> str:
     return "sc:Text"
 
 
+def _field(table: str, f: pa.Field[Any], reference: dict[str, Any]) -> dict[str, Any]:
+    """The record-set field of column ``f``; a list column is a repeated field of its items."""
+    repeated = pa.types.is_list(f.type)
+    return {
+        "@type": "cr:Field",
+        "@id": f"{table}/{f.name}",
+        "name": f.name,
+        "dataType": _data_type(f.type.value_type if repeated else f.type),
+        **({"repeated": True} if repeated else {}),
+        "source": {**reference, "extract": {"column": f.name}},
+    }
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as f:
@@ -148,16 +161,7 @@ def croissant(root: Path) -> dict[str, Any]:
                 "@id": name,
                 "name": name,
                 "description": f"Table {name} (docs/manual/outputs.md of gridfm-datakit-distr).",
-                "field": [
-                    {
-                        "@type": "cr:Field",
-                        "@id": f"{name}/{f.name}",
-                        "name": f.name,
-                        "dataType": _data_type(f.type),
-                        "source": {**reference, "extract": {"column": f.name}},
-                    }
-                    for f in stored  # the columns on disk: a dataset of an earlier schema
-                ],
+                "field": [_field(name, f, reference) for f in stored],
             }
         )
     pattern = "catalog/passports/**/*.json"

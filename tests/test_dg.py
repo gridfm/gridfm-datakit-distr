@@ -240,7 +240,7 @@ def test_dg_rows_follow_pv_and_storage_in_the_der_table(tmp_path: Path) -> None:
     assert r.storage is not None
     assert r.dg is not None
     outcomes = [r.run(s) for s in range(3)]
-    tables = chunk_tables(r, outcomes, config_hash="h", versions={"generator": "x"})
+    tables = chunk_tables(r, outcomes)
     der = tables["scenarios/der"].to_pylist()
     n_pv, n_bess, n_dg = len(r.pv.units), len(r.storage.units), len(r.dg.units)
     assert len(der) == 3 * (n_pv + n_bess + n_dg)
@@ -284,7 +284,7 @@ def test_a_unit_out_of_service_injects_nothing(tmp_path: Path) -> None:
         outcomes.append(o)
     assert any(off)
     assert not all(off)
-    tables = chunk_tables(r, outcomes, config_hash="h", versions={"generator": "x"})
+    tables = chunk_tables(r, outcomes)
     der = [d for d in tables["scenarios/der"].to_pylist() if d["der_type"] == "dg"]
     for i, o in enumerate(outcomes):
         rows = der[2 * i : 2 * i + 2]

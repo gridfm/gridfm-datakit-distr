@@ -40,7 +40,7 @@ def test_a_variant_and_its_scenarios_read_their_own_parts_only(
     meta = DatasetReader(copy).meta.to_pylist()
     first = next(m for m in meta if m["pf_status"] == "converged")
     i, k, _ = split_scenario_id(first["scenario_id"])
-    for table in ("variants/source", "variants/source_yprim", "scenarios/node_results",
+    for table in ("variants/variants", "variants/nodes", "scenarios/node_results",
                   "scenarios/loads", "scenarios/der"):  # fmt: skip
         for part in (copy / table).glob("part-*.parquet"):
             if not part.stem.startswith(f"part-{part_key(i, k)}"):

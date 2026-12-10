@@ -142,8 +142,7 @@ def test_the_slice_feeder_is_solved_and_verified(dataset: Path) -> None:
     assert set(der.column("c1").to_pylist()) == set(der.column("c2").to_pylist()) == {0.0}
     nodes = read(dataset, "opf/opf_node_results")
     assert nodes.filter(pc.is_in(nodes["scenario_id"], mine)).num_rows == 12 * len(rows)
-    engines = {json.loads(e)["casadi"] for e in meta.column("engine_versions").to_pylist()}
-    assert len(engines) == 1
+    assert "casadi" in Manifest.load(dataset).versions  # the dataset's, not per scenario
 
 
 def test_a_network_with_a_transformer_is_solved_and_verified(dataset: Path) -> None:

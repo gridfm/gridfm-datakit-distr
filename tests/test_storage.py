@@ -264,7 +264,7 @@ def test_storage_rows_in_the_der_table(tmp_path: Path) -> None:
     assert r.pv is not None
     assert r.storage is not None
     outcomes = [r.run(s) for s in range(3)]
-    tables = chunk_tables(r, outcomes, config_hash="h", versions={"generator": "x"})
+    tables = chunk_tables(r, outcomes)
     der = tables["scenarios/der"].to_pylist()
     n_pv, n_bess = len(r.pv.units), len(r.storage.units)
     assert len(der) == 3 * (n_pv + n_bess)

@@ -1,7 +1,7 @@
 """Tables of a variant and of a chunk of its scenarios (outputs.md §4-§6).
 
-``variants_table``: the accepted variants' rows. ``variant_tables``: the variant's row and its model
-(nodes, elements, terminals, tap-independent Yprims). ``state_tables``: the states a chunk met
+``variant_tables``: the variant's row (with its voltage source) and its model (nodes, elements,
+terminals, tap-independent Yprims). ``state_tables``: the states a chunk met
 (row, tap-dependent Yprims; a state's network admittance is assembled from its Yprims by the
 reader). ``chunk_tables``:
 ``scenario_meta`` for every scenario; ``loads`` and ``der`` (setpoints) for every scenario with
@@ -10,7 +10,6 @@ draws; ``node_results`` for converged scenarios only.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -20,25 +19,22 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import model_parquet, schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, der_setpoints
 from gridfm_datakit_distr.variants.generate import VariantResult
 
 
-def variants_table(results: list[VariantResult]) -> pa.Table:
-    """``variants/variants`` rows of the accepted variants (outputs.md §4)."""
-    rows = [r.record() for r in results if r.status == "ok"]
-    return pa.Table.from_pylist(rows, schema=schema.VARIANTS)
-
-
 def variant_tables(
-    result: VariantResult, backbone_owner: Mapping[str, str] | None = None
+    result: VariantResult, source: Source, backbone_owner: Mapping[str, str] | None = None
 ) -> dict[str, pa.Table]:
-    """``variants/variants`` and the variant's model tables; ``backbone_owner``: the backbone bus
-    of each bus (``variants/nodes.backbone_bus``)."""
+    """``variants/variants`` (the variant's row with its voltage ``source``) and the variant's
+    model tables; ``backbone_owner``: the backbone bus of each bus
+    (``variants/nodes.backbone_bus``)."""
     if result.model is None:
         raise ValueError(f"{result.variant_id} failed: no tables")
-    tables = {"variants/variants": variants_table([result])}
+    row = {**result.record(), **model_parquet.source_columns(result.model, source)}
+    tables = {"variants/variants": pa.Table.from_pylist([row], schema=schema.VARIANTS)}
     # tap-dependent Yprims: per state
     tables.update(model_parquet.variant_level_tables(result.model, backbone_owner))
     return tables
@@ -68,17 +64,10 @@ def state_tables(states: dict[str, tuple[NetworkState, ElectricalModel]]) -> dic
     return out
 
 
-def chunk_tables(
-    runner: VariantRunner,
-    outcomes: Sequence[ScenarioOutcome],
-    *,
-    config_hash: str,
-    versions: dict[str, str],
-) -> dict[str, pa.Table]:
+def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> dict[str, pa.Table]:
     """The scenario-level tables of a chunk."""
     layout = runner.layout
     load_idx, der_idx = layout.load_idx, layout.der_idx
-    engines = json.dumps({k: v for k, v in versions.items() if k != "generator"}, sort_keys=True)
     meta = [
         {
             "scenario_id": o.scenario_id,
@@ -101,10 +90,6 @@ def chunk_tables(
             "residual_rel": o.residual_rel,
             "t_solve_s": o.t_solve_s,
             "t_extract_s": o.t_extract_s,
-            "generator_version": versions["generator"],
-            "schema_version": schema.SCHEMA_VERSION,
-            "engine_versions": engines,
-            "config_hash": config_hash,
         }
         for o in outcomes
     ]

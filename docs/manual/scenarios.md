@@ -273,7 +273,7 @@ choice, not a measured one: no source gives the distribution of `u2` over time.
 In OpenDSS the negative sequence is a current source (`Isource`, `sequence=neg`) at the voltage
 source's nodes that injects `Y_s E_2`: with the voltage source it acts as one source `E_1 + E_2`
 behind the source impedance, and it adds no node. The extracted model, its node and element tables
-and `variants/source` are the same as with a balanced source; the Kron view
+and the source columns of `variants/variants` are the same as with a balanced source; the Kron view
 ([Outputs §7.1](outputs.md#71-kron-view-viewskronpy-not-stored-in-the-dataset)) solves with the
 same source.
 It needs a three-phase voltage source: with a non-zero `source_unbalance`, every variant of a

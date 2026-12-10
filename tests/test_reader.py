@@ -35,18 +35,16 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root / "out"
 
 
-def test_the_source_tables(dataset: Path) -> None:
-    source = pq.read_table(dataset / "variants" / "source")
-    schema.check_schema(source, schema.SOURCE, "variants/source")
-    y = pq.read_table(dataset / "variants" / "source_yprim")
-    schema.check_schema(y, schema.SOURCE_YPRIM, "variants/source_yprim")
-    variants = set(pq.read_table(dataset / "variants" / "variants")["variant_id"].to_pylist())
-    assert set(source["variant_id"].to_pylist()) == variants
-    for vid in variants:  # three conductors at 1 pu of the source's base voltage
-        rows = [r for r in source.to_pylist() if r["variant_id"] == vid]
-        assert [r["position"] for r in rows] == [0, 1, 2]
-        e = np.array([complex(r["e_re"], r["e_im"]) for r in rows])
+def test_the_source_is_in_the_variant_row(dataset: Path) -> None:
+    """One ``variants/variants`` row per variant, its source as typed lists (no JSON)."""
+    variants = pq.read_table(dataset / "variants" / "variants")
+    schema.check_schema(variants, schema.VARIANTS, "variants/variants")
+    assert variants.num_rows == len(set(variants["variant_id"].to_pylist())) == 4
+    for row in variants.to_pylist():  # three conductors at 1 pu of the source's base voltage
+        assert row["source_positions"] == [0, 1, 2]
+        e = np.array(row["source_e_re"]) + 1j * np.array(row["source_e_im"])
         assert np.allclose(e[1:] / e[:-1], np.exp(-2j * np.pi / 3))
+        assert {len(row[f"source_yprim_{c}"]) for c in ("row", "col", "g", "b")} == {9}
 
 
 def test_the_closed_loop_reproduces_the_stored_voltages(dataset: Path) -> None:

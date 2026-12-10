@@ -23,6 +23,11 @@ def _nullable(name: str, type_: pa.DataType) -> pa.Field[Any]:
     return pa.field(name, type_, nullable=True)
 
 
+def _list(type_: pa.DataType) -> pa.DataType:
+    """A list of non-null ``type_`` values."""
+    return pa.list_(pa.field("item", type_, nullable=False))
+
+
 # ---------------------------------------------------------------- variant level (outputs.md §4)
 
 NODES = pa.schema(
@@ -80,30 +85,6 @@ YPRIM = pa.schema(
     ]
 )
 
-SOURCE = pa.schema(
-    [
-        _required("variant_id", pa.string()),
-        _required("element_idx", pa.int32()),
-        _required("position", pa.int8()),
-        _required("node_idx", pa.int32()),
-        _required("e_re", pa.float64()),
-        _required("e_im", pa.float64()),
-    ]
-)
-"""``variants/source``: the Vsource's ideal voltage (V, at 1 pu) per conductor of its terminal 1."""
-
-SOURCE_YPRIM = pa.schema(
-    [
-        _required("variant_id", pa.string()),
-        _required("row", pa.int16()),
-        _required("col", pa.int16()),
-        _required("g", pa.float64()),
-        _required("b", pa.float64()),
-    ]
-)
-"""``variants/source_yprim``: the Vsource's admittance (S) between the ideal voltages and its
-nodes, non-zero entries; ``row``/``col`` are ``position`` values of ``variants/source``."""
-
 VARIANTS = pa.schema(
     [
         _required("variant_id", pa.string()),
@@ -114,9 +95,22 @@ VARIANTS = pa.schema(
         _required("perturbation_script_sha1", pa.string()),
         _required("n_nodes", pa.int32()),
         _required("n_elements", pa.int32()),
+        _required("source_element_idx", pa.int32()),
+        _required("source_positions", _list(pa.int8())),
+        _required("source_node_idx", _list(pa.int32())),
+        _required("source_e_re", _list(pa.float64())),
+        _required("source_e_im", _list(pa.float64())),
+        _required("source_yprim_row", _list(pa.int16())),
+        _required("source_yprim_col", _list(pa.int16())),
+        _required("source_yprim_g", _list(pa.float64())),
+        _required("source_yprim_b", _list(pa.float64())),
     ]
 )
-"""``variants/variants``: one row per accepted variant; ``perturbation`` is JSON."""
+"""``variants/variants``: one row per accepted variant; ``perturbation`` is JSON. The ``source_*``
+columns are its voltage source: the Vsource's ideal voltage (V, at 1 pu) per conductor of its
+terminal 1 (``source_positions``, ``source_node_idx``, ``source_e_*``, one item per conductor) and
+the non-zero entries of its admittance (S) between the ideal voltages and its nodes
+(``source_yprim_*``; ``row``/``col`` are ``source_positions`` values)."""
 
 # ---------------------------------------------------- network-state level (outputs.md §5)
 
@@ -182,12 +176,10 @@ SCENARIO_META = pa.schema(
         _nullable("residual_rel", pa.float32()),
         _required("t_solve_s", pa.float32()),
         _required("t_extract_s", pa.float32()),
-        _required("generator_version", pa.string()),
-        _required("schema_version", pa.string()),
-        _required("engine_versions", pa.string()),
-        _required("config_hash", pa.string()),
     ]
 )
+"""``scenarios/scenario_meta``: one row per scenario. The generator and engine versions, the schema
+version and the config hash are the dataset's, in ``manifest.json``."""
 
 NODE_RESULTS = pa.schema(
     [
@@ -343,8 +335,6 @@ TABLES: dict[str, pa.Schema] = {
     "variants/elements": ELEMENTS,
     "variants/element_terminals": ELEMENT_TERMINALS,
     "variants/yprim": YPRIM,
-    "variants/source": SOURCE,
-    "variants/source_yprim": SOURCE_YPRIM,
     "states/yprim_state": YPRIM_STATE,
     "states/states": STATES,
 }

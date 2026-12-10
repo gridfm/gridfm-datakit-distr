@@ -531,8 +531,7 @@ def test_a_network_draws_the_same_whatever_else_the_dataset_holds(tmp_path: Path
     mask = (1 << 47) - 1
 
     def local(table: pa.Table) -> pa.Table:
-        # config_hash identifies the dataset's config, which differs by its network list
-        drop = [c for c in table.column_names if c in TIMINGS | {"config_hash"}]
+        drop = [c for c in table.column_names if c in TIMINGS]
         table = table.drop_columns(drop)
         if "scenario_id" in table.column_names:
             sids = table.column("scenario_id").to_pylist()
@@ -571,10 +570,10 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(
     chunk_tables = executor.chunk_tables
     for name, scale in (("on", None), ("off", 1.0)):
 
-        def spy(runner: Any, outcomes: Any, _name: str = name, **kwargs: Any) -> Any:
+        def spy(runner: Any, outcomes: Any, _name: str = name) -> Any:
             for o in outcomes:
                 drawn[_name][o.scenario_id] = (o.load_p_w, o.load_q_var)
-            return chunk_tables(runner, outcomes, **kwargs)
+            return chunk_tables(runner, outcomes)
 
         monkeypatch.setattr(executor, "chunk_tables", spy)
         data = copy.deepcopy(CONFIG)
@@ -586,7 +585,7 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(
         generate(GenerationConfig.model_validate(data), out, catalog=cat, root=tmp_path)
         names = ("variants/variants", "scenarios/scenario_meta", "scenarios/loads")
         read = {t: pq.read_table(out / t) for t in names}
-        drop = TIMINGS | {"config_hash"}
+        drop = TIMINGS
         tables[name] = {t: v.drop_columns([c for c in v.column_names if c in drop])
                         for t, v in read.items()}  # fmt: skip
     levels = {}

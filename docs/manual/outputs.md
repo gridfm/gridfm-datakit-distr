@@ -43,7 +43,8 @@ This document is the contract between the generator and its consumers (models, b
 
 ```
 <data_dir>/<dataset_name>/
-  manifest.json                    # schema_version, config_hash, versions, config (resolved, with
+  manifest.json                    # schema_version, config_hash, versions (generator, engines),
+                                   # config (resolved, with
                                    # the seed), networks (with OPF labels: opf_not_supported;
                                    # with der.dg: dg, the capacity of the dispatchable
                                    # generators),
@@ -60,8 +61,6 @@ This document is the contract between the generator and its consumers (models, b
     elements/part-*.parquet
     element_terminals/part-*.parquet
     yprim/part-*.parquet           # tap-independent PD elements only
-    source/part-*.parquet          # the voltage source: ideal voltages ...
-    source_yprim/part-*.parquet    # ... behind its admittance
   states/
     states/part-*.parquet
     yprim_state/part-*.parquet     # tap/state-dependent elements
@@ -132,6 +131,37 @@ Free-form but must contain: `network_id`, `source_url`, `license`, `citation`, `
 | `perturbation` | string (JSON) | sampled parameters (line length scales, grounding resistances, phase reallocations, PV units `pv_kwp`, storage units `storage_kw` (kW) and `storage_share`, dispatchable generators `dg_kw` (kW, the network's capacity, not drawn), `source_impedance_scale`, the factor on the source's impedance, absent when not drawn, [Variants](variants.md#source-impedance); `variant_scale`, the load level `L` that multiplies every nominal load of the variant, absent when not drawn (`L = 1`: `variant_scale: 1`, a loadshape provider, or a network with catalog `load_level: false`, [Networks](networks.md#load-level)), [Scenarios](scenarios.md#loads); with `der.pv.trip`, `pv_trip`: `{ov_pu, uv_pu}`, the over- and under-voltage trip thresholds of all the variant's PV units, pu of the nominal voltage, [Scenarios](scenarios.md#pv-voltage-trip), …) |
 | `perturbation_script_sha1` | string | hash of the OpenDSS edit script that realises the variant |
 | `n_nodes`, `n_elements` | int32 | |
+| `source_element_idx` | int32 | the voltage source (Vsource) element |
+| `source_positions` | list of int8 | 0-based conductor position of each conductor of its first terminal |
+| `source_node_idx` | list of int32 | node of each of those conductors, in the order of `source_positions` |
+| `source_e_re`, `source_e_im` | list of float64 | ideal source voltage at 1 pu of each conductor (V): `BasekV` line-to-neutral, at `AngleDeg - 120°·position` |
+| `source_yprim_row`, `source_yprim_col` | list of int16 | the non-zero entries of `Y_s`, the block of the Vsource's Yprim at its first terminal: their `source_positions` values |
+| `source_yprim_g`, `source_yprim_b` | list of float64 | their admittance (S) |
+
+**The voltage source.** The `source_*` columns hold the variant's voltage source (the Vsource) as
+ideal voltages behind an admittance, one list item per conductor (or per non-zero entry of
+`Y_s`), no JSON: the source draws
+`I = Y_s (E_s - V)` into the network at its nodes, `V` the node voltages and `E_s` the scenario's
+ideal voltages, `E_s = source_v_pu · (E + u2 · exp(j θ) · N)`, with `E` the voltages above
+(`source_e_re + j source_e_im`), `N`
+their negative sequence (conductor `k` at `E_k · a^(2k)`, `a = exp(j 2π/3)`: the same magnitudes,
+the phase order reversed) and `source_v_pu`, `u2 = source_u2`, `θ = source_u2_angle_rad` the
+scenario's (`scenarios/scenario_meta`); with a balanced source (`source_u2` 0) `E_s = source_v_pu ·
+E`. `u2` and `θ` are those of the ideal voltages, behind `Y_s`: at the source bus the
+negative-sequence ratio differs by the drop of the source current across the source impedance (on
+the stiff CSIRO sources by up to about 2e-4 at 0.5–2 % drawn). With
+`variants.admittance.source_impedance_scale`, `Y_s` is the compiled source's divided by the
+variant's `source_impedance_scale`. Its second terminal is ground (a network whose Vsource is not
+grounded there, or with more than one, fails generation). With these and `Y_state` (§5), the
+setpoints of `scenarios/loads` and `scenarios/der` determine the voltages of
+`scenarios/node_results`: the reference loader `gridfm_datakit_distr.io.reader` and the power flow
+of `gridfm_datakit_distr.validate.closed_loop` reproduce them without OpenDSS. The tests require
+agreement within 1e-6 pu. Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
+float32 setpoints. Float64 setpoints (an earlier option) gave below 4e-10 pu on six of them and
+3.6e-9 to 1.7e-8 pu on IEEE 13, 37, 123 and EDP industrial, where the limit is the stored OpenDSS
+solution, which
+satisfies the stored equations less exactly than the re-solved one (near-ideal switches on IEEE 13
+and 123, a zone tied to ground only by cable capacitance on IEEE 37).
 
 ### `variants/nodes/part-*.parquet`
 
@@ -188,49 +218,6 @@ Non-zero entries of the primitive admittance matrix of each tap-independent PD e
 | `row`, `col` | int16 | local indices |
 | `g`, `b` | float64 | S |
 
-### `variants/source/part-*.parquet`
-
-The voltage source (the Vsource) as ideal voltages behind an admittance: the source draws
-`I = Y_s (E_s - V)` into the network at its nodes, `V` the node voltages and `E_s` the scenario's
-ideal voltages, `E_s = source_v_pu · (E + u2 · exp(j θ) · N)`, with `E` the voltages below, `N`
-their negative sequence (conductor `k` at `E_k · a^(2k)`, `a = exp(j 2π/3)`: the same magnitudes,
-the phase order reversed) and `source_v_pu`, `u2 = source_u2`, `θ = source_u2_angle_rad` the
-scenario's (`scenarios/scenario_meta`); with a balanced source (`source_u2` 0) `E_s = source_v_pu ·
-E`. `u2` and `θ` are those of the ideal voltages, behind `Y_s`: at the source bus the
-negative-sequence ratio differs by the drop of the source current across the source impedance (on
-the stiff CSIRO sources by up to about 2e-4 at 0.5–2 % drawn). With
-`variants.admittance.source_impedance_scale`, `Y_s` is the compiled source's divided by the
-variant's `source_impedance_scale`. One row per conductor
-of its first terminal; its second terminal is ground (a network whose Vsource is not grounded
-there, or with more than one, fails generation). With these and `Y_state` (§5), the setpoints of
-`scenarios/loads` and `scenarios/der` determine the voltages of `scenarios/node_results`: the
-reference loader `gridfm_datakit_distr.io.reader` and the power flow of
-`gridfm_datakit_distr.validate.closed_loop` reproduce them without OpenDSS. The tests require
-agreement within 1e-6 pu. Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
-float32 setpoints. Float64 setpoints (an earlier option) gave below 4e-10 pu on six of them and
-3.6e-9 to 1.7e-8 pu on IEEE 13, 37, 123 and EDP industrial, where the limit is the stored OpenDSS
-solution, which
-satisfies the stored equations less exactly than the re-solved one (near-ideal switches on IEEE 13
-and 123, a zone tied to ground only by cable capacitance on IEEE 37).
-
-| Column | Type | Description |
-|---|---|---|
-| `variant_id` | string | |
-| `element_idx` | int32 | the Vsource element |
-| `position` | int8 | 0-based conductor position within its first terminal |
-| `node_idx` | int32 | |
-| `e_re`, `e_im` | float64 | ideal source voltage at 1 pu (V): `BasekV` line-to-neutral, at `AngleDeg - 120°·position` |
-
-### `variants/source_yprim/part-*.parquet`
-
-Non-zero entries of `Y_s`, the block of the Vsource's Yprim at its first terminal.
-
-| Column | Type | Description |
-|---|---|---|
-| `variant_id` | string | |
-| `row`, `col` | int16 | `position` values of `variants/source` |
-| `g`, `b` | float64 | S |
-
 ---
 
 ## 5. Network-state level
@@ -277,7 +264,7 @@ as the generator does (`ElectricalModel.ybus`).
 | `profile_time_s` | int64, nullable | time of the load profile drawn, seconds since the start of the source's profile (no source is dated); null for synthetic profiles or one time per customer |
 | `profile_source` | string | provider name |
 | `der_penetration` | float32 | share of customers with PV in the variant |
-| `source_v_pu` | float32, nullable | sampled source voltage: positive-sequence magnitude of the source's ideal voltage, pu of its base (§4 `variants/source`); null when the scenario failed before its draws |
+| `source_v_pu` | float32, nullable | sampled source voltage: positive-sequence magnitude of the source's ideal voltage, pu of its base (§4, the `source_*` columns of `variants/variants`); null when the scenario failed before its draws |
 | `source_u2` | float32, nullable | negative-sequence ratio of the source's ideal voltage, the magnitude of its negative sequence over that of its positive sequence (behind the source impedance, not at the source bus), drawn from `scenarios.source_unbalance` ([Scenarios](scenarios.md#source-voltage)); 0 with a balanced source (the default); null when the scenario failed before its draws |
 | `source_u2_angle_rad` | float32, nullable | angle of that negative sequence relative to the positive one (rad, in [0, 2π)); null with the default balanced source (none drawn) or when the scenario failed before its draws |
 | `pf_status` | string | `converged`, `off_setpoint` (converged, but a load or generator did not deliver its setpoint), `not_converged`, `error` |
@@ -287,11 +274,10 @@ as the generator does (`ElectricalModel.ybus`).
 | `pf_iterations` | int16 | |
 | `residual_rel` | float32, nullable | power-balance residual of the stored solution, on the sampled scenarios only |
 | `t_solve_s`, `t_extract_s` | float32 | |
-| `generator_version`, `schema_version` | string | |
-| `engine_versions` | string (JSON) | OpenDSS engine; CasADi (with its bundled Ipopt) with OPF labels |
-| `config_hash` | string | |
 
-Rows exist for every attempted scenario; only scenarios with `pf_status = converged` have result rows. `loads` and `der` rows (setpoints) exist for every scenario whose draws were made.
+The generator version, the engine versions (OpenDSS; CasADi, with its bundled Ipopt, with OPF
+labels), the schema version and the config hash are the dataset's: `manifest.json`
+(`DatasetReader.manifest`), not columns. Rows exist for every attempted scenario; only scenarios with `pf_status = converged` have result rows. `loads` and `der` rows (setpoints) exist for every scenario whose draws were made.
 
 ### `scenarios/node_results`
 

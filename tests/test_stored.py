@@ -33,11 +33,11 @@ def test_the_store_reads_back_what_the_generation_computed(
     computed: dict[int, Any] = {}
     chunk_tables = executor.chunk_tables
 
-    def spy(runner: Any, outcomes: Any, **kwargs: Any) -> Any:
+    def spy(runner: Any, outcomes: Any) -> Any:
         for o in outcomes:  # the runner's engine still holds the chunk's last state only
             if o.pf_status == "converged":
                 computed[o.scenario_id] = build_plan(runner.state_model(o.state_id)).currents(o.v)
-        return chunk_tables(runner, outcomes, **kwargs)
+        return chunk_tables(runner, outcomes)
 
     monkeypatch.setattr(executor, "chunk_tables", spy)
     generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)

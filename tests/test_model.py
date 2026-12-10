@@ -283,10 +283,10 @@ def test_the_source_round_trips() -> None:
     model = ElectricalModel("net", "net/v0000", nodes, [vsource])
     y_s = np.array([[3 - 9j, 1 + 1j, 0], [1 + 1j, 3 - 9j, 0], [0, 0, 2 - 5j]])
     source = Source(np.arange(3), y_s, 230.0 * np.exp(-2j * np.pi / 3 * np.arange(3)))
-    tables = model_parquet.source_tables(model, source)
-    back = model_parquet.source_from_tables(
-        tables["variants/source"], tables["variants/source_yprim"]
-    )
+    row = model_parquet.source_columns(model, source)
+    assert row["source_positions"] == [0, 1, 2]
+    assert len(row["source_yprim_g"]) == 5  # the non-zero entries
+    back = model_parquet.source_from_row(row)
     np.testing.assert_array_equal(back.nodes, source.nodes)
     np.testing.assert_array_equal(back.y_s, source.y_s)
     np.testing.assert_array_equal(back.e_v, source.e_v)
