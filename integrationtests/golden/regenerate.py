@@ -2,8 +2,8 @@
 
 Run after an intended change, review the diff, commit:
 
-    uv run python integrationtests/golden/regenerate.py         # the reference set (networks.txt)
-    uv run python integrationtests/golden/regenerate.py ieee13     # selected networks
+    uv run python -m integrationtests.golden.regenerate          # the reference set (networks.txt)
+    uv run python -m integrationtests.golden.regenerate ieee13   # selected networks
 
 A golden file is written only if the network passes every other check of the suite: a golden
 reference must not record a wrong state.
@@ -17,8 +17,8 @@ from pathlib import Path
 
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.validate.golden import golden_record, write_golden
 from gridfm_datakit_distr.validate.suite import run_checks
+from integrationtests.golden_check import golden_record, write_golden
 
 GOLDEN_DIR = Path(__file__).parent
 NETWORKS = Path(__file__).with_name("networks.txt").read_text().split()

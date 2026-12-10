@@ -193,13 +193,9 @@ def validate(
     out: Annotated[
         Path, typer.Option("--out", help="Directory for <network_id>.json and summary.md.")
     ] = Path("validation"),
-    golden: Annotated[
-        Path | None,
-        typer.Option("--golden", help="Golden-file directory for check C7 (a missing file fails)."),
-    ] = None,
     cache: CacheOpt = None,
 ) -> None:
-    """Run the conformance suite (C1-C7, bases, setpoints) and write the reports."""
+    """Run the conformance suite (C1-C6, bases, setpoints) and write the reports."""
     from gridfm_datakit_distr.networks.cache import is_fetched
     from gridfm_datakit_distr.networks.catalog import load_catalog
     from gridfm_datakit_distr.validate.report import write_reports
@@ -230,7 +226,7 @@ def validate(
     _ensure_cached([catalog.source(s) for s in needed], cache)
     results = []
     for network_id in ids:
-        result = validate_network(catalog.network(network_id), root=cache, golden_dir=golden)
+        result = validate_network(catalog.network(network_id), root=cache)
         results.append(result)
         failures = [f"{c.id}: {c.detail}" for c in result.checks if c.status == "fail"]
         verdict = "pass" if result.passed else f"FAIL {result.error or '; '.join(failures)}"

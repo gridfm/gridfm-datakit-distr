@@ -36,12 +36,12 @@ jobs:
           key: networks-v2-${{ hashFiles('gridfm_datakit_distr/networks/catalog.yaml', 'gridfm_datakit_distr/networks/manifests/*.sha256') }}
       - name: Fetch networks (verified; a cached copy is checked against what fetch recorded)
         run: uv run --extra opf gridfm_datakit_distr fetch epri_ieee csiro_enwl edp
-      - name: Conformance tests
+      - name: Conformance tests (golden files, C7, on the reference set)
         run: uv run --extra opf pytest -m "network_data and not slow and not julia and not perf"
-      - name: Conformance suite against the golden files (C1-C7) on the reference set
+      - name: Conformance suite (C1-C6) on the reference set
         run: >-
           uv run --extra opf gridfm_datakit_distr validate $(cat integrationtests/golden/networks.txt)
-          --golden integrationtests/golden --out validation
+          --out validation
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
         with:

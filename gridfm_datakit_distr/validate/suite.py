@@ -1,5 +1,6 @@
-"""Conformance suite: checks C1-C7 per network, plus voltage bases and base-case setpoints.
-The cross-engine comparison with PowerModelsDistribution runs in the Julia test suite.
+"""Conformance suite: checks C1-C6 per network, plus voltage bases and base-case setpoints.
+The golden-file check C7 and the cross-engine comparison with PowerModelsDistribution run in
+the integration tests.
 
 Every network gets a result: enabled elements of unsupported classes fail C4; any other failure
 inside preparation is recorded as an error with its type and message, never dropped.
@@ -17,7 +18,6 @@ from gridfm_datakit_distr.extract.injections import injections, pc_source_admitt
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
 from gridfm_datakit_distr.validate.consistency import compare_admittance
-from gridfm_datakit_distr.validate.golden import compare_golden, golden_path, load_golden
 from gridfm_datakit_distr.validate.residual import residual
 
 Status = Literal["pass", "fail", "skip"]
@@ -49,8 +49,8 @@ def _status(ok: bool) -> Status:
     return "pass" if ok else "fail"
 
 
-def run_checks(prepared: PreparedNetwork, golden_dir: Path | None = None) -> tuple[Check, ...]:
-    """Checks C1-C7, voltage bases and setpoints of a prepared network."""
+def run_checks(prepared: PreparedNetwork) -> tuple[Check, ...]:
+    """Checks C1-C6, voltage bases and setpoints of a prepared network."""
     ctx, model, network = prepared.ctx, prepared.model, prepared.network
     v = ctx.ynode_voltages()
     solve = prepared.solve
@@ -106,17 +106,6 @@ def run_checks(prepared: PreparedNetwork, golden_dir: Path | None = None) -> tup
         )
     )
 
-    golden = load_golden(golden_dir, network.id) if golden_dir is not None else None
-    if golden_dir is None:
-        checks.append(Check("C7", "golden file", "skip", "no golden directory given"))
-    elif golden is None:  # a wrong path or a schema bump must not pass unnoticed
-        checks.append(
-            Check("C7", "golden file", "fail", f"missing {golden_path(golden_dir, network.id)}")
-        )
-    else:
-        g = compare_golden(model, v, golden)
-        checks.append(Check("C7", "golden file", _status(g.passed), g.detail))
-
     b = prepared.bases
     checks.append(
         Check(
@@ -144,7 +133,6 @@ def validate_network(
     network: Network,
     *,
     root: Path | None = None,
-    golden_dir: Path | None = None,
     options: PrepareOptions | None = None,
 ) -> NetworkValidation:
     """Prepare ``network`` and run the suite; unsupported elements fail C4, any other exception
@@ -152,7 +140,7 @@ def validate_network(
     start = time.perf_counter()
     try:
         prepared = prepare_network(network, options, root)
-        checks = run_checks(prepared, golden_dir)
+        checks = run_checks(prepared)
     except UnsupportedElementError as exc:
         c4 = Check("C4", "element coverage", "fail", str(exc))
         return NetworkValidation(network.id, (c4,), None, time.perf_counter() - start)

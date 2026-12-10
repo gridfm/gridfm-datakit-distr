@@ -1,4 +1,4 @@
-"""Golden files for check C7.
+"""Golden files for check C7, run by ``integrationtests/test_extract_catalog.py``.
 
 A golden file holds derived numbers only: the SHA-256 of the extracted model's
 structure (node names, conductor labels, voltage bases, grounding and source flags; element names,

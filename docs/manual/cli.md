@@ -64,13 +64,11 @@ base case and checks. `--passport-dir` also writes the passport to `<DIR>/<netwo
 
 ## `validate`
 
-`validate ID... [--out DIR] [--golden DIR] [--cache DIR]` runs the
+`validate ID... [--out DIR] [--cache DIR]` runs the
 [conformance suite](networks.md#conformance-suite). IDs are network ids, source ids (all their
 networks) or `all` (every network whose source is in the cache). It prints one verdict per network
 and writes `<out>/<network_id>.json` and `<out>/summary.md` (default `--out validation`).
-Check C7 compares with golden files and is skipped without `--golden`; the repository holds them in
-`integrationtests/golden` for the networks of `integrationtests/golden/networks.txt`, and a
-network without a golden file fails C7. Exit 1 if a network fails.
+Exit 1 if a network fails.
 
 ## `generate`
 

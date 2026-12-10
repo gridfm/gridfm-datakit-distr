@@ -71,9 +71,12 @@ phase-to-neutral three-wire models, IEEE 8500's unbalanced load case) are not lo
 | C4 | every enabled element is of a supported class |
 | C5 | phase labels are consistent and no node is islanded |
 | C6 | the neutral representation is the one the catalog declares |
-| C7 | the structure and base-case voltages match the golden file (only with `--golden`) |
 | bases | voltage bases consistent with the equipment |
 | setpoints | every load and generator delivers its setpoint in the base case |
+
+Check C7, run by the integration tests (`integrationtests/test_extract_catalog.py`), passes when
+the structure and base-case voltages match the golden files in `integrationtests/golden` for the
+networks of `integrationtests/golden/networks.txt`; a network without a golden file fails it.
 
 `generate` does not run the suite: it requires every variant's base case to pass C1 and C2
 ([Variants](variants.md#checks-and-failures)). A network that fails is not left out automatically.

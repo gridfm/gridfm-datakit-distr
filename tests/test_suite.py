@@ -13,19 +13,19 @@ from gridfm_datakit_distr.cli import app
 from gridfm_datakit_distr.io.schema import SCHEMA_VERSION
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
-from gridfm_datakit_distr.validate.golden import (
-    compare_golden,
-    golden_path,
-    golden_record,
-    load_golden,
-    write_golden,
-)
 from gridfm_datakit_distr.validate.report import markdown_summary, write_reports
 from gridfm_datakit_distr.validate.suite import (
     Check,
     NetworkValidation,
     run_checks,
     validate_network,
+)
+from integrationtests.golden_check import (
+    compare_golden,
+    golden_path,
+    golden_record,
+    load_golden,
+    write_golden,
 )
 from tests.circuits import FOUR_WIRE, LATERAL, write_circuit
 
@@ -40,9 +40,9 @@ def test_a_sound_network_passes(tmp_path: Path) -> None:
     assert result.passed
     assert result.error is None
     assert [c.id for c in result.checks] == [
-        "C1", "C2", "C3", "C4", "C5", "C6", "C7", "bases", "setpoints",
+        "C1", "C2", "C3", "C4", "C5", "C6", "bases", "setpoints",
     ]  # fmt: skip
-    assert {c.id: c.status for c in result.checks}["C7"] == "skip"  # no golden directory
+    assert all(c.status == "pass" for c in result.checks)
 
 
 def test_a_wrong_expectation_fails_with_its_reason(tmp_path: Path) -> None:
@@ -72,6 +72,13 @@ def test_unsupported_elements_fail_c4(tmp_path: Path) -> None:
     assert "Fault.f1" in c4.detail
 
 
+def test_run_checks_runs_c1_to_c6_bases_and_setpoints(tmp_path: Path) -> None:
+    prepared = prepare_network(network(tmp_path, LATERAL, neutral="kron"), root=tmp_path)
+    checks = run_checks(prepared)
+    assert [c.id for c in checks] == ["C1", "C2", "C3", "C4", "C5", "C6", "bases", "setpoints"]
+    assert all(c.status == "pass" for c in checks), checks
+
+
 def test_golden_file_round_trip_and_detection(tmp_path: Path) -> None:
     prepared = prepare_network(network(tmp_path, LATERAL, neutral="kron"), root=tmp_path)
     v = prepared.ctx.ynode_voltages()
@@ -81,11 +88,9 @@ def test_golden_file_round_trip_and_detection(tmp_path: Path) -> None:
     golden = load_golden(golden_dir, "t/net")
     assert golden is not None
     assert compare_golden(prepared.model, v, golden).passed
-    assert {c.id: c.status for c in run_checks(prepared, golden_dir)}["C7"] == "pass"
-    # a golden directory without this network's file (or the versioned folder by mistake) fails
+    # a golden directory without this network's file (or the versioned folder by mistake) has none
     for wrong in (tmp_path / "none", golden_dir / SCHEMA_VERSION):
-        [c7] = [c for c in run_checks(prepared, wrong) if c.id == "C7"]
-        assert (c7.status, c7.detail) == ("fail", f"missing {golden_path(wrong, 't/net')}")
+        assert load_golden(wrong, "t/net") is None
     base = prepared.model.nodes[-1].kv_base_ln * 1e3
     moved = v.copy()
     moved[-1] += 2e-9 * base  # 2e-9 pu
@@ -126,7 +131,7 @@ def test_report_columns_follow_the_checks_found(tmp_path: Path) -> None:
     good = validate_network(network(tmp_path, LATERAL, neutral="kron"), root=tmp_path)
     extra = NetworkValidation("t/x", (*good.checks, Check("C9", "new check", "fail", "why")))
     header = markdown_summary([good, extra]).splitlines()[4]
-    assert header.endswith("| C7 | bases | setpoints | C9 | result |")
+    assert header.endswith("| C6 | bases | setpoints | C9 | result |")
     assert "- t/x: C9 (new check): why" in markdown_summary([extra])
     errored = NetworkValidation("t/e", (), "RuntimeError: boom")
     assert "| network | C1 | C2 |" in markdown_summary([errored])  # no checks: the suite's

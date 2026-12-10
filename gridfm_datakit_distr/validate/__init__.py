@@ -1,1 +1,1 @@
-"""Conformance checks: residual, consistency, coverage, golden files and reports."""
+"""Conformance checks: residual, consistency, coverage and reports."""

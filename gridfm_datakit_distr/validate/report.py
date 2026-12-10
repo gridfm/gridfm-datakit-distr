@@ -11,7 +11,7 @@ from typing import Any
 from gridfm_datakit_distr.io.schema import SCHEMA_VERSION
 from gridfm_datakit_distr.validate.suite import NetworkValidation
 
-COLUMNS = ("C1", "C2", "C3", "C4", "C5", "C6", "C7", "bases", "setpoints")
+COLUMNS = ("C1", "C2", "C3", "C4", "C5", "C6", "bases", "setpoints")
 """The suite's checks, in table order."""
 MARK = {"pass": "ok", "fail": "FAIL", "skip": "-"}
 

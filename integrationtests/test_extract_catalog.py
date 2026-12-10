@@ -26,8 +26,8 @@ from gridfm_datakit_distr.normalize.loads import normalize_loads
 from gridfm_datakit_distr.normalize.neutral import check_neutral, classify_neutral
 from gridfm_datakit_distr.normalize.phases import phase_consistency
 from gridfm_datakit_distr.validate.consistency import compare_admittance
-from gridfm_datakit_distr.validate.golden import compare_golden, load_golden
 from gridfm_datakit_distr.validate.residual import residual
+from integrationtests.golden_check import compare_golden, load_golden
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 
@@ -166,15 +166,20 @@ def test_passport(network_master: Callable[[str], Path], network_id: str) -> Non
 
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
+GOLDEN_NETWORKS = [
+    pytest.param(n, marks=pytest.mark.slow) if n == "edp/urban" else n
+    for n in (GOLDEN_DIR / "networks.txt").read_text().split()
+]
+"""The reference set of the golden files; edp/urban is slow, as in :data:`NETWORKS`."""
 
 
-@pytest.mark.parametrize("network_id", NETWORKS)
+@pytest.mark.parametrize("network_id", GOLDEN_NETWORKS)
 def test_golden_c7(network_master: Callable[[str], Path], network_id: str) -> None:
     """Structure hash and base-case voltages equal the committed golden file."""
     network_master(network_id)
     golden = load_golden(GOLDEN_DIR, network_id)
     if golden is None:
-        pytest.fail("no golden file: run integrationtests/golden/regenerate.py")
+        pytest.fail("no golden file: run python -m integrationtests.golden.regenerate")
     prepared = prepare_network(_catalog().network(network_id))
     result = compare_golden(prepared.model, prepared.ctx.ynode_voltages(), golden)
     assert result.passed, result.detail
