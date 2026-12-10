@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
@@ -147,3 +148,14 @@ def test_the_opf_tables_of_some_scenarios(tmp_path: Path) -> None:
     assert set(tables["opf/opf_der"].column("scenario_id").to_pylist()) <= set(solved)
     nodes = tables["opf/opf_node_results"]
     assert set(nodes.column("scenario_id").to_pylist()) == set(solved)
+    every = [m["scenario_id"] for m in meta][::-1]
+    labels = {o.scenario_id: o for o in r.opf_scenarios(every)}
+    assert list(labels) == every
+    assert all((o.v is None) == (o.opf_status not in LABEL_STATUSES) for o in labels.values())
+    for sid in solved:
+        mine = nodes.filter(pc.equal(nodes["scenario_id"], sid)).sort_by("node_idx")
+        v = mine["v_re"].to_numpy() + 1j * mine["v_im"].to_numpy()
+        assert np.array_equal(labels[sid].v, v)
+        der = tables["opf/opf_der"].filter(pc.equal(tables["opf/opf_der"]["scenario_id"], sid))
+        assert labels[sid].der_element_idx.tolist() == der["element_idx"].to_pylist()
+        assert labels[sid].der_q_var.tolist() == der["q_var"].to_pylist()

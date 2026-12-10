@@ -153,6 +153,19 @@ as stored, its source voltage included (`scenario_meta.source_v_pu`, float32): a
 unrounded value a stiff source delivers about 1 W more or less (up to 50 W behind IEEE 37's
 230 kV source), and the objective moves with it.
 
+`DatasetReader.opf_scenarios(ids)` reads the labels themselves, one `OPFData` per scenario of
+`ids` in that order, labelled or not: the fields of `opf/opf_meta` (`opf_status`, `opf_class`,
+`verified`, `controls_hold`, `objective`, `source_p_w`, `source_c1`, `source_c2`,
+`curtailment_w`), the dispatch of the units as arrays in stored order (the PV units, then the
+generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
+the OPF's node voltages `v` (complex, V, in node order). Without a label the arrays are empty and
+`v` is None. Like the rest of `io.reader`, it imports neither OpenDSS nor CasADi.
+
+```python
+labels = {o.scenario_id: o for o in reader.opf_scenarios(test_opf)}
+v_opf = labels[test_opf[0]].v  # the OPF's node voltages, as ScenarioData.v holds the power flow's
+```
+
 `evaluate_opf_scenario` scores a dispatch without OpenDSS. It sets the dispatch on a stored
 scenario (`DatasetReader.scenarios`; loads and storage as stored), solves the power flow on the
 admittance of the scenario's network state with the stored source, as the closed loop does

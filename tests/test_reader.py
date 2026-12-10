@@ -13,12 +13,20 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.reader import DatasetReader, VariantTables
+from gridfm_datakit_distr.io.reader import (
+    META_COLUMNS,
+    OPF_DER_COLUMNS,
+    OPF_META_COLUMNS,
+    OPF_TABLES,
+    DatasetReader,
+    VariantTables,
+)
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.solve.executor import generate
@@ -240,3 +248,130 @@ def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) ->
     reader = DatasetReader(tmp_path / "d")
     ids = reader.meta.column("scenario_id").to_pylist()[:2]
     assert [s.v for s in reader.scenarios(ids)] == [None, None]
+
+
+def scattered(reader: DatasetReader) -> list[int]:
+    """Every scenario id, out of order: across chunks, variants and networks."""
+    ids = reader.meta.column("scenario_id").to_pylist()
+    return ids[1::2][::-1] + ids[::2]
+
+
+def test_the_scenarios_hold_their_stored_rows(dataset: Path) -> None:
+    """Each scenario its meta row, the draws of its loads then of its DER units (negative), each
+    in stored order, and its node voltages in node order."""
+    reader = DatasetReader(dataset)
+    ids = scattered(reader)
+    meta = {r["scenario_id"]: r for r in reader.meta.to_pylist()}
+    loads = pq.read_table(dataset / "scenarios" / "loads").to_pylist()
+    der = pq.read_table(dataset / "scenarios" / "der").to_pylist()
+    nodes = pq.read_table(dataset / "scenarios" / "node_results").to_pylist()
+    assert der
+    got = list(reader.scenarios(ids))
+    assert [sc.scenario_id for sc in got] == ids
+    for sc in got:
+        m = meta[sc.scenario_id]
+        assert sc.variant.variant_id == m["variant_id"]
+        fields = [c for c in META_COLUMNS if c not in ("scenario_id", "variant_id")]
+        assert [getattr(sc, c) for c in fields] == [m[c] for c in fields]
+        drawn = {r["element_idx"]: complex(r["p_w"], r["q_var"])
+                 for r in loads if r["scenario_id"] == sc.scenario_id}  # fmt: skip
+        drawn.update({r["element_idx"]: -complex(r["p_w"], r["q_var"])
+                      for r in der if r["scenario_id"] == sc.scenario_id})  # fmt: skip
+        assert list(sc.s_drawn.items()) == list(drawn.items())
+        v = sorted((r["node_idx"], complex(r["v_re"], r["v_im"]))
+                   for r in nodes if r["scenario_id"] == sc.scenario_id)  # fmt: skip
+        assert (sc.v is None) == (not v)
+        assert sc.v is None or sc.v.tolist() == [x for _, x in v]
+
+
+LABELS = ("Solve_Succeeded", "fixed_feasible")
+OPF_STATUSES = (*LABELS, "Infeasible_Problem_Detected")
+
+
+@pytest.fixture(scope="module")
+def opf_dataset(dataset: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The dataset with OPF tables written by hand, one part per chunk, as the generator does:
+    statuses cycling over the two labels and an infeasible scenario; a label's units out of
+    element order, its node rows in reverse node order."""
+    root = tmp_path_factory.mktemp("opf") / "d"
+    shutil.copytree(dataset, root)
+    reader = DatasetReader(root)
+    parts: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for n, sid in enumerate(reader.meta.column("scenario_id").to_pylist()):
+        i, k, s = split_scenario_id(sid)
+        rows = parts.setdefault(part_key(i, k, s // reader.chunk_size), {t: [] for t in OPF_TABLES})
+        status = OPF_STATUSES[n % 3]
+        label = status in LABELS
+        rows["opf/opf_meta"].append({
+            "scenario_id": sid, "opf_status": status, "opf_class": "AB"[n % 2],
+            "cost_preset": "economic", "source_c1": 1.0 + n, "source_c2": 0.5,
+            "objective": 10.0 * n if label else None, "source_p_w": -2.0 * n if label else None,
+            "curtailment_w": 0.25 * n if label else None, "verified": True if label else None,
+            "controls_hold": n % 2 == 0 if label else None,
+        })  # fmt: skip
+        if label:
+            for j, idx in enumerate((n + 7, n + 2, n + 5)):
+                rows["opf/opf_der"].append({
+                    "scenario_id": sid, "element_idx": idx, "p_w": 100.0 * n + j,
+                    "q_var": -j - 0.5, "q_max_var": 4.0 + j, "c1": 0.1 * j, "c2": 0.01 * n,
+                })  # fmt: skip
+            for node in (3, 2, 1, 0):
+                rows["opf/opf_node_results"].append(
+                    {"scenario_id": sid, "node_idx": node, "v_re": 230.0 + n, "v_im": -node}
+                )
+    for key, tables in parts.items():
+        for name, rows_ in tables.items():
+            if rows_:  # a chunk without rows of a table writes none
+                (root / name).mkdir(parents=True, exist_ok=True)
+                table = pa.Table.from_pylist(rows_, schema=schema.SCENARIO_TABLES[name])
+                pq.write_table(table, root / name / f"part-{key}.parquet")
+    return root
+
+
+def test_the_opf_labels_of_each_scenario(opf_dataset: Path) -> None:
+    """``opf_scenarios`` in the order asked, labelled or not: the tables of ``opf`` per scenario,
+    the units in stored order, the voltages in node order."""
+    reader = DatasetReader(opf_dataset)
+    ids = scattered(reader)
+    tables = reader.opf(ids)
+    meta = {r["scenario_id"]: r for r in tables["opf/opf_meta"].to_pylist()}
+    der = tables["opf/opf_der"].to_pylist()
+    nodes = tables["opf/opf_node_results"].to_pylist()
+    got = list(reader.opf_scenarios(ids))
+    assert [o.scenario_id for o in got] == ids
+    assert {o.opf_status for o in got} == set(OPF_STATUSES)
+    for o in got:
+        assert [getattr(o, c) for c in OPF_META_COLUMNS] == [
+            meta[o.scenario_id][c] for c in OPF_META_COLUMNS
+        ]
+        units = [r for r in der if r["scenario_id"] == o.scenario_id]
+        assert o.der_element_idx.dtype == np.int64
+        assert o.der_element_idx.tolist() == [r["element_idx"] for r in units]
+        for c in OPF_DER_COLUMNS[1:]:
+            assert getattr(o, f"der_{c}").dtype == np.float64
+            assert getattr(o, f"der_{c}").tolist() == [r[c] for r in units]
+        v = sorted((r["node_idx"], complex(r["v_re"], r["v_im"]))
+                   for r in nodes if r["scenario_id"] == o.scenario_id)  # fmt: skip
+        if o.opf_status in LABELS:
+            assert len(units) == 3
+            assert o.der_element_idx[0] > o.der_element_idx[1]  # stored order, not element order
+            assert o.v is not None
+            assert o.v.tolist() == [x for _, x in v]
+            assert [n for n, _ in v] == [0, 1, 2, 3]
+        else:
+            assert not units
+            assert o.der_p_w.size == 0
+            assert o.v is None
+    assert list(reader.opf_scenarios([])) == []
+    (one,) = reader.opf_scenarios(ids[-1:])
+    assert one.scenario_id == ids[-1]
+
+
+def test_a_scenario_without_an_opf_row_is_refused(dataset: Path, opf_dataset: Path) -> None:
+    reader = DatasetReader(opf_dataset)
+    unknown = max(reader.meta.column("scenario_id").to_pylist()) + 1
+    with pytest.raises(ValueError, match=rf"no opf/opf_meta row for scenarios \[{unknown}\]"):
+        list(reader.opf_scenarios([unknown]))
+    pf_only = DatasetReader(dataset)  # no opf tables
+    with pytest.raises(ValueError, match="no opf/opf_meta row"):
+        list(pf_only.opf_scenarios(pf_only.meta.column("scenario_id").to_pylist()[:1]))

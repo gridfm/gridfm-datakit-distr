@@ -4,7 +4,7 @@ Per variant (:class:`VariantData`): the model rebuilt from its tables, the sourc
 behind an admittance) and, for every load and DER element, the branches it draws its power through.
 Per scenario (:class:`ScenarioData`): the network admittance of its state, ``Y_state``, assembled
 from the Yprims of the variant and of the state (:meth:`DatasetReader.state_model`), the source
-voltage, the setpoints and the stored node voltages.
+voltage, the setpoints and the stored node voltages; and its OPF label (:class:`OPFData`).
 :mod:`gridfm_datakit_distr.validate.closed_loop` solves the power flow from these alone.
 Nothing here imports the engine (a test checks it).
 """
@@ -56,6 +56,14 @@ META_COLUMNS = (
     "source_u2_angle_rad",
 )  # fmt: skip
 """The columns of ``scenarios/scenario_meta`` the reader needs."""
+OPF_META_COLUMNS = (
+    "scenario_id", "opf_status", "opf_class", "verified", "controls_hold", "objective",
+    "source_p_w", "source_c1", "source_c2", "curtailment_w",
+)  # fmt: skip
+"""The columns of ``opf/opf_meta`` in :class:`OPFData`."""
+OPF_DER_COLUMNS = ("element_idx", "p_w", "q_var", "q_max_var", "c1", "c2")
+"""The columns of ``opf/opf_der`` in :class:`OPFData` (``der_<column>``)."""
+NODE_COLUMNS = ["scenario_id", "node_idx", "v_re", "v_im"]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -106,6 +114,34 @@ class ScenarioData:
         return scenario_e(self.variant.e_v, self.source_v_pu, u2, self.source_u2_angle_rad)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class OPFData:
+    """A scenario's OPF label: its ``opf/opf_meta`` row (these columns), the dispatch of its
+    controllable DER units (``opf/opf_der``) and its node voltages (``opf/opf_node_results``).
+    Without a label (``opf_status`` neither ``Solve_Succeeded`` nor ``fixed_feasible``) the
+    ``der_`` arrays are empty and :attr:`v` is None."""
+
+    scenario_id: int
+    opf_status: str
+    opf_class: str
+    verified: bool | None
+    controls_hold: bool | None
+    objective: float | None
+    source_p_w: float | None
+    source_c1: float
+    source_c2: float
+    curtailment_w: float | None
+    der_element_idx: NDArray[np.int64]
+    """The units as stored: the PV units, then the dispatchable generators (storage has none)."""
+    der_p_w: NDArray[np.float64]
+    der_q_var: NDArray[np.float64]
+    der_q_max_var: NDArray[np.float64]
+    der_c1: NDArray[np.float64]
+    der_c2: NDArray[np.float64]
+    v: NDArray[np.complex128] | None
+    """The OPF's node voltages (V) in node order; None without a label."""
+
+
 def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
     """The rows of each value of ``key`` (one sort, then slices; rows keep their order); integer
     keys as ``int``, any other as ``str``."""
@@ -124,6 +160,27 @@ def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
         v: table.slice(int(a), int(b - a))
         for v, a, b in zip(values.tolist(), starts.tolist(), stops.tolist(), strict=True)
     }
+
+
+def _spans(sids: NDArray[np.int64]) -> tuple[NDArray[np.intp], dict[int, slice]]:
+    """A stable order of rows that groups those of each scenario of ``sids`` (their order
+    kept), and each scenario's slice of it."""
+    order = np.argsort(sids, kind="stable")
+    found, starts = np.unique(sids[order], return_index=True)
+    bounds = np.append(starts, sids.size).tolist()
+    return order, {
+        s: slice(a, b) for s, a, b in zip(found.tolist(), bounds[:-1], bounds[1:], strict=True)
+    }
+
+
+def _voltages(nodes: pa.Table) -> dict[int, NDArray[np.complex128]]:
+    """Each scenario's node voltages (V) in node order, from rows of a node-results table."""
+    nodes = nodes.sort_by([("scenario_id", "ascending"), ("node_idx", "ascending")])
+    sids = nodes.column("scenario_id").to_numpy()
+    v_all = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
+    found, starts = np.unique(sids, return_index=True)  # sorted: one block per scenario
+    blocks = np.split(v_all, starts[1:]) if found.size else []  # split of nothing: one block
+    return {int(sid): block for sid, block in zip(found, blocks, strict=True)}
 
 
 class VariantTables:
@@ -335,42 +392,74 @@ class DatasetReader:
     def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
         """The OPF tables of scenarios ``ids`` (a dataset with ``opf``):
         ``opf/opf_meta`` for each, ``opf/opf_der`` and ``opf/opf_node_results`` for the solved
-        ones."""
+        ones; per scenario as arrays: :meth:`opf_scenarios`."""
         return {name: self.rows(name, ids) for name in OPF_TABLES}
 
     def scenarios(self, ids: Sequence[int]) -> Iterator[ScenarioData]:
         """The scenarios ``ids`` (in that order)."""
         wanted = pc.is_in(self.meta["scenario_id"], pa.array([int(i) for i in ids], pa.int64()))
-        meta = {r["scenario_id"]: r for r in self.meta.filter(wanted).to_pylist()}
-        drawn: dict[int, dict[int, complex]] = {}
+        meta = self.meta.filter(wanted).to_pydict()  # by column: no dict per row
+        row = {sid: n for n, sid in enumerate(meta["scenario_id"])}
+        sids, idx, s = [], [], []
         for name, sign in (("scenarios/loads", 1.0), ("scenarios/der", -1.0)):
             t = self.rows(name, ids, ["scenario_id", "element_idx", "p_w", "q_var"])
-            for r in t.to_pylist():
-                s = sign * complex(r["p_w"], r["q_var"])
-                drawn.setdefault(r["scenario_id"], {})[r["element_idx"]] = s
-        nodes = self.rows("scenarios/node_results", ids).sort_by(
-            [("scenario_id", "ascending"), ("node_idx", "ascending")]
-        )
-        sids = nodes.column("scenario_id").to_numpy()
-        v_all = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
-        found, starts = np.unique(sids, return_index=True)  # sorted: one block per scenario
-        blocks = np.split(v_all, starts[1:]) if found.size else []  # split of nothing: one block
-        stored = {int(sid): block for sid, block in zip(found, blocks, strict=True)}
-        for sid in ids:
-            m = meta[int(sid)]
-            variant = self.variant(m["variant_id"])
-            state = m["state_id"]
+            z = np.empty(t.num_rows, np.complex128)
+            z.real, z.imag = t["p_w"].to_numpy(), t["q_var"].to_numpy()
+            sids.append(t["scenario_id"].to_numpy())
+            idx.append(t["element_idx"].to_numpy())
+            s.append(sign * z)
+        # per scenario: its loads, then its DER units, each in stored order
+        order, spans = _spans(np.concatenate(sids))
+        idx_all, s_all = np.concatenate(idx)[order].tolist(), np.concatenate(s)[order].tolist()
+        drawn = {
+            sid: dict(zip(idx_all[span], s_all[span], strict=True)) for sid, span in spans.items()
+        }
+        stored = _voltages(self.rows("scenarios/node_results", ids, NODE_COLUMNS))
+        for sid in (int(i) for i in ids):
+            n = row[sid]  # KeyError: not a scenario of the dataset
+            variant = self.variant(meta["variant_id"][n])
+            state = meta["state_id"][n]
             yield ScenarioData(
-                scenario_id=int(sid),
+                scenario_id=sid,
                 variant=variant,
                 state_id=state,
-                pf_status=m["pf_status"],
-                source_v_pu=m["source_v_pu"],
-                source_u2=m["source_u2"],
-                source_u2_angle_rad=m["source_u2_angle_rad"],
+                pf_status=meta["pf_status"][n],
+                source_v_pu=meta["source_v_pu"][n],
+                source_u2=meta["source_u2"][n],
+                source_u2_angle_rad=meta["source_u2_angle_rad"][n],
                 y_state=None if state is None else self._y_state(variant, state),
-                s_drawn=drawn.get(int(sid), {}),
-                v=stored.get(int(sid)),
+                s_drawn=drawn.get(sid, {}),
+                v=stored.get(sid),
+            )
+
+    def opf_scenarios(self, ids: Sequence[int]) -> Iterator[OPFData]:
+        """The OPF labels of scenarios ``ids`` (in that order; a dataset with ``opf``), one per
+        scenario, labelled or not. ``ValueError`` for a scenario without an ``opf/opf_meta``
+        row."""
+        ids = [int(i) for i in ids]
+        meta = self.rows("opf/opf_meta", ids, list(OPF_META_COLUMNS)).to_pydict()
+        row = {sid: n for n, sid in enumerate(meta["scenario_id"])}
+        missing = [sid for sid in ids if sid not in row]
+        if missing:
+            raise ValueError(f"{self.root}: no opf/opf_meta row for scenarios {missing[:5]}")
+        der = self.rows("opf/opf_der", ids, ["scenario_id", *OPF_DER_COLUMNS])
+        order, spans = _spans(der["scenario_id"].to_numpy())
+        idx = der["element_idx"].to_numpy()[order].astype(np.int64)
+        p, q, q_max, c1, c2 = (der[c].to_numpy()[order].astype(np.float64)
+                               for c in OPF_DER_COLUMNS[1:])  # fmt: skip
+        stored = _voltages(self.rows("opf/opf_node_results", ids, NODE_COLUMNS))
+        for sid in ids:
+            n, span = row[sid], spans.get(sid, slice(0, 0))
+            yield OPFData(
+                scenario_id=sid,
+                **{c: meta[c][n] for c in OPF_META_COLUMNS[1:]},
+                der_element_idx=idx[span],
+                der_p_w=p[span],
+                der_q_var=q[span],
+                der_q_max_var=q_max[span],
+                der_c1=c1[span],
+                der_c2=c2[span],
+                v=stored.get(sid),
             )
 
 
