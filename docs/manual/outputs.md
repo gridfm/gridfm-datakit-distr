@@ -76,11 +76,6 @@ This document is the contract between the generator and its consumers (models, b
     node_results/part-*.parquet
     loads/part-*.parquet
     der/part-*.parquet
-  views/
-    kron/
-      nodes/part-*.parquet           # per variant
-      ybus/part-*.parquet            # Kron-view admittance per state
-      node_results/part-*.parquet
   opf/                             # with labels.opf.enabled (§8)
     opf_meta/part-*.parquet
     opf_der/part-*.parquet
@@ -373,17 +368,22 @@ A scenario's rows list its variant's PV units, then its storage units, then its 
 
 ## 7. Views
 
-### 7.1 Kron view (`views/kron/`)
+### 7.1 Kron view (`views/kron.py`; not stored in the dataset)
 
-Network with the neutral eliminated by Kron reduction and neutral nodes merged into ground, **re-solved in OpenDSS** with the same injections.
+The network with every neutral node at 0 V, the assumption of Kron reduction, **solved from the stored tables without OpenDSS**. With `V_n = 0` the power flow `A V = Y_s E + I(V)` (`A = Y_state + Y_s`: the state's network admittance and the source's, §4-§5) keeps the rows and columns of the phase nodes `p` (every conductor but `n`, in node order): `A_pp V_p = (Y_s E)_p + I_p(V_p)`, with `A_pp` the principal submatrix of `A`. No impedance is reduced explicitly: for a line, the phase block of `Z⁻¹` is `(Z_pp − Z_pn Z_nn⁻¹ Z_np)⁻¹`, the inverse of its Kron-reduced impedance; a wye winding's star point on a neutral is solidly grounded; a grounding reactor or a series element between neutrals carries nothing. A load or DER branch to a neutral node returns through ground. The scenario keeps its set points, source (with its negative sequence) and network state, and the reduced power flow is solved by the reference loader's fixed point (`validate/closed_loop.py`):
 
-- `nodes`: `variant_id`, `node_idx_kron`, `bus`, `conductor` (no `n`), `node_idx_full` (mapping to the full model).
-- `ybus`: `state_id`, `row`, `col`, `g`, `b` (Kron-view admittance).
-- `node_results`: `scenario_id`, `node_idx_kron`, `v_re`, `v_im` (view's own solution; null when the view did not converge at its set points), `view_status`. The truth, the full model's phase-to-ground voltage of the same node, is `scenarios/node_results` at `node_idx_full` (not repeated).
+```python
+from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.views.kron import kron_reduce, kron_solve
 
-The Kron view is off by default (`views.kron`): it costs about as much storage per phase node as the full model's voltages.
+reader = DatasetReader(path)
+for sc in reader.scenarios(ids):
+    k = kron_solve(sc)  # k.nodes: node_idx of each view node; k.v: its voltage (V)
+    gap = k.max_dv_pu  # largest |V_view - V_stored| over those nodes, pu of each base
+    view = kron_reduce(sc)  # the reduced scenario: phase nodes renumbered, Y_pp, branches
+```
 
-For networks whose `neutral_representation` is already `kron`, the view equals the full model and is stored only as a mapping.
+A network without neutral nodes (`neutral_representation` `kron`) is its own view: `kron_reduce` returns the scenario unchanged. A source with a terminal on a neutral node is refused (`ValueError`).
 
 ### 7.2 Positive-sequence export (`export-posseq`; not stored in the dataset)
 

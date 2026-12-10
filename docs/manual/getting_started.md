@@ -12,8 +12,8 @@ output, source voltage, regulator and capacitor states ([Scenarios](scenarios.md
 (each phase and neutral conductor of each bus) of every converged scenario gets its complex
 voltage, and the admittances of the network and of every element are stored, so currents, flows
 and injections follow from the voltages (section 4). Simplified versions are derived from this
-truth: the Kron view (neutral eliminated, `views.kron`) and the positive-sequence equivalent in
-gridfm-datakit's format (`export-posseq`).
+truth, after generation: the Kron view (neutral at 0 V, `views/kron.py`) and the positive-sequence
+equivalent in gridfm-datakit's format (`export-posseq`).
 
 ## 1. Install and fetch the networks
 
@@ -509,7 +509,7 @@ The data do not depend on the number of processes, nor on the order of the units
 
 **Time and size.** Time grows with the customers (each one's setpoints are set and checked through
 the engine); networks with regulator or capacitor controls settle every scenario and take longer;
-OPF labels and the Kron view add their own solves. Measure on a short run. For scale: 10⁶ snapshots of CSIRO LV feeders take about 0.3 h on 32 cores and 60 GB
+OPF labels add their own solves. Measure on a short run. For scale: 10⁶ snapshots of CSIRO LV feeders take about 0.3 h on 32 cores and 60 GB
 (extrapolated from 10⁵).
 
 ### Long runs

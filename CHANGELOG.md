@@ -7,6 +7,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Removed
+
+- The inline Kron view: `generate` no longer re-solves each scenario in a second OpenDSS context
+  nor writes `views/kron/{nodes,node_results,ybus}`; the `views` config section (its only key was
+  `kron`) is gone, so a config that sets it fails as an unknown key. `views/kron.py` now computes
+  the view from a dataset without OpenDSS (`kron_solve`, [Outputs §7.1](docs/manual/outputs.md)):
+  `V_n = 0` is the phase-node principal submatrix of the stored `Y_state`. `schema_version` is
+  unchanged until the storage 2.0 bump.
+
 ## [1.0.1] - 2026-12-07
 
 Schema 1.0.0 (unchanged). Output tables and NLP formulations are identical to 1.0.0; datasets begun

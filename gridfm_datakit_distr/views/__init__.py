@@ -1,1 +1,1 @@
-"""Kron-reduced and positive-sequence views, re-solved, with truth projection."""
+"""Kron and positive-sequence views, solved from a dataset's stored tables."""

@@ -26,6 +26,7 @@ from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import add_negative_sequence_source
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
 from gridfm_datakit_distr.validate.consistency import compare_admittance
+from gridfm_datakit_distr.views.kron import kron_reduce, kron_solve
 from gridfm_datakit_distr.views.posseq_export import export_posseq
 from tests.circuits import CONTROLLED, FOUR_WIRE, VARIANT_FEEDER, opf_catalog, write_circuit
 from tests.test_pf_batch import config, runner
@@ -261,6 +262,19 @@ def test_the_stored_tables_reproduce_the_unbalanced_voltages(datasets: tuple[Pat
         assert sc.source_u2 is not None
         assert sc.source_u2 > 0
         assert closed_loop(sc).max_dv_pu <= 1e-6
+
+
+def test_the_kron_view_keeps_the_unbalanced_source(datasets: tuple[Path, Path]) -> None:
+    """The view solves with the scenario's source: the negative sequence at the source bus is the
+    full model's (u2 >= 0.005 drawn; measured equal to 1e-6)."""
+    reader = DatasetReader(datasets[1])
+    for sc in reader.scenarios(reader.meta.column("scenario_id").to_pylist()):
+        assert sc.v is not None
+        view = kron_reduce(sc)
+        assert view is not sc  # both networks have an explicit neutral
+        _, v1, v2 = sequences(kron_solve(sc).v[view.variant.source_nodes])
+        _, f1, f2 = sequences(sc.v[sc.variant.source_nodes])
+        assert abs(abs(v2) / abs(v1) - abs(f2) / abs(f1)) < 1e-4
 
 
 def test_the_opf_with_an_unbalanced_source_is_verified(datasets: tuple[Path, Path]) -> None:

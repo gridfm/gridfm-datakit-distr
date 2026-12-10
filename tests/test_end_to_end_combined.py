@@ -4,8 +4,8 @@ The features are tested one by one elsewhere; here they are combined on one netw
 admittances and phase reallocation, PV units with a drawn reactive power, storage, dispatchable
 generators with a drawn availability, an unbalanced source and OPF labels with sampled costs;
 then the PV voltage trip without OPF. The stored tables must reproduce the power flow's and the
-OPF's voltages without OpenDSS, and the statistics, the positive-sequence export and the
-Croissant description must build from them.
+OPF's voltages without OpenDSS, and the statistics, the Kron view, the positive-sequence export
+and the Croissant description must build from them.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
+from gridfm_datakit_distr.views.kron import kron_solve
 from gridfm_datakit_distr.views.posseq_export import export_posseq
 from tests.balance import power_balance
 from tests.circuits import dg_catalog
@@ -101,14 +102,21 @@ def opf_gap(out: Path) -> float:
 
 
 def check_views(out: Path, export: Path) -> None:
-    """Statistics with finite, non-empty histograms; a positive-sequence export whose power
-    balance holds."""
+    """Statistics with finite, non-empty histograms; a Kron view of every converged scenario; a
+    positive-sequence export whose power balance holds."""
     for stats in physics(out, 0.94, 1.10).values():
         assert stats.scenarios > 0
         assert stats.histograms
         for h in stats.histograms.values():
             assert h.counts.sum() > 0
             assert np.isfinite([h.minimum, h.maximum]).all()
+    reader = DatasetReader(out)
+    ids = [r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged"]
+    assert ids
+    for sc in reader.scenarios(ids):
+        gap = kron_solve(sc).max_dv_pu
+        assert gap is not None
+        assert gap < 0.05
     for result in export_posseq(out, export):
         assert result.scenarios > 0
         tables = {kind: pq.read_table(result.raw_dir / name / "scenario_partition=0")

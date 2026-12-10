@@ -5,7 +5,7 @@ storage and dispatchable-generator set-points, source voltage and the state of r
 capacitors, solved in OpenDSS. Keys:
 [`scenarios`](config.md#scenarios), [`scenarios.profiles`](config.md#scenariosprofiles),
 [`scenarios.pv_profile`](config.md#scenariospv_profile), [`controls`](config.md#controls),
-[`labels`](config.md#labels), [`views`](config.md#views).
+[`labels`](config.md#labels).
 
 Each scenario, in order:
 
@@ -360,7 +360,9 @@ choice, not a measured one: no source gives the distribution of `u2` over time.
 In OpenDSS the negative sequence is a current source (`Isource`, `sequence=neg`) at the voltage
 source's nodes that injects `Y_s E_2`: with the voltage source it acts as one source `E_1 + E_2`
 behind the source impedance, and it adds no node. The extracted model, its node and element tables
-and `variants/source` are the same as with a balanced source; the Kron view gets the same source.
+and `variants/source` are the same as with a balanced source; the Kron view
+([Outputs §7.1](outputs.md#71-kron-view-viewskronpy-not-stored-in-the-dataset)) solves with the
+same source.
 It needs a three-phase voltage source: with a non-zero `source_unbalance`, every variant of a
 network without one fails, with the reason in `manifest.json`. The positive-sequence view
 ([`export-posseq`](outputs.md#72-positive-sequence-export-export-posseq-not-stored-in-the-dataset)) keeps its source at `|V1|`, the positive sequence of the full
@@ -419,11 +421,9 @@ A sample of scenarios (`settings.residual_sample_rate`, 1 %, chosen by a hash of
 gets the full Kirchhoff residual check of the stored solution; its value is recorded in
 `residual_rel` and does not change `pf_status`.
 
-**Optional outputs.** `views.kron: true` re-solves every converged scenario in OpenDSS on the
-variant with the neutral eliminated (Kron-reduced lines, neutrals merged into ground, wye windings
-solidly grounded), with the same setpoints and network state, and stores that solution with a
-`view_status` per scenario; on a network without neutral conductors the view equals the full model
-and is stored as a mapping only ([Outputs §7.1](outputs.md#71-kron-view-viewskron)).
+**Kron view.** Not generated: the view with every neutral at 0 V is solved afterwards from the
+stored tables, with the scenario's setpoints, source and network state
+([Outputs §7.1](outputs.md#71-kron-view-viewskronpy-not-stored-in-the-dataset)).
 
 ## Seeds and reproducibility
 
