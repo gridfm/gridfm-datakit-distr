@@ -36,9 +36,10 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   (convergence, Kirchhoff residual, admittance consistency, phases, neutral; golden files for a
   reference set of 35): all pass but one CSIRO feeder, `n13_f4`, which does not converge at its
   nominal loads.
-* **Structural variants**: line lengths, neutral impedances, earthing resistances, source
-  impedances, phases of single-phase customers, rooftop PV placement and size, battery storage
-  and dispatchable generators (both off by default).
+* **Structural variants**: line lengths (per line and per feeder), neutral impedances, earthing
+  resistances, multiple earthing of the neutral, source impedances, phases of single-phase
+  customers, rooftop PV placement and size, battery storage and dispatchable generators (the
+  feeder factor, the earthing, storage and generators off by default).
 * **Operating scenarios**: synthetic or measured load profiles, PV output from time of day and
   cloud cover, source voltage, regulator taps and capacitor states settled per scenario from
   jittered starting taps.
@@ -168,9 +169,11 @@ loads:
 
 variants:
   n_variants: 4 # perturbed copies of each network
+  feeder_length_scale: 1.0 # one factor on every line's length per variant, times line_length_scale
   line_length_scale: {distribution: uniform, low: 0.9, high: 1.1} # one factor per line
   neutral_impedance_scale: 1.0 # factor on the neutral impedances of four-wire lines
   grounding_resistance_ohm: null # null keeps the source's earthing resistances
+  neutral_earthing: null # {}: earth electrodes at a share of the unearthed neutral nodes (PME)
   source_impedance_scale: 1.0 # factor on the voltage source's impedance (upstream grid strength)
   phase_reallocation_fraction: 0.2 # share of single-phase customers moved to another phase; 0: none
 
@@ -229,10 +232,8 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 - [ ] Wind units, in the scenarios and as OPF controls (the OPF controls the PV units and the
   dispatchable generators, `dg`), and storage as an OPF control, which needs time sequences
   of scenarios (storage is now fixed at a set-point per scenario: `storage`).
-- [ ] More variability, ordered by how much each moves the labels: multiple earthing of the
-  neutral, voltage-dependent (ZIP) loads, a factor shared by the line lengths of a feeder,
-  inverter volt-var and volt-watt.
-- [ ] OPF on IEEE 37, the one catalog network it does not cover.
+- [ ] More variability, ordered by how much each moves the labels: voltage-dependent (ZIP)
+  loads, inverter volt-var and volt-watt.
 
 # Related Work
 

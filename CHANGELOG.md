@@ -7,6 +7,39 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- OPF on zones tied to ground only by line capacitance (`ieee37`, behind its delta-delta
+  substation): the OPF covers every catalog network. In each such zone one KCL row becomes the
+  zone's net current over its common-mode self-admittance, an invertible row operation (the same
+  solutions) whose residual is the common-mode voltage error; networks without such a zone build
+  the same NLP as before. A floating zone without a transformer winding (a dead section behind
+  open elements) is refused with its own reason ([OPF labels](docs/manual/opf.md)).
+- `variants.feeder_length_scale`: one factor per variant on the length of every line, times each
+  line's own `line_length_scale` factor (default 1: no edit). `variants.neutral_earthing` (null by
+  default, `{}` for its defaults): multiple earthing of the neutral, an electrode
+  (`Reactor.pme_<bus>_<node>`, `R = r`, `X = 0`) at a share of the neutral nodes not yet earthed
+  on models with an explicit neutral, placed monotonically in the share
+  ([Variants](docs/manual/variants.md#multiple-neutral-earthing)). Both are recorded in
+  `variants/variants.perturbation` only when drawn: at the defaults the tables are those of
+  2.0.0, but the resolved config gains the two keys, so its hash changes.
+- `DatasetReader.opf_scenarios(ids)`: one `OPFData` per scenario of `ids`, in that order,
+  labelled or not: the `opf/opf_meta` fields, the units' dispatch as arrays in stored order and
+  the OPF's node voltages, without OpenDSS or CasADi.
+- `gridfm_datakit_distr splits DATASET`: prints the train/val/test counts (`split_counts`) of
+  `make_splits` for a regime (`--regime`, the other options one to one); `--out FILE` also writes
+  the split table (`write_splits`) ([Command-line reference](docs/manual/cli.md#splits)).
+
+### Changed
+
+- `DatasetReader.scenarios()` reads the scenario metadata and `s_drawn` from columns (NumPy and
+  Arrow arrays) instead of a Python dict per row: the same `ScenarioData`, extracted in 70–90 ms
+  instead of 200–330 ms on 1200 CSIRO scenarios.
+- The CSIRO `kron` representation (`csiro_enwl/*@kron`) is validated: the conformance suite passes
+  on 127 of the 128 feeders, and `n13_f4@kron` fails C1 as its four-wire model does. Each is the
+  Kron reduction of its four-wire feeder, its admittance the phase submatrix of the four-wire one
+  within 1.1e-15 relative ([Networks](docs/manual/networks.md)).
+
 ## [2.0.0] - 2026-12-10
 
 Schema 2.0.0 (from 1.0.0 in 1.0.1). Datasets begun with an earlier generator do not resume: the
