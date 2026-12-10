@@ -155,18 +155,15 @@ class DatasetWriter:
 
 
 def _state_sources(root: Path, table: str, key: str | None) -> list[Path]:
-    """The files of state table ``table``, in merge order: the single file of a dataset before
-    per-variant state parts, then the variants' merged parts, then the chunk parts (a merged part
-    ``part-i-k`` comes before its chunk parts ``part-i-k-c``, though ``-`` sorts before ``.``);
-    only variant ``key``'s parts if given."""
-    single = root / f"{table}.parquet"
-    sources = [single] if single.exists() else []
+    """The parts of state table ``table``, in merge order: the variants' merged parts, then the
+    chunk parts (a merged part ``part-i-k`` comes before its chunk parts ``part-i-k-c``, though
+    ``-`` sorts before ``.``); only variant ``key``'s parts if given."""
     directory = root / table
     if key is None:
         parts = list(directory.glob("part-*.parquet"))
     else:
         parts = [*directory.glob(f"part-{key}.parquet"), *directory.glob(f"part-{key}-*.parquet")]
-    return sources + sorted(parts, key=lambda p: (p.stem.count("-"), p.name))
+    return sorted(parts, key=lambda p: (p.stem.count("-"), p.name))
 
 
 def read_states(
@@ -196,6 +193,5 @@ def read_states(
         new = [str(s) for s in pc.unique(ids).to_pylist() if s not in seen]
         pieces.append(part.filter(pc.is_in(ids, value_set=pa.array(new, pa.string()))))
         seen.update(new)
-    # files of different schema versions (an older single file next to newer parts) unify
-    merged = pa.concat_tables(pieces, promote_options="default")
+    merged = pa.concat_tables(pieces)
     return merged if keyed is columns else merged.drop_columns(["state_id"])

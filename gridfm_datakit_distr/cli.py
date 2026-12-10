@@ -188,12 +188,18 @@ def validate(
 
 
 def _require_dataset(dataset: Path) -> None:
-    """Exit 2 unless ``dataset`` holds a dataset's manifest."""
-    from gridfm_datakit_distr.io.manifest import MANIFEST
+    """Exit 2 unless ``dataset`` holds a dataset's manifest of a schema this version reads."""
+    from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
+    from gridfm_datakit_distr.io.reader import check_version
 
     if not (dataset / MANIFEST).exists():
         typer.echo(f"error: {dataset} is not a dataset (no {MANIFEST})", err=True)
         raise typer.Exit(2)
+    try:
+        check_version(Manifest.load(dataset), dataset)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
 
 
 def _ensure_cached(sources: list[Source], cache: Path | None) -> None:

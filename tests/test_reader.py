@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import shutil
 import subprocess
 import sys
@@ -215,6 +216,24 @@ def test_a_variant_is_read_once_for_its_states(
         key = sc.variant.part_key
         expected = VariantTables(dataset, key, sc.variant.variant_id, yprim_state)
         assert (reader.state_model(sc).ybus() != expected.model(sc.state_id).ybus()).nnz == 0
+
+
+def test_a_dataset_of_another_major_schema_is_refused(dataset: Path, tmp_path: Path) -> None:
+    """A 1.x dataset stores other tables: the reader and the dataset commands name its version."""
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    manifest["schema_version"] = "1.0.0"
+    (copy / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"schema 1\.0\.0.*reads schema 2\."):
+        DatasetReader(copy)
+    result = CliRunner().invoke(app, ["stats", str(copy)])
+    assert result.exit_code == 2
+    assert "dataset of schema 1.0.0" in result.output
 
 
 def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:

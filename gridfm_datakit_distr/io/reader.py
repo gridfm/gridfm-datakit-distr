@@ -216,41 +216,40 @@ def with_changes(base: sp.csr_matrix, changes: pa.Table) -> sp.csr_matrix:
     return y
 
 
-def _sources(path: Path) -> list[Path]:
-    """The files of the dataset table at ``path`` (without suffix): its single file, then its
-    directory of parts if it holds one."""
+def _source(path: Path) -> Path | None:
+    """The file of the dataset table at ``path`` (without suffix): its single file, else its
+    directory of parts; None if it has neither."""
     single = path.with_suffix(".parquet")
-    found = [single] if single.exists() else []
-    if path.is_dir() and any(path.glob("*.parquet")):
-        found.append(path)
-    return found
+    if single.exists():
+        return single
+    return path if path.is_dir() and any(path.glob("*.parquet")) else None
 
 
 def read_table(path: Path, filters: Any = None, columns: list[str] | None = None) -> pa.Table:
-    """A dataset table at ``path`` (without suffix), stored as one file, as parts, or both
-    (before finalisation); ``filters`` and ``columns`` as for :func:`pyarrow.parquet.read_table`.
-    Reads only: creates nothing."""
-    sources = _sources(path)
-    if not sources:
+    """A dataset table at ``path`` (without suffix), stored as one file or as parts; ``filters``
+    and ``columns`` as for :func:`pyarrow.parquet.read_table`. Reads only: creates nothing."""
+    source = _source(path)
+    if source is None:
         raise FileNotFoundError(path)
-    return pa.concat_tables([pq.read_table(p, filters=filters, columns=columns) for p in sources])
+    return pq.read_table(source, filters=filters, columns=columns)
 
 
 def read_table_or_none(path: Path, columns: list[str] | None = None) -> pa.Table | None:
     """:func:`read_table`, None if the table has no file."""
-    return read_table(path, columns=columns) if _sources(path) else None
+    return None if _source(path) is None else read_table(path, columns=columns)
 
 
-def table_schema(path: Path) -> pa.Schema:
-    """The schema of the dataset table at ``path`` as :func:`read_table` reads it: of its single
-    file, else of its first part."""
-    single = path.with_suffix(".parquet")
-    if single.exists():
-        return pq.read_schema(single)
-    first = min(path.glob("*.parquet"), default=None) if path.is_dir() else None
-    if first is None:
-        raise FileNotFoundError(path)
-    return pq.read_schema(first)
+def check_version(manifest: Manifest, root: Path) -> None:
+    """``ValueError`` unless the dataset's schema has this package's major version: another
+    major version stores other tables (no reader of older layouts is kept)."""
+    stored = manifest.schema_version.split(".")[0]
+    if stored != schema.SCHEMA_VERSION.split(".")[0]:
+        raise ValueError(
+            f"{root}: a dataset of schema {manifest.schema_version}; this gridfm-datakit-distr "
+            f"reads schema {schema.SCHEMA_VERSION} (major version {stored} is not readable: "
+            "regenerate the dataset, or read it with the package version that wrote it, "
+            "manifest.json versions.generator)"
+        )
 
 
 class DatasetReader:
@@ -260,24 +259,10 @@ class DatasetReader:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        path = root / "scenarios" / "scenario_meta"
-        stored = set(table_schema(path).names)
-        meta = read_table(path, columns=[c for c in META_COLUMNS if c in stored])
-        for name in META_COLUMNS:  # nullable columns added after the dataset was written: null
-            if name not in meta.column_names:
-                field = schema.SCENARIO_META.field(name)
-                assert field.nullable, name
-                meta = meta.append_column(field, pa.nulls(meta.num_rows, field.type))
-        self.meta = meta.select(list(META_COLUMNS))
         self.manifest = manifest = Manifest.load(root)
+        check_version(manifest, root)
+        self.meta = read_table(root / "scenarios" / "scenario_meta", columns=list(META_COLUMNS))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
-        version = tuple(int(x) for x in manifest.schema_version.split("-")[0].split(".")[:3])
-        self._no_source = version < (0, 3, 0)
-        """Before schema 0.3.0 the source (its ideal voltages and admittance) was not stored: the
-        metadata reads, the scenarios cannot be rebuilt."""
-        self._whole_states = version < (0, 6, 0)
-        """Before schema 0.6.0 ``states/ybus`` held each state's whole admittance and there was no
-        ``variants/ybus``."""
         self._variants: BoundedCache[str, VariantData] = BoundedCache(MAX_CACHED_VARIANTS)
         self._states: BoundedCache[str, sp.csr_matrix] = BoundedCache(MAX_CACHED_STATES)
         self._tables: BoundedCache[str, VariantTables] = BoundedCache(MAX_CACHED_VARIANTS)
@@ -304,11 +289,6 @@ class DatasetReader:
         )
 
     def _variant(self, variant_id: str) -> VariantData:
-        if self._no_source:
-            raise ValueError(
-                f"{self.root}: a dataset of schema {self.manifest.schema_version} "
-                "stores no source (variants/source, from 0.3.0): its scenarios cannot be rebuilt"
-            )
         mine = self.meta.filter(pc.equal(self.meta["variant_id"], pa.scalar(variant_id)))
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
@@ -317,11 +297,7 @@ class DatasetReader:
             variant_id, lambda: VariantTables(self.root, key, variant_id)
         )
         model = stored.model()
-        y_base = (
-            schema.VARIANT_YBUS.empty_table()
-            if self._whole_states
-            else _part(self.root, "variants/ybus", key)
-        )
+        y_base = _part(self.root, "variants/ybus", key)
         source = source_from_tables(
             _part(self.root, "variants/source", key), _part(self.root, "variants/source_yprim", key)
         )

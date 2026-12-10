@@ -12,7 +12,7 @@ pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit
 gridfm_datakit_distr version
 ```
 
-`@v1.0.1` is the latest release; it writes data schema 1.0.0, which this documentation describes.
+`@v1.0.1` is the latest release (data schema 1.0.0). The main branch writes data schema 2.0.0, which this documentation describes.
 
 ## For developers
 

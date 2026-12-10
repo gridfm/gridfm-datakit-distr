@@ -44,6 +44,14 @@ All notable changes to this project are documented in this file. The format is b
   `manifest.json` `networks[]` are gone; each variant's drawn pair stays in
   `variants/variants.perturbation`.
 
+### Migration from schema 1.0.0 to 2.0.0
+
+`SCHEMA_VERSION` is 2.0.0. A dataset of another major schema version is refused with an error
+naming the version (`DatasetReader`, `stats`, `croissant`, `export-posseq`): regenerate it, or
+read it with the release that wrote it. The readers of pre-1.0 layouts are gone (meta columns
+added since 0.7.0 read as null, datasets without `variants/source` or `variants/ybus`, single-file
+state tables).
+
 ## [1.0.1] - 2026-12-07
 
 Schema 1.0.0 (unchanged). Output tables and NLP formulations are identical to 1.0.0; datasets begun
