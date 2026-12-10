@@ -37,6 +37,12 @@ All notable changes to this project are documented in this file. The format is b
 - The DG capacity search (scan and bisection of OpenDSS solves per network in the main process,
   importing `opf.support` into `variants/`) and its `binding`/`ignored` record and statuses
   other than `ok` and `no_site`.
+- National PV trip settings: `der.pv.trip.mode` (`union`/`national`) and the per-country table
+  (GB, US, ES). The thresholds are `der.pv.trip.ov_pu` and `uv_pu` for every network (a number
+  fixes one; the defaults are unchanged). The catalog `country`, the passport and
+  `manifest.json` `networks[].country`, and the `pv_trip` record in the passport and
+  `manifest.json` `networks[]` are gone; each variant's drawn pair stays in
+  `variants/variants.perturbation`.
 
 ## [1.0.1] - 2026-12-07
 

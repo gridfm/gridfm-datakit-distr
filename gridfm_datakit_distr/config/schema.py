@@ -289,21 +289,10 @@ class Variants(_Config):
 
 
 TRIP_OV_UNION = Choice((1.10, 1.14), (0.5, 0.5))
-"""Effective over-voltage trip settings (pu of nominal) of the published profiles: 1.10 (IEEE
-1547-2018 Categories I-III; RD 1699/2011 art. 14.1.d) Table 1; the 10-min mean of VDE-AR-N 4105,
-CEI 0-21 and C10/11), 1.14 (G98 and G99 Issue 2)."""
+"""Default over-voltage trip thresholds (pu of nominal), uniform over the effective settings of
+published inverter profiles ([Scenarios](scenarios.md#pv-voltage-trip))."""
 TRIP_UV_UNION = Choice((0.70, 0.80, 0.85, 0.88), (0.25, 0.25, 0.25, 0.25))
-"""Effective under-voltage trip settings (pu of nominal): 0.70 (IEEE 1547-2018 Categories I and
-II, C10/11 Table 9), 0.80 (G98/G99 Issue 2, VDE-AR-N 4105, C10/11 Table 8), 0.85 (CEI 0-21,
-RD 1699/2011), 0.88 (IEEE 1547-2018 Category III)."""
-TRIP_NATIONAL: dict[str, tuple[ValueSpec, ValueSpec]] = {
-    "GB": (Fixed(1.14), Fixed(0.80)),
-    "US": (Fixed(1.10), Choice((0.70, 0.88), (2 / 3, 1 / 3))),
-    "ES": (Fixed(1.10), Fixed(0.85)),
-}
-"""(OV, UV) settings per catalog country: GB, G98 and G99 Issue 2 (2025); US, the IEEE 1547-2018
-defaults, uniform over Categories I, II, III (the area operator chooses the category); ES, RD
-1699/2011 art. 14.1.d) Table 1 as amended by RD 647/2020 (OV1 and UV; no 10-min stage)."""
+"""Default under-voltage trip thresholds (pu of nominal), likewise."""
 
 
 class PVTrip(_Config):
@@ -320,46 +309,28 @@ class PVTrip(_Config):
         description="Trip the PV units beyond their thresholds. `false` (default): no trip, and "
         "every output is the same as without this section.",
     )
-    mode: Literal["union", "national"] = Field(
-        default="union",
-        description="`union`: the thresholds drawn from `ov_pu` and `uv_pu`. `national`: the "
-        "settings of the network's country (catalog `country`): GB 1.14 and 0.80 (G98 and G99 "
-        "Issue 2); US 1.10 and the IEEE 1547-2018 category defaults uniform over Categories I, "
-        "II and III (0.70 with weight 2/3, 0.88 with 1/3); ES 1.10 and 0.85 (RD 1699/2011 art. "
-        "14.1.d) Table 1). A selected network of another country is a config error.",
-    )
     ov_pu: PositiveSpec = Field(
         default=TRIP_OV_UNION,
-        description="Over-voltage threshold (pu of the nominal voltage), drawn per variant with "
-        "`mode: union`. Default: uniform over the effective settings of the published profiles "
-        "(IEEE 1547-2018, G98/G99, RD 1699/2011, VDE-AR-N 4105, CEI 0-21, C10/11), 1.10 and "
-        "1.14.",
+        description="Over-voltage threshold (pu of the nominal voltage), drawn per variant; a "
+        "number fixes it. Default: uniform over 1.10 and 1.14.",
     )
     uv_pu: PositiveSpec = Field(
         default=TRIP_UV_UNION,
-        description="Under-voltage threshold (pu of the nominal voltage), drawn per variant with "
-        "`mode: union`, independently of `ov_pu`. Default: uniform over the same profiles' "
-        "effective settings, 0.70, 0.80, 0.85 and 0.88. Every value must lie below every value "
-        "of `ov_pu`.",
+        description="Under-voltage threshold (pu of the nominal voltage), drawn per variant "
+        "independently of `ov_pu`; a number fixes it. Default: uniform over 0.70, 0.80, 0.85 and "
+        "0.88. Every value must lie below every value of `ov_pu`.",
     )
 
     @model_validator(mode="after")
     def _consistent(self) -> PVTrip:
-        # by value, not by key, so that model_dump() round-trips: it sets every key
-        if self.mode == "national" and (self.ov_pu, self.uv_pu) != (TRIP_OV_UNION, TRIP_UV_UNION):
-            raise ValueError("mode 'national' takes the country's settings: ov_pu and uv_pu unset")
         if self.uv_pu.support()[1] >= self.ov_pu.support()[0]:
             raise ValueError("every uv_pu value must lie below every ov_pu value")
         return self
 
-    def settings(self, country: str | None) -> tuple[ValueSpec, ValueSpec]:
-        """The (OV, UV) specs of a network of ``country``; ``ValueError`` when ``national`` has
-        none for it."""
-        if self.mode == "union":
-            return self.ov_pu, self.uv_pu
-        if country in TRIP_NATIONAL:
-            return TRIP_NATIONAL[country]
-        raise ValueError(f"mode 'national': no national settings for {country!r}; use mode 'union'")
+    @property
+    def thresholds(self) -> tuple[ValueSpec, ValueSpec] | None:
+        """The (OV, UV) specs the variants draw from; None when disabled."""
+        return (self.ov_pu, self.uv_pu) if self.enabled else None
 
 
 class PV(_Config):

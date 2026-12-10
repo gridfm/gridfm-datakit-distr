@@ -44,10 +44,9 @@ This document is the contract between the generator and its consumers (models, b
 ```
 <data_dir>/<dataset_name>/
   manifest.json                    # schema_version, config_hash, versions, config (resolved, with
-                                   # the seed), networks (country, the catalog country of the
-                                   # network's source; with OPF labels: opf_not_supported; with
-                                   # der.pv.trip: pv_trip; with
-                                   # der.dg: dg, the capacity of the dispatchable generators),
+                                   # the seed), networks (with OPF labels: opf_not_supported;
+                                   # with der.dg: dg, the capacity of the dispatchable
+                                   # generators),
                                    # chunk list + status
                                    # and peak memory of the process that ran each chunk (MiB)
   README.md                        # dataset card (generated)
@@ -118,7 +117,7 @@ or `rating` bounds active). `--plots` adds PNG figures.
 
 ### `catalog/passports/<network_id>.json`
 
-Free-form but must contain: `network_id`, `source_url`, `license`, `citation`, `checksums`, `original_format`, `converter`, `normalisation` (list of applied normalisations with parameters, e.g. `{"loads.vminpu": 0.6, "loads.vmaxpu": 1.5}`), `neutral_representation`, `slack_definition`, `known_differences` (vs other engines), `excluded_elements` (if any). `country`: the catalog country of the network's source (ISO 3166-1 alpha-2, null when not given). With `der.pv.trip` it also holds `pv_trip`, as in `manifest.json` `networks[]`: `mode`, `country` and the value specs `ov_pu`, `uv_pu` the network's variants draw from ([Scenarios](scenarios.md#pv-voltage-trip)).
+Free-form but must contain: `network_id`, `source_url`, `license`, `citation`, `checksums`, `original_format`, `converter`, `normalisation` (list of applied normalisations with parameters, e.g. `{"loads.vminpu": 0.6, "loads.vmaxpu": 1.5}`), `neutral_representation`, `slack_definition`, `known_differences` (vs other engines), `excluded_elements` (if any).
 
 ---
 

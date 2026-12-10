@@ -141,7 +141,7 @@ def test_everything_on_with_opf_labels(tmp_path: Path) -> None:
 def test_everything_on_with_the_pv_trip(tmp_path: Path) -> None:
     data = copy.deepcopy(EVERYTHING)
     data["labels"] = {"opf": {"enabled": False}}
-    trip = {"enabled": True, "mode": "union", "ov_pu": 1.02, "uv_pu": 0.90}
+    trip = {"enabled": True, "ov_pu": 1.02, "uv_pu": 0.90}
     data["der"]["pv"] |= {"penetration": 1.0, "kwp": 10.0, "trip": trip}
     out = run(tmp_path, data)
     meta = pq.read_table(out / "scenarios" / "scenario_meta").to_pylist()

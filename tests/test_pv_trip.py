@@ -13,10 +13,8 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from gridfm_datakit_distr.config.load import ConfigError, validate_config
 from gridfm_datakit_distr.config.schema import (
     PV,
-    TRIP_NATIONAL,
     TRIP_OV_UNION,
     TRIP_UV_UNION,
     GenerationConfig,
@@ -30,7 +28,7 @@ from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Netwo
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios.controls import MAX_CONTROL_ITER, read_state
 from gridfm_datakit_distr.scenarios.der import VoltageTrip, protection_pairs
-from gridfm_datakit_distr.solve.executor import GenerationError, generate, jobs_of
+from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec, sample_perturbation
@@ -71,7 +69,7 @@ def runner(root: Path, cfg: GenerationConfig, circuit: dict[str, str] = OPF_LOAD
     network = Network(id="t/lv", source="src", master="lv/master.dss")
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, root))
-    trip = cfg.der.pv.trip.settings(None) if cfg.der.pv.trip.enabled else None
+    trip = cfg.der.pv.trip.thresholds
     result = generate_variant(
         network,
         targets,
@@ -85,12 +83,12 @@ def runner(root: Path, cfg: GenerationConfig, circuit: dict[str, str] = OPF_LOAD
     return VariantRunner(network, result, cfg, 0, root=root)
 
 
-def catalog(root: Path, country: str | None) -> Catalog:
+def catalog(root: Path) -> Catalog:
     write_circuit(root / "src" / "lv", OPF_LOADS)
     write_circuit(root / "src" / "dg", DG_FEEDER)
     source = ArchivesSource(
         kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
-        citation="-", archives={}, country=country,
+        citation="-", archives={},
     )  # fmt: skip
     networks = {
         "t/lv": Network(id="t/lv", source="src", master="lv/master.dss"),
@@ -343,64 +341,12 @@ def test_thresholds_are_drawn_per_variant_from_their_own_stream(tmp_path: Path) 
     fixed = [draw(k, (Fixed(1.12), TRIP_UV_UNION)).pv_trip for k in range(50)]
     assert [f[1] for f in fixed] == [d[1] for d in drawn[:50]]
     assert {f[0] for f in fixed} == {1.12}
-    us = Counter(draw(k, TRIP_NATIONAL["US"]).pv_trip[1] for k in range(600))
-    assert set(us) == {0.70, 0.88}
-    assert abs(us[0.70] / 600 - 2 / 3) < 0.06
-
-
-def test_national_settings_by_country() -> None:
-    trip = PVTrip.model_validate({"enabled": True, "mode": "national"})
-    assert trip.settings("GB") == (Fixed(1.14), Fixed(0.80))
-    ov, uv = trip.settings("US")
-    assert ov == Fixed(1.10)
-    assert uv.support() == (0.70, 0.88)
-    assert trip.settings("ES") == (Fixed(1.10), Fixed(0.85))
-    with pytest.raises(ValueError, match="no national settings for 'PT'"):
-        trip.settings("PT")
-    union = PVTrip.model_validate({"enabled": True})
-    assert union.settings("ES") == (TRIP_OV_UNION, TRIP_UV_UNION)
-
-
-def test_national_settings_cover_the_catalog_and_refuse_other_countries(tmp_path: Path) -> None:
-    from gridfm_datakit_distr.networks.catalog import load_catalog
-
-    national = {"pv": {"trip": {"enabled": True, "mode": "national"}}}
-    data = {
-        **BASE, "networks": {"include": ["edp/rural", "ieee13", "csiro_enwl/n01_f1"]},
-        "der": national,
-    }  # fmt: skip
-    cfg = validate_config(data)
-    jobs = {j.network.id: j.pv_trip for j in jobs_of(cfg, load_catalog())}
-    assert jobs == {
-        "csiro_enwl/n01_f1": TRIP_NATIONAL["GB"],
-        "edp/rural": TRIP_NATIONAL["ES"],
-        "ieee13": TRIP_NATIONAL["US"],
-    }
-    data["networks"] = {"include": ["t/*"]}
-    other = catalog(tmp_path, "XX")
-    with pytest.raises(
-        ConfigError, match=r"der\.pv\.trip\.mode: t/dg, t/lv: .*no national settings for 'XX'"
-    ):
-        validate_config(data, catalog=other)
-    data["der"] = {"pv": {"trip": {"enabled": True}}}  # union: any country
-    validate_config(data, catalog=other)
-
-
-def test_generate_refuses_national_without_settings(tmp_path: Path) -> None:
-    """The executor checks too: ``generate`` is called without ``load_config`` in tests and
-    scripts."""
-    cfg = config(der={"pv": {"trip": {"enabled": True, "mode": "national"}}})
-    with pytest.raises(
-        GenerationError, match=r"t/lv: der\.pv\.trip mode 'national': no national settings for 'XX'"
-    ):
-        jobs_of(cfg, catalog(tmp_path, "XX"))
-    assert [j.pv_trip for j in jobs_of(cfg, catalog(tmp_path, "ES"))] == [TRIP_NATIONAL["ES"]]
 
 
 @pytest.mark.parametrize(
     ("trip", "match"),
     [
-        ({"mode": "national", "ov_pu": 1.2}, "mode 'national' takes the country's settings"),
+        ({"mode": "national"}, "Extra inputs are not permitted"),  # no country indirection
         ({"uv_pu": 1.12}, "every uv_pu value must lie below every ov_pu value"),
     ],
 )
@@ -415,7 +361,7 @@ def test_trip_and_opf_labels_are_refused_together() -> None:
 
 
 def test_a_stored_config_reloads() -> None:
-    cfg = config(der={"pv": {"trip": {"enabled": True, "mode": "national"}}})
+    cfg = config(der={"pv": {"trip": {"enabled": True, "uv_pu": 0.8}}})
     assert GenerationConfig.model_validate(cfg.model_dump(mode="json")) == cfg
 
 
@@ -424,7 +370,7 @@ def test_a_stored_config_reloads() -> None:
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_the_dataset_records_the_trip(tmp_path: Path, enabled: bool) -> None:
-    trip = {"enabled": True, "mode": "national"} if enabled else {"enabled": False}
+    trip = {"enabled": True, "ov_pu": 1.14, "uv_pu": 0.80} if enabled else {"enabled": False}
     cfg = config(
         networks={"include": ["t/*"]},
         der={"pv": {"penetration": 0.6, "kwp": 30.0, "trip": trip}, "storage": {"share": 0.5}},
@@ -432,23 +378,15 @@ def test_the_dataset_records_the_trip(tmp_path: Path, enabled: bool) -> None:
         settings={"seed": SEED, "num_processes": 1},
     )
     out = tmp_path / "ds"
-    manifest = generate(cfg, out, catalog=catalog(tmp_path / "cat", "GB"), root=tmp_path / "cat")
+    generate(cfg, out, catalog=catalog(tmp_path / "cat"), root=tmp_path / "cat")
     der = pq.read_table(out / "scenarios" / "der").to_pylist()
     meta = pq.read_table(out / "scenarios" / "scenario_meta").to_pylist()
     variants = pq.read_table(out / "variants" / "variants").to_pylist()
-    passport = json.loads((out / "catalog" / "passports" / "t" / "lv.json").read_text())
-    assert passport["country"] == "GB"
-    assert [n["country"] for n in manifest.networks] == ["GB", "GB"]
     if not enabled:
         assert all(d["tripped"] is None for d in der)
         assert all(m["n_pv_tripped"] is None for m in meta)
         assert all("pv_trip" not in json.loads(v["perturbation"]) for v in variants)
-        assert "pv_trip" not in passport
-        assert all("pv_trip" not in n for n in manifest.networks)
         return
-    record = {"mode": "national", "country": "GB", "ov_pu": 1.14, "uv_pu": 0.8}
-    assert passport["pv_trip"] == record
-    assert all(n["pv_trip"] == record for n in manifest.networks)
     assert all(json.loads(v["perturbation"])["pv_trip"] == {"ov_pu": 1.14, "uv_pu": 0.8}
                for v in variants)  # fmt: skip
     assert {d["tripped"] is None for d in der if d["der_type"] == "bess"} == {True}

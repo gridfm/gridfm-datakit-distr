@@ -44,7 +44,6 @@ import pyarrow as pa
 from gridfm_datakit_distr import __version__
 from gridfm_datakit_distr.config.load import ConfigError, select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig
-from gridfm_datakit_distr.config.value_spec import ValueSpec
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
@@ -92,9 +91,6 @@ class Job:
     dg_kw: float | None = None
     """Capacity of the network's dispatchable generators (kW), computed once by
     :func:`generate`; None: no DG."""
-    pv_trip: tuple[ValueSpec, ValueSpec] | None = None
-    """(OV, UV) specs of the PV trip thresholds for the network's country (``der.pv.trip``);
-    None: no trip."""
     targets: VariantTargets | None = field(default=None, repr=False)
     """The network's perturbation targets, collected once by :func:`generate`; None: collected
     by the worker."""
@@ -154,22 +150,13 @@ def peak_rss_mib() -> float | None:
 
 
 def jobs_of(config: GenerationConfig, catalog: Catalog) -> list[Job]:
-    """The networks of the dataset, in seed-tree order, with their representation's master and,
-    with ``der.pv.trip``, the trip settings of their country (:class:`GenerationError` when
-    ``national`` has none)."""
+    """The networks of the dataset, in seed-tree order, with their representation's master."""
     jobs = []
-    trip = config.der.pv.trip
     for i, selected in enumerate(select_networks(config.networks, catalog)):
         network = catalog.network(selected.network_id)
         if selected.representation is not None:
             network = network.with_representation(selected.representation)
-        settings = None
-        if trip.enabled:
-            try:
-                settings = trip.settings(catalog.source(network.source).country)
-            except ValueError as exc:
-                raise GenerationError(f"{network.id}: der.pv.trip {exc}") from exc
-        jobs.append(Job(i, network, selected.representation, pv_trip=settings))
+        jobs.append(Job(i, network, selected.representation))
     return jobs
 
 
@@ -343,15 +330,6 @@ def _network_tables(
         targets = collect_targets(prepared)
         job = replace(job, targets=targets)  # once, not per worker
         passport = build_passport(prepared, catalog)
-        manifest.networks[j]["country"] = passport["country"]
-        if job.pv_trip is not None:
-            ov, uv = job.pv_trip
-            manifest.networks[j]["pv_trip"] = passport["pv_trip"] = {
-                "mode": config.der.pv.trip.mode,
-                "country": passport["country"],
-                "ov_pu": ov.to_config(),
-                "uv_pu": uv.to_config(),
-            }
         writer.write_json(f"catalog/passports/{job.network.id}.json", passport)
         passports.append(passport)
         if config.labels.opf.enabled:  # the reason a network has no OPF labels, once
@@ -501,7 +479,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         storage=config.der.storage,
         dg_kw=job.dg_kw,
         load_level=profiles.synthetic.variant_scale if level else None,
-        pv_trip=job.pv_trip,
+        pv_trip=config.der.pv.trip.thresholds,
     )
     variant = generate_variant(
         network, targets, spec, seed, k, options=options, root=root, keep_prepared=True

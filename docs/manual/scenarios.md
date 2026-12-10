@@ -164,14 +164,10 @@ With `der.pv.trip.enabled: true` the inverters disconnect on over- and under-vol
 draws one over-voltage threshold `OV` and one under-voltage threshold `UV` (pu of the nominal
 voltage), shared by all its units and recorded as `pv_trip` in `variants/variants.perturbation`:
 
-- `mode: union` (default): `OV` from `ov_pu`, uniform over {1.10, 1.14}, and `UV` from `uv_pu`,
-  uniform over {0.70, 0.80, 0.85, 0.88}, drawn independently, each from its own stream. Either
-  can be any value spec, every `UV` value below every `OV` value.
-- `mode: national`: the settings of the network's country, the catalog `country` of its source
-  ([Networks](networks.md#sources-and-the-cache)): GB `OV` 1.14, `UV` 0.80; US `OV` 1.10, `UV`
-  0.70 with probability 2/3 and 0.88 with 1/3, the defaults of IEEE 1547-2018 Categories I, II
-  and III drawn uniformly, since the standard leaves the category to the area operator; ES `OV`
-  1.10, `UV` 0.85. A network of a country without national settings is a config error.
+`OV` from `ov_pu` and `UV` from `uv_pu`, drawn independently, each from its own stream. Either
+is any value spec, a number fixing it (`ov_pu: 1.14`, `uv_pu: 0.80`), every `UV` value below
+every `OV` value. The defaults are uniform over {1.10, 1.14} and {0.70, 0.80, 0.85, 0.88}, the
+published settings below. The same specs apply to every network.
 
 **What a unit reads.** The voltages across its own terminals, each per unit of its nominal: phase
 to neutral where the unit connects to a neutral conductor (the four-wire feeders), phase to ground
@@ -198,7 +194,7 @@ pass does not converge or is off its setpoints the scenario ends with that statu
 represented: a unit beyond a threshold in a solved state is taken to have tripped. The thresholds
 are therefore the effective ones of a steady state: the lowest over-voltage setting, the
 10-minute mean included (a voltage that holds is held for ten minutes), and the highest
-under-voltage setting. The settings behind the defaults:
+under-voltage setting. The published settings the defaults are drawn over:
 
 | Profile | `OV` | `UV` | Source (as read) |
 |---|---|---|---|
@@ -214,7 +210,7 @@ EN 50549-1:2019 sets only ranges (4.9.2: over-voltage down to 1.0 pu, under-volt
 1.0 pu), whose edges would trip at nominal voltage, so the union is taken over the published
 settings, not over the ranges. The discrete uniform covers each published setting; it does not
 follow how common each is. One pair per variant stands for one setting per network area, as a
-national code or an area operator gives; mixed settings within a feeder are not drawn. Volt-watt
+grid code or an area operator gives; mixed settings within a feeder are not drawn. Volt-watt
 curtailment is not modelled. Trip and OPF labels exclude each other (a config error): the OPF moves
 the voltages a trip was decided on, and its default voltage limits (0.94 to 1.10 pu) lie within the
 default thresholds, so its labels could not keep the units the power flow tripped.
