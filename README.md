@@ -191,9 +191,6 @@ controls:
   mode: static_settle # settle regulators and capacitors, jitter the taps, settle again, freeze
   tap_jitter_steps: 2
 
-views:
-  kron: false # true also re-solves each scenario without the neutral (Kron reduction)
-
 settings:
   seed: 42 # same config, seed and versions: same tables but for the wall times
   data_dir: ./data
@@ -218,7 +215,6 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
   state-dependent primitive admittances.
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER
   setpoints.
-- **views/kron/**: if asked, the network without its neutral, re-solved per scenario.
 - **opf/**: with `labels.opf.enabled`, per scenario the OPF status, the dispatch of the PV units
   and dispatchable generators, and the node voltages.
 - **stats/**: the statistics written by `stats`.

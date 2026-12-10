@@ -1,8 +1,8 @@
 """Statistics of a generated dataset.
 
 The summary reads only the manifest and the scenario-level tables: units by status, scenarios by
-power-flow status per network, the views' statuses, solve times and the size on disk; with OPF
-labels, a summary of ``opf/opf_meta`` per network (no OPF dependency: it reads the table only).
+power-flow status per network, solve times and the size on disk; with OPF labels, a summary of
+``opf/opf_meta`` per network (no OPF dependency: it reads the table only).
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.manifest import Manifest
@@ -80,8 +79,6 @@ class Summary:
     units: Counter[str]
     scenarios: dict[str, Counter[str]]
     """network_id -> pf_status -> count."""
-    views: dict[str, Counter[str]] = field(default_factory=dict)
-    """``kron`` -> view_status -> count (one per scenario)."""
     solve_ms: dict[str, tuple[float, float]] = field(default_factory=dict)
     """network_id -> median and 95th percentile of ``t_solve_s`` (ms), converged scenarios."""
     bytes_by_dir: dict[str, int] = field(default_factory=dict)
@@ -156,15 +153,6 @@ def summary(dataset: Path) -> Summary:
         if opf_meta is not None:
             sids = meta.column("scenario_id").to_numpy().tolist()
             opf = _opf(opf_meta, dict(zip(sids, networks.tolist(), strict=True)))
-    views: dict[str, Counter[str]] = {}
-    statuses_kron: Counter[str] = Counter()
-    for part in sorted((dataset / "views" / "kron" / "node_results").glob("part-*.parquet")):
-        table = pq.read_table(part, columns=["scenario_id", "view_status"])  # rows per node
-        ids = table.column("scenario_id").to_numpy()
-        first = np.unique(ids, return_index=True)[1]
-        statuses_kron.update(str(s) for s in table.column("view_status").take(first).to_pylist())
-    if statuses_kron:
-        views["kron"] = statuses_kron
     sizes: Counter[str] = Counter()
     for path in dataset.rglob("*"):
         if path.is_file():
@@ -174,7 +162,6 @@ def summary(dataset: Path) -> Summary:
         schema_version=manifest.schema_version,
         units=units,
         scenarios=scenarios,
-        views=views,
         solve_ms=solve_ms,
         bytes_by_dir=dict(sorted(sizes.items())),
         opf=opf,
@@ -213,8 +200,6 @@ def summary_text(s: Summary) -> str:
         if o.solve_ms is not None:
             line += f"; solve {o.solve_ms[0]:.1f} ms median, {o.solve_ms[1]:.1f} ms p95"
         lines.append(line)
-    for view, c in s.views.items():
-        lines.append(f"view {view}: {counts(c)}")
     size = sum(s.bytes_by_dir.values())
     lines.append(
         f"size: {size / 1e6:.1f} MB ("

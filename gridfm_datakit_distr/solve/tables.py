@@ -3,10 +3,9 @@
 ``variants_table``: the accepted variants' rows. ``variant_tables``: the variant's row and its model
 (nodes, elements, terminals, tap-independent Yprims). ``variant_ybus_table``: the variant's network
 admittance as compiled. ``state_tables``: the states a chunk met (row, tap-dependent Yprims, the
-entries of their network admittance that differ from the variant's). ``kron_ybus_table``: the
-network admittances of the Kron view's states. ``chunk_tables``: ``scenario_meta`` for every
-scenario; ``loads`` and ``der`` (setpoints) for every scenario with draws; ``node_results`` for
-converged scenarios only.
+entries of their network admittance that differ from the variant's). ``chunk_tables``:
+``scenario_meta`` for every scenario; ``loads`` and ``der`` (setpoints) for every scenario with
+draws; ``node_results`` for converged scenarios only.
 """
 
 from __future__ import annotations
@@ -67,16 +66,6 @@ def variant_ybus_table(variant_id: str, y: sp.csr_matrix) -> pa.Table:
     """``variants/ybus``: the non-zero entries of ``y``, the variant's network admittance."""
     coo = y.tocoo()
     return _ybus_table(variant_id, coo.row, coo.col, coo.data, schema.VARIANT_YBUS)
-
-
-def kron_ybus_table(states: Mapping[str, ElectricalModel]) -> pa.Table | None:
-    """``views/kron/ybus``: the non-zero entries of the states' network admittances (None
-    without a state)."""
-    parts = []
-    for sid, model in states.items():
-        y = model.ybus().tocoo()
-        parts.append(_ybus_table(sid, y.row, y.col, y.data, schema.YBUS_STATE))
-    return pa.concat_tables(parts) if parts else None
 
 
 def ybus_changes(

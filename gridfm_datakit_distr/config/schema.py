@@ -912,18 +912,6 @@ class Labels(_Config):
     opf: OPFLabels = OPFLabels()
 
 
-class Views(_Config):
-    """Reduced views written next to the full model ([Outputs](outputs.md#7-views)). The
-    positive-sequence view is not one: ``export-posseq`` computes it from a dataset."""
-
-    kron: bool = Field(
-        default=False,
-        description="Kron view (neutral eliminated), re-solved in OpenDSS for every converged "
-        "scenario (one more solve each; `views/kron/`); ~1 kB per 100 phase nodes and scenario. "
-        "On a network without an explicit neutral it is only a mapping to the full model.",
-    )
-
-
 class Settings(_Config):
     """How the run is executed and written. `data_dir`, `num_processes` and `overwrite` are
     execution-only: the dataset does not depend on them, they are outside the config hash, and
@@ -996,7 +984,6 @@ class GenerationConfig(_Config):
     scenarios: Scenarios
     controls: Controls = Controls()
     labels: Labels = Labels()
-    views: Views = Views()
     settings: Settings
 
     @model_validator(mode="after")

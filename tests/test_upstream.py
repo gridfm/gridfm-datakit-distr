@@ -616,7 +616,7 @@ def test_the_substation_is_a_dyn_transformer_on_a_four_wire_feeder(tmp_path: Pat
 def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     pytest.importorskip("casadi")
     root = tmp_path_factory.mktemp("b4")
-    cfg = config(views={"kron": True}, labels={"opf": {"enabled": True}})
+    cfg = config(labels={"opf": {"enabled": True}})
     out = root / "out"
     generate(cfg, out, catalog=catalog(root), root=root)
     return out
@@ -657,8 +657,6 @@ def test_the_opf_is_verified_with_the_substation(dataset: Path) -> None:
     solved = [r for r in opf if r["opf_status"] in LABEL_STATUSES]
     assert len(solved) >= len(opf) // 2
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
-    kron = pq.read_table(dataset / "views/kron/node_results")
-    assert kron.num_rows > 0
 
 
 def test_dg_storage_and_an_unbalanced_source_with_the_substation(tmp_path: Path) -> None:

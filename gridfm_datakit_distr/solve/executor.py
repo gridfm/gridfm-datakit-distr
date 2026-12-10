@@ -7,8 +7,8 @@ and whatever the order of the units.
 
 Units run one at a time, in key order, in worker processes or, with one process, in the main
 process. What every unit of a run shares (config, jobs, versions) reaches a worker once, when it
-starts; a process keeps the runner and the views of its last variant, so consecutive units of a
-variant do not rebuild them. Only the main process writes the manifest: after each unit, its
+starts; a process keeps the runner and the OPF labeller of its last variant, so consecutive units
+of a variant do not rebuild them. Only the main process writes the manifest: after each unit, its
 status.
 
 **Resume.** A dataset directory with a manifest of the same ``config_hash`` and versions resumes:
@@ -19,7 +19,8 @@ whose units are all done is not prepared again: its passport is read back. Anoth
 
 **Finalisation**, after the units: the state tables are merged with their scenario counts, then
 the dataset card and the Croissant metadata are written. (The positive-sequence view is computed
-from a dataset by ``export-posseq``: ``views/posseq_export``.)
+from a dataset by ``export-posseq``: ``views/posseq_export``; the Kron view by
+``views/kron``.)
 """
 
 from __future__ import annotations
@@ -64,7 +65,6 @@ from gridfm_datakit_distr.scenarios.pvgis import missing_series, series_record
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
     chunk_tables,
-    kron_ybus_table,
     state_tables,
     variant_tables,
     variant_ybus_table,
@@ -79,7 +79,6 @@ from gridfm_datakit_distr.variants.upstream import (
     substation_loads,
     upstream_of,
 )
-from gridfm_datakit_distr.views.kron import KronView
 from gridfm_datakit_distr.views.posseq import PosSeqError, find_backbone
 
 if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels
@@ -483,13 +482,12 @@ class _Worker:
 
 @dataclass(slots=True)
 class _Slot:
-    """What a process keeps between units: its last variant's runner and views."""
+    """What a process keeps between units: its last variant's runner and OPF labeller."""
 
     key: tuple[str, str, int, int]
     """(cache root, config hash, network index, variant index)."""
     variant: VariantResult | None = None
     runner: VariantRunner | None = None
-    kron: KronView | None = None
     opf: OPFLabeller | None = None
     backbone_owner: dict[str, str] = field(default_factory=dict)
     """The backbone bus of each bus (``variants/nodes.backbone_bus``)."""
@@ -545,8 +543,8 @@ def _remove_unit_files(out: Path, unit: Unit) -> None:
 
 
 def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest: str) -> _Slot:
-    """The process's runner and views for variant ``k`` of the job's network, rebuilt when the
-    variant changes. Within a run, the network index and the config hash ``digest`` fix
+    """The process's runner and OPF labeller for variant ``k`` of the job's network, rebuilt
+    when the variant changes. Within a run, the network index and the config hash ``digest`` fix
     everything the variant depends on (network, options, DG, substation, trip settings)."""
     global _SLOT
     key = (str(root), digest, job.network_idx, k)
@@ -576,8 +574,6 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     if variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
         slot.runner = runner
-        if config.views.kron:
-            slot.kron = KronView(runner, network, variant, root=root)
         if config.labels.opf.enabled:
             from gridfm_datakit_distr.opf.labels import OPFLabeller
 
@@ -595,16 +591,11 @@ def _unit_tables(
     assert runner is not None
     assert slot.variant is not None
     runner.begin_unit()
-    if slot.kron is not None:
-        slot.kron.begin_unit()
-    outcomes, kron_pairs = [], []
+    outcomes = []
     opf_rows: list[OPFRow] = []
     for s in range(unit.first, unit.stop):
         o = runner.run(s)
         outcomes.append(o)
-        if slot.kron is not None and o.pf_status == "converged":
-            state = runner.registry.get(o.state_id or "")
-            kron_pairs.append((o, slot.kron.solve(o, state)))
         if slot.opf is not None:  # the runner's context still holds the scenario
             opf_rows.append(slot.opf.label(o))
     i, k = unit.network_idx, unit.variant_idx
@@ -617,21 +608,12 @@ def _unit_tables(
         out[name] = (chunk_key, table, schema.SCENARIO_TABLES[name])
     for name, table in state_tables(runner.new_states(), runner.y_base).items():
         out[name] = (chunk_key, table, schema.TABLES[name])
-    if slot.kron is not None:
-        out["views/kron/node_results"] = (
-            chunk_key, slot.kron.results_table(kron_pairs), schema.KRON_NODE_RESULTS,
-        )  # fmt: skip
-        ybus = kron_ybus_table(slot.kron.new_states())
-        if ybus is not None:
-            out["views/kron/ybus"] = (chunk_key, ybus, schema.YBUS_STATE)
     if unit.chunk == 0:  # the variant's own tables, once
         found_v = variant_tables(slot.variant, slot.backbone_owner)
         found_v.update(source_tables(runner.model, read_source(runner.ctx, runner.model)))
         found_v["variants/ybus"] = variant_ybus_table(runner.variant_id, runner.y_base)
         for name, table in found_v.items():
             out[name] = (variant_key, table, schema.TABLES[name])
-        if slot.kron is not None:
-            out["views/kron/nodes"] = (variant_key, slot.kron.nodes_table(), schema.KRON_NODES)
     return out
 
 

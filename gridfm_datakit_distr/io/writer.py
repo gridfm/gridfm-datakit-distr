@@ -40,7 +40,6 @@ STATE_TABLES = (
     "states/states",
     "states/yprim_state",
     "states/ybus",
-    "views/kron/ybus",
 )
 
 

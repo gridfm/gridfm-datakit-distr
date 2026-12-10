@@ -23,13 +23,12 @@ from gridfm_datakit_distr.model.units import ALPHA as A
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.solve.executor import generate
-from gridfm_datakit_distr.solve.pf_batch import VariantRunner, add_negative_sequence_source
+from gridfm_datakit_distr.solve.pf_batch import add_negative_sequence_source
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
 from gridfm_datakit_distr.validate.consistency import compare_admittance
-from gridfm_datakit_distr.views.kron import KronView
 from gridfm_datakit_distr.views.posseq_export import export_posseq
 from tests.circuits import CONTROLLED, FOUR_WIRE, VARIANT_FEEDER, opf_catalog, write_circuit
-from tests.test_pf_batch import config, runner, variant
+from tests.test_pf_batch import config, runner
 
 UNBALANCE = {"distribution": "uniform", "low": 0.005, "high": 0.02}
 SINGLE_PHASE = {
@@ -200,22 +199,6 @@ def test_a_single_phase_source_is_refused(tmp_path: Path) -> None:
     assert prepared.ctx.api.Isource.Count() == 0
 
 
-def test_the_kron_view_gets_the_same_source(tmp_path: Path) -> None:
-    cfg = unbalanced(controls={"mode": "as_is"})
-    network, result = variant(tmp_path, VARIANT_FEEDER, cfg)
-    r = VariantRunner(network, result, cfg, 0, root=tmp_path)
-    view = KronView(r, network, result, root=tmp_path)
-    assert not view.identity
-    o = r.run(2)
-    assert o.pf_status == "converged", o.message
-    k = view.solve(o, r.registry.get(o.state_id or ""))
-    assert k.status == "converged", k.message
-    source = read_source(view.ctx, view.model)
-    e = scenario_e(source.e_v, o.source_v_pu, o.source_u2, o.source_u2_angle_rad)
-    got = thevenin(view.ctx, view.model, source)
-    assert np.abs(got - e).max() <= READBACK_REL * np.abs(e).max()
-
-
 # ---------------------------------------------------------------------------- dataset
 
 DATASET: dict[str, Any] = {
@@ -224,7 +207,6 @@ DATASET: dict[str, Any] = {
     "variants": {"n_variants": 1},
     "der": {"pv": {"penetration": 1.0, "kwp": 10.0}},
     "scenarios": {"n_scenarios_per_variant": 6},
-    "views": {"kron": True},
     "labels": {"opf": {"enabled": True}},
     "settings": {"seed": 3, "num_processes": 1},
 }

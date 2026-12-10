@@ -2,10 +2,10 @@
 
 The features are tested one by one elsewhere; here they are combined on one network: perturbed
 admittances and phase reallocation, PV units with a drawn reactive power, storage, dispatchable
-generators with a drawn availability, an unbalanced source, the Kron view and OPF labels with
-sampled costs; then the PV voltage trip without OPF. The stored tables must reproduce the power
-flow's and the OPF's voltages without OpenDSS, and the statistics, the positive-sequence export
-and the Croissant description must build from them.
+generators with a drawn availability, an unbalanced source and OPF labels with sampled costs;
+then the PV voltage trip without OPF. The stored tables must reproduce the power flow's and the
+OPF's voltages without OpenDSS, and the statistics, the positive-sequence export and the
+Croissant description must build from them.
 """
 
 from __future__ import annotations
@@ -57,7 +57,6 @@ EVERYTHING: dict[str, Any] = {
                                         "weights": [0.3, 0.3, 0.4]}},
         "source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.02},
     },
-    "views": {"kron": True},
     "labels": {"opf": {"enabled": True, "costs": "sampled"}},
     "settings": {"seed": 5, "num_processes": 1},
 }  # fmt: skip
@@ -124,7 +123,6 @@ def test_everything_on_with_opf_labels(tmp_path: Path) -> None:
     meta = pq.read_table(out / "scenarios" / "scenario_meta").to_pylist()
     assert max(m["source_u2"] for m in meta) > 0
     assert len({m["variant_id"] for m in meta}) == 2
-    assert pq.read_table(out / "views" / "kron" / "node_results").num_rows > 0
     assert power_flow_gap(out) <= TOLERANCE_PU
     assert opf_gap(out) <= TOLERANCE_PU
     check_views(out, tmp_path / "export")

@@ -17,8 +17,9 @@ The sections follow the order in which a dataset is built:
 3. `scenarios`: on each variant, draw the loads, PV output and source voltage of each scenario
    ([Scenarios](scenarios.md)).
 4. `controls`: settle each scenario's regulators and capacitors into a network state.
-5. `labels`, `views`: solve the power flow at that state; optional OPF labels
-   ([OPF labels](opf.md)) and Kron view.
+5. `labels`: solve the power flow at that state; optional OPF labels ([OPF labels](opf.md)).
+   The Kron and positive-sequence views are computed from a dataset afterwards
+   ([Outputs](outputs.md#7-views)).
 6. `settings`: run in chunks and write ([Outputs](outputs.md)).
 
 Four keys are required; every other key has a default:
@@ -38,7 +39,7 @@ Sample configs in `scripts/config/`:
 | `ieee13_small.yaml` | the smallest power-flow dataset: IEEE 13, 2 variants of 20 scenarios |
 | `ieee123.yaml` | regulators and capacitors settled per scenario; ANSI voltage limits |
 | `csiro_feeder.yaml` | a four-wire LV feeder: phase reallocation, PV |
-| `csiro_enwl_pf.yaml` | most keys written out; Kron view on |
+| `csiro_enwl_pf.yaml` | most keys written out |
 | `edp_rural.yaml` | loads from EDP's smart-meter profiles; EN 50160 voltage limits |
 | `opf_small.yaml` | OPF labels on one LV feeder in seconds |
 | `opf_slice.yaml` | OPF labels on five LV feeders with PV that pushes voltages over the limit |
@@ -389,15 +390,6 @@ with ``costs: economic``.
 | `labels.opf.sampled.pv_c2` | value spec, ≥ 0 | `0.0` | Quadratic cost of each PV unit's power (per W²). |
 | `labels.opf.sampled.dg_c1` | value spec, ≥ 0 | `0.1` | Linear cost of each dispatchable generator's power (per W), drawn per unit after the source's and the PV units' coefficients. Default: a tenth of the source's, as Geth, Claeys and Deconinck (PSCC 2022). |
 | `labels.opf.sampled.dg_c2` | value spec, ≥ 0 | `0.0` | Quadratic cost of each dispatchable generator's power (per W²). |
-
-## `views`
-
-Reduced views written next to the full model ([Outputs](outputs.md#7-views)). The
-positive-sequence view is not one: ``export-posseq`` computes it from a dataset.
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `views.kron` | boolean | `false` | Kron view (neutral eliminated), re-solved in OpenDSS for every converged scenario (one more solve each; `views/kron/`); ~1 kB per 100 phase nodes and scenario. On a network without an explicit neutral it is only a mapping to the full model. |
 
 ## `settings`
 

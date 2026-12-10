@@ -170,6 +170,8 @@ def test_unknown_keys_are_rejected_at_their_path() -> None:
         "Extra inputs are not permitted",
     )
     one_issue(with_("sedd", 1), "sedd", "Extra inputs are not permitted")
+    # the inline Kron view is gone (computed from a dataset by views/kron): its key fails loud
+    one_issue(with_("views.kron", True), "views", "Extra inputs are not permitted")
 
 
 @pytest.mark.parametrize(
@@ -197,7 +199,9 @@ def test_types_are_not_coerced() -> None:
     one_issue(
         with_("settings.overwrite", "yes"), "settings.overwrite", "Input should be a valid boolean"
     )
-    one_issue(with_("views.kron", 1), "views.kron", "Input should be a valid boolean")
+    one_issue(
+        with_("labels.opf.enabled", 1), "labels.opf.enabled", "Input should be a valid boolean"
+    )
 
 
 @pytest.mark.parametrize("text", ["1e-10", "1E-9", "5e-9", ".5e-8", "1.0e-10", "1.0e-9"])
@@ -297,9 +301,9 @@ def test_validation_tolerance_respects_the_setpoint_check() -> None:
 
 
 def test_several_errors_are_reported_together() -> None:
-    data = with_("settings.chunk_size", 0, with_("views.kron", "no"))
+    data = with_("settings.chunk_size", 0, with_("labels.opf.enabled", "no"))
     found = issues(data)
-    assert [line.split(":")[0] for line in found] == ["views.kron", "settings.chunk_size"]
+    assert [line.split(":")[0] for line in found] == ["labels.opf.enabled", "settings.chunk_size"]
 
 
 # ------------------------------------------------------------------- value specs

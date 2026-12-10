@@ -142,8 +142,7 @@ YBUS_STATE = pa.schema(
     ]
 )
 """``states/ybus``: the entries of a state's network admittance matrix that differ from its
-variant's (``variants/ybus``; a zero where an entry vanishes), node indices of the variant;
-``views/kron/ybus``: the Kron view's whole matrix of a state."""
+variant's (``variants/ybus``; a zero where an entry vanishes), node indices of the variant."""
 
 VARIANT_YBUS = pa.schema(
     [
@@ -288,29 +287,6 @@ OPF_DER = pa.schema(
 """``opf/opf_der``: the dispatch of each controllable DER unit (the PV units, then the dispatchable
 generators; storage keeps its set-points and has no rows), for the scenarios with an OPF label."""
 
-# ---------------------------------------------------------------- Kron view (outputs.md §7.1)
-
-KRON_NODES = pa.schema(
-    [
-        _required("variant_id", pa.string()),
-        _required("node_idx_kron", pa.int32()),
-        _required("bus", pa.string()),
-        _required("conductor", pa.string()),
-        _required("node_idx_full", pa.int32()),
-    ]
-)
-KRON_NODE_RESULTS = pa.schema(
-    [
-        _required("scenario_id", pa.int64()),
-        _required("node_idx_kron", pa.int32()),
-        _nullable("v_re", pa.float64()),
-        _nullable("v_im", pa.float64()),
-        _required("view_status", pa.string()),
-    ]
-)
-"""``views/kron/node_results``: rows for every scenario whose full model converged; the view's
-voltages are null when the view itself did not converge at its setpoints (``view_status``)."""
-
 # ----------------------------------------- positive-sequence view (outputs.md §7.2), datakit's
 
 
@@ -382,14 +358,11 @@ SCENARIO_TABLES = {
     "opf/opf_meta": OPF_META,
     "opf/opf_der": OPF_DER,
     "opf/opf_node_results": NODE_RESULTS,
-    "views/kron/node_results": KRON_NODE_RESULTS,
 }
 """Scenario-level tables (one part per chunk) -> schema."""
 
 TABLES: dict[str, pa.Schema] = {
     "catalog/networks": CATALOG_NETWORKS,
-    "views/kron/nodes": KRON_NODES,
-    "views/kron/ybus": YBUS_STATE,
     "states/ybus": YBUS_STATE,
     "variants/variants": VARIANTS,
     "variants/nodes": NODES,

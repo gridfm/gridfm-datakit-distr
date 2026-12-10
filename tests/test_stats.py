@@ -405,12 +405,12 @@ def test_a_dataset_without_opf_labels_has_no_opf_summary(dataset: Path, tmp_path
     assert summary(dataset).opf == {}
     s = Summary(
         name="d", schema_version="0.7.0", units=Counter(done=2),
-        scenarios={"t/a": Counter(converged=3, not_converged=1)}, views={"kron": Counter(ok=3)},
-        solve_ms={"t/a": (1.25, 2.5)}, bytes_by_dir={"scenarios": 2_000_000, "variants": 500_000},
+        scenarios={"t/a": Counter(converged=3, not_converged=1)}, solve_ms={"t/a": (1.25, 2.5)},
+        bytes_by_dir={"scenarios": 2_000_000, "variants": 500_000},
     )  # fmt: skip
     assert summary_text(s) == (  # the text of a dataset without OPF labels, as before them
         "dataset d (schema 0.7.0)\nunits: done 2\nscenarios: 4 (converged 3, not_converged 1)\n"
-        "  t/a: converged 3, not_converged 1; solve 1.2 ms median, 2.5 ms p95\nview kron: ok 3\n"
+        "  t/a: converged 3, not_converged 1; solve 1.2 ms median, 2.5 ms p95\n"
         "size: 2.5 MB (scenarios 2.0, variants 0.5)\n"
     )
     out = tmp_path / "copy"

@@ -28,7 +28,6 @@ def test_a_csiro_dataset(network_master: Callable[[str], Path], tmp_path: Path) 
                 "phase_reallocation": {"enabled": False},
             },  # unperturbed, as before the defaults
             "der": {"pv": {"penetration": 0.3}},
-            "views": {"kron": False},
             "scenarios": {"n_scenarios_per_variant": 12},
             "settings": {"seed": 4, "chunk_size": 6, "num_processes": 1},
         }

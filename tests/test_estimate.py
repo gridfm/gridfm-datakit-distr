@@ -46,7 +46,6 @@ def test_summary_of_a_dataset(tmp_path: Path) -> None:
     s = summary(out)
     assert s.units == {"done": 12}
     assert sum(sum(c.values()) for c in s.scenarios.values()) == 20
-    assert s.views == {}  # no view by default
     text = summary_text(s)
     assert text.startswith("dataset d (schema ")
     assert "t/reg:" in text

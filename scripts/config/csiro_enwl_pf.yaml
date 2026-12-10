@@ -43,8 +43,6 @@ controls:
 labels:
   opf:
     enabled: false        # OPF labels: docs/manual/opf.md
-views:
-  kron: true  # the positive-sequence equivalent: export-posseq after generation
 settings:
   data_dir: ./data
   seed: 42
