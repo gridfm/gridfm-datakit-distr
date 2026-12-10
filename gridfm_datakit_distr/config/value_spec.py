@@ -2,10 +2,9 @@
 
 Adapted from gridfm-datakit, ``gridfm_datakit/utils/value_spec.py`` at commit 1b974c0
 (https://github.com/gridfm/gridfm-datakit), Apache License 2.0. The semantics are unchanged.
-Changes: typed for ``mypy --strict``; :func:`parse_spec` parses without a config path (its
-messages carry none, for pydantic, which adds the location); a choice's values are numbers,
-stored as floats as every other spec's; ``to_config`` returns a spec's config form (round trip:
-``parse_spec(s.to_config(), floor) == s``).
+Changes: typed for ``mypy --strict``; :func:`parse_spec` parses without a config path (pydantic
+adds the location) and checks a ceiling too; a choice's values are numbers, stored as floats;
+``to_config`` returns a spec's config form (``parse_spec(s.to_config(), floor) == s``).
 
 Forms:
     number                                              fixed
@@ -14,25 +13,21 @@ Forms:
     {distribution: log_uniform, low, high}              log uniform on [low, high), 0 < low
     {distribution: choice, values, weights?}            one listed value
 
-Out of range values are redrawn, never clipped: a normal is sampled from
-``scipy.stats.truncnorm`` on its ``support()``, ``[min, max]`` intersected with
-the floor, an unbounded side ending 6 std beyond the mean, or beyond the other
-side's bound when that is further out. A truncation interval with no overlap with
-``[mean - 6 std, mean + 6 std]`` is rejected at parse. Draws never leave the
-support, so a caller validates against it.
-
-A floor is checked at parse: fixed, (log-)uniform and choice specs are rejected when
-their support fails it, a normal takes it as a lower truncation bound and redraws a
-value equal to a strict one, at most ``_MAX_REDRAWS`` times: ``truncnorm`` returns
-the bound itself on an interval too narrow to resolve.
+Range of a quantity: a floor and a ceiling. Fixed, (log-)uniform and choice specs whose support
+fails the floor are rejected; a normal is truncated at it (a value equal to a strict floor is
+redrawn, at most ``_MAX_REDRAWS`` times: ``truncnorm`` returns the bound itself on an interval too
+narrow to resolve). Every spec's whole support must lie under the ceiling. A normal's support is
+``[min, max]`` intersected with the floor, an unbounded side ending 6 std beyond the mean or
+beyond the other side's bound, whichever is further out; out-of-range values are redrawn, never
+clipped, and a truncation interval missing ``[mean - 6 std, mean + 6 std]`` is rejected.
 """
 
 from __future__ import annotations
 
 import math
 import numbers
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -41,22 +36,10 @@ from scipy.stats import truncnorm
 _NORMAL_SPAN = 6.0
 _MAX_REDRAWS = 1000
 
-_KEYS = {
-    "normal": ({"mean", "std"}, {"min", "max"}),
-    "uniform": ({"low", "high"}, set()),
-    "log_uniform": ({"low", "high"}, set()),
-    "choice": ({"values"}, {"weights"}),
-}
-
 
 @dataclass(frozen=True)
 class Floor:
-    """Lower bound every drawn value must admit.
-
-    Args:
-        bound: The bound.
-        strict: Whether the bound itself is excluded.
-    """
+    """Lower bound every drawn value must admit (``strict``: the bound itself excluded)."""
 
     bound: float
     strict: bool
@@ -73,15 +56,15 @@ NON_NEGATIVE = Floor(0.0, strict=False)
 class ValueSpec:
     """A value drawn once per use."""
 
-    def sample(self, rng: np.random.Generator) -> Any:
-        """Draw one value (a float)."""
+    def sample(self, rng: np.random.Generator) -> float:
+        """Draw one value."""
         raise NotImplementedError
 
-    def support(self) -> tuple[Any, Any]:
+    def support(self) -> tuple[float, float]:
         """The smallest and largest value a draw can take (worst case bounds)."""
         raise NotImplementedError
 
-    def to_config(self) -> Any:
+    def to_config(self) -> float | dict[str, Any]:
         """The spec in its config form: a number or a mapping with a ``distribution`` key."""
         raise NotImplementedError
 
@@ -104,15 +87,8 @@ class Fixed(ValueSpec):
 
 @dataclass(frozen=True)
 class Normal(ValueSpec):
-    """A normal distribution truncated to its support.
-
-    Args:
-        mean: The mean before truncation.
-        std: The standard deviation before truncation.
-        lower: The lower truncation bound, ``-inf`` when unbounded.
-        upper: The upper truncation bound, ``inf`` when unbounded.
-        strict: Whether ``lower`` is excluded.
-    """
+    """A normal of ``mean`` and ``std`` truncated to ``[lower, upper]`` (infinite: unbounded);
+    ``strict``: ``lower`` excluded."""
 
     mean: float
     std: float
@@ -121,11 +97,9 @@ class Normal(ValueSpec):
     strict: bool = False
 
     def sample(self, rng: np.random.Generator) -> float:
-        """Draw from the truncated normal; raises ValueError if no draw lands above a strict
-        ``lower``."""
+        """Draw from the truncated normal; ValueError if no draw lands above a strict ``lower``."""
         lower, upper = self.support()
-        a = (lower - self.mean) / self.std
-        b = (upper - self.mean) / self.std
+        a, b = (lower - self.mean) / self.std, (upper - self.mean) / self.std
         for _ in range(_MAX_REDRAWS):
             x = float(truncnorm.rvs(a, b, loc=self.mean, scale=self.std, random_state=rng))
             if not (self.strict and x <= self.lower):
@@ -135,15 +109,9 @@ class Normal(ValueSpec):
         )
 
     def support(self) -> tuple[float, float]:
-        """An unbounded side lies 6 std beyond the mean or beyond the bound on the other side,
-        whichever is further out."""
         span = _NORMAL_SPAN * self.std
-        lower = self.lower
-        if math.isinf(lower):
-            lower = min(self.mean, self.upper) - span
-        upper = self.upper
-        if math.isinf(upper):
-            upper = max(self.mean, self.lower) + span
+        lower = min(self.mean, self.upper) - span if math.isinf(self.lower) else self.lower
+        upper = max(self.mean, self.lower) + span if math.isinf(self.upper) else self.upper
         return lower, upper
 
     def to_config(self) -> dict[str, Any]:
@@ -174,7 +142,7 @@ class Uniform(ValueSpec):
 
 @dataclass(frozen=True)
 class LogUniform(ValueSpec):
-    """``exp(u)`` with ``u`` uniform on ``[ln low, ln high)``, ``0 < low``: median
+    """``exp(u)``, ``u`` uniform on ``[ln low, ln high)``, ``0 < low``: median
     ``sqrt(low · high)``."""
 
     low: float
@@ -212,45 +180,46 @@ class Choice(ValueSpec):
         }
 
 
-def parse_spec(spec: Any, floor: Floor | None = None) -> ValueSpec:
-    """Parse a config entry into a value spec.
-
-    Args:
-        spec: A number or a mapping with a ``distribution`` key.
-        floor: A lower bound every value must admit.
+def parse_spec(spec: object, floor: Floor | None = None, ceiling: float | None = None) -> ValueSpec:
+    """Parse a config entry, or a spec object checked as its config form, into a value spec.
 
     Raises:
         ValueError: If the entry is malformed, a parameter is invalid, or a value can fail the
-            floor. The message states the reason only (pydantic adds the location).
+            floor or exceed the ceiling. The message states the reason only (pydantic adds the
+            location).
     """
+    given = spec
+    if isinstance(spec, ValueSpec):
+        spec = spec.to_config()
     if not isinstance(spec, Mapping):
-        value = _number(spec, "value")
-        _check_floor(value, floor)
-        return Fixed(value)
+        parsed: ValueSpec = Fixed(_admitted(_number(spec, "value"), floor))
+    else:
+        distribution = spec.get("distribution")
+        if not isinstance(distribution, str) or distribution not in _PARSERS:
+            raise ValueError(
+                f"distribution must be one of {sorted(_PARSERS)}, got {distribution!r}"
+            )
+        required, optional, parser = _PARSERS[distribution]
+        if unknown := sorted(set(spec) - required - optional - {"distribution"}):
+            raise ValueError(f"unknown key(s) {unknown} for {distribution}")
+        if missing := sorted(required - set(spec)):
+            raise ValueError(f"missing key(s) {missing} for {distribution}")
+        parsed = parser(spec, floor)
+    if (  # the config form has no strict bound: kept where the floor did not move it
+        isinstance(given, Normal)
+        and given.strict
+        and isinstance(parsed, Normal)
+        and parsed.lower == given.lower
+    ):
+        parsed = replace(parsed, strict=True)
+    high = parsed.support()[1]
+    if ceiling is not None and high > ceiling:
+        raise ValueError(f"every value must be <= {ceiling:g}, but draws reach {high:g}")
+    return parsed
 
-    distribution = spec.get("distribution")
-    if not isinstance(distribution, str) or distribution not in _KEYS:
-        raise ValueError(f"distribution must be one of {sorted(_KEYS)}, got {distribution!r}")
-    required, optional = _KEYS[distribution]
-    unknown = sorted(set(spec) - required - optional - {"distribution"})
-    if unknown:
-        raise ValueError(f"unknown key(s) {unknown} for {distribution}")
-    missing = sorted(required - set(spec))
-    if missing:
-        raise ValueError(f"missing key(s) {missing} for {distribution}")
 
-    if distribution == "normal":
-        return _parse_normal(spec, floor)
-    if distribution == "uniform":
-        return _parse_uniform(spec, floor)
-    if distribution == "log_uniform":
-        return _parse_log_uniform(spec, floor)
-    return _parse_choice(spec, floor)
-
-
-def _parse_normal(spec: Mapping[str, Any], floor: Floor | None) -> Normal:
-    mean = _number(spec["mean"], "mean")
-    std = _number(spec["std"], "std")
+def _normal(spec: Mapping[str, Any], floor: Floor | None) -> Normal:
+    mean, std = _number(spec["mean"], "mean"), _number(spec["std"], "std")
     if std <= 0:
         raise ValueError(f"std must be positive, got {std}")
     lower = _number(spec["min"], "min") if "min" in spec else -math.inf
@@ -269,51 +238,46 @@ def _parse_normal(spec: Mapping[str, Any], floor: Floor | None) -> Normal:
     return Normal(mean, std, lower, upper, strict)
 
 
-def _parse_uniform(spec: Mapping[str, Any], floor: Floor | None) -> Uniform:
-    low = _number(spec["low"], "low")
-    high = _number(spec["high"], "high")
+def _uniform(spec: Mapping[str, Any], floor: Floor | None) -> Uniform:
+    low, high = _number(spec["low"], "low"), _number(spec["high"], "high")
     if low >= high:
         raise ValueError(f"low must be below high, got {low} and {high}")
-    _check_floor(low, floor)
-    return Uniform(low, high)
+    return Uniform(_admitted(low, floor), high)
 
 
-def _parse_log_uniform(spec: Mapping[str, Any], floor: Floor | None) -> LogUniform:
-    u = _parse_uniform(spec, floor)
+def _log_uniform(spec: Mapping[str, Any], floor: Floor | None) -> LogUniform:
+    u = _uniform(spec, floor)
     if u.low <= 0:
         raise ValueError(f"low must be positive, got {u.low}")
     return LogUniform(u.low, u.high)
 
 
-def _parse_choice(spec: Mapping[str, Any], floor: Floor | None) -> Choice:
-    values = spec["values"]
-    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
-        raise ValueError(f"values must be a list, got {values!r}")
+def _choice(spec: Mapping[str, Any], floor: Floor | None) -> Choice:
+    values = tuple(_admitted(v, floor) for v in _numbers(spec["values"], "values"))
     if not values:
         raise ValueError("values must not be empty")
-    numbers_ = tuple(_number(value, "values") for value in values)
-    for value in numbers_:
-        _check_floor(value, floor)
-
     weights = spec.get("weights")
-    if weights is None:
-        probabilities = tuple(1.0 / len(values) for _ in values)
-    else:
-        if isinstance(weights, (str, bytes)) or not isinstance(weights, Sequence):
-            raise ValueError(f"weights must be a list, got {weights!r}")
-        if len(weights) != len(values):
-            raise ValueError(f"weights has {len(weights)} entries, values has {len(values)}")
-        numeric = [_number(w, "weights") for w in weights]
-        if any(w < 0 for w in numeric):
-            raise ValueError(f"weights must be non-negative, got {numeric}")
-        total = sum(numeric)
-        if total <= 0:
-            raise ValueError("weights must have a positive sum")
-        probabilities = tuple(w / total for w in numeric)
-    return Choice(numbers_, probabilities)
+    w = (1.0,) * len(values) if weights is None else _numbers(weights, "weights")
+    if len(w) != len(values):
+        raise ValueError(f"weights has {len(w)} entries, values has {len(values)}")
+    if any(x < 0 for x in w):
+        raise ValueError(f"weights must be non-negative, got {list(w)}")
+    total = sum(w)
+    if total <= 0:
+        raise ValueError("weights must have a positive sum")
+    return Choice(values, tuple(x / total for x in w))
 
 
-def _number(value: Any, key: str) -> float:
+_Parser = Callable[[Mapping[str, Any], Floor | None], ValueSpec]
+_PARSERS: dict[str, tuple[set[str], set[str], _Parser]] = {
+    "normal": ({"mean", "std"}, {"min", "max"}, _normal),
+    "uniform": ({"low", "high"}, set(), _uniform),
+    "log_uniform": ({"low", "high"}, set(), _log_uniform),
+    "choice": ({"values"}, {"weights"}, _choice),
+}
+
+
+def _number(value: object, key: str) -> float:
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise ValueError(f"{key} must be a number, got {value!r}")
     if not math.isfinite(value):
@@ -321,10 +285,17 @@ def _number(value: Any, key: str) -> float:
     return float(value)
 
 
-def _check_floor(value: float, floor: Floor | None) -> None:
+def _numbers(value: object, key: str) -> tuple[float, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise ValueError(f"{key} must be a list, got {value!r}")
+    return tuple(_number(v, key) for v in value)
+
+
+def _admitted(value: float, floor: Floor | None) -> float:
     if floor is not None and not floor.admits(value):
         relation = ">" if floor.strict else ">="
         raise ValueError(f"every value must be {relation} {floor.bound}, got {value}")
+    return value
 
 
 __all__ = [
