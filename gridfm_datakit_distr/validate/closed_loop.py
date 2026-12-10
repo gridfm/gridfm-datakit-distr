@@ -24,8 +24,8 @@ from gridfm_datakit_distr.model.electrical import GROUND
 TOL_PU = 1e-13
 """Fixed point: stop when no node moves more than this (pu) in one iteration..."""
 FLOOR_PU = 1e-8
-"""...or when the step, below this, stops shrinking: round-off of the solve (IEEE 13, whose 1e7 S
-switch puts the per-unit matrix's condition number at 2e8, levels off near 4e-10 pu)."""
+"""...or when the step, below this, stops shrinking: round-off of the solve (1e-13 pu or below on
+the catalog networks, IEEE 13 and its 1e7 S switch included)."""
 MAX_ITER = 500
 
 
@@ -49,7 +49,16 @@ class _System:
         where = (np.repeat(var.source_nodes, k), np.tile(var.source_nodes, k))
         ys = sp.coo_matrix((var.y_s.ravel(), where), shape=(n, n))
         self.d = sp.diags(var.base_v)  # solved per unit of the node bases: better conditioned
-        self.lu = spla.splu(sp.csc_matrix(self.d @ (sc.y_state + ys) @ self.d))
+        # A is symmetric (reciprocity): diagonal pivots eliminate node by node, each step a Kron
+        # reduction, ordered on its symmetric pattern. Partial pivoting's off-diagonal pivots
+        # left the solve of a weakly grounded mode jittering (IEEE 123's delta-delta bus 610:
+        # 1e-6 pu at a 1e-14 change of the right-hand side), and the iteration never settled.
+        self.lu = spla.splu(
+            sp.csc_matrix(self.d @ (sc.y_state + ys) @ self.d),
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=1e-3,  # off the diagonal only where it is 1e3 below its column
+            options={"SymmetricMode": True},
+        )
         self.rhs = np.zeros(n, dtype=np.complex128)
         self.rhs[var.source_nodes] = var.y_s @ e
         a, b, s = [], [], []
