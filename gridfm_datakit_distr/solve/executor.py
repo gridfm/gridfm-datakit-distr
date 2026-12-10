@@ -61,12 +61,7 @@ from gridfm_datakit_distr.networks.passport import build_passport
 from gridfm_datakit_distr.networks.prepare import customers_of, load_network, prepare_network
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
-from gridfm_datakit_distr.solve.tables import (
-    chunk_tables,
-    state_tables,
-    variant_tables,
-    variant_ybus_table,
-)
+from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
 from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
@@ -520,12 +515,11 @@ def _unit_tables(
         found.update(slot.opf.tables(opf_rows))
     for name, table in found.items():
         out[name] = (chunk_key, table, schema.SCENARIO_TABLES[name])
-    for name, table in state_tables(runner.new_states(), runner.y_base).items():
+    for name, table in state_tables(runner.new_states()).items():
         out[name] = (chunk_key, table, schema.TABLES[name])
     if unit.chunk == 0:  # the variant's own tables, once
         found_v = variant_tables(slot.variant, slot.backbone_owner)
         found_v.update(source_tables(runner.model, read_source(runner.ctx, runner.model)))
-        found_v["variants/ybus"] = variant_ybus_table(runner.variant_id, runner.y_base)
         for name, table in found_v.items():
             out[name] = (variant_key, table, schema.TABLES[name])
     return out

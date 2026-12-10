@@ -155,8 +155,8 @@ admittance matrix (S) describe the network:
 - `Y_state` (the network admittance of one network *state*), `n_nodes` × `n_nodes`, indexed by
   `node_idx`: the `Yprim` of every power-delivery element added in at the nodes it connects.
   Loads, generators and sources are not in it: they are what injects current. It depends on the
-  state (tap positions, capacitor steps): `variants/ybus` with the entries `states/ybus` changes
-  ([Outputs](outputs.md#statesybuspart-parquet)).
+  state (tap positions, capacitor steps) and is not stored: it is assembled from the `Yprim`s of
+  the state ([Outputs §5](outputs.md#5-network-state-level)).
 
 Together with the loads and PV units, they make up the power-flow problem a model learns: the
 setpoints are the input, `Y_state` the graph, the voltages the output. Two equations tie them:

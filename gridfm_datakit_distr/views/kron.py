@@ -72,7 +72,6 @@ def kron_reduce(sc: ScenarioData) -> ScenarioData:
         var,
         model=ElectricalModel(var.model.network_id, var.variant_id, nodes, []),
         base_v=var.base_v[p],
-        y_base=var.y_base[p][:, p],
         source_nodes=source_nodes,
         branches=branches,
     )

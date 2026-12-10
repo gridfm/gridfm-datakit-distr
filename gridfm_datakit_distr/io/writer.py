@@ -36,11 +36,7 @@ one group; smaller groups cost more than 1 % in bytes on CSIRO n01_f1 and EDP ru
 MIN_ROWS_PER_ROW_GROUP = 4096
 """Minimum rows per row group (rounded up to whole scenarios), so small feeders do not write many
 tiny groups."""
-STATE_TABLES = (
-    "states/states",
-    "states/yprim_state",
-    "states/ybus",
-)
+STATE_TABLES = ("states/states", "states/yprim_state")
 
 
 def parquet_options(table_schema: pa.Schema) -> dict[str, Any]:

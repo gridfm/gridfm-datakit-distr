@@ -52,6 +52,12 @@ read it with the release that wrote it. The readers of pre-1.0 layouts are gone 
 added since 0.7.0 read as null, datasets without `variants/source` or `variants/ybus`, single-file
 state tables).
 
+- `variants/ybus` and `states/ybus` are gone: `Y_state` is not stored but assembled from the
+  stored Yprims (`variants/yprim`, `states/yprim_state`) by `DatasetReader`
+  (`ScenarioData.y_state`, cached per variant and state) and `ElectricalModel.ybus`. Equal bit
+  for bit to the 1.0 tables' matrix (measured on IEEE 13, IEEE 123 and CSIRO n01_f1, 72
+  scenarios with jittered taps). `VariantData.y_base` is gone.
+
 ## [1.0.1] - 2026-12-07
 
 Schema 1.0.0 (unchanged). Output tables and NLP formulations are identical to 1.0.0; datasets begun

@@ -1,10 +1,10 @@
 """Reference loader: a dataset's tables as the arrays of a power flow, without OpenDSS.
 
-Per variant (:class:`VariantData`): the model rebuilt from its tables, its network admittance as
-compiled, the source (ideal voltages behind an admittance) and, for every load and DER element, the
-branches it draws its power through. Per scenario (:class:`ScenarioData`): the network admittance
-of its state (the variant's with the state's changed entries), the source voltage, the setpoints
-and the stored node voltages.
+Per variant (:class:`VariantData`): the model rebuilt from its tables, the source (ideal voltages
+behind an admittance) and, for every load and DER element, the branches it draws its power through.
+Per scenario (:class:`ScenarioData`): the network admittance of its state, ``Y_state``, assembled
+from the Yprims of the variant and of the state (:meth:`DatasetReader.state_model`), the source
+voltage, the setpoints and the stored node voltages.
 :mod:`gridfm_datakit_distr.validate.closed_loop` solves the power flow from these alone.
 Nothing here imports the engine (a test checks it).
 """
@@ -65,8 +65,6 @@ class VariantData:
     """Nodes, elements and tap-independent Yprims (tap-dependent ones are in each state's Y)."""
     base_v: NDArray[np.float64]
     """Line-to-neutral base voltage of each node (V)."""
-    y_base: sp.csr_matrix
-    """Network admittance (S) of the variant as compiled (``variants/ybus``)."""
     source_nodes: NDArray[np.int64]
     y_s: NDArray[np.complex128]
     """Source admittance (S) between its ideal voltages and :attr:`source_nodes`."""
@@ -88,7 +86,10 @@ class ScenarioData:
     """Negative-sequence ratio of the source (0 or null: balanced)."""
     source_u2_angle_rad: float | None
     y_state: sp.csr_matrix | None
-    """Network admittance (S) of the scenario's state; None without a state."""
+    """Network admittance (S) of the scenario's state, ``Y_state`` in node order: Σ Sᵀ Yprim S
+    over the enabled PD elements of :meth:`DatasetReader.state_model`
+    (:meth:`~gridfm_datakit_distr.model.electrical.ElectricalModel.ybus`); None without a
+    state."""
     s_drawn: dict[int, complex]
     """Per load or DER element: the complex power it draws at its setpoint (VA; DER negative)."""
     v: NDArray[np.complex128] | None
@@ -189,33 +190,6 @@ class StatePlanCache:
         return model, self._first.at_state(model)
 
 
-def admittance(table: pa.Table, n: int) -> sp.csr_matrix:
-    """The ``n`` x ``n`` matrix of the ``row``, ``col``, ``g``, ``b`` rows of ``table`` (S)."""
-    values = table.column("g").to_numpy() + 1j * table.column("b").to_numpy()
-    rows, cols = table.column("row").to_numpy(), table.column("col").to_numpy()
-    return sp.csr_matrix((values, (rows, cols)), shape=(n, n))
-
-
-def with_changes(base: sp.csr_matrix, changes: pa.Table) -> sp.csr_matrix:
-    """``base`` with the entries of ``changes`` (``row``, ``col``, ``g``, ``b``) in place of its
-    own; a changed entry that is zero is dropped: a state's admittance from its variant's."""
-    old = base.tocoo()
-    rows = changes.column("row").to_numpy().astype(np.int64)
-    cols = changes.column("col").to_numpy().astype(np.int64)
-    n = base.shape[1]
-    keep = ~np.isin(old.row.astype(np.int64) * n + old.col, rows * n + cols)
-    values = changes.column("g").to_numpy() + 1j * changes.column("b").to_numpy()
-    y = sp.csr_matrix(
-        (
-            np.concatenate([old.data[keep], values]),
-            (np.concatenate([old.row[keep], rows]), np.concatenate([old.col[keep], cols])),
-        ),
-        shape=base.shape,
-    )
-    y.eliminate_zeros()
-    return y
-
-
 def _source(path: Path) -> Path | None:
     """The file of the dataset table at ``path`` (without suffix): its single file, else its
     directory of parts; None if it has neither."""
@@ -254,7 +228,7 @@ def check_version(manifest: Manifest, root: Path) -> None:
 
 class DatasetReader:
     """Read a generated dataset. Each read opens the parts its keys name; the most recent
-    variants and network states are cached (:data:`MAX_CACHED_VARIANTS`,
+    variants and network states (model and ``Y_state``) are cached (:data:`MAX_CACHED_VARIANTS`,
     :data:`MAX_CACHED_STATES`)."""
 
     def __init__(self, root: Path) -> None:
@@ -264,7 +238,7 @@ class DatasetReader:
         self.meta = read_table(root / "scenarios" / "scenario_meta", columns=list(META_COLUMNS))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
         self._variants: BoundedCache[str, VariantData] = BoundedCache(MAX_CACHED_VARIANTS)
-        self._states: BoundedCache[str, sp.csr_matrix] = BoundedCache(MAX_CACHED_STATES)
+        self._ybus: BoundedCache[tuple[str, str], sp.csr_matrix] = BoundedCache(MAX_CACHED_STATES)
         self._tables: BoundedCache[str, VariantTables] = BoundedCache(MAX_CACHED_VARIANTS)
         self._models: BoundedCache[tuple[str, str], ElectricalModel] = BoundedCache(
             MAX_CACHED_STATES
@@ -277,7 +251,9 @@ class DatasetReader:
         """The model of a scenario at its network state, with the tap-dependent Yprims of that
         state (the variant's model, :attr:`VariantData.model`, has none); the variant's model
         without a state. Cached as the variants and states are."""
-        variant, state_id = scenario.variant, scenario.state_id
+        return self._state_model(scenario.variant, scenario.state_id)
+
+    def _state_model(self, variant: VariantData, state_id: str | None) -> ElectricalModel:
         if state_id is None:
             return variant.model
         stored = self._tables.get_or_set(  # variant()'s, unless dropped since
@@ -297,7 +273,6 @@ class DatasetReader:
             variant_id, lambda: VariantTables(self.root, key, variant_id)
         )
         model = stored.model()
-        y_base = _part(self.root, "variants/ybus", key)
         source = source_from_tables(
             _part(self.root, "variants/source", key), _part(self.root, "variants/source_yprim", key)
         )
@@ -313,22 +288,17 @@ class DatasetReader:
             part_key=key,
             model=model,
             base_v=model.base_v(),
-            y_base=admittance(y_base, model.n_nodes),
             source_nodes=source.nodes,
             y_s=source.y_s,
             e_v=source.e_v,
             branches=branches,
         )
 
-    def _state(self, state_id: str, variant: VariantData) -> sp.csr_matrix:
-        def read() -> sp.csr_matrix:
-            where = [("state_id", "=", state_id)]
-            t = read_states(self.root, "states/ybus", where, key=variant.part_key)
-            if t is None:
-                raise FileNotFoundError(self.root / "states" / "ybus")
-            return with_changes(variant.y_base, t)
-
-        return self._states.get_or_set(state_id, read)
+    def _y_state(self, variant: VariantData, state_id: str) -> sp.csr_matrix:
+        """``Y_state`` (:attr:`ScenarioData.y_state`), assembled once per state."""
+        return self._ybus.get_or_set(
+            (variant.variant_id, state_id), lambda: self._state_model(variant, state_id).ybus()
+        )
 
     def rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
@@ -384,7 +354,7 @@ class DatasetReader:
                 source_v_pu=m["source_v_pu"],
                 source_u2=m["source_u2"],
                 source_u2_angle_rad=m["source_u2_angle_rad"],
-                y_state=None if state is None else self._state(state, variant),
+                y_state=None if state is None else self._y_state(variant, state),
                 s_drawn=drawn.get(int(sid), {}),
                 v=stored.get(int(sid)),
             )

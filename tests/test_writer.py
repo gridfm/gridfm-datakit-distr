@@ -98,10 +98,10 @@ def test_precision() -> None:
 
 def test_writes_are_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     writer = DatasetWriter(tmp_path)
-    table = pa.table({"state_id": ["s"], "row": [0], "col": [0], "g": [1.0], "b": [0.0]})
-    table = table.cast(schema.YBUS_STATE)
-    rel = writer.write_part("states/ybus", part_key(0, 1, 2), table, schema.YBUS_STATE)
-    assert rel == "states/ybus/part-00000-0001-00002.parquet"
+    table = pa.table({"state_id": ["s"], "variant_id": ["v"], "taps": ["{}"],
+                      "capacitor_states": ["{}"]}, schema=schema.STATES)  # fmt: skip
+    rel = writer.write_part("states/states", part_key(0, 1, 2), table, schema.STATES)
+    assert rel == "states/states/part-00000-0001-00002.parquet"
     assert pq.read_table(tmp_path / rel).equals(table)
 
     def broken(*args: Any, **kwargs: Any) -> None:
@@ -109,10 +109,10 @@ def test_writes_are_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(pq, "write_table", broken)
     with pytest.raises(OSError, match="disk full"):
-        writer.write_part("states/ybus", part_key(0, 1, 3), table, schema.YBUS_STATE)
-    assert sorted(p.name for p in (tmp_path / "states" / "ybus").iterdir()) == [Path(rel).name]
+        writer.write_part("states/states", part_key(0, 1, 3), table, schema.STATES)
+    assert sorted(p.name for p in (tmp_path / "states" / "states").iterdir()) == [Path(rel).name]
     with pytest.raises(ValueError, match="does not match its schema"):
-        writer.write_part("states/ybus", "x", pa.table({"a": [1]}), schema.YBUS_STATE)
+        writer.write_part("states/states", "x", pa.table({"a": [1]}), schema.STATES)
 
 
 def test_encodings(tmp_path: Path) -> None:
@@ -227,13 +227,13 @@ def test_states_are_consolidated_per_variant(tmp_path: Path) -> None:
     half = dict(list(new.items())[len(new) // 2 :])
 
     def write_chunk(writer: DatasetWriter, chunk: int, met: dict[str, Any]) -> None:
-        for name, table in state_tables(met, runner.y_base).items():
+        for name, table in state_tables(met).items():
             writer.write_part(name, part_key(0, 0, chunk), table, schema.TABLES[name])
 
     # two chunks that met overlapping states
     for chunk, met in ((0, new), (1, half)):
         write_chunk(writer, chunk, met)
-    (tmp_path / "data" / "states" / "ybus" / ".part-x.parquet.tmp").write_bytes(b"killed")
+    (tmp_path / "data" / "states" / "states" / ".part-x.parquet.tmp").write_bytes(b"killed")
     writer.consolidate_states()
     # the same tables when chunk 1 was consolidated first and chunk 0 came on resume
     resumed = DatasetWriter(tmp_path / "resumed")
@@ -241,7 +241,7 @@ def test_states_are_consolidated_per_variant(tmp_path: Path) -> None:
     resumed.consolidate_states()
     write_chunk(resumed, 0, new)
     resumed.consolidate_states()
-    for name in ("states/states", "states/ybus", "states/yprim_state"):
+    for name in ("states/states", "states/yprim_state"):
         directory = tmp_path / "data" / name
         assert sorted(p.name for p in directory.iterdir()) == ["part-00000-0000.parquet"], name
         a = pq.read_table(directory / "part-00000-0000.parquet")
@@ -250,8 +250,8 @@ def test_states_are_consolidated_per_variant(tmp_path: Path) -> None:
     states = pq.read_table(tmp_path / "data" / "states" / "states" / "part-00000-0000.parquet")
     schema.check_schema(states, schema.STATES, "states/states")
     assert states.column("state_id").to_pylist() == sorted(new)  # each state once, in order
-    ybus = pq.read_table(tmp_path / "data" / "states" / "ybus" / "part-00000-0000.parquet")
-    assert set(ybus.column("state_id").to_pylist()) == set(new)
+    yprims = pq.read_table(tmp_path / "data" / "states" / "yprim_state" / "part-00000-0000.parquet")
+    assert set(yprims.column("state_id").to_pylist()) == set(new)
 
 
 def test_consolidation_checks_each_part_against_its_own_states(
@@ -270,13 +270,15 @@ def test_consolidation_checks_each_part_against_its_own_states(
         table = pa.table(
             {
                 "state_id": [s for s, _, _ in rows],
+                "variant_id": ["v"] * len(rows),
+                "element_idx": [0] * len(rows),
                 "row": [r for _, r, _ in rows],
                 "col": [0] * len(rows),
                 "g": [g for _, _, g in rows],
                 "b": [0.0] * len(rows),
             }
-        ).cast(schema.YBUS_STATE)
-        writer.write_part("states/ybus", part_key(0, 0, c), table, schema.YBUS_STATE)
+        ).cast(schema.YPRIM_STATE)
+        writer.write_part("states/yprim_state", part_key(0, 0, c), table, schema.YPRIM_STATE)
     sizes: list[int] = []
     real = pc.is_in
 
@@ -286,7 +288,8 @@ def test_consolidation_checks_each_part_against_its_own_states(
 
     monkeypatch.setattr(pc, "is_in", counting)
     writer.consolidate_states()
-    got = pq.read_table(tmp_path / "states" / "ybus" / "part-00000-0000.parquet").to_pylist()
+    got = pq.read_table(tmp_path / "states" / "yprim_state" / "part-00000-0000.parquet")
+    got = got.to_pylist()
     assert [(r["state_id"], r["row"], r["g"]) for r in got] == [
         (s, r, g) for (s, r), g in sorted(expected.items())
     ]

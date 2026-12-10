@@ -197,7 +197,7 @@ def test_the_states_table_holds_each_state(prepared: PreparedNetwork) -> None:
     b = NetworkState(VID, (("reg", (1.0, 1.0125)),), a.capacitors, "static_settle")
     model = prepared.model
     states = {s.state_id: (s, model) for s in (a, b)}
-    table = state_tables(states, model.ybus())["states/states"]
+    table = state_tables(states)["states/states"]
     schema.check_schema(table, schema.STATES, "states/states")
     rows = {r["state_id"]: r for r in table.to_pylist()}
     assert list(rows) == [a.state_id, b.state_id]  # each state once

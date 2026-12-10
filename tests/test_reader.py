@@ -122,7 +122,7 @@ def test_an_unfinished_dataset_reads_as_the_finished_one(
             shutil.copy(p, p.with_name("part-00001-0000-00009.parquet"))
     holders = Counter(
         s
-        for p in (parts / "states" / "ybus").glob("part-*.parquet")
+        for p in (parts / "states" / "states").glob("part-*.parquet")
         for s in set(pq.read_table(p, columns=["state_id"]).column("state_id").to_pylist())
     )
     assert max(holders.values()) > 1
@@ -157,26 +157,26 @@ def test_an_unfinished_dataset_reads_as_the_finished_one(
                 assert np.array_equal(got[name][sid], value), (root.name, name, sid)
 
 
-def test_a_state_stores_only_its_changes(dataset: Path) -> None:
-    """Y_state = the variant's matrix with the state's stored entries in place equals the matrix
-    assembled from the state's stored Yprims; a state of the network without controls (t/feeder)
-    equals its variant's matrix and stores no entry."""
+def test_the_state_admittance_is_assembled_from_its_yprims(dataset: Path) -> None:
+    """Y_state is the matrix of the model at the scenario's state (the variant's tap-independent
+    Yprims, the state's tap-dependent ones), assembled once per state: the scenarios of a state
+    share it. t/reg's settled taps give states of different matrices."""
     reader = DatasetReader(dataset)
     yprim_state = read_states(dataset, "states/yprim_state")
-    changed = set(pq.read_table(dataset / "states" / "ybus")["state_id"].to_pylist())
-    seen = set()
+    held: dict[str, Any] = {}
+    reg: dict[str, Any] = {}
     for sc in reader.scenarios(reader.meta.column("scenario_id").to_pylist()):
-        if sc.state_id is None or sc.state_id in seen:
+        if sc.state_id is None:
+            assert sc.y_state is None
             continue
-        seen.add(sc.state_id)
+        assert sc.y_state is held.setdefault(sc.state_id, sc.y_state)
         i, k, _ = split_scenario_id(sc.scenario_id)
         stored = VariantTables(dataset, part_key(i, k), sc.variant.variant_id, yprim_state)
-        assert sc.y_state is not None
         assert (sc.y_state != stored.model(sc.state_id).ybus()).nnz == 0, sc.state_id
-        if sc.variant.variant_id.startswith("t/feeder"):
-            assert sc.state_id not in changed
-            assert (sc.y_state != sc.variant.y_base).nnz == 0
-    assert changed  # t/reg's settled taps differ from the compiled ones
+        if sc.variant.variant_id == "t/reg/v0000":
+            reg[sc.state_id] = sc.y_state
+    first, *others = reg.values()
+    assert any((first != y).nnz for y in others)
 
 
 def test_a_variant_is_read_once_for_its_states(

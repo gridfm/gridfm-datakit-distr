@@ -323,9 +323,6 @@ class VariantRunner:
         self._load_idx = engine_indices(self.ctx.api.Loads.AllNames(), self.load_elements)
         self._der_idx = engine_indices(self.ctx.api.Generators.AllNames(), self.der_generators)
         """Engine indices (1-based) of the customers' loads and the DER generators."""
-        self.y_base = self.model.ybus()
-        """Network admittance of the variant as compiled (S): ``variants/ybus``, the base of the
-        entries stored per state."""
         self._states: BoundedCache[str, ElectricalModel] = BoundedCache(MAX_CACHED_STATES)
         """The models at the last states met, whatever the unit (:meth:`state_model`)."""
         self._unit_states: dict[str, tuple[NetworkState, ElectricalModel]] = {}

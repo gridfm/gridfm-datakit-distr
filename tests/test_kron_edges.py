@@ -78,15 +78,14 @@ def base_case(p: LoadedNetwork) -> ScenarioData:
             found = unit_branches(model, e)
             assert found is not None
             branches[e.idx] = found
-    y = model.ybus()
     variant = VariantData(
-        variant_id="t/k/v0000", part_key="", model=model, base_v=model.base_v(), y_base=y,
+        variant_id="t/k/v0000", part_key="", model=model, base_v=model.base_v(),
         source_nodes=source.nodes, y_s=source.y_s, e_v=source.e_v, branches=branches,
     )  # fmt: skip
     v = p.ctx.ynode_voltages()[p.ctx.ynode_positions(n.opendss_node for n in model.nodes)]
     return ScenarioData(
         scenario_id=0, variant=variant, state_id=None, pf_status="converged", source_v_pu=1.0,
-        source_u2=None, source_u2_angle_rad=None, y_state=y, s_drawn=drawn, v=v,
+        source_u2=None, source_u2_angle_rad=None, y_state=model.ybus(), s_drawn=drawn, v=v,
     )  # fmt: skip
 
 

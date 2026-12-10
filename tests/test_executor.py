@@ -142,11 +142,11 @@ def test_a_dataset(tmp_path: Path) -> None:
     meta = pq.read_table(out / "scenarios" / "scenario_meta")
     ids = meta.column("scenario_id").to_pylist()
     assert len(ids) == len(set(ids)) == 2 * 2 * 5  # networks x variants x scenarios
-    for name in ("states/states", "states/ybus"):  # chunk parts merged per variant
-        assert sorted(p.name for p in (out / name).glob("*.parquet")) == [
-            "part-00000-0000.parquet", "part-00000-0001.parquet",
-            "part-00001-0000.parquet", "part-00001-0001.parquet",
-        ], name  # fmt: skip
+    # chunk parts merged per variant
+    assert sorted(p.name for p in (out / "states" / "states").glob("*.parquet")) == [
+        "part-00000-0000.parquet", "part-00000-0001.parquet",
+        "part-00001-0000.parquet", "part-00001-0001.parquet",
+    ]  # fmt: skip
     states = pq.read_table(out / "states" / "states")
     with_state = {s for s in meta.column("state_id").to_pylist() if s is not None}
     assert set(states.column("state_id").to_pylist()) == with_state
@@ -544,7 +544,7 @@ def test_a_network_draws_the_same_whatever_else_the_dataset_holds(tmp_path: Path
 
     parts = sorted(both.rglob("part-00001-*.parquet"))
     checked = {str(p.parent.relative_to(both)) for p in parts}
-    assert {"states/states", "states/ybus", "scenarios/node_results"} <= checked
+    assert {"states/states", "states/yprim_state", "scenarios/node_results"} <= checked
     for part in parts:
         rel = part.relative_to(both)
         twin = alone / rel.parent / part.name.replace("part-00001-", "part-00000-")

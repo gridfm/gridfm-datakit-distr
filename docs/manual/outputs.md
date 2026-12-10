@@ -14,7 +14,7 @@ This document is the contract between the generator and its consumers (models, b
 |---|---|---|---|
 | Network | `network_id` | never (source data) | catalog entry, passport |
 | Variant | `variant_id` | topology, line/neutral/grounding parameters, phase allocation of customers change | nodes, elements, tap-independent Yprim |
-| Network state | `state_id` | tap positions or capacitor states change | tap-dependent Yprim, network admittance matrix |
+| Network state | `state_id` | tap positions or capacitor states change | tap-dependent Yprim (the network admittance matrix is assembled from the Yprims) |
 | Scenario | `scenario_id` | every sample | loads, DER outputs, PF/OPF solutions |
 
 **Identifiers.**
@@ -62,11 +62,9 @@ This document is the contract between the generator and its consumers (models, b
     yprim/part-*.parquet           # tap-independent PD elements only
     source/part-*.parquet          # the voltage source: ideal voltages ...
     source_yprim/part-*.parquet    # ... behind its admittance
-    ybus/part-*.parquet            # network admittance matrix as compiled
   states/
     states/part-*.parquet
     yprim_state/part-*.parquet     # tap/state-dependent elements
-    ybus/part-*.parquet            # per state, the entries that differ from the variant's
   scenarios/
     scenario_meta/part-*.parquet
     node_results/part-*.parquet
@@ -233,18 +231,6 @@ Non-zero entries of `Y_s`, the block of the Vsource's Yprim at its first termina
 | `row`, `col` | int16 | `position` values of `variants/source` |
 | `g`, `b` | float64 | S |
 
-### `variants/ybus/part-*.parquet`
-
-Network admittance matrix of the variant as compiled (its initial network state: the taps and
-capacitor steps of the network's files), at node level, non-zero entries. `states/ybus` stores,
-per network state, only the entries that differ from it (§5).
-
-| Column | Type | Description |
-|---|---|---|
-| `variant_id` | string | |
-| `row`, `col` | int32 | node indices |
-| `g`, `b` | float64 | S |
-
 ---
 
 ## 5. Network-state level
@@ -262,15 +248,18 @@ per network state, only the entries that differ from it (§5).
 
 Same columns as `variants/yprim` plus `state_id`, for elements with `is_tap_dependent = true`.
 
-### `states/ybus/part-*.parquet`
+### The network admittance matrix `Y_state` (not stored)
 
-The network admittance matrix of a state, `Y_state`, at node level (node indices of the variant), stored as its changes: the entries that differ from the variant's matrix (`variants/ybus`), an entry that vanishes stored as zero. `Y_state` is `variants/ybus` of the state's variant (`states/states.variant_id`) with the state's rows here in place of the entries at the same (`row`, `col`): a join on (`row`, `col`) that takes the state's value where it has one. A state equal to its variant's matrix has no rows; networks without regulators or switched capacitors have one state per variant, mostly with none. `Y_state` includes all PD elements (lines, transformers at their taps, switches, reactors, capacitors at their state) and excludes power-conversion elements (loads, generators, PV, storage) and the source's internal impedance. `gridfm_datakit_distr.io.reader` rebuilds it.
-
-| Column | Type | Description |
-|---|---|---|
-| `state_id` | string | |
-| `row`, `col` | int32 | node indices |
-| `g`, `b` | float64 | S |
+The network admittance matrix of a state, `Y_state`, at node level (`n_nodes` × `n_nodes`, node
+indices of the variant), is assembled from the stored primitive admittances, not stored itself:
+`Y_state = Σ_e S_eᵀ Yprim_e S_e` over the enabled power-delivery elements `e`, with `Yprim_e` from
+`variants/yprim` (tap-independent elements) or the state's rows of `states/yprim_state`
+(tap-dependent ones) and `S_e` the 0/1 matrix that maps the nodes to the element's local positions
+(`variants/element_terminals`; a position on ground, `node_idx = -1`, has no column). It includes
+all PD elements (lines, transformers at their taps, switches, reactors, capacitors at their state)
+and excludes power-conversion elements (loads, generators, PV, storage) and the source's internal
+impedance. `gridfm_datakit_distr.io.reader` assembles it (`ScenarioData.y_state`, once per state),
+as the generator does (`ElectricalModel.ybus`).
 
 ---
 

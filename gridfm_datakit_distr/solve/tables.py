@@ -1,9 +1,9 @@
 """Tables of a variant and of a chunk of its scenarios (outputs.md §4-§6).
 
 ``variants_table``: the accepted variants' rows. ``variant_tables``: the variant's row and its model
-(nodes, elements, terminals, tap-independent Yprims). ``variant_ybus_table``: the variant's network
-admittance as compiled. ``state_tables``: the states a chunk met (row, tap-dependent Yprims, the
-entries of their network admittance that differ from the variant's). ``chunk_tables``:
+(nodes, elements, terminals, tap-independent Yprims). ``state_tables``: the states a chunk met
+(row, tap-dependent Yprims; a state's network admittance is assembled from its Yprims by the
+reader). ``chunk_tables``:
 ``scenario_meta`` for every scenario; ``loads`` and ``der`` (setpoints) for every scenario with
 draws; ``node_results`` for converged scenarios only.
 """
@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
-import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import model_parquet, schema
@@ -45,50 +44,12 @@ def variant_tables(
     return tables
 
 
-def _ybus_table(
-    ident: str, rows: NDArray[Any], cols: NDArray[Any], values: NDArray[Any], table: pa.Schema
-) -> pa.Table:
-    """Rows ``(ident, row, col, g, b)`` of admittance entries; the id's column is ``table``'s
-    first (``variant_id`` or ``state_id``)."""
-    return pa.table(
-        {
-            table.names[0]: [ident] * values.size,
-            "row": rows.astype(np.int32),
-            "col": cols.astype(np.int32),
-            "g": values.real,
-            "b": values.imag,
-        },
-        schema=table,
-    )
-
-
-def variant_ybus_table(variant_id: str, y: sp.csr_matrix) -> pa.Table:
-    """``variants/ybus``: the non-zero entries of ``y``, the variant's network admittance."""
-    coo = y.tocoo()
-    return _ybus_table(variant_id, coo.row, coo.col, coo.data, schema.VARIANT_YBUS)
-
-
-def ybus_changes(
-    y: sp.csr_matrix, base: sp.csr_matrix
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(rows, cols, values)`` of the entries of ``y`` that differ from ``base`` (an absent
-    entry is zero, so a vanished one comes back as a zero), in row-major order."""
-    changed = cast(sp.csr_matrix, y != base).tocoo()  # elementwise: a boolean sparse matrix
-    order = np.lexsort((changed.col, changed.row))
-    rows, cols = changed.row[order], changed.col[order]
-    if not rows.size:  # scipy returns a sparse matrix for an empty selection
-        return rows, cols, np.zeros(0, dtype=np.complex128)
-    return rows, cols, np.asarray(y[rows, cols], dtype=np.complex128).ravel()
-
-
-def state_tables(
-    states: dict[str, tuple[NetworkState, ElectricalModel]], base: sp.csr_matrix
-) -> dict[str, pa.Table]:
-    """Rows of the states met by a chunk; ``base``: the
-    variant's network admittance (:func:`variant_ybus_table`)."""
+def state_tables(states: dict[str, tuple[NetworkState, ElectricalModel]]) -> dict[str, pa.Table]:
+    """Rows of the states met by a chunk: ``states/states`` and, with tap-dependent elements,
+    ``states/yprim_state``."""
     if not states:
         return {}
-    rows, yprims, ybus = [], [], []
+    rows, yprims = [], []
     for sid, (state, model) in states.items():
         rows.append(
             {
@@ -101,11 +62,7 @@ def state_tables(
         yprim = model_parquet.state_table(model, sid)
         if yprim is not None:
             yprims.append(yprim)
-        ybus.append(_ybus_table(sid, *ybus_changes(model.ybus(), base), schema.YBUS_STATE))
-    out = {
-        "states/states": pa.Table.from_pylist(rows, schema=schema.STATES),
-        "states/ybus": pa.concat_tables(ybus),
-    }
+    out = {"states/states": pa.Table.from_pylist(rows, schema=schema.STATES)}
     if yprims:
         out["states/yprim_state"] = pa.concat_tables(yprims)
     return out

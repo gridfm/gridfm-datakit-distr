@@ -132,30 +132,6 @@ STATES = pa.schema(
 )
 """``states/states``: one row per distinct network state of a variant; JSON columns."""
 
-YBUS_STATE = pa.schema(
-    [
-        _required("state_id", pa.string()),
-        _required("row", pa.int32()),
-        _required("col", pa.int32()),
-        _required("g", pa.float64()),
-        _required("b", pa.float64()),
-    ]
-)
-"""``states/ybus``: the entries of a state's network admittance matrix that differ from its
-variant's (``variants/ybus``; a zero where an entry vanishes), node indices of the variant."""
-
-VARIANT_YBUS = pa.schema(
-    [
-        _required("variant_id", pa.string()),
-        _required("row", pa.int32()),
-        _required("col", pa.int32()),
-        _required("g", pa.float64()),
-        _required("b", pa.float64()),
-    ]
-)
-"""``variants/ybus``: network admittance matrix of the variant as compiled (its initial network
-state), node indices of the variant."""
-
 # ---------------------------------------------------------------- network level (outputs.md §3)
 
 CATALOG_NETWORKS = pa.schema(
@@ -362,7 +338,6 @@ SCENARIO_TABLES = {
 
 TABLES: dict[str, pa.Schema] = {
     "catalog/networks": CATALOG_NETWORKS,
-    "states/ybus": YBUS_STATE,
     "variants/variants": VARIANTS,
     "variants/nodes": NODES,
     "variants/elements": ELEMENTS,
@@ -370,7 +345,6 @@ TABLES: dict[str, pa.Schema] = {
     "variants/yprim": YPRIM,
     "variants/source": SOURCE,
     "variants/source_yprim": SOURCE_YPRIM,
-    "variants/ybus": VARIANT_YBUS,
     "states/yprim_state": YPRIM_STATE,
     "states/states": STATES,
 }
