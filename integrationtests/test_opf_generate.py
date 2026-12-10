@@ -110,9 +110,9 @@ def test_storage_on_the_small_opf_config(
 
 
 def test_dg_on_the_small_opf_config(network_master: Callable[[str], Path], tmp_path: Path) -> None:
-    """The getting-started OPF config with dispatchable generators: the feeder's capacity binds on
-    the voltage bound, the DG enter the power flow at their set-points, and every solved OPF
-    dispatches them and verifies."""
+    """The getting-started OPF config with dispatchable generators: the feeder gets a capacity,
+    the DG enter the power flow at their set-points, and every solved OPF dispatches them and
+    verifies."""
     network_master("csiro_enwl/n02_f5")
     path = Path(__file__).resolve().parents[1] / "scripts/config/opf_small.yaml"
     data = yaml.safe_load(path.read_text())
@@ -121,7 +121,7 @@ def test_dg_on_the_small_opf_config(network_master: Callable[[str], Path], tmp_p
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out)
     (network,) = Manifest.load(out).networks
-    assert (network["dg"]["status"], network["dg"]["binding"]) == ("ok", "voltage")
+    assert (network["dg"]["status"], network["dg"]["n_units"]) == ("ok", 5)
     der = read_table(out / "scenarios" / "der")
     dg = pc.filter(der, pc.equal(der["der_type"], "dg"))
     assert dg.num_rows == 5 * 10  # every 4th of the 23 loads, ten scenarios

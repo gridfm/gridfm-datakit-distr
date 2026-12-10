@@ -127,32 +127,15 @@ places them in every variant of every network. What the paper does not fix is ou
 - **Unit.** An OpenDSS generator `Generator.dg_<load>` on its customer's nodes (after any phase
   move), connected as the load, constant P within the load voltage window, set per scenario
   ([Scenarios](scenarios.md#dispatchable-generators)).
-- **Capacity.** One `P^max` per network, computed once per dataset: the smallest equal capacity at
-  which the units congest the unperturbed network, at its nominal loads, without PV and storage,
-  every unit at `p = P^max`, `q = 0`, controls off (the taps as compiled), solved in OpenDSS.
-  *Congest*: a bounded voltage of the OPF ([OPF labels](opf.md#the-problem): phase to neutral,
-  `networks.voltage_limits`) reaches the upper bound, a coil of a transformer reaches its share
-  of the rating, or a conductor of a line or switch with a declared ampacity reaches it (the
-  OPF's branch limits), counting only transformers, lines and switches below their rating
-  without DG. A scan of `P = s · 2^k`, `k = 0 … 6` (`s`: the customers' total nominal apparent
-  power per unit) brackets the first point at a limit, and a bisection narrows it to 0.1 % of
-  `P`; the scan is needed because a branch's flow first falls, then rises with `P`. A step that jumps over
-  the limit to a point where the power flow diverges is bisected in turn, so a limit before the
-  divergence is still found. Each solve starts from the previous solution, except after a
-  divergence: a diverged state can keep a point that converges from a fresh start from
-  converging, so the next solve starts as in a new context (OpenDSS `Set Mode=Snap`). On EDP
-  urban, one of whose transformers is above its rating without DG and is ignored
-  ([Networks](networks.md#known-differences-and-exclusions)), the scan converges at 1.3 and 2.5 kW
-  per unit below every bound and diverges at 5.0 kW; the bisection finds the voltage bound at
-  2.94 kW per unit, close to where the power flow stops converging (it diverges from 3.15 kW).
-- **Record.** `manifest.json` (`networks[].dg`): `status`, `n_units`, `p_max_w` (W), `binding`
-  (`voltage`, or the name of the transformer, line or switch) and `ignored` (transformers, lines
-  and switches above their rating without DG); the dataset card lists them, and
-  `variants/variants.perturbation` holds `dg_kw` per load.
-  A network without a capacity gets no DG, with its status: `no_site` (fewer than 4 loads),
-  `voltage_at_bound` (a voltage at or above the upper bound without DG), `no_binding_limit`
-  (nothing reached at the largest `P` of the scan), `not_converged` (the power flow diverges
-  before a limit is reached) or `off_setpoint`.
+- **Capacity.** One `P^max` per network, computed once per dataset without a power flow: the
+  units together have `der.dg.capacity_scale` (default 1) times the customers' total nominal
+  apparent power, split equally, `P^max = capacity_scale · Σ |S_nominal| / n_units`. Our choice:
+  the paper's "can congest the network" names no number, and at 1 the units can together supply
+  the nominal load. Whether they congest a given network depends on it; raise `capacity_scale`
+  for more binding OPF limits.
+- **Record.** `manifest.json` (`networks[].dg`): `status`, `n_units` and `p_max_w` (W); the
+  dataset card lists them, and `variants/variants.perturbation` holds `dg_kw` per load. A network
+  with fewer than 4 loads gets no DG, with status `no_site`.
 
 ## Source impedance
 

@@ -7,6 +7,18 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `variants.admittance.source_impedance_scale`: a factor per variant on the voltage source's
+  `Z1`, `Z2`, `Z0`, on every network (default 1: no edit), recorded as `source_impedance_scale`
+  in `variants/variants.perturbation`.
+
+### Changed
+
+- Dispatchable generators: `P^max = der.dg.capacity_scale · Σ |S_nominal| / n_units` (new key,
+  default 1), computed without a power flow, instead of the smallest capacity that congests the
+  network.
+
 ### Removed
 
 - The inline Kron view: `generate` no longer re-solves each scenario in a second OpenDSS context
@@ -22,12 +34,9 @@ All notable changes to this project are documented in this file. The format is b
 - `variants.upstream` (the CSIRO-only MV/LV substation: ENWL rating table, transformer and MV
   impedances, the sibling feeders lumped as `Load.upstream_feeders_*` at the source bus) and
   `manifest.json` `networks[].upstream`. Stream code `UPSTREAM_RATING` (12) is retired.
-
-### Added
-
-- `variants.admittance.source_impedance_scale`: a factor per variant on the voltage source's
-  `Z1`, `Z2`, `Z0`, on every network (default 1: no edit), recorded as `source_impedance_scale`
-  in `variants/variants.perturbation`.
+- The DG capacity search (scan and bisection of OpenDSS solves per network in the main process,
+  importing `opf.support` into `variants/`) and its `binding`/`ignored` record and statuses
+  other than `ok` and `no_site`.
 
 ## [1.0.1] - 2026-12-07
 

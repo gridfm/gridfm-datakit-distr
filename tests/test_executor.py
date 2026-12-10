@@ -366,21 +366,16 @@ def test_a_resume_does_not_prepare_a_done_network_again(
     for u in stopped.units.values():
         if u.network_id == "t/reg":
             stopped.finish(u, "pending")
-    calls: list[tuple[str, str]] = []
+    prepared: list[str] = []
+    real = executor.prepare_network
 
-    def counted(name: str) -> Any:
-        real = getattr(executor, name)
+    def counted(network: Network, *args: Any, **kwargs: Any) -> Any:
+        prepared.append(network.id)
+        return real(network, *args, **kwargs)
 
-        def call(network: Network, *args: Any, **kwargs: Any) -> Any:
-            calls.append((name, network.id))
-            return real(network, *args, **kwargs)
-
-        return call
-
-    for name in ("prepare_network", "dg_capacity"):
-        monkeypatch.setattr(executor, name, counted(name))
+    monkeypatch.setattr(executor, "prepare_network", counted)
     manifest = generate(cfg, out, catalog=cat, root=tmp_path)
-    assert sorted(calls) == [("dg_capacity", "t/reg"), ("prepare_network", "t/reg")]
+    assert prepared == ["t/reg"]  # its DG sized from it; the done network's record kept
     assert {u.status for u in manifest.units.values()} == {"done"}
     same_dataset(tmp_path / "full", out)
 
@@ -431,20 +426,6 @@ def test_a_network_without_units_is_incomplete(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"incomplete.*t/reg"):
         export_posseq(out, tmp_path / "export")
     assert sorted(p.relative_to(tmp_path) for p in (tmp_path / "export").rglob("*")) == before
-
-
-def test_a_dg_capacity_that_does_not_reproduce_stops_the_run_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def broken(network: Any, *args: Any) -> Any:
-        raise RuntimeError(f"{network.id}: the DG capacity's bracket did not reproduce")
-
-    monkeypatch.setattr(executor, "dg_capacity", broken)
-    data = copy.deepcopy(CONFIG)
-    data["der"] = {**data.get("der", {}), "dg": {"enabled": True}}
-    with pytest.raises(GenerationError, match="did not reproduce"):
-        generate(GenerationConfig.model_validate(data), tmp_path / "out",
-                 catalog=catalog(tmp_path), root=tmp_path)  # fmt: skip
 
 
 def test_a_dataset_of_an_earlier_config_is_exported(tmp_path: Path) -> None:

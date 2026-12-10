@@ -231,14 +231,15 @@ stored energy to value, so storage is an OPF control only over time sequences.
 
 Dispatchable generators ([Variants](variants.md#dispatchable-generators)), as in the DG
 case study of Geth, Claeys and Deconinck (PSCC 2022): one unit at every 4th load (in name
-order), every unit with the same capacity `P^max`, the smallest at which they congest the
-network (computed per network, recorded in `manifest.json`). A unit is an OpenDSS generator
-`Generator.dg_<load>` on the load's nodes; its set-point and availability `a` are drawn per
-scenario (`scenarios.dg_profile`) and the OPF dispatches it within `0 <= p, q <= a · P^max`.
+order), every unit with the same capacity `P^max`, fixed per network (recorded in
+`manifest.json`). A unit is an OpenDSS generator `Generator.dg_<load>` on the load's nodes;
+its set-point and availability `a` are drawn per scenario (`scenarios.dg_profile`) and the OPF
+dispatches it within `0 <= p, q <= a · P^max`.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `der.dg.enabled` | boolean | `false` | Place the network's dispatchable generators in every variant. `false` (default): none, and every output is the same as without this section. |
+| `der.dg.capacity_scale` | number > 0 | `1.0` | Total capacity of a network's units as a multiple of its customers' total nominal apparent power, split equally: `P^max = capacity_scale · Σ |S_nominal| / n_units`. Our choice, no source: at 1 the units together can supply the nominal load. |
 
 ## `scenarios`
 

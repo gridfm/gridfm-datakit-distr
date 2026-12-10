@@ -127,7 +127,4 @@ def _dg(network: Mapping[str, Any]) -> str:
     dg = network["dg"]
     if dg["status"] != "ok":
         return f"`{network['network_id']}` none ({dg['status']})"
-    return (
-        f"`{network['network_id']}` {dg['n_units']} of {dg['p_max_w'] / 1e3:.4g} kW "
-        f"(bound: {dg['binding']})"
-    )
+    return f"`{network['network_id']}` {dg['n_units']} of {dg['p_max_w'] / 1e3:.4g} kW"

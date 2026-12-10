@@ -59,7 +59,7 @@ from gridfm_datakit_distr.networks import cache
 from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.passport import build_passport
-from gridfm_datakit_distr.networks.prepare import load_network, prepare_network
+from gridfm_datakit_distr.networks.prepare import customers_of, load_network, prepare_network
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
@@ -359,11 +359,7 @@ def _network_tables(
 
             manifest.networks[j]["opf_not_supported"] = unsupported_reason(prepared.model)
         if config.der.dg.enabled:
-            vmax = config.networks.voltage_limits.vmax_pu
-            try:
-                dg = dg_capacity(job.network, targets, vmax, options, root)
-            except RuntimeError as exc:  # a bracket that does not reproduce
-                raise GenerationError(str(exc)) from exc
+            dg = dg_capacity(targets, customers_of(prepared), config.der.dg.capacity_scale)
             manifest.networks[j]["dg"] = dg.record()
             job = replace(job, dg_kw=dg.kw)
         ready.append(job)

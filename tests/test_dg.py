@@ -16,16 +16,13 @@ import pytest
 from gridfm_datakit_distr.config.schema import DG, DGProfile, GenerationConfig, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
-from gridfm_datakit_distr.opf.support import vpn_bounds
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.scenarios.der import DGSetpoints, dg_units
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables
-from gridfm_datakit_distr.variants import dg
-from gridfm_datakit_distr.variants.dg import BISECT_REL, SCAN_STEPS, dg_capacity, search
+from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import (
     Perturbation,
@@ -35,7 +32,7 @@ from gridfm_datakit_distr.variants.perturbation import (
     sample_perturbation,
 )
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
-from tests.circuits import DG_FEEDER, OPF_LOADS, rated_line, write_circuit
+from tests.circuits import DG_FEEDER, OPF_LOADS, write_circuit
 
 SEED = 5
 
@@ -101,199 +98,32 @@ def test_units_sit_on_their_loads_nodes_after_a_phase_move(
     ]
 
 
-# ------------------------------------------------------------------- capacity search
+# ------------------------------------------------------------------- capacity
+
+DG_FEEDER_LOADS = [(3.0, 1.0)] * 5 + [(2.0, 0.5)] * 3 + [(4.0, 1.0)] * 2
+"""Nominal (kW, kvar) of the ten loads of ``DG_FEEDER``."""
+DG_FEEDER_VA = 1e3 * sum(math.hypot(p, q) for p, q in DG_FEEDER_LOADS)
 
 
-def test_the_search_brackets_the_crossing_of_a_flow_that_falls_then_rises() -> None:
-    probes: list[float] = []
-
-    def probe(p: float) -> tuple[bool, float]:
-        probes.append(p)
-        return True, abs(p - 3.0) / 4.3  # 0.70 at 0, 0 at 3, 1 at 7.3
-
-    status, lo, hi = search(probe, 1.0)
-    assert status == "ok"
-    assert probes[:4] == [1.0, 2.0, 4.0, 8.0]  # the scan stops at the first point at a bound
-    assert lo < 7.3 <= hi
-    assert hi - lo <= BISECT_REL * hi
-
-
-def test_the_search_reports_divergence_and_no_bound() -> None:
-    status, _, hi = search(lambda p, fresh=False: (p < 5.0, 0.1 * p if p < 5.0 else math.nan), 1.0)
-    assert status == "not_converged"  # diverged at 8 before any bound
-    assert math.isnan(hi)
-    probes: list[float] = []
-
-    def flat(p: float, fresh: bool = False) -> tuple[bool, float]:
-        probes.append(p)
-        return True, 0.5
-
-    status, _, _ = search(flat, 2.0)
-    assert status == "no_binding_limit"
-    assert probes == [2.0 * 2**k for k in range(SCAN_STEPS)]
-
-
-class Engine:
-    """A power flow that diverges from ``diverge_at`` on and binds at ``bind_at``; after a
-    divergence only a solve at the last converged point converges again, fresh or not (the
-    strictest restart the search allows: OpenDSS warm-started from a diverged state)."""
-
-    def __init__(self, bind_at: float, diverge_at: float) -> None:
-        self.bind_at, self.diverge_at = bind_at, diverge_at
-        self.blown, self.last = False, 0.0
-        self.calls: list[float] = []
-
-    def __call__(self, p: float, fresh: bool = False) -> tuple[bool, float]:
-        self.calls.append(p)
-        if p >= self.diverge_at or (self.blown and p != self.last):
-            self.blown = True
-            return False, math.nan
-        self.blown, self.last = False, p
-        return True, p / self.bind_at
-
-
-def test_a_scan_step_past_the_bound_into_divergence_is_refined() -> None:
-    """The step from 2 (below the bound) to 4 (diverged) jumps over the bound at 2.2: the search
-    bisects between them, solving at 2 again after each divergence, and finds the bound."""
-    engine = Engine(bind_at=2.2, diverge_at=3.0)
-    status, lo, hi = search(engine, 1.0)
-    assert engine.calls[:3] == [1.0, 2.0, 4.0]
-    assert engine.calls[3] == 2.0  # the last converged point, before the next try
-    assert status == "ok"
-    assert lo < 2.2 <= hi
-    assert hi - lo <= BISECT_REL * hi
-    # a divergence below the bound stays a divergence
-    status, lo, hi = search(Engine(bind_at=10.0, diverge_at=5.0), 1.0)
-    assert status == "not_converged"
-    assert 5.0 * (1 - BISECT_REL) <= lo < 5.0
-    assert math.isnan(hi)
-
-
-# ------------------------------------------------------------------- capacity on a feeder
-
-
-def max_voltage_ratio(network: Network, root: Path, targets: VariantTargets, p_w: float) -> float:
-    """The largest phase-to-neutral voltage over the OPF's upper bound (1.10 pu), every DG at
-    ``p_w``, solved on its own compiled network."""
-    kw = {c.element: 0.0 for c in dg_sites(targets)}
-    script = edit_script(Perturbation(0, dg_kw=kw), targets)
-    prepared = prepare_network(network, root=root, edits=script)
-    api = prepared.ctx.api
-    for c in dg_sites(targets):
-        api.Generators.Name(f"dg_{c.name}")
-        api.Generators.kW(p_w / 1e3)
-    assert prepared.ctx.solve().converged
-    model = prepared.model
-    pairs, _, hi = vpn_bounds(model, 0.94, 1.10)
-    positions = prepared.ctx.ynode_positions(n.opendss_node for n in model.nodes)
-    v = prepared.ctx.ynode_voltages()[positions]
-    vn = np.where(pairs[:, 1] == GROUND, 0.0, v[pairs[:, 1]])
-    return float(np.max(np.abs(v[pairs[:, 0]] - vn) / hi))
-
-
-def test_the_capacity_is_the_smallest_that_reaches_the_voltage_bound(
+def test_the_capacity_splits_a_multiple_of_the_nominal_load_equally(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
-    network, root, _ = base
-    cap = dg_capacity(network, targets, 1.10, root=root)
-    assert (cap.status, cap.binding, cap.n_units, cap.ignored) == ("ok", "voltage", 2, ())
-    assert cap.p_max_w is not None
-    assert cap.kw == cap.p_max_w / 1e3
-    assert max_voltage_ratio(network, root, targets, cap.p_max_w) >= 1.0
-    assert max_voltage_ratio(network, root, targets, cap.p_max_w * (1 - 2 * BISECT_REL)) < 1.0
-    assert cap.record() == {
-        "status": "ok", "n_units": 2, "p_max_w": cap.p_max_w, "binding": "voltage",
-        "ignored": [],
-    }  # fmt: skip
+    customers = customers_of(base[2])
+    assert DG().capacity_scale == 1.0
+    for scale in (1.0, 2.5):
+        cap = dg_capacity(targets, customers, scale)
+        assert (cap.status, cap.n_units) == ("ok", 2)
+        assert cap.p_max_w == pytest.approx(scale * DG_FEEDER_VA / 2, rel=1e-12)
+        assert cap.kw == cap.p_max_w / 1e3
+        assert cap.record() == {"status": "ok", "n_units": 2, "p_max_w": cap.p_max_w}
 
 
-def test_a_transformer_rating_binds_when_the_voltage_bound_is_far(
-    base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
-) -> None:
-    network, root, _ = base
-    cap = dg_capacity(network, targets, 1.40, root=root)
-    assert (cap.status, cap.binding) == ("ok", "Transformer.t")
-
-
-def test_a_transformer_above_its_rating_without_dg_is_not_counted(tmp_path: Path) -> None:
-    small = {"master.dss": DG_FEEDER["master.dss"].replace("kVAs=[100 100]", "kVAs=[20 20]")}
-    write_circuit(tmp_path / "src", small)
-    network = Network(id="t/small", source="src", master="master.dss")
-    targets = collect_targets(prepare_network(network, root=tmp_path))
-    cap = dg_capacity(network, targets, 1.10, root=tmp_path)
-    assert (cap.status, cap.binding, cap.ignored) == ("ok", "voltage", ("Transformer.t",))
-
-
-@pytest.mark.parametrize(
-    ("amps", "vmax_pu", "binding", "ignored"),
-    [
-        (60.0, 1.40, "Line.l1", ()),  # the first line carries every unit's export
-        (1.0, 1.10, "voltage", ("Line.l1",)),  # above its ampacity without DG
-    ],
-)
-def test_a_line_ampacity_binds_unless_exceeded_without_dg(
-    base: tuple[Network, Path, PreparedNetwork],
-    targets: VariantTargets,
-    tmp_path: Path,
-    amps: float,
-    vmax_pu: float,
-    binding: str,
-    ignored: tuple[str, ...],
-) -> None:
-    write_circuit(tmp_path / "src", rated_line(DG_FEEDER, "Line.l1", amps))
-    network = Network(id="t/rated", source="src", master="master.dss")
-    cap = dg_capacity(network, collect_targets(prepare_network(network, root=tmp_path)), vmax_pu,
-                      root=tmp_path)  # fmt: skip
-    assert (cap.status, cap.binding, cap.ignored) == ("ok", binding, ignored)
-    unrated = dg_capacity(base[0], targets, vmax_pu, root=base[1])
-    assert cap.p_max_w is not None
-    assert unrated.p_max_w is not None
-    if binding != "voltage":
-        assert cap.p_max_w < unrated.p_max_w  # tighter than the transformer
-    else:
-        assert cap.p_max_w == pytest.approx(unrated.p_max_w, rel=1e-12)  # as without the rating
-
-
-def test_a_search_that_meets_a_divergence_finds_the_capacity(
-    base: tuple[Network, Path, PreparedNetwork],
-    targets: VariantTargets,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The scan started 256 times higher, far past the bound, where the power flow diverges (to
-    voltages of order 1e240 V): the search bisects back from the divergence and finds the
-    capacity of the normal search. A solve warm-started from such a state diverges as well, so
-    the solve after a divergence restarts as in a new context."""
-    network, root, _ = base
-    reference = dg_capacity(network, targets, 1.10, root=root)
-    converged: list[bool] = []
-
-    def far(probe: dg.Probe, scale: float) -> tuple[str, float, float]:
-        def logged(p_w: float, fresh: bool = False) -> tuple[bool, float]:
-            ok, ratio = probe(p_w, fresh)
-            converged.append(ok)
-            return ok, ratio
-
-        return search(logged, 256 * scale)
-
-    monkeypatch.setattr(dg, "search", far)
-    cap = dg_capacity(network, targets, 1.10, root=root)
-    assert converged[:2] == [False, True]  # the first step diverged, the solve at 0 after it not
-    assert (cap.status, cap.binding) == ("ok", "voltage")
-    assert reference.p_max_w is not None
-    assert cap.p_max_w == pytest.approx(reference.p_max_w, rel=2 * BISECT_REL)
-
-
-def test_networks_without_a_capacity_get_a_status(
-    base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets, tmp_path: Path
-) -> None:
-    network, root, _ = base
-    at_bound = dg_capacity(network, targets, 0.95, root=root)  # 1.0 pu exceeds it without DG
-    assert (at_bound.status, at_bound.p_max_w, at_bound.kw) == ("voltage_at_bound", None, None)
+def test_a_network_with_fewer_than_four_loads_gets_no_dg(tmp_path: Path) -> None:
     write_circuit(tmp_path / "src", OPF_LOADS)
-    three = Network(id="t/three", source="src", master="master.dss")
-    three_targets = collect_targets(prepare_network(three, root=tmp_path))
-    cap = dg_capacity(three, three_targets, 1.1, root=tmp_path)
-    assert (cap.status, cap.n_units, cap.p_max_w) == ("no_site", 0, None)
+    prepared = prepare_network(Network(id="t/three", source="src", master="master.dss"),
+                               root=tmp_path)  # fmt: skip
+    cap = dg_capacity(collect_targets(prepared), customers_of(prepared), 1.0)
+    assert (cap.status, cap.n_units, cap.p_max_w, cap.kw) == ("no_site", 0, None, None)
 
 
 # ------------------------------------------------------------------- set-points
@@ -481,8 +311,7 @@ def test_the_load_ramp_scales_dg_too() -> None:
 def test_a_power_flow_dataset_with_dg_records_the_capacity_without_casadi(tmp_path: Path) -> None:
     """``generate`` with DG and without OPF labels, in a fresh process: CasADi is never
     imported; the DG of the feeder are in ``scenarios/der`` at their network's capacity, which
-    the manifest records with its binding limit; the network without a site has none, and its
-    status says why."""
+    the manifest records; the network without a site has none, and its status says why."""
     data = {
         "dataset_name": "dg",
         "networks": {"include": ["t/*"]},
@@ -511,8 +340,8 @@ def test_a_power_flow_dataset_with_dg_records_the_capacity_without_casadi(tmp_pa
     assert done.stdout.strip().splitlines()[-1] == "False"
     networks = {n["network_id"]: n for n in Manifest.load(out).networks}
     dg = networks["t/dg"]["dg"]
-    assert (dg["status"], dg["binding"], dg["n_units"]) == ("ok", "voltage", 2)
-    assert dg["p_max_w"] > 0
+    assert (dg["status"], dg["n_units"]) == ("ok", 2)
+    assert dg["p_max_w"] == pytest.approx(DG_FEEDER_VA / 2, rel=1e-12)
     assert networks["t/lv"]["dg"]["status"] == "no_site"
     der = pq.read_table(out / "scenarios" / "der").to_pylist()
     rows = [r for r in der if r["der_type"] == "dg"]
@@ -523,5 +352,5 @@ def test_a_power_flow_dataset_with_dg_records_the_capacity_without_casadi(tmp_pa
     kw = [json.loads(v["perturbation"]).get("dg_kw") for v in variants]
     assert sum(k is not None for k in kw) == 2  # both variants of t/dg, none of t/lv
     card = (out / "README.md").read_text()
-    assert f"`t/dg` 2 of {dg['p_max_w'] / 1e3:.4g} kW (bound: voltage)" in card
+    assert f"`t/dg` 2 of {dg['p_max_w'] / 1e3:.4g} kW;" in card
     assert "`t/lv` none (no_site)" in card
