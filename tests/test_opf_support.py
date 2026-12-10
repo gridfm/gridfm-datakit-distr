@@ -12,7 +12,11 @@ import pytest
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.io.model_parquet import variant_level_tables
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
-from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones
+from gridfm_datakit_distr.model.ground import (
+    capacitive_zones,
+    conventional_zones,
+    floating_zones,
+)
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.opf.support import (
@@ -89,16 +93,17 @@ def test_a_zone_tied_to_ground_by_a_convention_only_is_covered_and_marked(tmp_pa
     assert {r["bus"] for r in marked if r["ground_by_convention"]} == {"lv", "c"}
 
 
-def test_a_zone_tied_to_ground_by_line_capacitance_only_is_not_covered(tmp_path: Path) -> None:
+def test_a_zone_tied_to_ground_by_line_capacitance_only_is_covered(tmp_path: Path) -> None:
+    """The LV line's capacitance ties the zone to ground: physical, if weak; covered, its voltages
+    to ground labels like any other (not marked as a convention)."""
     model = model_of(tmp_path, MV_LV_FLOATING_CAPACITIVE)
-    assert sorted({model.nodes[i].bus for z in floating_zones(model) for i in z}) == ["c", "lv"]
+    (zone,) = floating_zones(model)
+    assert {model.nodes[i].bus for i in zone} == {"c", "lv"}
     assert conventional_zones(model) == []
-    reason = unsupported_reason(model)
-    assert reason is not None
-    assert reason.startswith("buses tied to ground only through line capacitance")
-    assert "mv2" not in reason  # the MV zone holds the source
+    assert capacitive_zones(model) == [zone]
+    assert unsupported_reason(model) is None
     nodes = variant_level_tables(model)["variants/nodes"].to_pylist()
-    assert not any(r["ground_by_convention"] for r in nodes)  # physical, if weak
+    assert not any(r["ground_by_convention"] for r in nodes)
 
 
 HOUSE = "New Load.house bus1=c.1.4 phases=1 kV=0.23 kW=8 kvar=2 model=1"
@@ -144,6 +149,12 @@ def test_a_dead_section_is_no_zone_grounded_by_convention(tmp_path: Path) -> Non
     (zone,) = floating_zones(model)
     assert {model.nodes[i].bus for i in zone} == {"b2"}
     assert conventional_zones(model) == []
+    # OpenDSS's 1e-12 S at the open conductor ends is no physical shunt either: no transformer
+    # feeds the section, no source reaches it
+    assert capacitive_zones(model) == []
+    assert unsupported_reason(model) == (
+        "buses no source reaches (floating, behind open elements): b2"
+    )
 
 
 def test_a_delta_coil_is_read_on_the_coil_not_the_line(tmp_path: Path) -> None:

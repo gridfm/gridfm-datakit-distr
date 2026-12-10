@@ -24,7 +24,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
-from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_conventional
+from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_fed
 from gridfm_datakit_distr.model.pairs import (
     pair_nominal_v,
     pair_voltages,
@@ -73,20 +73,10 @@ def unsupported_reason(model: ElectricalModel) -> str | None:
     sources = sum(e.enabled and e.element_class == "vsource" for e in model.elements)
     if sources != 1:
         reasons.setdefault(f"{sources} voltage sources, the OPF needs exactly one", [])
-    capacitive = sorted(
-        {
-            model.nodes[i].bus
-            for z in floating_zones(model)
-            if not is_conventional(model, z)
-            for i in z
-        }
-    )
-    if capacitive:  # zones under a numerical convention are covered on phase-to-phase voltages
-        why = (
-            "buses tied to ground only through line capacitance "
-            "(OPF convergence there not established)"
-        )
-        reasons[why] = capacitive
+    dead = sorted({model.nodes[i].bus for z in floating_zones(model) if not is_fed(model, z)
+                   for i in z})  # fmt: skip
+    if dead:
+        reasons["buses no source reaches (floating, behind open elements)"] = dead
     if not reasons:
         return None
     return "; ".join(_listed(why, names) for why, names in reasons.items())

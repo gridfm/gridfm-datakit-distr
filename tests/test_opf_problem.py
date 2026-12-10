@@ -26,6 +26,7 @@ from gridfm_datakit_distr.opf.problem import (
     OPFResult,
     PowerFlowStart,
     _impedance_rows,
+    _zone_rows,
     economic,
 )
 from gridfm_datakit_distr.solve.pf_batch import (
@@ -287,6 +288,37 @@ def test_impedance_rows_change_only_the_source_rows() -> None:
     np.testing.assert_array_equal(a2[keep], a[keep])
     z = np.linalg.inv(ys)
     np.testing.assert_allclose(a2[src] + 1j * a2[n + src], z @ (a[src] + 1j * a[n + src]))
+
+
+def test_zone_rows_write_the_common_mode_error_of_a_zone() -> None:
+    """Nodes 1, 3, 4 form a zone of series admittances with small shunts, tied to node 0 by a
+    transformer-like coupling, on two bases: its first row becomes the net current over the
+    common-mode self-admittance, where the series terms cancel, so that a common-mode shift of
+    the zone moves that row by the shift itself (pu of node 1's base); every other row stays."""
+    rng = np.random.default_rng(1)
+    n, zone = 5, np.array([1, 3, 4])
+    vb = np.array([400.0, 230.0, 400.0, 230.0, 460.0])  # bases differ in the zone
+    y = np.zeros((n, n), dtype=complex)
+    for i, j in [(1, 3), (3, 4), (1, 4)]:
+        ys = complex(*rng.uniform(10, 50, 2))
+        y[np.ix_([i, j], [i, j])] += ys * np.array([[1, -1], [-1, 1]])
+    y[zone, zone] += 1j * rng.uniform(1e-4, 2e-4, 3)  # cable charging
+    y[np.ix_([0, 1], [0, 1])] += 1e-6 * np.array([[1, -1], [-1, 1]])  # anti-float coupling
+    y_pu = vb[:, None] * y * vb[None, :] / 1e3
+    devices = rng.normal(size=(2 * n, 3))
+    a = sp.csr_matrix(np.hstack([np.block([[y_pu.real, -y_pu.imag], [y_pu.imag, y_pu.real]]),
+                                 devices]))  # fmt: skip
+    a2 = _zone_rows(a, [zone], vb, n).toarray()
+    rows = [1, n + 1]
+    np.testing.assert_array_equal(np.delete(a2, rows, axis=0), np.delete(a.toarray(), rows, axis=0))
+    w = vb[1] / vb[zone]
+    shift = np.zeros(a.shape[1])
+    shift[zone] = 1e-5 * w  # 1e-5 pu of node 1's base on every node of the zone
+    moved = a2[1] @ shift + 1j * (a2[n + 1] @ shift)
+    assert abs(moved) == pytest.approx(1e-5, rel=1e-9)
+    zone_columns = np.r_[zone, n + zone]
+    assert np.abs(a2[np.ix_(rows, zone_columns)]).max() < 1.0  # no series term left
+    assert np.abs(a.toarray()[np.ix_(zone, zone_columns)]).max() > 1e3
 
 
 def grounded_case(root: Path, reactor: str, four_wire: bool) -> Case:

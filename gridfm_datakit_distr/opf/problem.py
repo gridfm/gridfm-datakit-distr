@@ -13,7 +13,10 @@ minus its power. Constraints:
   admittance and ideal voltages (:class:`Source`). The rows of the source nodes are multiplied by
   ``Z_s = Y_s^-1`` (:func:`_impedance_rows`): ``E - V - Z_s I = 0``, the same equations with
   coefficients of order 1, where a stiff ``Y_s`` would turn a power-flow solution's rounding into
-  residuals far above the solver's tolerance;
+  residuals far above the solver's tolerance. In a zone tied to ground only through physical
+  shunts (:func:`~gridfm_datakit_distr.model.ground.capacitive_zones`, IEEE 37 behind its
+  delta-delta substation) one row is the zone's net current (:func:`_zone_rows`), so that its
+  weakly held common-mode voltage meets the tolerance too;
 - each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
   wye, delta, one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
   constant power (a storage unit's: minus its set-point), the control's ``p + jq``;
@@ -60,6 +63,7 @@ import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.ground import capacitive_zones
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, negative_sequence
 from gridfm_datakit_distr.opf.support import (
@@ -342,6 +346,8 @@ class OPFProblem:
              [y.imag, y.real, None, cl, None, -cg, None]]
         )  # fmt: skip
         a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
+        # b stays: a floating zone holds no source node, so its rows of b are zero
+        a_kcl = _zone_rows(a_kcl, capacitive_zones(model), vb, n)
         grounded = self._grounded
         keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
         return a_kcl[keep], b[:, keep]
@@ -598,6 +604,41 @@ def _impedance_rows(
     t = sp.diags(keep, format="csr") + sp.csr_matrix(
         (block.ravel(), (np.repeat(rows, k), np.tile(rows, k))), shape=(2 * n, 2 * n)
     )
+    return sp.csr_matrix(t @ a)
+
+
+def _zone_rows(
+    a: sp.csr_matrix, zones: Sequence[Sequence[int]], vb: FloatArray, n: int
+) -> sp.csr_matrix:
+    """The KCL matrix ``a`` (real form, as :func:`_impedance_rows`) with the rows of each zone's
+    first node ``k`` replaced by the zone's net current, the sum of its rows in amperes (weights
+    ``vb[k] / vb[i]``), over its common-mode self-admittance ``y_cm`` (the net current of a unit
+    shift of every voltage of the zone): the row's residual is the zone's common-mode voltage
+    error, per unit of ``vb[k]``. An invertible row operation: the same solutions.
+
+    In a :func:`~gridfm_datakit_distr.model.ground.capacitive_zones` zone the common mode hangs
+    on a weak shunt alone. Ipopt scales each row down to a largest gradient of 100 and asks the
+    scaled rows to meet its tolerance, so a KCL row of coefficients up to 7.8e4 (IEEE 37, power
+    base 100 kVA) does not see a common-mode shift below 2.6e-6 pu; such residuals moved the
+    common mode by up to 9e-6 pu, beyond the verification's 1e-6. In the net-current row series
+    admittances and two-node device branches cancel, and over ``y_cm`` (0.067 pu there) its
+    tolerance bounds the common-mode error at 1e-9 pu, however weak the shunt (up to the
+    rounding of the series terms that cancel)."""
+    if not zones:
+        return a
+    keep = np.ones(2 * n)
+    rows, cols, vals = [], [], []
+    for zone in zones:
+        z = np.asarray(zone, dtype=np.int64)
+        k = int(z[0])
+        w = vb[k] / vb[z]  # amperes and volts on k's base
+        y_cm = w @ (a[z][:, z] + 1j * a[n + z][:, z]).toarray() @ w
+        keep[[k, n + k]] = 0.0
+        rows += [np.full(z.size, k), np.full(z.size, n + k)]
+        cols += [z, n + z]
+        vals += [w / abs(y_cm)] * 2
+    data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
+    t = sp.diags(keep, format="csr") + sp.csr_matrix(data, shape=(2 * n, 2 * n))
     return sp.csr_matrix(t @ a)
 
 

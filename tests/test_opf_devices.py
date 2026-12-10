@@ -9,12 +9,16 @@ from typing import Any
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.ground import capacitive_zones
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
+from gridfm_datakit_distr.opf import problem as opf_problem
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     OPFProblem,
@@ -200,6 +204,61 @@ def test_a_zone_grounded_by_convention_is_bounded_and_verified_phase_to_phase(
     assert result.status == SOLVED
     check = verify(case.prepared.ctx, model, case.problem.bounds, result)
     assert check.verified, check.reason
+
+
+CABLE = (
+    "New Line.cab bus1=x.1.2.3 bus2=y.1.2.3 phases=3 r1=0.1 x1=0.08 r0=0.4 x0=0.3 c1=250 c0=150\n"
+    "~ length=0.1 units=km\n"
+)
+DELTA_DELTA_CABLE = {
+    "master.dss": DELTA_DELTA["master.dss"]
+    .replace("New Load.x bus1=x.", CABLE + "New Load.x bus1=y.")
+    .replace("New Generator.pv_x bus1=x.", "New Generator.pv_x bus1=y.")
+}
+"""IEEE 37 in small: behind the delta-delta transformer a 100 m cable feeds the load and the PV
+unit, and its capacitance, not a convention, ties the zone to ground."""
+
+
+def ipopt_sees(problem: OPFProblem, zone: list[int]) -> float:
+    """The smallest common-mode shift of ``zone`` (pu) that Ipopt's convergence test sees in the
+    KCL rows: its tolerance 1e-9 over the largest change of a row per unit shift, each row
+    scaled as Ipopt's gradient-based scaling does (largest gradient 100)."""
+    n_x = problem._solver.size1_in("x0")
+    costs = economic(len(problem.pv_names))
+    par = problem.parameters(1.0, 0.0, None, costs.c1, costs.c2)
+    jac = sp.csr_matrix(problem._solver.get_function("nlp_jac_g")(np.zeros(n_x), par)[1].sparse())
+    kcl = jac[: 2 * problem._n - 2 * problem._grounded.size]
+    shift = np.zeros(n_x)
+    shift[zone] = 1.0  # the real parts of the zone's voltages, one base
+    peak = np.asarray(abs(kcl).max(axis=1).todense()).ravel()
+    seen = np.abs(kcl @ shift) * np.minimum(1.0, 100.0 / np.where(peak > 0, peak, 1.0))
+    return 1e-9 / float(seen.max())
+
+
+def test_a_capacitive_zone_is_bounded_and_verified_to_ground(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a zone the cable's capacitance ties to ground the voltages to ground are labels: bounded
+    phase to ground and verified as they are. Its net-current row lets Ipopt see a common-mode
+    error of 1e-9 pu; its KCL rows alone, scaled by their series admittances, see none below
+    1e-5 pu, ten times the verification's tolerance."""
+    case = build(tmp_path / "rows", DELTA_DELTA_CABLE)
+    model = case.prepared.model
+    zone = sorted(n.idx for n in model.nodes if n.bus in ("x", "y"))
+    assert unsupported_reason(model) is None
+    assert capacitive_zones(model) == [zone]
+    assert case.problem.conventional == []  # no common mode removed in the verification
+    at_zone = np.isin(case.problem.pairs[:, 0], zone)
+    assert np.all(case.problem.pairs[at_zone, 1] == GROUND)
+    assert ipopt_sees(case.problem, zone) <= np.sqrt(2.0) * 1e-9  # real and imaginary rows
+    result = solve(case, [20e3])
+    assert result.status == SOLVED
+    check = verify(case.prepared.ctx, model, case.problem.bounds, result)
+    assert check.verified, check.reason
+    assert check.max_dv_pu <= TOLERANCE_PU
+    monkeypatch.setattr(opf_problem, "_zone_rows", lambda a, *_: a)
+    plain = build(tmp_path / "plain", DELTA_DELTA_CABLE)
+    assert ipopt_sees(plain.problem, zone) > 1e-5
 
 
 def test_the_gap_ignores_a_common_mode_shift_only() -> None:

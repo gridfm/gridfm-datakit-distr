@@ -12,7 +12,9 @@ told apart by where that shunt comes from:
   bus 610: 6.5e-7 S). The voltage to ground there is not a label; voltage differences are.
 - *capacitive*: lines or other elements carry a shunt to ground (cable capacitance; behind IEEE
   37's delta-delta substation 8.7e-4 S, against 2.6e-6 S of anti-float terms): physical, weakly
-  coupled.
+  coupled. The voltage to ground there is a label, bounded and verified as at any bus; the OPF
+  writes the zone's net current as its own row to hold its common mode to the tolerance
+  (``opf.problem._zone_rows``).
 """
 
 from __future__ import annotations
@@ -70,6 +72,22 @@ def is_conventional(model: ElectricalModel, zone: list[int]) -> bool:
 def conventional_zones(model: ElectricalModel) -> list[list[int]]:
     """The floating zones whose voltage to ground only a numerical convention sets."""
     return [z for z in floating_zones(model) if is_conventional(model, z)]
+
+
+def capacitive_zones(model: ElectricalModel) -> list[list[int]]:
+    """The floating zones whose voltage to ground physical shunts set (see module doc)."""
+    return [z for z in floating_zones(model) if is_fed(model, z) and not is_conventional(model, z)]
+
+
+def is_fed(model: ElectricalModel, zone: list[int]) -> bool:
+    """Whether a transformer winding has a node in ``zone``. Only transformers couple zones
+    (galvanic links merge them), so a floating zone without one is a section no source reaches,
+    behind open elements: OpenDSS's 1e-12 S at each open conductor end is all that ties it."""
+    inside = set(zone)
+    return any(
+        e.enabled and e.element_class == "transformer" and inside.intersection(e.local_nodes())
+        for e in model.elements
+    )
 
 
 def tied_to_ground(element: Element) -> list[bool]:
