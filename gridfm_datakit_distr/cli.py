@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
@@ -410,3 +410,97 @@ def export_posseq(
     if errors:
         typer.echo(f"error: {errors} views raised; see posseq_scenarios.parquet", err=True)
         raise typer.Exit(1)
+
+
+@app.command()
+def splits(
+    dataset: DatasetArg,
+    regime: Annotated[
+        str,
+        typer.Option(
+            "--regime",
+            help="in_distribution, held_out_variants, held_out_feeders, held_out_source, wiring "
+            "or der_bin.",
+        ),
+    ] = "in_distribution",
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out", help="Write the split table to this Parquet file (default: counts only)."
+        ),
+    ] = None,
+    task: Annotated[
+        str,
+        typer.Option(
+            "--task", help="Keep the scenarios labelled for pf (converged) or opf (OPF label)."
+        ),
+    ] = "pf",
+    all_scenarios: Annotated[
+        bool, typer.Option("--all-scenarios", help="Keep every scenario, labelled or not.")
+    ] = False,
+    fractions: Annotated[
+        tuple[float, float, float],
+        typer.Option(
+            "--fractions",
+            help="Train, val and test shares of in_distribution, held_out_variants and "
+            "held_out_feeders.",
+        ),
+    ] = (0.70, 0.15, 0.15),
+    test_source: Annotated[
+        str | None,
+        typer.Option("--test-source", help="held_out_source: the catalog source tested."),
+    ] = None,
+    test_wiring: Annotated[
+        str,
+        typer.Option("--test-wiring", help="wiring: explicit (four-wire) or kron is tested."),
+    ] = "explicit",
+    test_der_min: Annotated[
+        float, typer.Option("--test-der-min", help="der_bin: lowest PV share tested.")
+    ] = 0.5,
+    test_der_max: Annotated[
+        float, typer.Option("--test-der-max", help="der_bin: highest PV share tested.")
+    ] = 1.0,
+    val_fraction: Annotated[
+        float,
+        typer.Option(
+            "--val-fraction",
+            help="held_out_source, wiring, der_bin: val's share outside the test set.",
+            show_default="0.15/0.85",
+        ),
+    ] = 0.15 / 0.85,
+    val_by: Annotated[
+        str,
+        typer.Option(
+            "--val-by", help="held_out_source, wiring: keep each network or variant in train/val."
+        ),
+    ] = "network",
+) -> None:
+    """Split the scenarios of a dataset into train, val and test (docs/manual/evaluation.md) and
+    print the counts; --out writes the split table."""
+    from gridfm_datakit_distr.evaluation.splits import make_splits, split_counts, write_splits
+
+    _require_dataset(dataset)
+    options: dict[str, Any] = {  # strings: make_splits checks their values (ValueError)
+        "regime": regime,
+        "fractions": fractions,
+        "test_source": test_source,
+        "test_wiring": test_wiring,
+        "test_der_min": test_der_min,
+        "test_der_max": test_der_max,
+        "val_fraction": val_fraction,
+        "val_by": val_by,
+        "task": task,
+        "only_labelled": not all_scenarios,
+    }
+    try:
+        table = make_splits(dataset, **options)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    except FileNotFoundError as exc:  # opf/opf_meta: a dataset without OPF labels
+        typer.echo(f"error: no table {exc}", err=True)
+        raise typer.Exit(2) from exc
+    counts = ", ".join(f"{name} {n}" for name, n in split_counts(table).items())
+    typer.echo(f"{regime} ({task}): {counts} of {table.num_rows} scenarios")
+    if out is not None:
+        typer.echo(f"splits: {write_splits(table, out)}")

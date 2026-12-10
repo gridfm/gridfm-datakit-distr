@@ -14,6 +14,7 @@ extra is installed, or uv removes it).
 | [`stats`](#stats) | statistics of a dataset |
 | [`croissant`](#croissant) | write (and optionally validate) a dataset's Croissant metadata |
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
+| [`splits`](#splits) | split a dataset's scenarios into train, val and test |
 
 **Exit codes.** 0: done. 2: invalid input (config, unknown id, not a dataset, missing extra).
 1: the work failed (a download, a check, a unit). An unexpected exception prints a traceback.
@@ -141,3 +142,33 @@ it ([Outputs §7.2](outputs.md#72-positive-sequence-export-export-posseq-not-sto
 `--network` exports only that network (repeatable); `--processes` builds that many variants at a
 time (default 1). A network with failed or unfinished units is refused (exit 2): resume `generate`
 or leave it out with `--network`. Exit 1 if a view raised an error.
+
+## `splits`
+
+`splits DATASET [options]` assigns every scenario of the dataset to `train`, `val` or `test` under
+a regime and prints the counts ([Evaluation](evaluation.md#splits): the regimes, the hash, the
+split table). It writes nothing unless given `--out FILE`, which also writes the split table there
+(Parquet, `read_splits` reads it; parent directories created, an existing file replaced).
+
+| Option | Effect |
+|---|---|
+| `--regime NAME` | `in_distribution` (default), `held_out_variants`, `held_out_feeders`, `held_out_source`, `wiring` or `der_bin` |
+| `--out FILE` | write the split table to `FILE` |
+| `--task TASK` | keep the scenarios with a converged power flow (`pf`, the default) or with an OPF label (`opf`) |
+| `--all-scenarios` | keep every scenario, labelled or not |
+| `--fractions TRAIN VAL TEST` | shares of `in_distribution`, `held_out_variants` and `held_out_feeders` (default `0.70 0.15 0.15`) |
+| `--test-source SOURCE` | `held_out_source`: the catalog source of the test set (required) |
+| `--test-wiring WIRING` | `wiring`: the networks whose neutral representation is `explicit` (default) or `kron` are the test set |
+| `--test-der-min X`, `--test-der-max X` | `der_bin`: the PV-share bin of the test set (default 0.5 and 1.0) |
+| `--val-fraction X` | `held_out_source`, `wiring`, `der_bin`: the share of val outside the test set (default 0.15/0.85) |
+| `--val-by GROUP` | `held_out_source`, `wiring`: train and val keep each `network` (default) or each `variant` together |
+
+```bash
+gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants  # counts only
+gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants \
+    --out data/ieee13_small/splits/held_out_variants.parquet
+```
+
+It prints `<regime> (<task>): train N, val N, test N of N scenarios`, then `splits: FILE` when it
+wrote one. Exit 2 on an invalid option and on `--task opf` for a dataset without OPF labels
+(no `opf/opf_meta`; `--all-scenarios` does not read it).

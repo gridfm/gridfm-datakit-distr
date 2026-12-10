@@ -69,6 +69,9 @@ A split table has one row per scenario, sorted by key:
 
 `write_splits` and `read_splits` check this schema.
 
+The command line makes the same tables: `gridfm_datakit_distr splits DATASET --regime REGIME`
+prints the counts, and `--out FILE` also writes the table ([Command-line reference](cli.md#splits)).
+
 ## Power-flow metrics
 
 `evaluate_pf_scenario` compares predicted node voltages (complex, V, in the order of the

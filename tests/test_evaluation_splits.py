@@ -23,6 +23,7 @@ from gridfm_datakit_distr.evaluation import (
     write_splits,
 )
 from gridfm_datakit_distr.evaluation.splits import REGIMES, bucket
+from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.model.ids import scenario_id
 
 NETWORKS = {  # network_id -> (source, neutral_representation)
@@ -47,7 +48,8 @@ def write_dataset(
     root: Path, networks: dict[str, tuple[str, str]], n_scenarios: int = N_SCENARIOS
 ) -> Path:
     """The tables the splits read, for ``networks`` (indexed in id order, as the generator does):
-    every 7th scenario without a power-flow label, OPF statuses cycling over labelled and not."""
+    every 7th scenario without a power-flow label, OPF statuses cycling over labelled and not; and
+    a manifest, for the command line."""
     ids = sorted(networks)
     catalog = pa.table(
         {
@@ -80,6 +82,7 @@ def write_dataset(
     ):
         (root / name).mkdir(parents=True)
         pq.write_table(table, root / name / "part-0.parquet")
+    Manifest(root=root, config={}, config_hash="", versions={}).save()
     return root
 
 
@@ -305,6 +308,105 @@ def test_a_generated_dataset_splits(tmp_path: Path) -> None:
         assert set(table.column("scenario_id").to_pylist()) == converged, regime
     wiring = make_splits(root, "wiring")
     assert {r["network_id"] for r in rows(wiring) if r["split"] == "test"} == {"t/feeder"}
+
+
+# ----------------------------------------------------------------------------- command line
+
+
+def cli(*args: str | Path) -> Any:
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    return CliRunner().invoke(app, ["splits", *map(str, args)])
+
+
+CLI_CASES: list[tuple[list[str], dict[str, Any]]] = [  # options -> make_splits keywords
+    ([], {}),
+    (["--regime", "held_out_variants", "--fractions", "0.6", "0.1", "0.3"],
+     {"regime": "held_out_variants", "fractions": (0.6, 0.1, 0.3)}),
+    (["--regime", "held_out_feeders"], {"regime": "held_out_feeders"}),
+    (["--regime", "held_out_source", "--test-source", "edp", "--val-by", "variant",
+      "--val-fraction", "0.3"],
+     {"regime": "held_out_source", "test_source": "edp", "val_by": "variant",
+      "val_fraction": 0.3}),
+    (["--regime", "wiring", "--test-wiring", "kron"], {"regime": "wiring", "test_wiring": "kron"}),
+    (["--regime", "der_bin", "--test-der-min", "0", "--test-der-max", "0.4"],
+     {"regime": "der_bin", "test_der_min": 0.0, "test_der_max": 0.4}),
+    (["--task", "opf"], {"task": "opf"}),
+    (["--all-scenarios"], {"only_labelled": False}),
+    (["--regime", "der_bin", "--task", "opf", "--all-scenarios"],
+     {"regime": "der_bin", "task": "opf", "only_labelled": False}),
+]  # fmt: skip
+
+
+def test_the_command_covers_every_regime() -> None:
+    assert {kwargs.get("regime", "in_distribution") for _, kwargs in CLI_CASES} == set(REGIMES)
+    shown = cli("--help")
+    assert shown.exit_code == 0
+    assert all(regime in shown.output for regime in REGIMES)
+
+
+@pytest.mark.parametrize(("args", "kwargs"), CLI_CASES)
+def test_the_command_prints_the_counts_and_writes_the_table(
+    dataset: Path, tmp_path: Path, args: list[str], kwargs: dict[str, Any]
+) -> None:
+    """Without --out it prints the counts and writes nothing; with it, it also writes the table
+    of make_splits."""
+    expected = make_splits(dataset, **kwargs)
+    c = split_counts(expected)
+    counts = (
+        f"train {c['train']}, val {c['val']}, test {c['test']} of {expected.num_rows} scenarios"
+    )
+    preview = cli(dataset, *args)
+    assert preview.exit_code == 0, preview.output
+    assert preview.output.endswith(f"{counts}\n")
+    assert list(tmp_path.iterdir()) == []
+    out = tmp_path / "splits" / "s.parquet"
+    written = cli(dataset, "--out", out, *args)
+    assert written.exit_code == 0, written.output
+    assert written.output == f"{preview.output}splits: {out}\n"
+    assert read_splits(out).equals(expected)
+
+
+@pytest.mark.parametrize(
+    ("args", "match"),
+    [
+        (["--regime", "random"], "unknown split regime"),
+        (["--fractions", "0.5", "0.5", "0.5"], "fractions"),
+        (["--fractions", "0.5", "0.5"], "--fractions"),
+        (["--regime", "held_out_source"], "test_source"),
+        (["--regime", "held_out_source", "--test-source", "nowhere"], "test_source"),
+        (["--regime", "wiring", "--test-wiring", "mixed"], "test_wiring"),
+        (["--regime", "der_bin", "--test-der-min", "0.8", "--test-der-max", "0.2"],
+         "test_der_min"),
+        (["--val-fraction", "1.5"], "val_fraction"),
+        (["--val-by", "bus"], "val_by"),
+        (["--task", "se"], "task"),
+        (["--test-der-min", "x"], "--test-der-min"),
+    ],
+)  # fmt: skip
+def test_invalid_options_exit_2(dataset: Path, tmp_path: Path, args: list[str], match: str) -> None:
+    out = tmp_path / "s.parquet"
+    result = cli(dataset, "--out", out, *args)
+    assert result.exit_code == 2, result.output
+    assert match in result.output
+    assert not out.exists()
+
+
+def test_the_command_needs_a_dataset_and_its_labels(tmp_path: Path) -> None:
+    result = cli(tmp_path)
+    assert result.exit_code == 2
+    assert "is not a dataset" in result.output
+    root = write_dataset(tmp_path / "pf_only", NETWORKS)
+    for part in (root / "opf" / "opf_meta").iterdir():
+        part.unlink()
+    (root / "opf" / "opf_meta").rmdir()
+    result = cli(root, "--task", "opf")
+    assert result.exit_code == 2
+    assert "no table" in result.output
+    assert "opf_meta" in result.output
+    assert cli(root, "--task", "opf", "--all-scenarios").exit_code == 0
 
 
 def test_the_evaluation_imports_no_engine() -> None:
