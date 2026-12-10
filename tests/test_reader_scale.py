@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -12,6 +14,7 @@ from gridfm_datakit_distr.io.model_parquet import YPRIM_STATE
 from gridfm_datakit_distr.io.reader import (
     DatasetReader,
     VariantTables,
+    node_voltages,
     read_table,
     read_table_or_none,
 )
@@ -86,6 +89,20 @@ def test_part_keys_round_trip() -> None:
     assert parse_part_key(Path(f"part-{part_key(0, 1, 42)}.parquet")) == (0, 1, 42)
 
 
+def test_node_voltages_take_one_block_per_scenario_in_node_order() -> None:
+    def part(sids: list[int], idx: list[int]) -> pa.Table:
+        v = np.arange(len(sids), dtype=np.float64)
+        return pa.table({"scenario_id": sids, "node_idx": idx, "v_re": v, "v_im": -v})
+
+    sids, v = node_voltages(part([7, 7, 3, 3], [0, 1, 0, 1]), 2, "p")
+    assert sids.tolist() == [7, 3]
+    assert np.array_equal(v, np.array([[0, 1 - 1j], [2 - 2j, 3 - 3j]]))
+    for bad in (part([7, 7, 3], [0, 1, 0]), part([7, 7, 3, 3], [1, 0, 0, 1]),
+                part([7, 3, 3, 7], [0, 1, 0, 1])):  # fmt: skip
+        with pytest.raises(ValueError, match=r"^p: "):
+            node_voltages(bad, 2, "p")
+
+
 def test_a_missing_table_reads_as_none_and_creates_nothing(tmp_path: Path) -> None:
     assert read_table_or_none(tmp_path / "scenarios" / "scenario_meta") is None
     with pytest.raises(FileNotFoundError):
@@ -102,7 +119,7 @@ def test_the_model_of_a_scenario_at_its_state(dataset: Path) -> None:
     for sc in r.scenarios(ids):
         key = sc.variant.part_key
         states = read_states(dataset, YPRIM_STATE, key=key)
-        expected = VariantTables(dataset, key, sc.variant.variant_id, states).model(sc.state_id)
+        expected = VariantTables(dataset, key).model(sc.state_id)
         model = r.state_model(sc)
         assert model == expected
         assert r.state_model(sc) is model

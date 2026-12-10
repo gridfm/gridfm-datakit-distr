@@ -12,12 +12,12 @@ import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.io import reader
 from gridfm_datakit_distr.io.model_parquet import YPRIM_STATE
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.extraction import build_plan
 from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
-from gridfm_datakit_distr.views import stored
 from gridfm_datakit_distr.views.stored import PosSeqSettings, VariantStore
 from tests.test_executor import CONFIG, catalog
 
@@ -76,11 +76,14 @@ def test_the_store_reads_the_state_yprims_of_its_variant_only(
         read.append(table)
         return table
 
-    monkeypatch.setattr(stored, "read_states", spy)
+    monkeypatch.setattr(reader, "read_states", spy)
     found = 0
     for i in (0, 1):
         for k in (0, 1):
             store = VariantStore(out, i, k, PosSeqSettings.from_config(cfg))
+            state = store.first_state()
+            assert state is not None
+            store.at_state(state)  # the first state asked for reads the variant's state Yprims
             table = read.pop()  # None: a variant without tap-dependent elements has no file
             if table is not None:
                 assert set(table.column("variant_id").to_pylist()) == {store.variant_id}

@@ -19,7 +19,7 @@ import pytest
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.reader import DatasetReader, VariantTables
-from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key, read_states
+from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
@@ -160,7 +160,6 @@ def test_the_state_admittance_is_assembled_from_its_yprims(dataset: Path) -> Non
     Yprims, the state's tap-dependent ones), assembled once per state: the scenarios of a state
     share it. t/reg's settled taps give states of different matrices."""
     reader = DatasetReader(dataset)
-    yprim_state = read_states(dataset, "states/yprim_state")
     held: dict[str, Any] = {}
     reg: dict[str, Any] = {}
     for sc in reader.scenarios(reader.meta.column("scenario_id").to_pylist()):
@@ -169,7 +168,8 @@ def test_the_state_admittance_is_assembled_from_its_yprims(dataset: Path) -> Non
             continue
         assert sc.y_state is held.setdefault(sc.state_id, sc.y_state)
         i, k, _ = split_scenario_id(sc.scenario_id)
-        stored = VariantTables(dataset, part_key(i, k), sc.variant.variant_id, yprim_state)
+        stored = VariantTables(dataset, part_key(i, k))
+        assert stored.variant_id == sc.variant.variant_id
         assert (sc.y_state != stored.model(sc.state_id).ybus()).nnz == 0, sc.state_id
         if sc.variant.variant_id == "t/reg/v0000":
             reg[sc.state_id] = sc.y_state
@@ -181,16 +181,16 @@ def test_a_variant_is_read_once_for_its_states(
     dataset: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``variant`` then ``state_model`` of its scenarios: one ``VariantTables`` and one read of
-    ``variants/nodes`` per variant, and the same models as a ``VariantTables`` given the states."""
+    ``variants/nodes`` per variant, and the same models as a new ``VariantTables``."""
     from gridfm_datakit_distr.io import reader as reader_module
 
     built: Counter[str] = Counter()
     nodes: Counter[str] = Counter()
     real_init, real_part = reader_module.VariantTables.__init__, reader_module._part
 
-    def init(self: VariantTables, root: Path, key: str, variant_id: str, *args: Any) -> None:
-        built[variant_id] += 1
-        real_init(self, root, key, variant_id, *args)
+    def init(self: VariantTables, root: Path, key: str) -> None:
+        built[key] += 1
+        real_init(self, root, key)
 
     def part(root: Path, table: str, key: str) -> Any:
         nodes[key] += table == "variants/nodes"
@@ -204,15 +204,13 @@ def test_a_variant_is_read_once_for_its_states(
     for sc in scenarios:
         model = reader.state_model(sc)
         assert model is reader.state_model(sc)
-    variants = {sc.variant.variant_id for sc in scenarios}
+    variants = {sc.variant.part_key for sc in scenarios}
     assert len(variants) >= 2
     assert dict(built) == dict.fromkeys(variants, 1)
     assert sorted(nodes.values()) == [1] * len(variants)
     monkeypatch.undo()
-    yprim_state = read_states(dataset, "states/yprim_state")
     for sc in scenarios:
-        key = sc.variant.part_key
-        expected = VariantTables(dataset, key, sc.variant.variant_id, yprim_state)
+        expected = VariantTables(dataset, sc.variant.part_key)
         assert (reader.state_model(sc).ybus() != expected.model(sc.state_id).ybus()).nnz == 0
 
 

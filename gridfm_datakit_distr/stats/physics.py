@@ -41,9 +41,9 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.manifest import atomic_write_text
-from gridfm_datakit_distr.io.model_parquet import NODES, YPRIM_STATE
-from gridfm_datakit_distr.io.reader import StatePlanCache, VariantTables
-from gridfm_datakit_distr.io.writer import parse_part_key, part_key, read_states
+from gridfm_datakit_distr.io.model_parquet import NODES
+from gridfm_datakit_distr.io.reader import StatePlanCache, VariantTables, node_voltages, read_table
+from gridfm_datakit_distr.io.writer import parse_part_key, part_key
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import ExtractionPlan
@@ -204,10 +204,7 @@ class _Rows:
 
 
 def _variant(root: Path, i: int, k: int) -> _Variant:
-    key = part_key(i, k)
-    variants = pq.read_table(root / "variants" / "variants" / f"part-{key}.parquet")
-    variant_id = str(variants.column("variant_id")[0].as_py())
-    stored = VariantTables(root, key, variant_id, read_states(root, YPRIM_STATE, key=key))
+    stored = VariantTables(root, part_key(i, k))
     model = stored.model()  # buses, conductors and nominal voltages: the same at every state
     conductor = np.array([n.conductor for n in model.nodes])
     by_bus: dict[str, dict[str, int]] = {}
@@ -296,7 +293,9 @@ def physics(root: Path, vmin: float, vmax: float) -> dict[str, NetworkStats]:
     currents are recomputed as Yprim · V from the stored tables (they need not be stored)."""
     networks = {
         int(r["network_idx"]): str(r["network_id"])
-        for r in pq.read_table(root / "catalog" / "networks.parquet").to_pylist()
+        for r in read_table(
+            root / "catalog" / "networks", columns=["network_idx", "network_id"]
+        ).to_pylist()
     }
     stats: dict[str, NetworkStats] = {}
     current: _Variant | None = None
@@ -332,18 +331,10 @@ def _add_chunk(
     vmax: float,
 ) -> None:
     nodes = pq.read_table(nodes_part)
-    n_nodes = m.nominal_v.size
     if nodes.num_rows == 0:
         return
-    if nodes.num_rows % n_nodes:
-        raise ValueError(f"{nodes_part}: {nodes.num_rows} rows for {n_nodes} nodes")
-    n_scen = nodes.num_rows // n_nodes
-    idx = nodes.column("node_idx").to_numpy().reshape(n_scen, n_nodes)
-    if not (idx == np.arange(n_nodes)).all():
-        raise ValueError(f"{nodes_part}: rows are not in node order per scenario")
-    v = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
-    v = v.reshape(n_scen, n_nodes)
-    sids = nodes.column("scenario_id").to_numpy().reshape(n_scen, n_nodes)[:, 0]
+    sids, v = node_voltages(nodes, m.nominal_v.size, nodes_part)
+    n_scen = sids.size
     vm = np.abs(pair_voltages(v, m.pairs)) / m.pair_nominal
     s.scenarios += n_scen
     out_of_band = np.zeros(n_scen, dtype=bool)

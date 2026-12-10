@@ -18,7 +18,6 @@ from gridfm_datakit_distr.evaluation import (
     evaluate_pf_scenario,
 )
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, VariantTables
-from gridfm_datakit_distr.io.writer import read_states
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, phase_neutral_pairs
 from gridfm_datakit_distr.opf.support import transformer_loading
@@ -51,9 +50,7 @@ def scenarios(root: Path, network: str) -> list[ScenarioData]:
 
 
 def state_model(root: Path, sc: ScenarioData) -> ElectricalModel:
-    key = sc.variant.part_key
-    states = read_states(root, "states/yprim_state", key=key)
-    return VariantTables(root, key, sc.variant.variant_id, states).model(sc.state_id)
+    return VariantTables(root, sc.variant.part_key).model(sc.state_id)
 
 
 def evaluate(

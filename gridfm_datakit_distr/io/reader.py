@@ -129,20 +129,16 @@ def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
 class VariantTables:
     """A variant's model rebuilt from its stored tables, at any of its network states."""
 
-    def __init__(
-        self, root: Path, key: str, variant_id: str, yprim_state: pa.Table | None = None
-    ) -> None:
-        """``key``: the variant's part key (:func:`part_key`); ``yprim_state``: the variant's
-        ``states/yprim_state`` (:func:`read_states`), None to read it from ``root`` when a state
-        is first asked for."""
-        self.root, self.key, self.variant_id = root, key, variant_id
+    def __init__(self, root: Path, key: str) -> None:
+        """``key``: the variant's part key (:func:`part_key`); its ``states/yprim_state`` rows
+        are read when a state is first asked for."""
+        self.root, self.key = root, key
         self.tables = {name: _part(root, name, key) for name in VARIANT_TABLES}
+        self.variant_id = str(self.tables[VARIANTS].column("variant_id")[0].as_py())
         self._base: ElectricalModel | None = None
-        self._states_read = yprim_state is not None
+        self._states_read = False
         self._state_rows: dict[str, pa.Table] | None = None
         """Each state's ``states/yprim_state`` rows; None until read, or with none stored."""
-        if yprim_state is not None:
-            self._state_rows = self._rows_of(yprim_state)
 
     def _rows_of(self, yprim_state: pa.Table) -> dict[str, pa.Table]:
         # cut once per variant: filtering per state is quadratic
@@ -194,6 +190,23 @@ class StatePlanCache:
             self._first = build_plan(model)
             return model, self._first
         return model, self._first.at_state(model)
+
+
+def node_voltages(
+    nodes: pa.Table, n_nodes: int, where: object
+) -> tuple[NDArray[np.int64], NDArray[np.complex128]]:
+    """The scenarios of a ``scenarios/node_results`` part and their node voltages (V), one row
+    per scenario: the part as written, one block of ``n_nodes`` rows per scenario in node order
+    (``ValueError`` naming ``where`` otherwise)."""
+    if nodes.num_rows % n_nodes:
+        raise ValueError(f"{where}: {nodes.num_rows} rows for {n_nodes} nodes")
+    n_scen = nodes.num_rows // n_nodes
+    sids = nodes.column("scenario_id").to_numpy().reshape(n_scen, n_nodes)
+    idx = nodes.column("node_idx").to_numpy().reshape(n_scen, n_nodes)
+    if not ((idx == np.arange(n_nodes)).all() and (sids == sids[:, :1]).all()):
+        raise ValueError(f"{where}: rows are not one block per scenario in node order")
+    v = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
+    return sids[:, 0], v.reshape(n_scen, n_nodes)
 
 
 def _source(path: Path) -> Path | None:
@@ -263,8 +276,7 @@ class DatasetReader:
         if state_id is None:
             return variant.model
         stored = self._tables.get_or_set(  # variant()'s, unless dropped since
-            variant.variant_id,
-            lambda: VariantTables(self.root, variant.part_key, variant.variant_id),
+            variant.variant_id, lambda: VariantTables(self.root, variant.part_key)
         )
         return self._models.get_or_set(
             (variant.variant_id, state_id), lambda: stored.model(state_id)
@@ -275,9 +287,7 @@ class DatasetReader:
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
         # shared with state_model, which reads the states on first use
-        stored = self._tables.get_or_set(
-            variant_id, lambda: VariantTables(self.root, key, variant_id)
-        )
+        stored = self._tables.get_or_set(variant_id, lambda: VariantTables(self.root, key))
         model = stored.model()
         source = stored.source()
         branches = {}

@@ -80,6 +80,11 @@ state tables).
   `dataset_card` take these rows.
 - `croissant.json` is opt-in: `generate` no longer writes it; `croissant <dataset>` writes it, and
   validates it with mlcroissant only with `--validate` (the default was to validate).
+- One Parquet reader: `io.reader.VariantTables(root, key)` reads the variant id from its
+  `variants/variants` row and its state Yprims when a state is first asked for (no `variant_id`
+  or `yprim_state` argument); `views/stored` and `stats/physics` read the variant, the catalog
+  and each chunk's node voltages (`io.reader.node_voltages`, one checked block per scenario)
+  through it, chunk by chunk as before.
 
 ## [1.0.1] - 2026-12-07
 

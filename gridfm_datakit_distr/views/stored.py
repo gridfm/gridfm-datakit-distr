@@ -30,9 +30,15 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, Settings, VoltageLimits
-from gridfm_datakit_distr.io.model_parquet import NODES, YPRIM_STATE
-from gridfm_datakit_distr.io.reader import StatePlanCache, VariantTables, rows_by_key
-from gridfm_datakit_distr.io.writer import parse_part_key, part_key, read_states
+from gridfm_datakit_distr.io.model_parquet import NODES
+from gridfm_datakit_distr.io.reader import (
+    StatePlanCache,
+    VariantTables,
+    node_voltages,
+    read_table,
+    rows_by_key,
+)
+from gridfm_datakit_distr.io.writer import parse_part_key, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import ExtractionPlan
 
@@ -117,10 +123,8 @@ class VariantStore:
     def __init__(self, root: Path, i: int, k: int, settings: PosSeqSettings) -> None:
         self.root, self.i, self.k = root, i, k
         key = part_key(i, k)
-        variants = pq.read_table(root / "variants/variants" / f"part-{key}.parquet")
-        self.variant_id = str(variants.column("variant_id")[0].as_py())
-        yprim_state = read_states(root, YPRIM_STATE, key=key)
-        self.stored = VariantTables(root, key, self.variant_id, yprim_state)
+        self.stored = VariantTables(root, key)
+        self.variant_id = self.stored.variant_id
         self.states = StatePlanCache(self.stored)
         """The model and plan at each network state met."""
         explicit = settings.s_base_va
@@ -131,8 +135,11 @@ class VariantStore:
         self._meta_parts = sorted((root / "scenarios/scenario_meta").glob(f"part-{key}-*.parquet"))
 
     def _catalog_s_base(self) -> float:
-        networks = pq.read_table(self.root / "catalog" / "networks.parquet")
-        row = networks.filter(pc.equal(networks["network_idx"], pa.scalar(self.i, pa.int32())))
+        row = read_table(
+            self.root / "catalog" / "networks",
+            filters=[("network_idx", "==", self.i)],
+            columns=["s_base_va"],
+        )
         if row.num_rows != 1:
             raise ValueError(f"{self.root}: network {self.i} is not in catalog/networks")
         return float(row.column("s_base_va")[0].as_py())
@@ -206,18 +213,13 @@ class VariantStore:
             yield chunk, list(self._scenarios(meta_path.name, done))
 
     def _scenarios(self, name: str, done: pa.Table) -> Iterator[StoredScenario]:
+        where = f"node_results/{name}"
         results = pq.read_table(self.root / "scenarios/node_results" / name)
-        results = results.sort_by([("scenario_id", "ascending"), ("node_idx", "ascending")])
+        stored, v_all = node_voltages(results, self.stored.tables[NODES].num_rows, where)
         sids = done.column("scenario_id").to_numpy()
         states = [str(s) for s in done.column("state_id").to_pylist()]
-        n_nodes = self.stored.tables[NODES].num_rows
-        if results.num_rows != sids.size * n_nodes:
-            raise ValueError(f"node_results/{name}: {results.num_rows} rows for {sids.size} "
-                             f"converged scenarios of {n_nodes} nodes")  # fmt: skip
-        stored = results.column("scenario_id").to_numpy().reshape(-1, n_nodes)[:, 0]
-        if not np.array_equal(np.sort(sids), stored):
-            raise ValueError(f"node_results/{name}: not the converged scenarios of the chunk")
-        v_all = (results["v_re"].to_numpy() + 1j * results["v_im"].to_numpy()).reshape(-1, n_nodes)
+        if not np.array_equal(np.sort(sids), np.sort(stored)):
+            raise ValueError(f"{where}: not the converged scenarios of the chunk")
         row_of = {int(s): r for r, s in enumerate(stored.tolist())}
         loads = _by_scenario(self.root / "scenarios/loads" / name, ["p_w", "q_var"])
         der = _by_scenario(self.root / "scenarios/der" / name, ["p_w", "q_var", "p_avail_w"])
