@@ -53,6 +53,23 @@ def test_a_wrong_expectation_fails_with_its_reason(tmp_path: Path) -> None:
     assert "explicit, expected kron" in failed[0].detail
 
 
+def test_a_kron_representation_is_checked_against_kron(tmp_path: Path) -> None:
+    """C6 follows the loaded representation: the Kron master passes as ``@kron`` and fails
+    under the default master's ``explicit`` expectation."""
+    write_circuit(tmp_path / "src" / "four", FOUR_WIRE)
+    write_circuit(tmp_path / "src" / "kron", LATERAL)
+    masters = {"four_wire": "four/master.dss", "kron": "kron/master.dss"}
+    feeder = Network(
+        id="t/net", source="src", master=masters["four_wire"], neutral="explicit",
+        representations=masters,
+    )  # fmt: skip
+    assert validate_network(feeder, root=tmp_path).passed
+    assert validate_network(feeder.with_representation("kron"), root=tmp_path).passed
+    stale = feeder.model_copy(update={"master": masters["kron"]})  # the expectation not updated
+    [c6] = [c for c in validate_network(stale, root=tmp_path).checks if c.status == "fail"]
+    assert (c6.id, c6.detail) == ("C6", "neutral representation is kron, expected explicit")
+
+
 def test_errors_are_recorded_not_raised(tmp_path: Path) -> None:
     bad = network(tmp_path, LATERAL, master_stop_before="redirect missing.dss")
     result = validate_network(bad, root=tmp_path)

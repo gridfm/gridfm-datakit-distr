@@ -9,7 +9,7 @@ the conformance suite. Sources and checksums: `gridfm_datakit_distr/networks/cat
 | Source | Networks | Origin | Licence |
 |---|---|---|---|
 | `epri_ieee` | `ieee13`, `ieee34`, `ieee37`, `ieee123`, `ieee8500`, `ieee_eulv` | OpenDSS models of the IEEE PES test feeders and of the IEEE European LV feeder (DSS-Extensions mirror of the EPRI distribution) | feeder data without formal licence; scripts BSD-3-Clause |
-| `csiro_enwl` | `csiro_enwl/nNN_fM`: 128 four-wire LV feeders of the ENWL networks | CSIRO data collection, DOI 10.25919/jaae-vc35 | CC BY 4.0; cable impedance data CC BY-NC 3.0 |
+| `csiro_enwl` | `csiro_enwl/nNN_fM`: 128 four-wire LV feeders of the ENWL networks, each also three-wire Kron-reduced (`@kron`) | CSIRO data collection, DOI 10.25919/jaae-vc35 | CC BY 4.0; cable impedance data CC BY-NC 3.0 |
 | `edp` | `edp/industrial`, `edp/rural`, `edp/urban` | Mendeley Data, DOI 10.17632/gspyzvvrhm.2 (RAR5 archives) | CC BY 4.0 |
 
 Nothing of them is in the repository: [`fetch`](cli.md#fetch) downloads a source into the network
@@ -52,9 +52,24 @@ Some networks have other **representations** of the same feeder, selected with `
 
 `csiro_enwl/n01_*@kron` selects one; `networks.neutral_representation: kron` selects `kron`
 wherever it exists. `explicit` (default) loads each network's default model; the IEEE models have
-no neutral conductor, and `generate` notes it. The CSIRO `kron` representation is not yet
-validated. The sources' other models (the CSIRO feeders' phase-to-neutral and modified
-phase-to-neutral three-wire models, IEEE 8500's unbalanced load case) are not loaded.
+no neutral conductor, and `generate` notes it. The sources' other models (the CSIRO feeders'
+phase-to-neutral and modified phase-to-neutral three-wire models, IEEE 8500's unbalanced load case)
+are not loaded.
+
+The CSIRO `kron` files are the four-wire feeders with the neutral held at ground potential
+everywhere: on all 128 feeders they have the same lines, loads (phase, kW, kvar) and source, and
+their admittance is the phase submatrix of the four-wire one (each line's impedance
+Kron-reduced), within 1.1e-15 relative (`integrationtests/test_csiro_kron_catalog.py`). The
+four-wire models ground the neutral at the substation only, so the two differ physically: in the
+base case the largest phase-voltage difference per feeder is 2.7e-4 to 4.3e-2 pu (median 4.9e-3).
+A `kron` model expects a Kron neutral (C6), and `catalog/networks` records `kron` for it, which the
+`wiring` split reads. The feeder keeps its id, so it draws the same variants and scenarios in
+either representation (the neutral impedance and grounding draws, four-wire only, have streams of
+their own): the [Kron view](outputs.md#71-kron-view-viewskronpy-not-stored-in-the-dataset) of a
+four-wire scenario solves to the voltages of the same scenario of its `@kron` (6e-8 pu, from the
+float32 setpoints stored). A dataset holds one representation of each feeder. `validate` and
+`inspect` take catalog ids, which load the default model; the suite runs on the `kron` models in
+the integration test above.
 
 ## Conformance suite
 
@@ -89,6 +104,7 @@ networks of `integrationtests/golden/networks.txt`; a network without a golden f
 | `ieee_eulv` | `epri_ieee` | 907 / 2721 | 55 | kron | 11, 0.416 | — | C1–C7 pass |
 | `ieee8500` | `epri_ieee` | 4876 / 8531 | 1177 (split phase) | kron | 115, 12.47, 0.208 | — | C1–C7 pass |
 | `csiro_enwl/nNN_fM` (128 four-wire feeders) | `csiro_enwl` | 236 (n23_f3) – 28 092 (n08_f2) nodes | 2–302 | explicit | 0.416 | bases re-based from the 0.48 kV defaults | 127 of 128 pass C1–C6 (`n13_f4` fails C1, below); C7 on the 26 feeders of `integrationtests/golden/networks.txt` |
+| `csiro_enwl/nNN_fM@kron` (128 three-wire feeders) | `csiro_enwl` | 177 (n23_f3) – 21 069 (n08_f2) nodes | 2–302 | kron | 0.416 | bases re-based from the 0.48 kV defaults | 127 of 128 pass C1–C6 (`n13_f4` fails C1, below); all 128 the Kron reduction of the four-wire feeder (above) |
 | `edp/industrial` | `edp` | 777 / 2888 | 191 | mixed (MV Kron, LV four-wire) | 22, 0.4 | master cut before the monitors, base loads at the coincident peak, LV neutrals grounded through 5 + j0.01 Ω | C1–C7 pass |
 | `edp/rural` | `edp` | 4649 / 18 595 | 2731 | explicit | 22, 0.4 | master cut, base loads at the coincident peak | C1–C7 pass |
 | `edp/urban` | `edp` | 6444 / 25 775 | 35 297 | explicit | 22, 0.4 | master cut, base loads at the coincident peak | C1–C7 pass |
@@ -127,9 +143,11 @@ nothing drawn, for two reasons:
   inputs (`scenarios.controls`, [Scenarios](scenarios.md#controls)). With the taps as compiled, IEEE 34 and
   IEEE 8500 reach 0.70 pu at the feeder end and IEEE 37 0.87 pu.
 - **CSIRO `n13_f4`:** at its nominal loads (148 kW on 785 buses) OpenDSS converges only up to 34 %
-  of them under constant power; the published model converges because its loads become constant
-  impedances below 0.95 pu. It stays in the catalog: a pattern such as `csiro_enwl/*` selects it,
-  and then every unit of its variants fails. Leave it out of `networks.include`.
+  of them under constant power, its `kron` model up to 47 % (stiffer: no neutral voltage rise);
+  the published models converge because their loads become constant impedances below 0.95 pu.
+  Both fail C1, C2 and setpoints. It stays in the catalog: a pattern such as `csiro_enwl/*` (or
+  `csiro_enwl/*@kron`) selects it, and then every unit of its variants fails. Leave it out of
+  `networks.include`.
 - **EDP urban, transformer T55747:** in the published model this 630 kVA transformer feeds 2 353
   customers (the other transformers' areas: median 478). At the model's own measured peak hour it
   carries 1.33 times its rating, the phase current on its LV cables reaches 3.1 times their

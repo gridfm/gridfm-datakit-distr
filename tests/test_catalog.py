@@ -184,3 +184,16 @@ def test_packaged_csiro_collection_has_128_four_wire_feeders() -> None:
         assert feeder.neutral == "explicit"
         assert feeder.master.startswith("Four-wire/")
         assert set(feeder.representations) == {"four_wire", "kron"}
+
+
+def test_every_csiro_kron_representation_is_the_same_feeder_expecting_kron() -> None:
+    """Only the master and the neutral expectation change: the id (and so the seed key), the
+    nominal voltage and the load level stay the four-wire feeder's."""
+    feeders = [n for n in load_catalog().networks.values() if n.source == "csiro_enwl"]
+    for feeder in feeders:
+        kron = feeder.with_representation("kron")
+        assert kron.master == "Three-wire-Kron-reduced/" + feeder.master.removeprefix("Four-wire/")
+        assert kron.neutral == "kron"
+        assert kron.model_copy(update={"master": feeder.master, "neutral": "explicit"}) == feeder
+        assert kron.nominal_kv_ln == {0.416: 0.23}
+        assert kron.load_level
