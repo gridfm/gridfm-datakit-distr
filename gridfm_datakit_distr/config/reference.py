@@ -66,7 +66,6 @@ Sample configs in `scripts/config/`:
 | `edp_rural.yaml` | loads from EDP's smart-meter profiles; EN 50160 voltage limits |
 | `opf_small.yaml` | OPF labels on one LV feeder in seconds |
 | `opf_slice.yaml` | OPF labels on five LV feeders with PV that pushes voltages over the limit |
-| `pvgis.yaml` | PV output from PVGIS hourly series on two four-wire LV feeders |
 | `sample.yaml` | the v1.0 sample dataset: IEEE 13 and EDP rural, power-flow and OPF labels |
 | `health.yaml` | a small catalog health run: every network but `csiro_enwl/n13_f4` (fails C1) |
 

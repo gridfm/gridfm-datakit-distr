@@ -15,6 +15,10 @@ All notable changes to this project are documented in this file. The format is b
   the view from a dataset without OpenDSS (`kron_solve`, [Outputs §7.1](docs/manual/outputs.md)):
   `V_n = 0` is the phase-node principal submatrix of the stored `Y_state`. `schema_version` is
   unchanged until the storage 2.0 bump.
+- PVGIS PV output: `scenarios.pv_profile.provider: pvgis`, the `scenarios.pv_profile.pvgis`
+  section (locations, orientation classes), `fetch --config` and the `tzdata` dependency. The
+  `scenarios/scenario_meta.pv_time_utc_s` column and the `pv_orientation` entry of
+  `variants/variants.perturbation` are gone. PV output is the synthetic clear sky.
 
 ## [1.0.1] - 2026-12-07
 

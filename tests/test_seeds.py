@@ -170,7 +170,6 @@ def test_stream_codes_are_stable() -> None:
         "STORAGE_SIZE": 11,
         "UPSTREAM_RATING": 12,
         "LOAD_LEVEL": 13,
-        "PV_ORIENTATION": 15,
         "PV_TRIP": 16,
     }
     assert {s.name: int(s) for s in ScenarioStream} == {
@@ -187,7 +186,6 @@ def test_stream_codes_are_stable() -> None:
         "STORAGE_SETPOINT": 10,
         "DG_SETPOINT": 11,
         "DG_AVAILABILITY": 12,
-        "PV_TIME": 13,
         "SOURCE_UNBALANCE": 14,
         "PV_Q": 15,
     }

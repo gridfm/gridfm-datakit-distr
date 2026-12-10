@@ -193,7 +193,6 @@ SCENARIO_META = pa.schema(
         _nullable("origin", pa.string()),
         _required("seed", pa.uint64()),
         _nullable("profile_time_s", pa.int64()),
-        _nullable("pv_time_utc_s", pa.int64()),
         _required("profile_source", pa.string()),
         _required("der_penetration", pa.float32()),
         _nullable("source_v_pu", pa.float32()),

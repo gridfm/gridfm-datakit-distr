@@ -23,13 +23,6 @@ noon 12:00, sunset 18:00, no location or date. ``cloud_factor`` is the Kasten-Cz
 global irradiance, ``1 - 0.75 · c^3.4`` with ``c`` the cloud cover fraction (Kasten and Czeplak,
 Solar Energy 24, 1980).
 
-With ``scenarios.pv_profile.provider: pvgis`` the output per kWp is one hour of the network's PVGIS
-series instead (``scenarios/pvgis.py``): ``p_avail = kWp · P / 1 kW · a``, ``P`` the series' power
-of 1 kWp in the record drawn from ``PV_TIME``, at the load profile's local time of day when the
-scenario has one; no cloudiness is drawn. With ``pvgis.orientation`` each unit reads the series of
-its orientation class (drawn per variant, ``variants/perturbation.py``) at that record, so the hour
-and the weather stay shared. Clipping and reactive power as above.
-
 Storage units (``Generator.bess_<load>``, placed with PV customers) are fixed at a set-point per
 scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``STORAGE_SETPOINT`` (positive:
 discharging), ``q = 0``. ``p_avail_w`` of a storage unit is its set-point: it has nothing to
@@ -61,7 +54,6 @@ from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Eleme
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
 from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
-from gridfm_datakit_distr.scenarios.pvgis import PVSeries, PVSeriesSet, draw_record
 from gridfm_datakit_distr.variants.perturbation import Perturbation
 
 DAY_S = 86400
@@ -91,9 +83,6 @@ class PVUnit:
     reactive_threshold: float
     """No reactive power in the OPF nor in the power flow below this available power (fraction
     of ``s_rated_va``)."""
-    orientation: tuple[int, int] | None = None
-    """(tilt, azimuth) of the PVGIS series the unit reads (degrees), with
-    ``scenarios.pv_profile.pvgis.orientation``."""
 
     def q_max_var(self, p_avail_w: float) -> float:
         """The largest |q| (var) the OPF may dispatch at an available power (W), also the bound
@@ -127,7 +116,6 @@ def pv_units(p: Perturbation, spec: PV) -> tuple[PVUnit, ...]:
             power_factor=_per_unit(p.pv_power_factor, load, spec.power_factor),
             reactive_fraction=_per_unit(p.pv_reactive_fraction, load, spec.reactive_fraction),
             reactive_threshold=_per_unit(p.pv_reactive_threshold, load, spec.reactive_threshold),
-            orientation=p.pv_orientation.get(load),
         )
         for load, kwp in sorted(p.pv_kwp.items())
     )
@@ -142,32 +130,15 @@ class PVDraw:
     """Injected active power (generation positive)."""
     q_var: NDArray[np.float64]
     """Injected reactive power (negative: absorbed)."""
-    time_utc_s: int | None = None
-    """Start of the PVGIS hour drawn (Unix time, s); None with the clear-sky shape."""
 
 
 class PVOutputs:
-    """The outputs of a variant's PV units, scenario by scenario; ``series``: the network's
-    PVGIS series (``provider: pvgis``), with ``orientation`` one per class (each unit reads its
-    own at the scenario's hour), None for the synthetic clear sky (the config refuses
-    orientation classes without PVGIS)."""
+    """The outputs of a variant's PV units, scenario by scenario."""
 
-    def __init__(
-        self,
-        units: Sequence[PVUnit],
-        spec: PV,
-        profile: PVProfile,
-        series: PVSeriesSet | None = None,
-    ) -> None:
-        if (series is None) != (profile.provider != "pvgis"):
-            raise ValueError(f"provider {profile.provider!r} with series {series!r}")
+    def __init__(self, units: Sequence[PVUnit], spec: PV, profile: PVProfile) -> None:
         self.units = tuple(units)
         self.spec = spec
         self.profile = profile
-        self.series = series
-        self._unit_series = (
-            None if series is None else series.for_units([u.orientation for u in self.units])
-        )
         self._kwp = np.array([u.kwp for u in self.units], dtype=np.float64)
         self._rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
         self._tan = np.tan(np.arccos([u.power_factor for u in self.units]))
@@ -176,8 +147,6 @@ class PVOutputs:
 
     def draw(self, seed: int, net: int, k: int, s: int, time_s: int | None) -> PVDraw:
         """Setpoints of scenario ``s``; ``time_s``: the load profile's time, if it has one."""
-        if self.series is not None:
-            return self._draw_series(self.series.clock, seed, net, k, s, time_s)
         if time_s is None:
             hour = float(scenario_rng(seed, net, k, s, ScenarioStream.PROFILE_TIME).uniform(0, 24))
         else:
@@ -187,20 +156,6 @@ class PVOutputs:
         availability = self._availability(seed, net, k, s)
         p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
         return PVDraw(p_avail, *self._setpoints(p_avail, seed, net, k, s))
-
-    def _draw_series(
-        self, clock: PVSeries, seed: int, net: int, k: int, s: int, time_s: int | None
-    ) -> PVDraw:
-        rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_TIME)
-        i = draw_record(clock, rng, None if time_s is None else int(time_s) % DAY_S)
-        per_kwp = (
-            clock.p_w[i]
-            if self._unit_series is None
-            else np.array([u.p_w[i] for u in self._unit_series])
-        )
-        p_avail = self._kwp * per_kwp * self._availability(seed, net, k, s)
-        p, q = self._setpoints(p_avail, seed, net, k, s)
-        return PVDraw(p_avail, p, q, time_utc_s=clock.start_s + 3600 * i)
 
     def _availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
         spec, n = self.profile.availability, len(self.units)

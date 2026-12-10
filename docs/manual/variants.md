@@ -88,8 +88,6 @@ multi-phase loads. A perturbation without elements to act on does nothing, and i
 - **Reactive limits.** `reactive_fraction` and `reactive_threshold`, per unit, bound the reactive
   power the OPF may dispatch ([OPF labels](opf.md#the-problem)) and, with `reactive_mode:
   uniform`, the reactive power drawn for the power flow ([Scenarios](scenarios.md#inverter)).
-- **Orientation.** With `scenarios.pv_profile.pvgis.orientation`, a (tilt, azimuth) class per
-  unit, whose PVGIS series the unit reads ([Scenarios](scenarios.md#orientation)).
 - **Trip thresholds.** With `der.pv.trip`, one over- and one under-voltage threshold per variant
   for all its units ([Scenarios](scenarios.md#pv-voltage-trip)).
 

@@ -52,8 +52,7 @@ class VariantStream(IntEnum):
     LOAD_LEVEL = 13
     """Load level ``L`` of the variant's synthetic loads
     (``scenarios.profiles.synthetic.variant_scale``)."""
-    PV_ORIENTATION = 15
-    """Orientation class of each PV unit (``scenarios.pv_profile.pvgis.orientation``)."""
+    # 15 reserved (formerly PV_ORIENTATION); never renumber
     PV_TRIP = 16
     """Over- and under-voltage trip thresholds of the variant's PV units (``der.pv.trip``), each
     from its own child of this stream."""
@@ -81,8 +80,7 @@ class ScenarioStream(IntEnum):
     """Set-point of each dispatchable generator (``scenarios.dg_profile.setpoint``)."""
     DG_AVAILABILITY = 12
     """Availability of each dispatchable generator (``scenarios.dg_profile.availability``)."""
-    PV_TIME = 13
-    """Hour of the PV series of each scenario (``scenarios.pv_profile.provider: pvgis``)."""
+    # 13 reserved (formerly PV_TIME); never renumber
     SOURCE_UNBALANCE = 14
     """Negative-sequence ratio and angle of the source (``scenarios.source_unbalance``)."""
     PV_Q = 15

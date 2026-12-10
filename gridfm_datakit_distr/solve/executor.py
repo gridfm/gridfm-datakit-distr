@@ -61,7 +61,6 @@ from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.passport import build_passport
 from gridfm_datakit_distr.networks.prepare import load_network, prepare_network
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
-from gridfm_datakit_distr.scenarios.pvgis import missing_series, series_record
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import (
     chunk_tables,
@@ -187,9 +186,6 @@ class Preflight:
     """A generation checked before anything is written (:func:`preflight`)."""
 
     jobs: list[Job]
-    pvgis: dict[str, Any]
-    """Each network's PVGIS series record (:func:`series_record`) by network id; empty without
-    PVGIS."""
     loads: dict[str, FeederLoads] | None
     """The substations' loads (``variants.upstream``); None without."""
 
@@ -204,10 +200,8 @@ def preflight(
 ) -> Preflight:
     """Every check of a generation that needs no output, each file read once: the jobs; with
     ``require_fetched`` the sources fetched (:class:`GenerationError` naming the fetch); their
-    files unchanged (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the PVGIS series
-    cached (:class:`GenerationError`) and unchanged
-    (:class:`~gridfm_datakit_distr.scenarios.pvgis.PVGISError`); the load profile provider
-    serving every network (:class:`ConfigError` of ``source``); the substations' loads
+    files unchanged (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the load profile
+    provider serving every network (:class:`ConfigError` of ``source``); the substations' loads
     (:class:`GenerationError`)."""
     jobs = jobs_of(config, catalog)
     sources = sorted({job.network.source for job in jobs})
@@ -218,16 +212,6 @@ def preflight(
     for source_id in sources:  # before anything compiles a cached network
         verify_cached(catalog.source(source_id), root)
     ids = [job.network.id for job in jobs]
-    pvgis: dict[str, Any] = {}
-    profile = config.scenarios.pv_profile
-    if profile.provider == "pvgis":
-        unfetched = missing_series(profile.pvgis, ids, root)
-        if unfetched:
-            raise GenerationError(
-                f"no PVGIS series for {', '.join(unfetched)}: run "
-                f"`gridfm_datakit_distr fetch --config {source}` first"
-            )
-        pvgis = {network_id: series_record(profile.pvgis, network_id, root) for network_id in ids}
     unserved = profile_issues(config.scenarios.profiles, [job.network for job in jobs], root)
     if unserved:  # else every unit of these networks would fail
         raise ConfigError(source, [("scenarios.profiles.provider", r) for r in unserved])
@@ -237,7 +221,7 @@ def preflight(
             loads = substation_loads(ids, catalog, root)
         except ValueError as exc:
             raise GenerationError(str(exc)) from exc
-    return Preflight(jobs, pvgis, loads)
+    return Preflight(jobs, loads)
 
 
 def plan_units(config: GenerationConfig, jobs: Sequence[Job]) -> list[Unit]:
@@ -363,26 +347,12 @@ def _network_tables(
     does not load stops the run before any unit); with ``der.dg``, the capacity of each
     network's dispatchable generators, recorded in the manifest and carried by its job; with
     ``variants.upstream``, its substation (other feeders, customers), recorded and carried
-    likewise; with PVGIS, each network's series, recorded in the manifest and the passport (a
-    resumed dataset refuses a series other than the one it started with). A network whose
-    units are all done (a resumed dataset) is not loaded: its passport is read back, the rest
-    is in the manifest."""
+    likewise. A network whose units are all done (a resumed dataset) is not loaded: its
+    passport is read back, the rest is in the manifest."""
     options = prepare_options(config)
     passports, ready = [], []
     done = _done_networks(config, checked.jobs, manifest)
     for j, job in enumerate(checked.jobs):
-        record = checked.pvgis.get(job.network.id)
-        if record is not None:
-            started = manifest.networks[j].get("pvgis", record)
-            now, then = (  # one record, or one per orientation class
-                ", ".join(r["sha256"] for r in (x if isinstance(x, list) else [x]))
-                for x in (record, started)
-            )
-            if now != then:
-                raise GenerationError(
-                    f"{job.network.id}: the PVGIS series in the cache ({now}) is "
-                    f"not the one this dataset started with ({then})"
-                )
         written = writer.root / f"catalog/passports/{job.network.id}.json"
         if job.network_idx in done and written.is_file():
             passports.append(json.loads(written.read_text(encoding="utf-8")))
@@ -393,8 +363,6 @@ def _network_tables(
         job = replace(job, targets=targets)  # once, not per worker
         passport = build_passport(prepared, catalog)
         manifest.networks[j]["country"] = passport["country"]
-        if record is not None:
-            manifest.networks[j]["pvgis"] = passport["pv_series"] = record
         if job.pv_trip is not None:
             ov, uv = job.pv_trip
             manifest.networks[j]["pv_trip"] = passport["pv_trip"] = {
@@ -564,7 +532,6 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         dg_kw=job.dg_kw,
         upstream=job.upstream,
         load_level=profiles.synthetic.variant_scale if level else None,
-        orientation=config.scenarios.pv_profile.pvgis.orientation,
         pv_trip=job.pv_trip,
     )
     variant = generate_variant(

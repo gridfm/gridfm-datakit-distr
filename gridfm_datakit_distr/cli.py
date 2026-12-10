@@ -44,14 +44,6 @@ def fetch(
         list[str] | None,
         typer.Argument(help="Source or network ids, e.g. ieee13, csiro_enwl, edp."),
     ] = None,
-    config_path: Annotated[
-        Path | None,
-        typer.Option(
-            "--config",
-            help="Also download the PVGIS series a generation config needs "
-            "(scenarios.pv_profile.provider: pvgis), one per location and orientation class.",
-        ),
-    ] = None,
     from_file: Annotated[
         Path | None,
         typer.Option(
@@ -71,17 +63,16 @@ def fetch(
     force: Annotated[bool, typer.Option("--force", help="Download even if cached.")] = False,
     cache: CacheOpt = None,
 ) -> None:
-    """Download catalog sources (and a config's PVGIS series) into the cache and verify their
-    checksums."""
+    """Download catalog sources into the cache and verify their checksums."""
     from gridfm_datakit_distr.networks.catalog import CatalogError, load_catalog
     from gridfm_datakit_distr.networks.fetch import FetchError, fetch_source
 
-    if not idents and config_path is None:
-        typer.echo("error: give source or network ids, or --config", err=True)
+    if not idents:
+        typer.echo("error: give source or network ids", err=True)
         raise typer.Exit(2)
     catalog = load_catalog()
     try:
-        sources = {src.id: src for src in (catalog.source_for(i) for i in idents or [])}
+        sources = {src.id: src for src in (catalog.source_for(i) for i in idents)}
     except CatalogError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
@@ -109,48 +100,6 @@ def fetch(
             typer.echo(
                 f"{source.id}: {len(result.unverified)} files have no manifest checksum; "
                 f"review {result.lock_file} and add it to networks/manifests/{source.id}.sha256"
-            )
-    if config_path is not None:
-        _fetch_pvgis(config_path, force, cache)
-
-
-def _fetch_pvgis(config_path: Path, force: bool, cache: Path | None) -> None:
-    """Download the PVGIS series of a config, one per location and orientation class
-    (``fetch --config``)."""
-    from gridfm_datakit_distr.config.load import ConfigError, load_config, select_networks
-    from gridfm_datakit_distr.networks.catalog import load_catalog
-    from gridfm_datakit_distr.scenarios.pvgis import (
-        PVGISError,
-        class_settings,
-        fetch_series,
-        location_of,
-    )
-
-    catalog = load_catalog()
-    try:
-        config = load_config(config_path, catalog)
-    except ConfigError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(2) from exc
-    profile = config.scenarios.pv_profile
-    if profile.provider != "pvgis":
-        typer.echo(f"{config_path}: no PVGIS series needed (provider {profile.provider})")
-        return
-    locations = {
-        location_of(profile.pvgis, s.network_id) for s in select_networks(config.networks, catalog)
-    }
-    for location in sorted(locations, key=lambda loc: (loc.lat, loc.lon)):
-        for settings in class_settings(profile.pvgis):
-            try:
-                path, series, downloaded = fetch_series(settings, location, cache, force=force)
-            except PVGISError as exc:
-                typer.echo(f"error: {exc}", err=True)
-                raise typer.Exit(1) from exc
-            state = "downloaded" if downloaded else "already fetched and verified"
-            typer.echo(
-                f"pvgis {location.lat}, {location.lon}: {state} ({path}; {series.radiation_db}, "
-                f"slope {series.slope_deg:g}, azimuth {series.azimuth_deg:g}, "
-                f"sha256 {series.sha256})"
             )
 
 
@@ -290,7 +239,6 @@ def generate(
     from gridfm_datakit_distr.io.manifest import EXECUTION_ONLY
     from gridfm_datakit_distr.networks.catalog import load_catalog
     from gridfm_datakit_distr.networks.fetch import FetchError
-    from gridfm_datakit_distr.scenarios.pvgis import PVGISError
     from gridfm_datakit_distr.solve.executor import GenerationError, preflight
     from gridfm_datakit_distr.solve.executor import generate as run_generation
 
@@ -326,7 +274,7 @@ def generate(
     except ConfigError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    except (GenerationError, FetchError, PVGISError) as exc:  # FetchError: a file changed
+    except (GenerationError, FetchError) as exc:  # FetchError: a file changed
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
     failed = [u for u in manifest.units.values() if u.status != "done"]

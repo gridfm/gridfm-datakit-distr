@@ -28,19 +28,3 @@ cache, and a generated dataset records what it used.
 - **Catalog network models** (sources `epri_ieee`, `csiro_enwl`, `edp`): each source's licence and
   citation are in [docs/manual/networks.md](docs/manual/networks.md) and in the passport of every
   network (`catalog/passports/` of a dataset).
-- **PVGIS 5.3** (European Commission, Joint Research Centre), only with
-  `scenarios.pv_profile.provider: pvgis`: PVGIS outputs are distributed under
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (European Commission reuse policy,
-  Decision 2011/833/EU); attribution "PVGIS © European Communities, 2001-2026". The hourly series
-  of `seriescalc` are computed from:
-  - **PVGIS-SARAH3**, satellite solar radiation from EUMETSAT's Satellite Application Facility on
-    Climate Monitoring (CM SAF; SARAH-3, https://doi.org/10.5676/EUM_SAF_CM/SARAH/V003), free and
-    open under EUMETSAT's data policy, with acknowledgement of EUMETSAT/CM SAF;
-  - **PVGIS-ERA5** (radiation where SARAH3 does not reach) and ERA5 meteorology, reanalysis of
-    ECMWF for the Copernicus Climate Change Service, under the Copernicus Products Licence:
-    worldwide, royalty-free, commercial and non-commercial use, with attribution to Copernicus and
-    ECMWF ("Contains modified Copernicus Climate Change Service information") and no suggestion
-    of endorsement.
-
-  A dataset with PVGIS series names them in `manifest.json` (`networks[].pvgis`), its card and
-  `croissant.json` (licence and citations).

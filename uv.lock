@@ -472,7 +472,6 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "typer" },
-    { name = "tzdata" },
 ]
 
 [package.optional-dependencies]
@@ -522,7 +521,6 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6" },
     { name = "scipy", specifier = ">=1.11" },
     { name = "typer", specifier = ">=0.12" },
-    { name = "tzdata" },
 ]
 provides-extras = ["croissant", "docs", "julia", "opf", "plots"]
 

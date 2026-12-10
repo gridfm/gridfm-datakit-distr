@@ -10,9 +10,7 @@ their quantity admits. The model docstrings and field descriptions are the user 
 
 from __future__ import annotations
 
-import fnmatch
 import math
-import zoneinfo
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 
@@ -22,7 +20,6 @@ from pydantic import (
     Field,
     PlainSerializer,
     PlainValidator,
-    field_validator,
     model_validator,
 )
 
@@ -46,9 +43,6 @@ MAX_SCENARIOS_PER_VARIANT = MAX_SCENARIO_INDEX + 1
 """Scenario ids hold 31 bits of scenario index."""
 MAX_TOLERANCE = 1e-8
 """The setpoint check needs ``Tolerance`` ≤ its relative tolerance (1e-6) / 100."""
-
-PVGIS_YEARS = (2005, 2023)
-"""Years PVGIS 5.3 serves (SARAH3 and ERA5; the API refuses others)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,7 +415,7 @@ class PV(_Config):
         gt=0,
         description="Inverter rating (kVA) per kWp. Active power is clipped at the rating; with "
         "`synthetic_clear_sky` the available power never exceeds kWp, so from 1 up it never "
-        "clips (a PVGIS hour can exceed kWp).",
+        "clips.",
     )
     reactive_fraction: FractionSpec = Field(
         default=Fixed(0.44),
@@ -557,181 +551,21 @@ class Profiles(_Config):
         return self
 
 
-class PVGISLocation(_Config):
-    """A point for PVGIS: latitude, longitude and the local time zone."""
-
-    lat: float = Field(ge=-90, le=90, description="Latitude (degrees north).")
-    lon: float = Field(ge=-180, le=180, description="Longitude (degrees east).")
-    timezone: str = Field(description="IANA time zone name, e.g. `Europe/London`.")
-
-    @field_validator("timezone")
-    @classmethod
-    def _known_zone(cls, name: str) -> str:
-        if name == "localtime":  # a file of the system's zone folder, not an IANA name
-            raise ValueError("'localtime' is the machine's own time zone: give an IANA name")
-        try:
-            zoneinfo.ZoneInfo(name)
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a folder name
-            raise ValueError(f"unknown IANA time zone {name!r}") from None
-        return name
-
-
-class PVOrientation(_Config):
-    """Orientation of each PV unit (`provider: pvgis` with `optimalangles: false` only): per
-    variant, each unit draws one (tilt, azimuth) pair uniformly among the pairs of the two lists
-    and reads the PVGIS series of that pair at its location; every tilt-0 pair reads the one
-    horizontal series. The defaults cover the orientations of residential PV in Europe and the
-    US (Killinger et al. 2018, [Scenarios](scenarios.md#orientation))."""
-
-    enabled: bool = Field(
-        default=False,
-        description="Draw an orientation per unit and variant. `false` (default): every unit "
-        "reads the location's one series, and every output is the same as without this section.",
-    )
-    tilt_deg: list[Annotated[int, Field(ge=0, le=90)]] = Field(
-        default_factory=lambda: [0, 15, 30, 45, 60],
-        min_length=1,
-        description="Slopes of the modules from the horizontal (whole degrees), PVGIS's `angle`.",
-    )
-    azimuth_deg: list[Annotated[int, Field(ge=-180, le=180)]] = Field(
-        default_factory=lambda: [-90, -45, 0, 45, 90],
-        min_length=1,
-        description="Azimuths of the modules (whole degrees, 0 south, 90 west, -90 east), "
-        "PVGIS's `aspect`.",
-    )
-
-    @model_validator(mode="after")
-    def _distinct(self) -> PVOrientation:
-        for name in ("tilt_deg", "azimuth_deg"):
-            values = getattr(self, name)
-            if len(set(values)) != len(values):  # a repeat would weight the draw
-                raise ValueError(f"{name} has a duplicate value: {values}")
-        return self
-
-    def pairs(self) -> list[tuple[int, int]]:
-        """The (tilt, azimuth) pairs drawn, as the series each reads: a tilt-0 pair is the
-        horizontal series, ``(0, 0)``."""
-        return [(t, a if t else 0) for t in self.tilt_deg for a in self.azimuth_deg]
-
-
-class PVGIS(_Config):
-    """Hourly PV output from PVGIS 5.3 of the EU Joint Research Centre, `provider: pvgis` only
-    (this section with another provider is an error). One `seriescalc` series per location (with
-    `orientation`, one per orientation class): the power `P` of a 1 kWp system, with PVGIS's
-    temperature model and system loss, for every hour of the years; `fetch --config` downloads it
-    into the cache ([Scenarios](scenarios.md#pv-output)).
-    The keys below are PVGIS's API parameters."""
-
-    locations: Annotated[
-        dict[str, PVGISLocation],
-        DocType("mapping of network id or glob pattern to `{lat, lon, timezone}`"),
-    ] = Field(
-        default_factory=dict,
-        description="Where each network is: a catalog network id or a glob pattern "
-        "(`fnmatch`, as `networks.include`) mapped to `lat` (degrees north), `lon` (degrees "
-        "east) and `timezone` (IANA name, for the local time of day). An id wins over patterns; "
-        "two patterns matching one network are an error, as is a key matching no catalog "
-        "network. No network has a built-in location (no source gives a point): `generate` "
-        "refuses a selected network without one.",
-    )
-    startyear: int = Field(
-        default=PVGIS_YEARS[0],
-        ge=PVGIS_YEARS[0],
-        le=PVGIS_YEARS[1],
-        description="First year of the series.",
-    )
-    endyear: int = Field(
-        default=PVGIS_YEARS[1],
-        ge=PVGIS_YEARS[0],
-        le=PVGIS_YEARS[1],
-        description="Last year of the series (≥ `startyear`).",
-    )
-    loss: float = Field(
-        default=14.0,
-        ge=0,
-        lt=100,
-        description="System loss (%), PVGIS's recommended 14 by default.",
-    )
-    pvtechchoice: Literal["crystSi", "crystSi2025", "CIS", "CdTe", "Unknown"] = Field(
-        default="crystSi", description="PV technology (PVGIS's default `crystSi`)."
-    )
-    mountingplace: Literal["free", "building"] = Field(
-        default="free",
-        description="`free`: rack-mounted with air behind the modules (PVGIS's default); "
-        "`building`: building-integrated, no air behind. PVGIS places roof-mounted systems "
-        "somewhere between the two.",
-    )
-    optimalangles: bool = Field(
-        default=True,
-        description="Use PVGIS's fixed slope and azimuth with the highest yearly energy at "
-        "each location (the response reports them, `manifest.json`); `false` needs `angle` "
-        "and `aspect`, or `orientation`.",
-    )
-    angle: int | None = Field(
-        default=None,
-        ge=0,
-        le=90,
-        description="Slope of the modules from the horizontal (whole degrees: PVGIS rounds "
-        "others); with `optimalangles: false` only.",
-    )
-    aspect: int | None = Field(
-        default=None,
-        ge=-180,
-        le=180,
-        description="Azimuth of the modules (whole degrees, 0 south, 90 west, -90 east); with "
-        "`optimalangles: false` only.",
-    )
-    orientation: PVOrientation = PVOrientation()
-
-    @model_validator(mode="after")
-    def _consistent(self) -> PVGIS:
-        if self.startyear > self.endyear:
-            raise ValueError(f"startyear {self.startyear} is after endyear {self.endyear}")
-        explicit = (self.angle is not None, self.aspect is not None)
-        if self.orientation.enabled:
-            if self.optimalangles or any(explicit):
-                raise ValueError(
-                    "orientation is incompatible with optimalangles: true and with angle and "
-                    "aspect: it draws each unit's angles; set optimalangles: false and leave "
-                    "angle and aspect unset"
-                )
-            return self
-        if self.optimalangles and any(explicit):
-            raise ValueError("angle and aspect are used only with optimalangles: false")
-        if not self.optimalangles and not all(explicit):
-            raise ValueError("optimalangles: false needs angle and aspect, or orientation")
-        return self
-
-    def matching_keys(self, network_id: str) -> list[str]:
-        """The keys of ``locations`` that place a network: its id, else every pattern that
-        matches it (one is valid)."""
-        if network_id in self.locations:
-            return [network_id]
-        return [k for k in self.locations if fnmatch.fnmatchcase(network_id, k)]
-
-
-_CLOUDINESS = Uniform(0.0, 1.0)
-
-
 class PVProfile(_Config):
-    """PV output per scenario: available power = kWp · output per kWp of the provider ·
-    availability, injected up to the inverter rating ([Scenarios](scenarios.md))."""
+    """PV output per scenario: available power = kWp · clear-sky output per kWp · availability,
+    injected up to the inverter rating ([Scenarios](scenarios.md))."""
 
-    provider: Literal["synthetic_clear_sky", "pvgis"] = Field(
+    provider: Literal["synthetic_clear_sky"] = Field(
         default="synthetic_clear_sky",
         description="`synthetic_clear_sky`: `max(0, cos(π (h - 12) / 12))` between 6:00 and "
         "18:00 times the cloud factor, no date or location. The hour `h` is the load profile's "
         "time of day when the scenario has one, else uniform over 24 h: with `synthetic` loads "
-        "half the scenarios fall at night, with no PV output. `pvgis`: one hour of the PVGIS "
-        "series of the network's location (section `pvgis`), at the load profile's local time "
-        "of day on a date drawn uniformly when the scenario has one, else any hour of the "
-        "series.",
+        "half the scenarios fall at night, with no PV output.",
     )
     cloudiness: FractionSpec = Field(
-        default=_CLOUDINESS,
-        description="`synthetic_clear_sky` only (another value with `pvgis` is an error): "
-        "cloud cover fraction `c`, drawn per scenario for the whole network; the clear-sky "
-        "output is scaled by `1 - 0.75 c^3.4` (Kasten-Czeplak): 1 leaves 25 %.",
+        default=Uniform(0.0, 1.0),
+        description="Cloud cover fraction `c`, drawn per scenario for the whole network; the "
+        "clear-sky output is scaled by `1 - 0.75 c^3.4` (Kasten-Czeplak): 1 leaves 25 %.",
     )
     availability: FractionSpec = Field(
         default=Fixed(1.0),
@@ -741,22 +575,6 @@ class PVProfile(_Config):
         "differ, e.g. `{distribution: choice, values: [0, 1], weights: [0.05, 0.95]}` for "
         "units out of service.",
     )
-    pvgis: PVGIS = PVGIS()
-
-    @model_validator(mode="after")
-    def _sections_need_their_provider(self) -> PVProfile:
-        # by value, not by key, so that model_dump() round-trips: it sets every key
-        if self.provider == "pvgis" and self.cloudiness != _CLOUDINESS:
-            raise ValueError("cloudiness is used only with provider 'synthetic_clear_sky'")
-        if self.provider != "pvgis" and self.pvgis.orientation.enabled:
-            raise ValueError(
-                "orientation needs provider 'pvgis': the synthetic clear sky has the geometry of "
-                "latitude 0, where a tilt toward the equator only scales the output by "
-                "cos(tilt), while at the networks' latitudes it raises the yield"
-            )
-        if self.provider != "pvgis" and self.pvgis != PVGIS():
-            raise ValueError(f"pvgis is used only with provider 'pvgis', got {self.provider!r}")
-        return self
 
 
 class StorageProfile(_Config):

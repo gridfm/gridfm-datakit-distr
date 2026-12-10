@@ -48,8 +48,7 @@ from gridfm_datakit_distr.networks.catalog import (
 
 USER_AGENT = f"gridfm-datakit-distr/{__version__}"
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
-"""HTTP statuses retried: rate limits and transient server errors (PVGIS answers 529 when
-overloaded)."""
+"""HTTP statuses retried: rate limits and transient server errors (529: overloaded)."""
 ATTEMPTS = 4
 
 # External RAR extractors, tried in order: (executable, argument template).

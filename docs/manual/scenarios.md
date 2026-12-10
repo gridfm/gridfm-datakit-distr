@@ -96,9 +96,8 @@ be `off_setpoint`). The stored setpoints therefore determine the voltages
 ## PV output
 
 For each PV unit ([Variants](variants.md#rooftop-pv)), per scenario, the available power is
-`p_avail = kWp · (output per kWp) · a`. Two providers give the output per kWp
-(`scenarios.pv_profile.provider`): a synthetic clear sky (`synthetic_clear_sky`, the default) and
-hourly series of PVGIS (`pvgis`).
+`p_avail = kWp · (output per kWp) · a`, the output per kWp from a synthetic clear sky
+(`scenarios.pv_profile.provider: synthetic_clear_sky`).
 
 **Against measured penetration.** The share of customers with PV
 ([`der.pv.penetration`](variants.md#rooftop-pv)) is drawn per variant uniform on [0, 0.8) by
@@ -121,8 +120,7 @@ data, LV load duration curves).
 - `c`, the cloud cover (`scenarios.pv_profile.cloudiness`, uniform 0–1), one per scenario for the
   whole network; `1 − 0.75 c^3.4` is the Kasten–Czeplak relation for global irradiance;
 - `a`, the unit's availability (`scenarios.pv_profile.availability`), drawn per unit and scenario
-  independently: shading, or 0 for a unit out of service (not orientation, which would shift a
-  unit's daily shape the same way in every scenario). The default 1 gives every unit of a
+  independently: shading, or 0 for a unit out of service. The default 1 gives every unit of a
   variant the same share of its kWp in a scenario, so their outputs are proportional across
   scenarios; a distribution breaks that, e.g. `{distribution: choice, values: [0, 1], weights:
   [0.05, 0.95]}` puts one unit in twenty out of service;
@@ -136,85 +134,6 @@ Manchester (53.48° N; PVGIS 5.3, SARAH-3, 2005–2023, PVGIS's optimal angles, 
 1 kWp system gives on average 0.32 kW in the local noon hour and 0.10 kW over all hours, against
 0.83 kW and 0.26 kW here: at that latitude the synthetic provider overstates PV output about
 2.6 times.
-
-### PVGIS series
-
-`provider: pvgis` takes the output per kWp from PVGIS 5.3, the photovoltaic geographical
-information system of the EU Joint Research Centre: for each location, one hourly series of the
-power `P` (W) of a 1 kWp system over the configured years (`scenarios.pv_profile.pvgis`, by
-default 2005–2023), computed by PVGIS from irradiance data (PVGIS-SARAH3 where it covers the site, as in
-Europe; ERA5 elsewhere, e.g. in the US) on modules at PVGIS's optimal fixed slope and azimuth, with its temperature model and
-14 % system loss. Then `p_avail = kWp · P / 1 kW · a`, with `a` the unit's availability as above;
-no cloud cover is drawn (`cloudiness` must keep its default).
-
-- **Locations.** No source gives a point for any catalog network
-  ([Networks](networks.md#locations)), so none is built in: `scenarios.pv_profile.pvgis.locations`
-  maps network ids or glob patterns to a latitude, a longitude and an IANA time zone, and
-  `generate` refuses (exit 2, before any work, also with `--dry-run`) a selected network without
-  one. The sample `scripts/config/pvgis.yaml` places the CSIRO feeders at Manchester.
-- **Download.** `fetch --config CONFIG` downloads one series per location (with
-  [`orientation`](#orientation), one per orientation class) into the cache (`<cache>/pvgis/`) and records the file's SHA-256 next to it; every later use checks the file
-  against it, and a changed file is an error (`fetch --config CONFIG --force` downloads it
-  again). `generate` never downloads: without the series it stops and names the command.
-  Rate-limited or overloaded answers (HTTP 429, 529), dropped connections and timeouts are
-  retried three times.
-- **Time.** PVGIS stamps hourly records in UTC (inferred: `seriescalc` does not say), SARAH3 ones
-  about ten minutes past the hour; each record is taken as the hour that starts at its `HH:00`.
-  A scenario draws one record for the whole network from its own stream. With a load time of
-  day `h` (the same case in which the clear sky uses the profile's time), a date is drawn
-  uniformly among the local days the series covers entirely, and the record is the one holding
-  the local time `h` on that date (Python's `zoneinfo`, so daylight saving applies; a wall time
-  that does not exist, or occurs twice, takes the offset in force before the change). Without
-  one, the record is drawn uniformly among all hours of the series, night included. The hour
-  drawn is stored as `scenario_meta.pv_time_utc_s`.
-- **Attribution.** PVGIS outputs are distributed under CC BY 4.0 (European Commission, Joint
-  Research Centre): "PVGIS © European Communities, 2001-2026". They are computed from
-  PVGIS-SARAH3, from EUMETSAT's Satellite Application Facility on Climate Monitoring (CM SAF;
-  SARAH-3, https://doi.org/10.5676/EUM_SAF_CM/SARAH/V003; free use with acknowledgement of
-  EUMETSAT/CM SAF), and from ERA5 of ECMWF for the Copernicus Climate Change Service (radiation in
-  PVGIS-ERA5, and the meteorology; Copernicus Products Licence: free use, commercial included, with
-  attribution to Copernicus and ECMWF and no suggestion of endorsement). Each network's request,
-  the databases and angles PVGIS used and the series' SHA-256 are recorded in `manifest.json`
-  (`networks[].pvgis`) and in its passport (`pv_series`), with `orientation` one record per class;
-  the dataset card carries the PVGIS attribution, and `croissant.json` adds CC BY 4.0 to its
-  licences and the PVGIS, CM SAF and Copernicus acknowledgements of the databases the series used
-  to its citations.
-- **Limits.** One point per network and, without `orientation`, one system orientation for
-  every unit; the series of
-  a location is the same for all its networks, so two feeders placed at one point see the same
-  weather in the same hour. The date drawn is independent of the load profile's (no catalog
-  profile is dated), so only the time of day couples PV output and loads.
-
-### Orientation
-
-`scenarios.pv_profile.pvgis.orientation.enabled: true` gives each PV unit its own orientation,
-so the units of one variant peak at different hours. Per variant, each unit draws one (tilt,
-azimuth) pair from its own stream, uniformly among the pairs of `tilt_deg` and `azimuth_deg`
-(whole degrees; azimuth 0 south, 90 west, −90 east, PVGIS's convention). A unit keeps its pair
-at every higher penetration, as it keeps its size. Each pair is one PVGIS series per location,
-requested with that `angle` and `aspect`: PVGIS's own transposition to the module plane,
-temperature model and losses apply, and nothing is transposed here. Every tilt-0 pair reads the
-same horizontal series (requested with azimuth 0). In a scenario all units read their series at
-the same record, so they share the hour and the weather. Each unit's pair is recorded in
-`variants/variants.perturbation` (`pv_orientation`, `[tilt, azimuth]`).
-
-- **Classes.** The defaults, tilt {0, 15, 30, 45, 60}° × azimuth {−90, −45, 0, 45, 90}°, are 25
-  pairs and 21 series per location; `fetch --config` downloads them all (about 16 MB each for
-  19 years). They cover the orientations of residential PV that Killinger et al. fitted to the
-  metadata of 2.8 million systems in 12 regional clusters (Solar Energy 173, 2018,
-  doi:10.1016/j.solener.2018.08.051). Over the European clusters and USA North and South, the
-  fits' 10th to 90th percentiles span tilt 9.0°–48.7° and azimuth −61.2°–72.3°, inside the
-  classes' 0°–60° and −90°–90°. The classes cover that range; they do not follow the measured
-  density, which concentrates around south.
-- **PVGIS only.** The synthetic clear sky has the geometry of latitude 0 at an equinox: there a
-  module tilted toward the equator by `β` delivers `cos β` times the horizontal output at every
-  hour, with no shift of the peak. At the networks' latitudes the same tilt raises the yield, so
-  the clear sky would get the sign wrong: `orientation` with `synthetic_clear_sky` is a config
-  error. It also needs `optimalangles: false` and no `angle` or `aspect`, since it sets the
-  angles itself.
-- **Limits.** Discrete classes, not a continuous distribution. Killinger's fits miss the spike
-  of systems facing due south. No published distribution was found for Portugal or Spain: the
-  EDP networks are covered by the European and US clusters.
 
 ### Inverter
 
