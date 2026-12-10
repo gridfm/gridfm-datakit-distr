@@ -58,8 +58,8 @@ cache.
 - Unknown keys are errors; a missing key takes its default.
 - Types are not coerced: `"1"` is not a number, `true` is not an integer (an integer is a valid
   number); `.inf` and `.nan` are refused.
-- YAML 1.1: a number with an exponent needs a decimal point and a sign (`1.0e-10`, `1.0e+3`;
-  `1e-10` and `1.0e3` are read as text); a duplicated key is an error.
+- A number with an exponent is a float, as in YAML 1.2 (`1e-10`, `1.0e3`); a duplicated key is an
+  error.
 - Units are SI unless the key's name says otherwise (`_pu`, `kwp` in kW).
 
 **Dataset identity.** The dataset's `manifest.json` stores the resolved config, every default

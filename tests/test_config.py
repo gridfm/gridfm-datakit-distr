@@ -26,6 +26,7 @@ from gridfm_datakit_distr.config import (
     select_networks,
     validate_config,
 )
+from gridfm_datakit_distr.config.load import _UniqueKeyLoader
 from gridfm_datakit_distr.config.reference import reference_markdown
 from gridfm_datakit_distr.config.schema import Admittance, SpecRange, Variants
 from gridfm_datakit_distr.config.value_spec import NON_NEGATIVE, Fixed, Floor, Normal, Uniform
@@ -199,20 +200,28 @@ def test_types_are_not_coerced() -> None:
     one_issue(with_("views.kron", 1), "views.kron", "Input should be a valid boolean")
 
 
-@pytest.mark.parametrize(
-    ("text", "hint"),
-    [("1e-10", "1.0e-10"), ("1.0e10", "1.0e+10"), ("2E3", "2.0E+3"), ("-5e+2", "-5.0e+2")],
-)
-def test_yaml_text_numbers_get_a_hint(text: str, hint: str) -> None:
-    # PyYAML (YAML 1.1) reads an exponent as text without a decimal point and a sign
-    assert isinstance(yaml.safe_load(f"x: {text}")["x"], str)
-    assert isinstance(yaml.safe_load(f"x: {hint}")["x"], float)
-    one_issue(
-        with_("settings.validation_tolerance", text),
-        "settings.validation_tolerance",
-        rf"Input should be a valid number, got '{re.escape(text)}' "
-        rf"\(YAML reads it as text: write {re.escape(hint)}\)",
+@pytest.mark.parametrize("text", ["1e-10", "1E-9", "5e-9", ".5e-8", "1.0e-10", "1.0e-9"])
+def test_yaml_numbers_with_an_exponent_are_floats(tmp_path: Path, text: str) -> None:
+    """As in YAML 1.2; PyYAML (YAML 1.1) reads most of these as text, which the strict float field
+    would refuse."""
+    path = tmp_path / "c.yaml"
+    data = with_("settings.validation_tolerance", "TOL")
+    path.write_text(yaml.safe_dump(data).replace("TOL", text), encoding="utf-8")
+    assert load_config(path).settings.validation_tolerance == float(text)
+
+
+def test_the_config_loader_reads_every_other_scalar_as_pyyaml() -> None:
+    """Only numbers with an exponent change: booleans, octals, sexagesimals, dates and text read
+    as with PyYAML's safe loader, which itself is unchanged."""
+    text = (
+        "a: yes\nb: 010\nc: 0x1F\nd: 1_000\ne: 1.5\nf: 1.0e+3\ng: ieee13\nh: 1:30\ni: -.inf\n"
+        "j: e5\nk: 1e\nl: 2026-12-10\nm: 1e5x\nn: off\n"
     )
+    assert yaml.load(text, Loader=_UniqueKeyLoader) == yaml.safe_load(text)
+    assert yaml.safe_load("x: 1e-10")["x"] == "1e-10"
+    loaded = yaml.load("x: [1e3, -2E-2, +3e+1]", Loader=_UniqueKeyLoader)["x"]
+    assert loaded == [1000.0, -0.02, 30.0]
+    assert all(type(x) is float for x in loaded)
 
 
 def test_list_items_are_located_by_index() -> None:

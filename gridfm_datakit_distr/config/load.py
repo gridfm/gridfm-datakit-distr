@@ -213,7 +213,6 @@ def _upstream_scope(config: GenerationConfig, selected: list[str]) -> list[Issue
 # ------------------------------------------------------------------ error formatting
 
 _NO_INPUT = {"missing", "extra_forbidden", "value_error", "assertion_error"}
-_NUMBER_TYPES = {"float_type", "float_parsing", "int_type", "int_parsing"}
 
 
 def _location(loc: Sequence[int | str]) -> str:
@@ -229,27 +228,7 @@ def _issue(error: Mapping[str, Any]) -> Issue:
         value = error.get("input")
         text = repr(value)
         message += f", got {text if len(text) <= 60 else text[:57] + '...'}"
-        if error["type"] in _NUMBER_TYPES and isinstance(value, str) and _yaml_float(value):
-            message += f" (YAML reads it as text: write {_with_point(value)})"
     return _location(error["loc"]), message
-
-
-_EXPONENT = re.compile(r"^([-+]?(?:\d+\.?\d*|\.\d+))([eE])([-+]?)(\d+)$")
-"""A number with an exponent. YAML 1.1 (PyYAML) reads one as a float only with a decimal point
-and a signed exponent: one that reached a number field as text lacked either."""
-
-
-def _yaml_float(text: str) -> bool:
-    """Whether ``text`` is a number with an exponent (YAML 1.1 read it as a string)."""
-    return bool(_EXPONENT.match(text))
-
-
-def _with_point(text: str) -> str:
-    """``text`` as YAML 1.1 reads a float: a decimal point and a signed exponent."""
-    match = _EXPONENT.match(text)
-    assert match is not None
-    mantissa, e, sign, digits = match.groups()
-    return f"{mantissa if '.' in mantissa else mantissa + '.0'}{e}{sign or '+'}{digits}"
 
 
 # ------------------------------------------------------------------ YAML loading
@@ -263,7 +242,9 @@ class _DuplicateKey(yaml.YAMLError):
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
-    """A safe loader that rejects duplicate mapping keys (PyYAML keeps the last one)."""
+    """A safe loader that rejects duplicate mapping keys (PyYAML keeps the last one) and reads
+    every number with an exponent as a float, as YAML 1.2 does (YAML 1.1 reads ``1e-10`` and
+    ``1.0e3`` as text: without a decimal point or a signed exponent)."""
 
 
 def _mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode) -> dict[Any, Any]:
@@ -282,3 +263,8 @@ def _mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode) -> dict[Any, Any]
 
 
 _UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+_UniqueKeyLoader.add_implicit_resolver(  # copies the resolvers: yaml.SafeLoader is unchanged
+    "tag:yaml.org,2002:float",
+    re.compile(r"^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)[eE][-+]?[0-9]+$"),
+    list("-+.0123456789"),
+)

@@ -528,7 +528,7 @@ OPF labels and the Kron view add their own solves. Measure on a short run. For s
 | Message or symptom | Cause | What to do |
 |---|---|---|
 | `error: run gridfm_datakit_distr fetch <source> first` | the source is not in this cache | `fetch` it, or point `--cache` / `$GRIDFM_DISTR_CACHE` at the cache that has it |
-| `error: invalid configuration …` (exit 2) | the listed keys | fix each line; unknown keys are errors, `"1"` is not a number, and YAML reads `1e-10` as text (write `1.0e-10`) |
+| `error: invalid configuration …` (exit 2) | the listed keys | fix each line; unknown keys are errors and `"1"` is not a number |
 | `labels.opf.enabled: OPF labels need the 'opf' extra` | CasADi not installed | `uv sync --extra opf`, then `uv run --extra opf …` |
 | `… holds a dataset of another config or version` | config, generator or OpenDSS changed since the dataset was started | another `dataset_name`, or `--overwrite` (deletes the old dataset) |
 | `… exists and is not a dataset (no manifest.json): not touched` | the output directory is not empty | another `dataset_name` or `--data-dir` |
