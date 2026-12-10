@@ -92,7 +92,7 @@ def runner_of(
     result = generate_variant(
         net,
         targets,
-        VariantSpec(cfg.variants, der=cfg.der.pv),
+        VariantSpec(cfg.variants, pv=cfg.pv),
         5,
         0,
         options=options,
@@ -104,7 +104,7 @@ def runner_of(
 def view_of(runner: VariantRunner, cfg: GenerationConfig) -> PosSeqView:
     """The view of a fresh runner's variant, given what the export reads of a dataset: the same
     model, orders and bases (``views/stored.py``; ``test_stored.py`` checks the reading)."""
-    explicit = cfg.normalisation.s_base_va
+    explicit = cfg.networks.s_base_va
     s_base = s_base_va(runner.ctx, runner.model)[0] if isinstance(explicit, str) else explicit
     source = StoredVariant(
         variant_id=runner.variant_id,
@@ -285,7 +285,7 @@ def datakit_of(view: PosSeqView, pairs: list[tuple[Any, Any]]) -> dict[str, Any]
 
 @pytest.mark.parametrize("circuit", [VARIANT_FEEDER, BANK], ids=["variant_feeder", "bank"])
 def test_the_view_satisfies_datakits_power_balance(tmp_path: Path, circuit: dict[str, str]) -> None:
-    view, pairs = solved(tmp_path, circuit, der={"pv": {"penetration": 1.0}})
+    view, pairs = solved(tmp_path, circuit, pv={"penetration": 1.0})
     assert [p.status for _, p in pairs] == ["converged"] * len(pairs)
     _, statuses = view.solve_batch([o for o, _ in pairs])
     schema.check_schema(statuses, schema.POSSEQ_SCENARIOS, "posseq_scenarios")
@@ -338,7 +338,7 @@ def test_the_view_needs_no_engine() -> None:
 
 
 def test_der_enter_the_net_demand(tmp_path: Path) -> None:
-    view, pairs = solved(tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 1.0}})
+    view, pairs = solved(tmp_path, VARIANT_FEEDER, pv={"penetration": 1.0})
     bus = datakit_of(view, pairs)["bus"]
     n = len(view.backbone.buses)
     for k, (o, _) in enumerate(pairs):
@@ -354,7 +354,7 @@ def test_der_enter_the_net_demand(tmp_path: Path) -> None:
 
 def test_the_demand_closes_the_full_models_balance(tmp_path: Path) -> None:
     """Sum of the equivalent demands + losses of the realised elements = source power."""
-    runner, cfg = runner_of(tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 0.5}})
+    runner, cfg = runner_of(tmp_path, VARIANT_FEEDER, pv={"penetration": 0.5})
     view = view_of(runner, cfg)
     realised = {e for g in view.backbone.groups for e in g.elements}
     plan = build_plan(runner.model)
@@ -417,8 +417,8 @@ def test_static_data_is_a_snapshot_of_the_states_solved(tmp_path: Path) -> None:
 
 def test_a_scenario_does_not_depend_on_the_ones_before(tmp_path: Path) -> None:
     """Bitwise, whatever the view solved before."""
-    _, history = solved(tmp_path / "a", VARIANT_FEEDER, n=3, der={"pv": {"penetration": 0.5}})
-    runner, cfg = runner_of(tmp_path / "b", VARIANT_FEEDER, der={"pv": {"penetration": 0.5}})
+    _, history = solved(tmp_path / "a", VARIANT_FEEDER, n=3, pv={"penetration": 0.5})
+    runner, cfg = runner_of(tmp_path / "b", VARIANT_FEEDER, pv={"penetration": 0.5})
     alone = view_of(runner, cfg).solve(stored(runner, runner.run(2)))
     assert alone.v is not None
     assert np.array_equal(alone.v, history[2][1].v)  # 1.3e-13 apart without the fix

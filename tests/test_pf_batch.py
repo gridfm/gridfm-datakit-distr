@@ -47,7 +47,7 @@ def variant(
     result = generate_variant(
         network,
         targets,
-        VariantSpec(cfg.variants, der=cfg.der.pv),
+        VariantSpec(cfg.variants, pv=cfg.pv),
         SEED,
         0,
         options=options,
@@ -85,7 +85,7 @@ def test_scenarios_converge_with_their_draws(tmp_path: Path) -> None:
     ids=["balanced", "unbalanced"],
 )  # fmt: skip
 def test_results_do_not_depend_on_the_order(tmp_path: Path, unbalance: Any) -> None:
-    cfg = config(controls={"tap_jitter_steps": 2}, scenarios={"source_unbalance": unbalance})
+    cfg = config(scenarios={"source_unbalance": unbalance, "controls": {"tap_jitter_steps": 2}})
     forward = runner(tmp_path / "a", CONTROLLED, cfg)
     backward = runner(tmp_path / "b", CONTROLLED, cfg)
     a = {s: forward.run(s) for s in range(6)}
@@ -100,7 +100,7 @@ def test_results_do_not_depend_on_the_order(tmp_path: Path, unbalance: Any) -> N
 def test_a_runner_takes_over_the_compiled_variant(tmp_path: Path) -> None:
     """The variant's compiled network, taken over, gives the results of compiling it again;
     another variant's is refused."""
-    cfg = config(controls={"tap_jitter_steps": 2})
+    cfg = config(scenarios={"controls": {"tap_jitter_steps": 2}})
     write_circuit(tmp_path / "src", CONTROLLED)
     network = Network(id="t/net", source="src", master="master.dss")
     options = prepare_options(cfg)
@@ -132,7 +132,7 @@ def test_a_runner_takes_over_the_compiled_variant(tmp_path: Path) -> None:
 
 
 def test_without_controls_the_label_solve_alone_gives_the_same_results(tmp_path: Path) -> None:
-    cfg = config(der={"pv": {"penetration": 1.0}})  # PV generators are set too
+    cfg = config(pv={"penetration": 1.0})  # PV generators are set too
     fast = runner(tmp_path / "a", VARIANT_FEEDER, cfg)
     full = runner(tmp_path / "b", VARIANT_FEEDER, cfg)
     assert not fast._settles
@@ -147,7 +147,7 @@ def test_without_controls_the_label_solve_alone_gives_the_same_results(tmp_path:
 
 
 def test_a_non_convergent_scenario_is_recorded_without_results(tmp_path: Path) -> None:
-    heavy = config(scenarios={"profiles": {"synthetic": {"global_scale": 300.0}}})  # 60 MW
+    heavy = config(loads={"global_scale": 300.0})  # 60 MW
     r = runner(tmp_path / "a", CONTROLLED, heavy)
     o = r.run(0)
     assert o.pf_status == "not_converged"
@@ -171,7 +171,7 @@ def test_a_state_whose_controls_fail_is_not_registered(
 ) -> None:
     """The registry holds the states of the scenarios that reach the dataset; the failed scenario
     has neither a state nor an origin."""
-    r = runner(tmp_path, CONTROLLED, config(controls={"tap_jitter_steps": 0}))
+    r = runner(tmp_path, CONTROLLED, config(scenarios={"controls": {"tap_jitter_steps": 0}}))
     failing = (r.initial_state, SolveStatus(False, 7), None)
     monkeypatch.setattr(r, "_controls", lambda s, draws: failing)
     failed = r.run(0)
@@ -189,7 +189,7 @@ def test_each_scenario_records_its_own_origin(
 ) -> None:
     """Scenarios that share a state can reach it by different routes: the origin belongs to the
     scenario, not to the state."""
-    r = runner(tmp_path, CONTROLLED, config(controls={"tap_jitter_steps": 0}))
+    r = runner(tmp_path, CONTROLLED, config(scenarios={"controls": {"tap_jitter_steps": 0}}))
     settled = r.run(0)
     real = r._controls
 
@@ -246,9 +246,9 @@ def test_a_failed_ramp_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 def test_an_off_setpoint_scenario_has_no_results(tmp_path: Path) -> None:
     narrow = config(
-        normalisation={"loads": {"vminpu": 0.995, "vmaxpu": 1.5}},
-        controls={"mode": "as_is"},
-        scenarios={"profiles": {"synthetic": {"global_scale": 10.0}}, "source_voltage_pu": 1.0},
+        networks={"load_vminpu": 0.995, "load_vmaxpu": 1.5},
+        loads={"global_scale": 10.0},
+        scenarios={"source_voltage_pu": 1.0, "controls": {"mode": "as_is"}},
     )
     o = runner(tmp_path, CONTROLLED, narrow).run(0)
     assert o.pf_status == "off_setpoint"
@@ -275,8 +275,8 @@ def test_errors_are_recorded_and_the_loop_goes_on(
 
 def test_pv_units_get_their_outputs(tmp_path: Path) -> None:
     cfg = config(
-        der={"pv": {"penetration": 1.0}},
-        controls={"mode": "as_is"},
+        pv={"penetration": 1.0},
+        scenarios={"controls": {"mode": "as_is"}},
     )
     r = runner(tmp_path, VARIANT_FEEDER, cfg)
     assert r.pv is not None

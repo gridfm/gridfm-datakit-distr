@@ -7,42 +7,31 @@ networks:
   voltage_limits:
     vmin_pu: 0.94
     vmax_pu: 1.10
-normalisation:
-  loads:
-    vminpu: 0.6
-    vmaxpu: 1.5
   s_base_va: auto
+  load_vminpu: 0.6
+  load_vmaxpu: 1.5
+loads:
+  provider: synthetic
+  global_scale: {distribution: uniform, low: 0.2, high: 1.2}
+  local_sigma: 0.3
+  power_factor: {distribution: uniform, low: 0.9, high: 0.99}
 variants:
   n_variants: 10
-  admittance:
-    line_length_scale: {distribution: uniform, low: 0.9, high: 1.1}
-    neutral_impedance_scale: 1.0
-  phase_reallocation:
-    enabled: true
-    fraction: 0.2
-der:
-  pv:
-    penetration: {distribution: uniform, low: 0.0, high: 0.6}
-    kwp: {distribution: uniform, low: 2.0, high: 6.0}
-    power_factor: 1.0
+  line_length_scale: {distribution: uniform, low: 0.9, high: 1.1}
+  neutral_impedance_scale: 1.0
+  phase_reallocation_fraction: 0.2
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.6}
+  kwp: {distribution: uniform, low: 2.0, high: 6.0}
+  reactive: {mode: power_factor, power_factor: 1.0}
+  cloudiness: {distribution: uniform, low: 0.0, high: 1.0}
 scenarios:
   n_scenarios_per_variant: 1000
-  profiles:
-    provider: synthetic
-    synthetic:
-      global_scale: {distribution: uniform, low: 0.2, high: 1.2}
-      local_sigma: 0.3
-      power_factor: {distribution: uniform, low: 0.9, high: 0.99}
-  pv_profile:
-    provider: synthetic_clear_sky
-    cloudiness: {distribution: uniform, low: 0.0, high: 1.0}
   source_voltage_pu: {distribution: uniform, low: 0.98, high: 1.05}
-controls:
-  mode: static_settle
-  tap_jitter_steps: 2
-labels:
-  opf:
-    enabled: false        # OPF labels: docs/manual/opf.md
+  controls:
+    mode: static_settle
+    tap_jitter_steps: 2
+opf: null        # OPF labels: docs/manual/opf.md
 settings:
   data_dir: ./data
   seed: 42

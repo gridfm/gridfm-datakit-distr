@@ -482,7 +482,7 @@ is listed as `<dotted.path>: <reason>`.
 
 | Config | Network | What it shows | Size |
 |---|---|---|---|
-| `ieee123.yaml` | IEEE 123 | regulators and capacitors settled per scenario (`controls`), single-phase laterals | 1000 scenarios, ~5 MB |
+| `ieee123.yaml` | IEEE 123 | regulators and capacitors settled per scenario (`scenarios.controls`), single-phase laterals | 1000 scenarios, ~5 MB |
 | `csiro_feeder.yaml` | ENWL feeder n01_f1 (CSIRO) | four-wire LV with explicit neutral, phase reallocation, PV up to 60 % of the customers | 1000 scenarios, ~50 MB |
 | `edp_rural.yaml` | EDP rural MV/LV | EDP's smart-meter profiles as loads instead of synthetic draws | 2000 scenarios, ~0.5 GB |
 | `opf_slice.yaml` | five CSIRO feeders | OPF labels (section 5) | 500 scenarios |
@@ -527,12 +527,12 @@ OPF labels add their own solves. Measure on a short run. For scale: 10⁶ snapsh
 |---|---|---|
 | `error: run gridfm_datakit_distr fetch <source> first` | the source is not in this cache | `fetch` it, or point `--cache` / `$GRIDFM_DISTR_CACHE` at the cache that has it |
 | `error: invalid configuration …` (exit 2) | the listed keys | fix each line; unknown keys are errors and `"1"` is not a number |
-| `labels.opf.enabled: OPF labels need the 'opf' extra` | CasADi not installed | `uv sync --extra opf`, then `uv run --extra opf …` |
+| `opf: OPF labels need the 'opf' extra` | CasADi not installed | `uv sync --extra opf`, then `uv run --extra opf …` |
 | `… holds a dataset of another config or version` | config, generator or OpenDSS changed since the dataset was started | another `dataset_name`, or `--overwrite` (deletes the old dataset) |
 | `… exists and is not a dataset (no manifest.json): not touched` | the output directory is not empty | another `dataset_name` or `--data-dir` |
 | `error: N unit(s) failed, e.g. …` | see each unit's `message` in `manifest.json` | a rerun retries failed units; a failure caused by the drawn data repeats |
 | … `variant failed: attempt 0: C1: …` | the variant's base case did not converge or failed the Kirchhoff check, in all three attempts ([Variants](variants.md#checks-and-failures)) | smaller perturbations; CSIRO `n13_f4` fails at its nominal loads ([Networks](networks.md#known-differences-and-exclusions)) |
-| `scenarios.profiles.provider: <network_id>: no load has a daily or yearly loadshape` | `network_loadshapes` on a network without loadshapes | use them on the EDP networks and `ieee_eulv` only ([Scenarios](scenarios.md#loads)) |
+| `loads.provider: <network_id>: no load has a daily or yearly loadshape` | `network_loadshapes` on a network without loadshapes | use them on the EDP networks and `ieee_eulv` only ([Scenarios](scenarios.md#loads)) |
 | many `not_converged` or `off_setpoint` scenarios | operating points the network cannot carry at constant power (they are recorded, not errors) | `stats` and the dataset card count them, `pf_message` explains them; if unwanted, narrow the load, PV or source-voltage ranges |
 | the run stops with a dead worker process | a worker was killed, e.g. by the out-of-memory killer | resume with fewer `--processes` |
 | `export-posseq`: `incomplete in the dataset` | a network with failed or unfinished units | resume `generate`, or `--network` for the complete ones |

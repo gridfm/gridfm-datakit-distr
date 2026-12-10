@@ -9,13 +9,45 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- `variants.admittance.source_impedance_scale`: a factor per variant on the voltage source's
+- `variants.source_impedance_scale`: a factor per variant on the voltage source's
   `Z1`, `Z2`, `Z0`, on every network (default 1: no edit), recorded as `source_impedance_scale`
   in `variants/variants.perturbation`.
 
 ### Changed
 
-- Dispatchable generators: `P^max = der.dg.capacity_scale · Σ |S_nominal| / n_units` (new key,
+- The config is flat and grouped by feature (`networks`, `loads`, `variants`, `pv`, `storage`,
+  `dg`, `scenarios`, `opf`, `settings`); a choice of mode is a section tagged by its key
+  (`loads.provider`, `pv.reactive.mode`, `scenarios.controls.mode`, `opf.costs.preset`), whose
+  other keys exist only under that mode; an optional feature is a section, off when null (the
+  default) and on when set, `{}` for its defaults. The `enabled` flags and the sections
+  `normalisation`, `der`, `controls`, `labels`, `scenarios.profiles`, `scenarios.pv_profile`,
+  `scenarios.storage_profile` and `scenarios.dg_profile` are gone, and so is
+  `scenarios.pv_profile.provider` (its only value was `synthetic_clear_sky`). Draws, tables and
+  defaults are unchanged; a dataset's `manifest.json` holds the new layout, so a dataset started
+  with the old one is not resumed (its config hash differs). Old to new:
+
+  | Old key | New key |
+  |---|---|
+  | `normalisation.loads.vminpu`, `vmaxpu` | `networks.load_vminpu`, `load_vmaxpu` |
+  | `normalisation.s_base_va` | `networks.s_base_va` |
+  | `scenarios.profiles.provider`, `same_timestamp` | `loads.provider`, `loads.same_timestamp` |
+  | `scenarios.profiles.synthetic.*` | `loads.*` (with `provider: synthetic`) |
+  | `variants.admittance.*` | `variants.*` |
+  | `variants.phase_reallocation.enabled`, `fraction` | `variants.phase_reallocation_fraction` (0: none) |
+  | `der.pv.*`, `scenarios.pv_profile.cloudiness`, `availability` | `pv.*` |
+  | `der.pv.reactive_mode`, `der.pv.power_factor` | `pv.reactive: {mode: power_factor, power_factor: …}` or `{mode: uniform}` |
+  | `der.pv.trip` with `enabled: true` | `pv.trip` (null: no trip) |
+  | `der.storage` with `share` above 0, `scenarios.storage_profile.setpoint` | `storage: {share, kw, setpoint}` (null: none) |
+  | `der.dg` with `enabled: true`, `scenarios.dg_profile.*` | `dg: {capacity_scale, setpoint, availability}` (null: none) |
+  | `controls.*` | `scenarios.controls.*` |
+  | `labels.opf` with `enabled: true` | `opf` (null: no OPF labels) |
+  | `labels.opf.costs`, `labels.opf.sampled.*` | `opf.costs: {preset: economic}` or `{preset: sampled, …}` |
+  | `labels.opf.time_limit_s` | `opf.time_limit_s` |
+
+  A config error names the key as written, without the tag of its section
+  (`loads.global_scale`). `parse_spec` checks a value spec's ceiling (every value at most it) as
+  it checks its floor.
+- Dispatchable generators: `P^max = dg.capacity_scale · Σ |S_nominal| / n_units` (new key,
   default 1), computed without a power flow, instead of the smallest capacity that congests the
   network.
 - Random streams (`model/seeds.py`) are named by their callers (`"line_length"`, `"load_noise"`,
@@ -42,7 +74,7 @@ All notable changes to this project are documented in this file. The format is b
   importing `opf.support` into `variants/`) and its `binding`/`ignored` record and statuses
   other than `ok` and `no_site`.
 - National PV trip settings: `der.pv.trip.mode` (`union`/`national`) and the per-country table
-  (GB, US, ES). The thresholds are `der.pv.trip.ov_pu` and `uv_pu` for every network (a number
+  (GB, US, ES). The thresholds are `pv.trip.ov_pu` and `uv_pu` for every network (a number
   fixes one; the defaults are unchanged). The catalog `country`, the passport and
   `manifest.json` `networks[].country`, and the `pv_trip` record in the passport and
   `manifest.json` `networks[]` are gone; each variant's drawn pair stays in

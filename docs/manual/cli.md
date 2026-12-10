@@ -81,7 +81,7 @@ Exit 1 if a network fails.
 **What it checks first.** The config: every problem is listed as `<dotted.path>: <reason>`, exit
 2. The sources of its networks must be in the cache (exit 1 otherwise). A loadshape provider
 (`network_loadshapes`) must find loadshapes in every network: the networks
-without them are listed as `scenarios.profiles.provider: <network_id>: <reason>`, exit 2, also
+without them are listed as `loads.provider: <network_id>: <reason>`, exit 2, also
 with `--dry-run`. Every network is prepared once before any work: one that does not load stops
 the run.
 

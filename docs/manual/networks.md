@@ -25,7 +25,7 @@ Every command that uses a network (`inspect`, `validate`, `generate`) prepares i
    of the master before a given line, documented correction commands, base loads. The model is read
    back from the engine, never parsed; disabled elements are left out.
 2. **Normalise loads.** Constant P and Q between 0.6 and 1.5 pu
-   ([`normalisation.loads`](config.md#normalisationloads)): below OpenDSS's default 0.95 pu a load
+   ([`networks.load_vminpu`, `load_vmaxpu`](config.md#networks)): below OpenDSS's default 0.95 pu a load
    would silently become an impedance.
 3. **Voltage bases.** Checked against the equipment ratings; buses on a wrong level are re-based.
    Where the catalog declares a nominal voltage different from the base, voltage limits and
@@ -124,7 +124,7 @@ nothing drawn, for two reasons:
 - **IEEE 34:** the published `ieee34Mod1.dss` ties six delta loads to ground; the corrected model
   differs from it by up to 2.1e-3 pu.
 - **Base cases with compiled taps:** labels use the control states settled per scenario as
-  inputs (`controls`, [Scenarios](scenarios.md#controls)). With the taps as compiled, IEEE 34 and
+  inputs (`scenarios.controls`, [Scenarios](scenarios.md#controls)). With the taps as compiled, IEEE 34 and
   IEEE 8500 reach 0.70 pu at the feeder end and IEEE 37 0.87 pu.
 - **CSIRO `n13_f4`:** at its nominal loads (148 kW on 785 buses) OpenDSS converges only up to 34 %
   of them under constant power; the published model converges because its loads become constant

@@ -10,12 +10,12 @@ Each quantity draws from its own stream of the variant's seed, in name order:
   rescale its capacitance wrongly;
 - grounding resistance: ``R`` of a grounding reactor, ``Rneut`` of a grounded wye winding;
 - phase reallocation: ``round(fraction · n)`` of the ``n`` eligible single-phase loads, chosen
-  uniformly, each moved to one of the other phases of its bus, neutral kept;
+  uniformly, each moved to one of the other phases of its bus, neutral kept (nothing drawn at 0);
 - source impedance: ``Edit Vsource.x Z1=.. Z2=.. Z0=..``, each the compiled one times ``s``: the
   source's admittance divided by ``s`` exactly, on every network;
-- the load level ``L`` (``scenarios.profiles.synthetic.variant_scale``): a factor on the
+- the load level ``L`` (``loads.variant_scale``): a factor on the
   variant's nominal loads, applied by the synthetic provider; no edit;
-- the PV units' trip thresholds (``der.pv.trip``): one over- and one under-voltage threshold for
+- the PV units' trip thresholds (``pv.trip``): one over- and one under-voltage threshold for
   the variant, each from its own child of the stream; no edit.
 
 Dispatchable generators are not drawn: one at every :data:`DG_EVERY`-th customer
@@ -128,20 +128,18 @@ class Perturbation:
 
 @dataclass(frozen=True, slots=True)
 class VariantSpec:
-    """What the variants of a network draw: the config's ``variants`` and, when set, its DER,
-    load level and PV trip."""
+    """What the variants of a network draw: the config's ``variants`` and, when set, its DER
+    and load level."""
 
     variants: Variants = field(default_factory=Variants)
-    der: PV | None = None
-    """The PV units of the customers."""
+    pv: PV | None = None
+    """The PV units of the customers, with their trip thresholds."""
     storage: Storage | None = None
     """The storage units of the customers with PV."""
     dg_kw: float | None = None
     """A dispatchable generator of that capacity (kW) at each of :func:`dg_sites`."""
     load_level: ValueSpec | None = None
     """The load level ``L``."""
-    pv_trip: tuple[ValueSpec, ValueSpec] | None = None
-    """The (OV, UV) specs of the PV units' trip thresholds."""
 
 
 def sample_perturbation(
@@ -154,8 +152,7 @@ def sample_perturbation(
 ) -> Perturbation:
     """Draw the perturbation of variant ``k`` of the network of key ``net`` (attempt
     ``attempt``)."""
-    config = variant.variants
-    spec = config.admittance
+    spec = variant.variants
     line_length: dict[str, float] = {}
     if spec.line_length_scale != _IDENTITY:
         rng = variant_rng(seed, net, k, "line_length", attempt)
@@ -175,18 +172,16 @@ def sample_perturbation(
             g.key: float(spec.grounding_resistance_ohm.sample(rng)) for g in targets.groundings
         }
     phases: dict[str, tuple[str, str]] = {}
-    realloc = config.phase_reallocation
-    if realloc.enabled and targets.loads:
+    fraction = spec.phase_reallocation_fraction
+    if fraction > 0 and targets.loads:
         rng = variant_rng(seed, net, k, "phase_reallocation", attempt)
         n = len(targets.loads)
-        chosen = sorted(
-            int(c) for c in rng.choice(n, size=int(realloc.fraction * n + 0.5), replace=False)
-        )
+        chosen = sorted(int(c) for c in rng.choice(n, size=int(fraction * n + 0.5), replace=False))
         for c in chosen:
             t = targets.loads[c]
             new = t.candidates[int(rng.integers(len(t.candidates)))]
             phases[t.element] = (t.bus1(t.phase), t.bus1(new))
-    rho, kwp, pf, fraction, threshold = _pv(variant.der, targets, seed, net, k, attempt)
+    rho, kwp, pf, q_fraction, threshold = _pv(variant.pv, targets, seed, net, k, attempt)
     share, storage_kw = _storage(variant.storage, targets, kwp, seed, net, k, attempt)
     dg_kw = variant.dg_kw
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
@@ -199,9 +194,10 @@ def sample_perturbation(
     if load_level is not None and load_level != _IDENTITY:
         level = float(load_level.sample(variant_rng(seed, net, k, "load_level", attempt)))
     trip = None
-    if variant.pv_trip is not None:  # one child per threshold: a fixed one does not shift the other
-        rngs = variant_sub_rngs(seed, net, k, "pv_trip", attempt, 2)
-        ov, uv = (float(s.sample(rng)) for s, rng in zip(variant.pv_trip, rngs, strict=True))
+    if variant.pv is not None and variant.pv.trip is not None:
+        specs = (variant.pv.trip.ov_pu, variant.pv.trip.uv_pu)  # one child each: a fixed one
+        rngs = variant_sub_rngs(seed, net, k, "pv_trip", attempt, 2)  # does not shift the other
+        ov, uv = (float(s.sample(rng)) for s, rng in zip(specs, rngs, strict=True))
         trip = (ov, uv)
     return Perturbation(
         attempt=attempt,
@@ -212,7 +208,7 @@ def sample_perturbation(
         pv_penetration=rho,
         pv_kwp=kwp,
         pv_power_factor=pf,
-        pv_reactive_fraction=fraction,
+        pv_reactive_fraction=q_fraction,
         pv_reactive_threshold=threshold,
         storage_share=share,
         storage_kw=storage_kw,

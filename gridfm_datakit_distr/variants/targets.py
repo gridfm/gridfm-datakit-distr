@@ -103,7 +103,7 @@ class CustomerTarget:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SourceTarget:
-    """The voltage source, whose impedance ``variants.admittance.source_impedance_scale``
+    """The voltage source, whose impedance ``variants.source_impedance_scale``
     scales."""
 
     element: str

@@ -333,7 +333,7 @@ class DatasetReader:
         return empty if columns is None else empty.select(columns)
 
     def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
-        """The OPF tables of scenarios ``ids`` (a dataset with ``labels.opf.enabled``):
+        """The OPF tables of scenarios ``ids`` (a dataset with ``opf``):
         ``opf/opf_meta`` for each, ``opf/opf_der`` and ``opf/opf_node_results`` for the solved
         ones."""
         return {name: self.rows(name, ids) for name in OPF_TABLES}

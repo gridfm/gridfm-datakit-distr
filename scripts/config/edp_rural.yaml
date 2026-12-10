@@ -1,20 +1,20 @@
 # Power-flow dataset on the EDP rural MV/LV network with the loads from EDP's smart-meter data
-# (profile provider edp_smart_meter). Unlisted keys take their defaults: docs/manual/config.md.
+# (the network's loadshapes). Unlisted keys take their defaults: docs/manual/config.md.
 dataset_name: edp_rural_pf
 networks:
   include: [edp/rural]
   voltage_limits:
     vmin_pu: 0.90          # EN 50160: ±10 % of the nominal voltage
     vmax_pu: 1.10
+loads:
+  provider: network_loadshapes # the EDP loadshapes are the smart-meter files
+  same_timestamp: true
 variants:
   n_variants: 4
   # unperturbed, as before perturbations entered the defaults
-  admittance: {line_length_scale: 1.0}
-  phase_reallocation: {enabled: false}
+  line_length_scale: 1.0
+  phase_reallocation_fraction: 0.0
 scenarios:
   n_scenarios_per_variant: 500
-  profiles:
-    provider: network_loadshapes # the EDP loadshapes are the smart-meter files
-    same_timestamp: true
 settings:
   seed: 7

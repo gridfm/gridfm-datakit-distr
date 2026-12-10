@@ -37,12 +37,10 @@ from tests.circuits import FOUR_WIRE, VARIANT_FEEDER, write_circuit
 SEED = 7
 PERTURBING: dict[str, Any] = {
     "n_variants": 3,
-    "admittance": {
-        "line_length_scale": {"distribution": "uniform", "low": 0.9, "high": 1.1},
-        "neutral_impedance_scale": {"distribution": "uniform", "low": 0.5, "high": 2.0},
-        "grounding_resistance_ohm": {"distribution": "choice", "values": [1.0, 5.0, 20.0]},
-    },
-    "phase_reallocation": {"enabled": True, "fraction": 0.5},
+    "line_length_scale": {"distribution": "uniform", "low": 0.9, "high": 1.1},
+    "neutral_impedance_scale": {"distribution": "uniform", "low": 0.5, "high": 2.0},
+    "grounding_resistance_ohm": {"distribution": "choice", "values": [1.0, 5.0, 20.0]},
+    "phase_reallocation_fraction": 0.5,
 }
 
 
@@ -69,8 +67,8 @@ def targets(base: tuple[Network, Path, PreparedNetwork]) -> VariantTargets:
 UNPERTURBED = Variants.model_validate(
     {
         "n_variants": 1,
-        "admittance": {"line_length_scale": 1.0},
-        "phase_reallocation": {"enabled": False},
+        "line_length_scale": 1.0,
+        "phase_reallocation_fraction": 0.0,
     }
 )
 """Variants as the defaults were before they perturbed: the source network."""
@@ -147,7 +145,7 @@ def test_sampling_is_positional(targets: VariantTargets) -> None:
 def test_quantities_draw_from_their_own_streams(targets: VariantTargets) -> None:
     on = sample_perturbation(VariantSpec(variants()), targets, SEED, 0, 0)
     off = sample_perturbation(
-        VariantSpec(variants(phase_reallocation={"enabled": False})), targets, SEED, 0, 0
+        VariantSpec(variants(phase_reallocation_fraction=0.0)), targets, SEED, 0, 0
     )
     assert off.phases == {}
     assert (off.line_length, off.neutral_impedance) == (on.line_length, on.neutral_impedance)

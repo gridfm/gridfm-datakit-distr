@@ -45,7 +45,7 @@ def test_the_drawn_unbalance_is_the_catalog_source_s(
         options = prepare_options(cfg)
         targets = collect_targets(prepare_network(network, options))
         result = generate_variant(
-            network, targets, VariantSpec(cfg.variants, der=cfg.der.pv), 21, 0, options=options
+            network, targets, VariantSpec(cfg.variants, pv=cfg.pv), 21, 0, options=options
         )
         assert result.status == "ok", result.failures
         runners.append(VariantRunner(network, result, cfg, 0))

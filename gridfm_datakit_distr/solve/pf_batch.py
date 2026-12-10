@@ -10,7 +10,7 @@ runs scenarios by index. Each scenario:
 3. resets the controls to the variant's compiled state, then settles or keeps them;
 4. solves with ``ControlMode=OFF``; a non-converged solve is retried once with ``MaxIterations``
    x 5; then the setpoint check and, on a sample of scenarios, the KCL residual. With
-   ``der.pv.trip``, a converged solve at its setpoints where PV units are beyond their trip
+   ``pv.trip``, a converged solve at its setpoints where PV units are beyond their trip
    thresholds trips them all (``p = q = 0``, latched) and steps 2-4 run again, until no unit
    trips: the tripped set only grows, and the label is the power flow, at a state the controls
    hold, of the scenario with those units out;
@@ -35,7 +35,11 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.config.schema import (
+    AsIsControls,
+    GenerationConfig,
+    StaticSettleControls,
+)
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus, engine_indices
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
@@ -92,10 +96,10 @@ NEG_SEQUENCE_SOURCE = "source_neg_seq"
 
 def prepare_options(config: GenerationConfig) -> PrepareOptions:
     """Normalisation and solver settings of a config."""
-    loads, s_base = config.normalisation.loads, config.normalisation.s_base_va
+    networks, s_base = config.networks, config.networks.s_base_va
     return PrepareOptions(
-        vminpu=loads.vminpu,
-        vmaxpu=loads.vmaxpu,
+        vminpu=networks.load_vminpu,
+        vmaxpu=networks.load_vmaxpu,
         tolerance=config.settings.validation_tolerance,
         s_base_va=None if s_base == "auto" else s_base,
     )
@@ -247,7 +251,7 @@ class ScenarioOutcome:
     t_extract_s: float = 0.0
     pv_tripped: NDArray[np.bool_] | None = None
     """Per PV unit: tripped in the label (its ``pv_p_w``, ``pv_q_var`` are 0); None without
-    ``der.pv.trip`` or when the scenario failed before its draws."""
+    ``pv.trip`` or when the scenario failed before its draws."""
 
 
 class VariantRunner:
@@ -286,14 +290,14 @@ class VariantRunner:
         self.load_elements = tuple(c.element for c in self.customers)
         """Their elements (``scenarios/loads`` rows, the OPF's loads)."""
         level = variant.perturbation.variant_scale
-        self.loads = make_provider(config.scenarios.profiles, self.customers, network, root, level)
-        units = pv_units(variant.perturbation, config.der.pv)
-        profile = config.scenarios.pv_profile
-        self.pv = PVOutputs(units, config.der.pv, profile) if units else None
+        self.loads = make_provider(config.loads, self.customers, network, root, level)
+        units = pv_units(variant.perturbation, config.pv)
+        self.pv = PVOutputs(units, config.pv) if units else None
         bess = storage_units(variant.perturbation)
-        self.storage = StorageSetpoints(bess, config.scenarios.storage_profile) if bess else None
+        storage, dg_spec = config.storage, config.dg
+        self.storage = StorageSetpoints(bess, storage) if bess and storage else None
         dg = dg_units(variant.perturbation)
-        self.dg = DGSetpoints(dg, config.scenarios.dg_profile) if dg else None
+        self.dg = DGSetpoints(dg, dg_spec) if dg and dg_spec else None
         names = [u.generator for u in units] + [u.generator for u in (*bess, *dg)]
         self.der_generators = tuple(names)
         """The DER generators: PV units, storage units, then DG (the rows of
@@ -310,7 +314,7 @@ class VariantRunner:
         self.der_penetration = len(units) / n if n else 0.0
         thresholds = variant.perturbation.pv_trip
         self.trip = VoltageTrip(self.model, units, *thresholds) if thresholds and units else None
-        """The PV units' protection (``der.pv.trip``); None without trip or without units."""
+        """The PV units' protection (``pv.trip``); None without trip or without units."""
         self._trips = thresholds is not None
         self.controls = read_controls(self.ctx)
         """What the circuit's controls act on, read once."""
@@ -459,7 +463,7 @@ class VariantRunner:
     ) -> tuple[NetworkState, SolveStatus | None, str | None]:
         """The state the scenario's controls reach, the status of the last settling solve (None
         without one) and, when they did not settle, why (``pf_message``)."""
-        controls, seed = self.config.controls, self.config.settings.seed
+        controls, seed = self.config.scenarios.controls, self.config.settings.seed
         if not self._settles:
             origin: Origin = "as_is" if controls.mode == "as_is" else "static_settle"
             return replace(self.initial_state, origin=origin), None, None
@@ -467,7 +471,7 @@ class VariantRunner:
         self.ctx.command("Set Mode=Snap")
         rng = scenario_rng(seed, self.net, self.k, s, "tap_jitter")
         args = (self.ctx, controls.mode, self.variant_id)
-        jitter = controls.tap_jitter_steps
+        jitter = _jitter_steps(controls)
         state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         if status is not None and not status.converged:
             with self._more_iterations():
@@ -486,7 +490,7 @@ class VariantRunner:
         with the controls active, the taps carried from step to step; then the controls settle
         as usual from the taps reached. Only the scenario's own draws enter: order-independent.
         A failure comes with its reason (the scenario's ``pf_message``)."""
-        controls, seed, ctx = self.config.controls, self.config.settings.seed, self.ctx
+        controls, seed, ctx = self.config.scenarios.controls, self.config.settings.seed, self.ctx
         apply_state(ctx, self.initial_state)
         ctx.command("Set Mode=Snap")
         ctx.command(f"Set ControlMode=STATIC MaxControlIter={MAX_CONTROL_ITER}")
@@ -504,7 +508,7 @@ class VariantRunner:
                 )
         rng = scenario_rng(seed, self.net, self.k, s, "tap_jitter")
         args = (ctx, controls.mode, self.variant_id)
-        jitter = controls.tap_jitter_steps
+        jitter = _jitter_steps(controls)
         state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         failed = status is not None and not status.converged
         note = "settling failed at the initial taps; after the load ramp too" if failed else None
@@ -616,6 +620,11 @@ class _Draws:
 
 _NO_DRAWS = _Draws(np.zeros(0), np.zeros(0), None, None, 0.0, None)
 """The draws of a scenario that failed before drawing (``scenario_meta`` only)."""
+
+
+def _jitter_steps(controls: StaticSettleControls | AsIsControls) -> int:
+    """The largest tap jitter of ``scenarios.controls``; 0 for ``as_is``, which keeps the taps."""
+    return controls.tap_jitter_steps if isinstance(controls, StaticSettleControls) else 0
 
 
 def _without(draws: _Draws, tripped: NDArray[np.bool_]) -> _Draws:

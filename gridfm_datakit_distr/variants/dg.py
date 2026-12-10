@@ -4,7 +4,7 @@ As in the DG case study of Geth, Claeys and Deconinck ("Optimal power flow in fo
 networks: formulation and benchmarking", PSCC 2022, §IV-B): a DG at every 4th load
 (:func:`~gridfm_datakit_distr.variants.perturbation.dg_sites`), every DG with the same capacity
 ``P^max``. The paper sizes them "such that [...] the DGs can congest the network" and gives no
-number. Ours is a rule without a power flow: the units together have ``der.dg.capacity_scale``
+number. Ours is a rule without a power flow: the units together have ``dg.capacity_scale``
 times the customers' total nominal apparent power, split equally,
 ``P^max = scale · Σ |S_nominal| / n_units``.
 """

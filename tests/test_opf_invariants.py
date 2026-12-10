@@ -32,24 +32,22 @@ TOL = 1e-6
 
 CONFIGS: dict[str, tuple[Any, dict[str, Any]]] = {
     # tan(acos 0.85) = 0.62 > 0.44: the reactive limit, not the power factor, sets q at high output
-    "power_factor": (opf_catalog, {"der.pv.kwp": 5.0, "der.pv.power_factor": 0.85}),
+    "power_factor": (opf_catalog, {"pv.kwp": 5.0, "pv.reactive": {"power_factor": 0.85}}),
     "uniform": (
         opf_catalog,
-        {"der.pv.kwp": 5.0, "der.pv.reactive_mode": "uniform", "der.pv.reactive_threshold": 0.0},
+        {"pv.kwp": 5.0, "pv.reactive": {"mode": "uniform"}, "pv.reactive_threshold": 0.0},
     ),
     "storage_dg": (
         dg_catalog,
         {
-            "networks.include": ["t/dg"], "der.pv.kwp": 3.0, "der.storage": {"share": 0.5},
-            "der.dg": {"enabled": True},
-            "scenarios.dg_profile": {"availability": {"distribution": "choice",
-                                                      "values": [0.0, 0.5, 1.0],
-                                                      "weights": [0.3, 0.3, 0.4]}},
+            "networks.include": ["t/dg"], "pv.kwp": 3.0, "storage": {"share": 0.5},
+            "dg": {"availability": {"distribution": "choice", "values": [0.0, 0.5, 1.0],
+                                    "weights": [0.3, 0.3, 0.4]}},
         },
     ),
-    "unbalanced_source": (opf_catalog, {"der.pv.kwp": 5.0, "scenarios.source_unbalance": 0.02}),
+    "unbalanced_source": (opf_catalog, {"pv.kwp": 5.0, "scenarios.source_unbalance": 0.02}),
     # Line.l2 at 15 A: binding in a quarter of the scenarios, class A in the others
-    "rated_line": (partial(line_catalog, amps=15.0), {"der.pv.kwp": 5.0}),
+    "rated_line": (partial(line_catalog, amps=15.0), {"pv.kwp": 5.0}),
 }  # fmt: skip
 
 

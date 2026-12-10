@@ -25,11 +25,7 @@ def config(network_id: str, **sections: Any) -> GenerationConfig:
     data: dict[str, Any] = {
         "dataset_name": "t",
         "networks": {"include": [network_id]},
-        "variants": {
-            "admittance": {
-                "line_length_scale": {"distribution": "uniform", "low": 0.95, "high": 1.05}
-            }
-        },
+        "variants": {"line_length_scale": {"distribution": "uniform", "low": 0.95, "high": 1.05}},
         "scenarios": {"n_scenarios_per_variant": 6},
         "settings": {"seed": 13, "residual_sample_rate": 0.5},
         **sections,
@@ -42,23 +38,12 @@ CASES = [
     ("ieee34", {}),  # long feeder: as compiled at 0.70 pu, settled per scenario
     (
         "ieee_eulv",
-        {
-            "scenarios": {
-                "n_scenarios_per_variant": 6,
-                "profiles": {"provider": "network_loadshapes"},
-            }
-        },
+        {"loads": {"provider": "network_loadshapes"}},
     ),
-    ("csiro_enwl/n01_f1", {"der": {"pv": {"penetration": 0.5}}}),
+    ("csiro_enwl/n01_f1", {"pv": {"penetration": 0.5}}),
     pytest.param(
         "edp/rural",
-        {
-            "scenarios": {
-                "n_scenarios_per_variant": 6,
-                "profiles": {"provider": "network_loadshapes"},
-            },
-            "der": {"pv": {"penetration": 0.3}},
-        },
+        {"loads": {"provider": "network_loadshapes"}, "pv": {"penetration": 0.3}},
         marks=pytest.mark.slow,
     ),
 ]
@@ -92,7 +77,7 @@ def test_scenarios_on_catalog_networks(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options))
     result = generate_variant(
-        network, targets, VariantSpec(cfg.variants, der=cfg.der.pv), 13, 0, options=options
+        network, targets, VariantSpec(cfg.variants, pv=cfg.pv), 13, 0, options=options
     )
     assert result.status == "ok", result.failures
     runner = VariantRunner(network, result, cfg, 0)

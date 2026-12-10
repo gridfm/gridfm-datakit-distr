@@ -42,7 +42,7 @@ import pyarrow as pa
 
 from gridfm_datakit_distr import __version__
 from gridfm_datakit_distr.config.load import ConfigError, select_networks
-from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.config.schema import GenerationConfig, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
@@ -176,9 +176,9 @@ def preflight(
             raise GenerationError(f"run `gridfm_datakit_distr fetch {' '.join(missing)}` first")
     for source_id in sources:  # before anything compiles a cached network
         verify_cached(catalog.source(source_id), root)
-    unserved = profile_issues(config.scenarios.profiles, [job.network for job in jobs], root)
+    unserved = profile_issues(config.loads, [job.network for job in jobs], root)
     if unserved:  # else every unit of these networks would fail
-        raise ConfigError(source, [("scenarios.profiles.provider", r) for r in unserved])
+        raise ConfigError(source, [("loads.provider", r) for r in unserved])
     return Preflight(jobs)
 
 
@@ -197,7 +197,7 @@ def versions(config: GenerationConfig) -> dict[str, str]:
     """Generator and engine versions (they are part of a dataset's identity); CasADi's, read from
     the package metadata and never imported here, only with OPF labels."""
     found = {"generator": __version__, "opendss": DssContext.new().engine_version()}
-    if config.labels.opf.enabled:
+    if config.opf is not None:
         found["casadi"] = version("casadi")
     return found
 
@@ -302,7 +302,7 @@ def _network_tables(
     manifest: Manifest,
 ) -> list[Job]:
     """``catalog/networks`` (the networks are loaded once here: a network that does not load
-    stops the run before any unit); with ``der.dg``, the capacity of each network's dispatchable
+    stops the run before any unit); with ``dg``, the capacity of each network's dispatchable
     generators, recorded in the manifest and carried by its job. A network whose units are all
     done (a resumed dataset) is not loaded: its row is read back, the rest is in the manifest."""
     options = prepare_options(config)
@@ -319,12 +319,12 @@ def _network_tables(
         records.append(network_record(loaded, catalog.source(job.network.source)))
         targets = collect_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
-        if config.labels.opf.enabled:  # the reason a network has no OPF labels, once
+        if config.opf is not None:  # the reason a network has no OPF labels, once
             from gridfm_datakit_distr.opf.support import unsupported_reason
 
             manifest.networks[j]["opf_not_supported"] = unsupported_reason(loaded.model)
-        if config.der.dg.enabled:
-            dg = dg_capacity(targets, customers_of(loaded), config.der.dg.capacity_scale)
+        if config.dg is not None:
+            dg = dg_capacity(targets, customers_of(loaded), config.dg.capacity_scale)
             manifest.networks[j]["dg"] = dg.record()
             job = replace(job, dg_kw=dg.kw)
         ready.append(job)
@@ -454,15 +454,11 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     network, options = job.network, prepare_options(config)
     targets = job.targets or collect_targets(load_network(network, options, root))
     i, seed = job.network_idx, config.settings.seed
-    profiles = config.scenarios.profiles
-    level = profiles.provider == "synthetic" and network.load_level
+    loads, level = config.loads, None
+    if isinstance(loads, SyntheticLoads) and network.load_level:
+        level = loads.variant_scale
     spec = VariantSpec(
-        config.variants,
-        der=config.der.pv,
-        storage=config.der.storage,
-        dg_kw=job.dg_kw,
-        load_level=profiles.synthetic.variant_scale if level else None,
-        pv_trip=config.der.pv.trip.thresholds,
+        config.variants, pv=config.pv, storage=config.storage, dg_kw=job.dg_kw, load_level=level
     )
     variant = generate_variant(
         network, targets, spec, seed, k, options=options, root=root, keep_prepared=True
@@ -471,7 +467,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     if variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
         slot.runner = runner
-        if config.labels.opf.enabled:
+        if config.opf is not None:
             from gridfm_datakit_distr.opf.labels import OPFLabeller
 
             slot.opf = OPFLabeller(runner, config)

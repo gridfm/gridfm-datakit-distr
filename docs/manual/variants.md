@@ -4,9 +4,7 @@ A *variant* is a perturbed copy of a catalog network: its parameters, the phases
 and its rooftop PV and storage units are drawn once, then many [scenarios](scenarios.md) are solved on it.
 Variant `k` of network `n` is stored as `n/v{k:04d}` with what was drawn
 ([Outputs §4](outputs.md#4-variant-level)). Keys: [`variants`](config.md#variants),
-[`variants.admittance`](config.md#variantsadmittance),
-[`variants.phase_reallocation`](config.md#variantsphase_reallocation), [`der.pv`](config.md#derpv),
-[`der.storage`](config.md#derstorage), [`der.dg`](config.md#derdg).
+[`pv`](config.md#pv), [`storage`](config.md#storage), [`dg`](config.md#dg).
 
 **Defaults.** 4 variants per network, each with every line length scaled by its own factor
 uniform in 0.9–1.1, 20 % of the movable single-phase customers moved to another phase, and PV at a
@@ -16,10 +14,9 @@ source impedance as compiled. Earthing resistances and neutral impedances stay a
 ```yaml
 variants:
   n_variants: 1
-  admittance: {line_length_scale: 1.0}
-  phase_reallocation: {enabled: false}
-der:
-  pv: {penetration: 0}
+  line_length_scale: 1.0
+  phase_reallocation_fraction: 0
+pv: {penetration: 0}
 ```
 
 ## Perturbations
@@ -29,14 +26,14 @@ fixes it).
 
 | Perturbation | Key | Elements | What changes |
 |---|---|---|---|
-| Line length | `variants.admittance.line_length_scale` | every enabled line that is not a switch | the length × a factor `a`: series impedance and shunt admittance scale by exactly `a` |
-| Neutral impedance | `variants.admittance.neutral_impedance_scale` | lines with neutral conductors (models with an explicit neutral) | the neutral self impedances × `β`, the phase-neutral mutual impedances × `√β`, so the line stays passive for any `β > 0`; capacitances unchanged |
-| Source impedance | `variants.admittance.source_impedance_scale` | the voltage source (every network) | its `Z1`, `Z2`, `Z0` × a factor `s`, one per variant: its admittance and short-circuit power divided by exactly `s`, [below](#source-impedance) |
-| Earthing resistance | `variants.admittance.grounding_resistance_ohm` | existing earth electrodes: wye transformer windings grounded through `Rneut ≥ 0`, grounding reactors (neutral to ground) | their resistance (Ω); `null` keeps the source's |
-| Phase reallocation | `variants.phase_reallocation` | enabled single-phase loads with one phase conductor, at a bus that has another phase | `fraction` of them (rounded), chosen uniformly, each moved to one of the other phases of its bus, chosen uniformly; its neutral connection is kept |
-| Rooftop PV | `der.pv` | every enabled load (a *customer*) | PV units: [below](#rooftop-pv) |
-| Storage | `der.storage` | the customers with PV | storage units: [below](#storage) |
-| Dispatchable generators | `der.dg` | every 4th customer | not drawn: the same units in every variant, [below](#dispatchable-generators) |
+| Line length | `variants.line_length_scale` | every enabled line that is not a switch | the length × a factor `a`: series impedance and shunt admittance scale by exactly `a` |
+| Neutral impedance | `variants.neutral_impedance_scale` | lines with neutral conductors (models with an explicit neutral) | the neutral self impedances × `β`, the phase-neutral mutual impedances × `√β`, so the line stays passive for any `β > 0`; capacitances unchanged |
+| Source impedance | `variants.source_impedance_scale` | the voltage source (every network) | its `Z1`, `Z2`, `Z0` × a factor `s`, one per variant: its admittance and short-circuit power divided by exactly `s`, [below](#source-impedance) |
+| Earthing resistance | `variants.grounding_resistance_ohm` | existing earth electrodes: wye transformer windings grounded through `Rneut ≥ 0`, grounding reactors (neutral to ground) | their resistance (Ω); `null` keeps the source's |
+| Phase reallocation | `variants.phase_reallocation_fraction` | enabled single-phase loads with one phase conductor, at a bus that has another phase | that fraction of them (rounded; 0: none), chosen uniformly, each moved to one of the other phases of its bus, chosen uniformly; its neutral connection is kept |
+| Rooftop PV | `pv` | every enabled load (a *customer*) | PV units: [below](#rooftop-pv) |
+| Storage | `storage` | the customers with PV | storage units: [below](#storage) |
+| Dispatchable generators | `dg` | every 4th customer | not drawn: the same units in every variant, [below](#dispatchable-generators) |
 
 Not perturbed: switches (impedance and state; topology never changes), a grounding reactor that
 bonds the neutral to a source's star point (CSIRO's `Reactor.grounding`, which carries the whole
@@ -52,7 +49,7 @@ multi-phase loads. A perturbation without elements to act on does nothing, and i
 
 ## Rooftop PV
 
-- **Placement.** The penetration `ρ` (`der.pv.penetration`) is drawn once per variant; each customer
+- **Placement.** The penetration `ρ` (`pv.penetration`) is drawn once per variant; each customer
   then gets PV when its own uniform draw is below `ρ`, so the realised share
   (`scenario_meta.der_penetration`) scatters around `ρ`. Placement is monotone in the penetration:
   a customer with PV at 20 % has it, with the same size, at 40 %. `penetration: 0` places none.
@@ -68,10 +65,10 @@ multi-phase loads. A perturbation without elements to act on does nothing, and i
   North West open data, LV load duration curves).
 - **Unit.** An OpenDSS generator `Generator.pv_<load>` on its customer's nodes (after any phase
   move), with the customer's phases, voltage and wye or delta connection; constant P and Q within
-  the load voltage window ([`normalisation.loads`](config.md#normalisationloads)).
+  the load voltage window ([`networks.load_vminpu`, `load_vmaxpu`](config.md#networks)).
 - **Size and inverter.** `kwp` per unit; inverter rating `inverter_kva_per_kwp` × kWp (1.1 kVA per
-  kWp by default); `power_factor` per unit (1 by default; below 1 the inverter absorbs reactive
-  power within its rating).
+  kWp by default); with `reactive.mode: power_factor` (default), `reactive.power_factor` per unit
+  (1 by default; below 1 the inverter absorbs reactive power within its rating).
 - **Default size.** Uniform on [0.5, 10) kWp: 10th percentile 1.45 kW, median 5.25 kW, 90th
   percentile 9.05 kW. It covers UK installed sizes at both ends. The measured 10th percentile is
   about 1.5 kW in the PV size histogram of Electricity North West's Low Voltage Network Solutions
@@ -85,16 +82,16 @@ multi-phase loads. A perturbation without elements to act on does nothing, and i
   limit: a unit injects up to its inverter rating, also above 3.68 kW per phase, the limit of the
   UK's EREC G98 (larger units need an EREC G99 application).
 - **Reactive limits.** `reactive_fraction` and `reactive_threshold`, per unit, bound the reactive
-  power the OPF may dispatch ([OPF labels](opf.md#the-problem)) and, with `reactive_mode:
+  power the OPF may dispatch ([OPF labels](opf.md#the-problem)) and, with `reactive.mode:
   uniform`, the reactive power drawn for the power flow ([Scenarios](scenarios.md#inverter)).
-- **Trip thresholds.** With `der.pv.trip`, one over- and one under-voltage threshold per variant
+- **Trip thresholds.** With `pv.trip`, one over- and one under-voltage threshold per variant
   for all its units ([Scenarios](scenarios.md#pv-voltage-trip)).
 
 The output of each unit is drawn per scenario ([Scenarios](scenarios.md#pv-output)).
 
 ## Storage
 
-- **Placement.** The share (`der.storage.share`, 0 by default: no storage) is drawn once per
+- **Placement.** The share (`storage.share`; `storage: null`, the default, places none) is drawn once per
   variant; each customer with PV then gets a storage unit when its own uniform draw is below it.
   As for PV, placement is monotone in the share, with the same rating at every share.
 - **Unit.** An OpenDSS generator `Generator.bess_<load>` on its customer's nodes, connected as its
@@ -118,7 +115,7 @@ The output of each unit is drawn per scenario ([Scenarios](scenarios.md#pv-outpu
 The DG case study of Geth, Claeys and Deconinck ("Optimal power flow in four-wire distribution
 networks: formulation and benchmarking", PSCC 2022, §IV-B): "a single-phase DG at every 4th
 load", every DG with the same capacity `P^max`, "sized such that [...] the DGs can congest the
-network", with `0 ≤ p ≤ P^max` and `0 ≤ q ≤ P^max` in the OPF. `der.dg.enabled` (off by default)
+network", with `0 ≤ p ≤ P^max` and `0 ≤ q ≤ P^max` in the OPF. A `dg` section (null by default: none)
 places them in every variant of every network. What the paper does not fix is ours:
 
 - **Sites.** The 4th, 8th, 12th, ... enabled load in name order (a string sort: `h1`, `h10`, `h2`,
@@ -128,7 +125,7 @@ places them in every variant of every network. What the paper does not fix is ou
   move), connected as the load, constant P within the load voltage window, set per scenario
   ([Scenarios](scenarios.md#dispatchable-generators)).
 - **Capacity.** One `P^max` per network, computed once per dataset without a power flow: the
-  units together have `der.dg.capacity_scale` (default 1) times the customers' total nominal
+  units together have `dg.capacity_scale` (default 1) times the customers' total nominal
   apparent power, split equally, `P^max = capacity_scale · Σ |S_nominal| / n_units`. Our choice:
   the paper's "can congest the network" names no number, and at 1 the units can together supply
   the nominal load. Whether they congest a given network depends on it; raise `capacity_scale`
@@ -141,7 +138,7 @@ places them in every variant of every network. What the paper does not fix is ou
 
 The catalog's sources are Thevenin equivalents of the upstream grid, some of them almost ideal (the
 CSIRO feeders: `ISC3 = ISC1 = 100000` A at 0.416 kV), so voltage drop and PV voltage rise are
-measured from a fixed, often stiff, point. `variants.admittance.source_impedance_scale` (fixed at 1
+measured from a fixed, often stiff, point. `variants.source_impedance_scale` (fixed at 1
 by default: nothing drawn, no edit) draws a factor `s` per variant from its own stream and gives
 the Vsource `s` times its compiled `Z1`, `Z2` and `Z0` (Ω, read from the engine at full precision):
 its admittance (`variants/variants.source_yprim_*`) is the compiled one divided by `s`, and its short-circuit

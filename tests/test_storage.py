@@ -13,7 +13,6 @@ from gridfm_datakit_distr.config.schema import (
     PV,
     GenerationConfig,
     Storage,
-    StorageProfile,
     Variants,
 )
 from gridfm_datakit_distr.config.value_spec import Fixed
@@ -60,9 +59,11 @@ def storage(**changes: Any) -> Storage:
 
 
 def test_the_default_places_nothing(targets: VariantTargets) -> None:
-    assert Storage().share == Fixed(0.0)
-    without = sample_perturbation(VariantSpec(der=HALF_PV), targets, SEED, 0, 0)
-    default = sample_perturbation(VariantSpec(der=HALF_PV, storage=Storage()), targets, SEED, 0, 0)
+    assert GenerationConfig.model_fields["storage"].default is None
+    without = sample_perturbation(VariantSpec(pv=HALF_PV), targets, SEED, 0, 0)
+    zero = storage(share=0.0)
+    assert zero.share == Fixed(0.0)
+    default = sample_perturbation(VariantSpec(pv=HALF_PV, storage=zero), targets, SEED, 0, 0)
     assert default == without
     assert default.to_json() == without.to_json()
     assert edit_script(default, targets) == edit_script(without, targets)
@@ -74,11 +75,9 @@ def test_placement_is_deterministic_and_monotone_in_the_share(
 ) -> None:
     def placed(share: float, pv: PV = HALF_PV) -> dict[str, float]:
         spec = storage(share=share, kw=kw)
-        return sample_perturbation(
-            VariantSpec(der=pv, storage=spec), targets, SEED, 0, 0
-        ).storage_kw
+        return sample_perturbation(VariantSpec(pv=pv, storage=spec), targets, SEED, 0, 0).storage_kw
 
-    kwp = sample_perturbation(VariantSpec(der=HALF_PV), targets, SEED, 0, 0).pv_kwp
+    kwp = sample_perturbation(VariantSpec(pv=HALF_PV), targets, SEED, 0, 0).pv_kwp
     assert 0 < len(kwp) < 6
     assert placed(0.0) == {}
     sets = [set(placed(share)) for share in (0.2, 0.5, 0.8, 1.0)]
@@ -126,8 +125,8 @@ def test_the_default_rating_follows_the_customers_pv(
         return variant_rng(seed, net, k, stream, attempt)
 
     monkeypatch.setattr(perturbation, "variant_rng", recording)
-    assert Storage().kw is None
-    p = sample_perturbation(VariantSpec(der=ALL_PV, storage=storage()), targets, SEED, 0, 0)
+    assert storage().kw is None
+    p = sample_perturbation(VariantSpec(pv=ALL_PV, storage=storage()), targets, SEED, 0, 0)
     assert len(p.storage_kw) == 6
     assert p.storage_kw == {e: storage_kw_for_pv(p.pv_kwp[e]) for e in p.storage_kw}
     assert set(p.storage_kw.values()) == {4.0, 8.0}  # PV of 0.5-10 kWp: two bands
@@ -137,7 +136,7 @@ def test_the_default_rating_follows_the_customers_pv(
 
 def test_an_explicit_rating_is_drawn_per_unit_as_before(targets: VariantTargets) -> None:
     spec = storage(kw={"distribution": "uniform", "low": 3.0, "high": 5.0})
-    p = sample_perturbation(VariantSpec(der=ALL_PV, storage=spec), targets, SEED, 0, 0)
+    p = sample_perturbation(VariantSpec(pv=ALL_PV, storage=spec), targets, SEED, 0, 0)
     assert p.storage_kw == {  # U(3, 5) from the "storage_size" stream, bit for bit
         "Load.h1": 3.2190351386710363,
         "Load.h2": 4.988586853006357,
@@ -152,9 +151,9 @@ def test_units_are_generators_on_their_customers_nodes(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, _ = base
-    variants = Variants.model_validate({"phase_reallocation": {"enabled": True, "fraction": 1.0}})
+    variants = Variants.model_validate({"phase_reallocation_fraction": 1.0})
     result = generate_variant(
-        network, targets, VariantSpec(variants, der=ALL_PV, storage=storage()), SEED, 0, root=root
+        network, targets, VariantSpec(variants, pv=ALL_PV, storage=storage()), SEED, 0, root=root
     )
     assert result.status == "ok", result.failures  # the read-back checks the nodes
     p = result.perturbation
@@ -172,8 +171,8 @@ def test_units_are_generators_on_their_customers_nodes(
 
 
 def test_setpoints_are_within_the_rating_and_drawn_per_unit(targets: VariantTargets) -> None:
-    p = sample_perturbation(VariantSpec(der=ALL_PV, storage=storage()), targets, SEED, 0, 0)
-    fleet = StorageSetpoints(storage_units(p), StorageProfile())
+    p = sample_perturbation(VariantSpec(pv=ALL_PV, storage=storage()), targets, SEED, 0, 0)
+    fleet = StorageSetpoints(storage_units(p), storage())
     rated = np.array([1e3 * u.kw for u in fleet.units])
     draws = np.array([fleet.draw(SEED, 0, 0, s) for s in range(20)])
     assert (np.abs(draws) <= rated).all()
@@ -181,17 +180,15 @@ def test_setpoints_are_within_the_rating_and_drawn_per_unit(targets: VariantTarg
     assert (draws < 0).any()  # charging and discharging
     assert np.array_equal(draws[3], fleet.draw(SEED, 0, 0, 3))  # deterministic
     assert len(set(draws[0].round(6))) == len(fleet.units)  # per unit
-    fixed = StorageSetpoints(fleet.units, StorageProfile(setpoint=-0.5))
+    fixed = StorageSetpoints(fleet.units, storage(setpoint=-0.5))
     assert np.array_equal(fixed.draw(SEED, 0, 0, 7), -0.5 * rated)
 
 
 def test_a_setpoint_outside_minus_one_to_one_is_refused() -> None:
     with pytest.raises(ValueError, match="<= 1"):
-        StorageProfile.model_validate(
-            {"setpoint": {"distribution": "uniform", "low": 0, "high": 2}}
-        )
+        storage(setpoint={"distribution": "uniform", "low": 0, "high": 2})
     with pytest.raises(ValueError, match=">= -1"):
-        StorageProfile.model_validate({"setpoint": -1.5})
+        storage(setpoint=-1.5)
 
 
 # ------------------------------------------------------------------- power flow
@@ -202,8 +199,7 @@ def runner(tmp_path: Path, **sections: Any) -> VariantRunner:
         {
             "dataset_name": "t",
             "networks": {"include": ["x"]},
-            "scenarios": {"n_scenarios_per_variant": 10},
-            "controls": {"mode": "as_is"},
+            "scenarios": {"n_scenarios_per_variant": 10, "controls": {"mode": "as_is"}},
             "settings": {"seed": SEED, "residual_sample_rate": 1.0},
             **sections,
         }
@@ -215,7 +211,7 @@ def runner(tmp_path: Path, **sections: Any) -> VariantRunner:
     result = generate_variant(
         network,
         targets,
-        VariantSpec(cfg.variants, der=cfg.der.pv, storage=cfg.der.storage),
+        VariantSpec(cfg.variants, pv=cfg.pv, storage=cfg.storage),
         SEED,
         0,
         options=options,
@@ -225,9 +221,7 @@ def runner(tmp_path: Path, **sections: Any) -> VariantRunner:
     return VariantRunner(network, result, cfg, 0, root=tmp_path)
 
 
-WITH_STORAGE: dict[str, Any] = {
-    "der": {"pv": {"penetration": 1.0}, "storage": {"share": 1.0}},
-}
+WITH_STORAGE: dict[str, Any] = {"pv": {"penetration": 1.0}, "storage": {"share": 1.0}}
 
 
 def test_the_engine_delivers_the_sampled_setpoints(tmp_path: Path) -> None:

@@ -191,7 +191,7 @@ def run_chunk(
     result = generate_variant(
         network,
         targets,
-        VariantSpec(cfg.variants, der=cfg.der.pv),
+        VariantSpec(cfg.variants, pv=cfg.pv),
         3,
         0,
         options=options,
@@ -203,7 +203,8 @@ def run_chunk(
 
 def test_chunk_tables(tmp_path: Path) -> None:
     runner, result, outcomes = run_chunk(
-        tmp_path, VARIANT_FEEDER, der={"pv": {"penetration": 1.0}}, controls={"mode": "as_is"},
+        tmp_path, VARIANT_FEEDER, pv={"penetration": 1.0},
+        scenarios={"n_scenarios_per_variant": 6, "controls": {"mode": "as_is"}},
     )  # fmt: skip
     tables = chunk_tables(runner, outcomes)
     for name, table in tables.items():
@@ -222,7 +223,11 @@ def test_chunk_tables(tmp_path: Path) -> None:
 
 
 def test_states_are_consolidated_per_variant(tmp_path: Path) -> None:
-    runner, _, _ = run_chunk(tmp_path / "net", CONTROLLED, controls={"tap_jitter_steps": 1})
+    runner, _, _ = run_chunk(
+        tmp_path / "net",
+        CONTROLLED,
+        scenarios={"n_scenarios_per_variant": 6, "controls": {"tap_jitter_steps": 1}},
+    )
     writer = DatasetWriter(tmp_path / "data")
     new = runner.new_states()
     assert new

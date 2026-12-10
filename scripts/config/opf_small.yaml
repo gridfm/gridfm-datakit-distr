@@ -7,16 +7,13 @@ networks:
   voltage_limits: {vmin_pu: 0.94, vmax_pu: 1.10}
 variants: # one unperturbed variant, as before perturbations entered the defaults
   n_variants: 1
-  admittance: {line_length_scale: 1.0}
-  phase_reallocation: {enabled: false}
-der:
-  pv:
-    penetration: 1.0
-    kwp: 20.0
+  line_length_scale: 1.0
+  phase_reallocation_fraction: 0.0
+pv:
+  penetration: 1.0
+  kwp: 20.0
 scenarios:
   n_scenarios_per_variant: 10
-labels:
-  opf:
-    enabled: true
+opf: {}
 settings:
   seed: 1

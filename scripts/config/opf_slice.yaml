@@ -14,19 +14,16 @@ networks:
 variants:
   n_variants: 2
   # unperturbed, as before perturbations entered the defaults
-  admittance: {line_length_scale: 1.0}
-  phase_reallocation: {enabled: false}
-der:
-  pv:
-    penetration: 0.4
-    kwp: {distribution: uniform, low: 5.0, high: 25.0}
+  line_length_scale: 1.0
+  phase_reallocation_fraction: 0.0
+pv:
+  penetration: 0.4
+  kwp: {distribution: uniform, low: 5.0, high: 25.0}
 scenarios:
   n_scenarios_per_variant: 50
-labels:
-  opf:
-    enabled: true
-    costs: economic
-    time_limit_s: 300
+opf:
+  costs: {preset: economic}
+  time_limit_s: 300
 settings:
   seed: 7
   chunk_size: 50

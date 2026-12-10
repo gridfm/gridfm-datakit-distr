@@ -34,15 +34,14 @@ its type, range, default and effect, generated from the models that validate it.
 
 The sections follow the order in which a dataset is built:
 
-1. `networks`, `normalisation`: select catalog networks, normalise their models
-   ([Networks](networks.md)).
-2. `variants`, `der`: perturb each network into variants and place PV ([Variants](variants.md)).
-3. `scenarios`: on each variant, draw the loads, PV output and source voltage of each scenario
-   ([Scenarios](scenarios.md)).
-4. `controls`: settle each scenario's regulators and capacitors into a network state.
-5. `labels`: solve the power flow at that state; optional OPF labels ([OPF labels](opf.md)).
-   The Kron and positive-sequence views are computed from a dataset afterwards
-   ([Outputs](outputs.md#7-views)).
+1. `networks`: select catalog networks and normalise their models ([Networks](networks.md)).
+2. `loads`: where each scenario's loads come from ([Scenarios](scenarios.md#loads)).
+3. `variants`, `pv`, `storage`, `dg`: perturb each network into variants and place the DER units,
+   whose output each scenario then draws ([Variants](variants.md), [Scenarios](scenarios.md)).
+4. `scenarios`: per scenario, the source voltage and the controls' settling into a network state
+   ([Scenarios](scenarios.md)); the power flow at that state is the label.
+5. `opf`: optional OPF labels ([OPF labels](opf.md)). The Kron and positive-sequence views are
+   computed from a dataset afterwards ([Outputs](outputs.md#7-views)).
 6. `settings`: run in chunks and write ([Outputs](outputs.md)).
 
 Four keys are required; every other key has a default:
@@ -53,6 +52,13 @@ networks: {include: [ieee13]}
 scenarios: {n_scenarios_per_variant: 100}
 settings: {seed: 1}
 ```
+
+- **Optional sections** (`storage`, `dg`, `opf`, `pv.trip`) are off when null, their default, and
+  on when given as a mapping: `dg: {}` turns dispatchable generators on with every default.
+- **Choices** (`loads`, `pv.reactive`, `scenarios.controls`, `opf.costs`) take the keys of one
+  variant, named by a tag (`provider`, `mode`, `preset`) that may be omitted for the default
+  variant: `loads: {provider: network_loadshapes}`, `scenarios: {controls: {tap_jitter_steps: 1}}`.
+  A key of another variant is an error.
 
 Sample configs in `scripts/config/`:
 
@@ -120,31 +126,56 @@ def reference_markdown() -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def _section(model: type[BaseModel], path: str, out: list[str]) -> None:
+def _section(
+    model: type[BaseModel],
+    path: str,
+    out: list[str],
+    title: str = "",
+    tag: str = "",
+    note: str = "",
+) -> None:
+    """``model``'s heading, docstring (and ``note``) and table, then its subsections; ``tag``: the
+    key naming the variant of a choice, in ``title`` rather than in the table."""
     rows: list[str] = []
-    children: list[tuple[str, type[BaseModel]]] = []
+    children: list[tuple[str, FieldInfo, list[type[BaseModel]]]] = []
     for name, field in model.model_fields.items():
         dotted = f"{path}.{name}" if path else name
-        sub = _model_of(field.annotation)
-        if sub is not None:
-            children.append((dotted, sub))
+        if name == tag:
+            continue
+        if members := _models(field.annotation):
+            children.append((dotted, field, members))
             continue
         rows.append(
             f"| `{dotted}` | {_type(field)} | {_default(field)} | {field.description or ''} |"
         )
-    level = "#" * (2 + path.count("."))  # nested sections nest in the page's table of contents
-    title = f"{level} `{path}`" if path else "## Top level"
-    out += [title, "", inspect.cleandoc(model.__doc__ or ""), ""]
+    level = "#" * (2 + path.count(".") + bool(tag))  # nested sections nest in the page's toc
+    out += [f"{level} {title or (f'`{path}`' if path else 'Top level')}", ""]
+    out += [inspect.cleandoc(model.__doc__ or "") + note, ""]
     if rows:
         out += ["| Key | Type | Default | Description |", "|---|---|---|---|", *rows, ""]
-    for dotted, sub in children:
-        _section(sub, dotted, out)
+    for dotted, field, members in children:
+        key = field.discriminator
+        if not isinstance(key, str):
+            optional = " Optional: off when null (the default)."
+            _section(members[0], dotted, out, note=optional if _nullable(field.annotation) else "")
+            continue
+        out += [
+            f"{'#' * (2 + dotted.count('.'))} `{dotted}`",
+            "",
+            f"{field.description} One of the following, by `{key}` "
+            f"(default `{getattr(field.default, key)}`).",
+            "",
+        ]
+        for member in members:
+            (value,) = get_args(member.model_fields[key].annotation)
+            _section(member, dotted, out, title=f"`{dotted}` with `{key}: {value}`", tag=key)
 
 
-def _model_of(annotation: Any) -> type[BaseModel] | None:
-    if inspect.isclass(annotation) and issubclass(annotation, BaseModel):
-        return annotation
-    return None
+def _models(annotation: Any) -> list[type[BaseModel]]:
+    """The models of a section, several for a choice; none for a value."""
+    union = get_origin(annotation) in (Union, types.UnionType)
+    args = get_args(annotation) if union else (annotation,)
+    return [a for a in args if inspect.isclass(a) and issubclass(a, BaseModel)]
 
 
 def _type(field: FieldInfo) -> str:

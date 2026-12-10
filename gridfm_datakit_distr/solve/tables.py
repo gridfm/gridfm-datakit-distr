@@ -112,7 +112,7 @@ def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> 
         # storage: its p; DG: its available capacity
         p_avail = [a for a in (o.pv_p_avail_w, o.bess_p_w, o.dg_p_avail_w) if a is not None]
         der.append((o.scenario_id, p, q, np.concatenate(p_avail)))
-        flags: list[bool | None] = [None] * der_idx.size  # null: storage, DG, no der.pv.trip
+        flags: list[bool | None] = [None] * der_idx.size  # null: storage, DG, no pv.trip
         if o.pv_tripped is not None:  # per PV unit, the first DER generators
             assert o.pv_tripped.size == layout.n_pv
             flags[: layout.n_pv] = o.pv_tripped.tolist()

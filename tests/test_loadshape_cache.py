@@ -35,8 +35,8 @@ def test_the_loadshapes_are_compiled_once(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(profiles, "compile_network", counting)
     cfg = GenerationConfig.model_validate({
         "dataset_name": "d", "networks": {"include": ["t/prof"]},
-        "variants": {"n_variants": 3}, "scenarios": {"n_scenarios_per_variant": 2,
-        "profiles": {"provider": "network_loadshapes"}},
+        "variants": {"n_variants": 3}, "scenarios": {"n_scenarios_per_variant": 2},
+        "loads": {"provider": "network_loadshapes"},
         "settings": {"seed": 1, "num_processes": 1},
     })  # fmt: skip
     generate(cfg, tmp_path / "out", catalog=cat, root=tmp_path)

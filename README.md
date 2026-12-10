@@ -159,37 +159,40 @@ networks:
   include: [ieee13] # catalog ids or glob patterns, e.g. csiro_enwl/n01_*
   neutral_representation: explicit # explicit | kron
 
+loads:
+  provider: synthetic # synthetic | network_loadshapes
+  variant_scale: {distribution: log_uniform, low: 0.3787878787878788, high: 2.64} # load level of each variant (low = 1/2.64)
+  global_scale: {distribution: uniform, low: 0.1, high: 1.2} # factor on every load, per scenario (1: design peak)
+  local_sigma: 0.3 # lognormal noise on each customer's load
+
 variants:
   n_variants: 4 # perturbed copies of each network
-  admittance:
-    line_length_scale: {distribution: uniform, low: 0.9, high: 1.1} # one factor per line
-    neutral_impedance_scale: 1.0 # factor on the neutral impedances of four-wire lines
-    grounding_resistance_ohm: null # null keeps the source's earthing resistances
-  phase_reallocation:
-    enabled: true # moves a share of single-phase customers to another phase
-    fraction: 0.2 # share of single-phase customers moved to another phase
+  line_length_scale: {distribution: uniform, low: 0.9, high: 1.1} # one factor per line
+  neutral_impedance_scale: 1.0 # factor on the neutral impedances of four-wire lines
+  grounding_resistance_ohm: null # null keeps the source's earthing resistances
+  source_impedance_scale: 1.0 # factor on the voltage source's impedance (upstream grid strength)
+  phase_reallocation_fraction: 0.2 # share of single-phase customers moved to another phase; 0: none
 
-der:
-  pv:
-    penetration: {distribution: uniform, low: 0.0, high: 0.8} # share of customers with PV, per variant
-    kwp: {distribution: uniform, low: 0.5, high: 10.0} # peak power of each system (kW)
-    power_factor: 1.0
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.8} # share of customers with PV, per variant
+  kwp: {distribution: uniform, low: 0.5, high: 10.0} # peak power of each system (kW)
+  reactive: {mode: power_factor, power_factor: 1.0} # or {mode: uniform}: q drawn per scenario
+  cloudiness: {distribution: uniform, low: 0.0, high: 1.0} # one cloud cover per scenario
+  availability: 1.0 # factor per unit and scenario; a distribution makes units differ
+  trip: null # {} : inverters trip on over/under-voltage (thresholds drawn per variant)
+
+storage: null # {share: 0.3}: storage at that share of the PV customers, set-point per scenario
+dg: null # {}: dispatchable generators at every 4th load, capacity per network
 
 scenarios:
   n_scenarios_per_variant: 1000
   source_voltage_pu: {distribution: uniform, low: 0.98, high: 1.05}
-  profiles:
-    provider: synthetic # synthetic | network_loadshapes
-    synthetic:
-      variant_scale: {distribution: log_uniform, low: 0.3787878787878788, high: 2.64} # load level of each variant (low = 1/2.64)
-      global_scale: {distribution: uniform, low: 0.1, high: 1.2} # factor on every load, per scenario (1: design peak)
-      local_sigma: 0.3 # lognormal noise on each customer's load
-  pv_profile:
-    cloudiness: {distribution: uniform, low: 0.0, high: 1.0} # one cloud cover per scenario
+  # source_unbalance: {distribution: uniform, low: 0.0, high: 0.02} # negative-sequence ratio (default 0)
+  controls:
+    mode: static_settle # settle regulators and capacitors, jitter the taps, settle again, freeze
+    tap_jitter_steps: 2
 
-controls:
-  mode: static_settle # settle regulators and capacitors, jitter the taps, settle again, freeze
-  tap_jitter_steps: 2
+opf: null # {}: OPF labels (needs the opf extra)
 
 settings:
   seed: 42 # same config, seed and versions: same tables but for the wall times
@@ -216,15 +219,15 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
   state-dependent primitive admittances.
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER
   setpoints.
-- **opf/**: with `labels.opf.enabled`, per scenario the OPF status, the dispatch of the PV units
+- **opf/**: with an `opf` section, per scenario the OPF status, the dispatch of the PV units
   and dispatchable generators, and the node voltages.
 - **stats/**: the statistics written by `stats`.
 
 # TODO
 
 - [ ] Wind units, in the scenarios and as OPF controls (the OPF controls the PV units and the
-  dispatchable generators, `der.dg`), and storage as an OPF control, which needs time sequences
-  of scenarios (storage is now fixed at a set-point per scenario: `der.storage`).
+  dispatchable generators, `dg`), and storage as an OPF control, which needs time sequences
+  of scenarios (storage is now fixed at a set-point per scenario: `storage`).
 - [ ] More variability, ordered by how much each moves the labels: multiple earthing of the
   neutral, voltage-dependent (ZIP) loads, a factor shared by the line lengths of a feeder,
   inverter volt-var and volt-watt.

@@ -43,22 +43,18 @@ EVERYTHING: dict[str, Any] = {
     "networks": {"include": ["t/dg"]},
     "variants": {
         "n_variants": 2,
-        "admittance": {"line_length_scale": {"distribution": "uniform", "low": 0.95,
-                                             "high": 1.05}},
-        "phase_reallocation": {"enabled": True},
+        "line_length_scale": {"distribution": "uniform", "low": 0.95, "high": 1.05},
+        "phase_reallocation_fraction": 0.2,
     },
-    "der": {
-        "pv": {"penetration": 0.8, "reactive_mode": "uniform"},
-        "storage": {"share": 0.5},
-        "dg": {"enabled": True},
-    },
+    "pv": {"penetration": 0.8, "reactive": {"mode": "uniform"}},
+    "storage": {"share": 0.5},
+    "dg": {"availability": {"distribution": "choice", "values": [0.0, 0.5, 1.0],
+                            "weights": [0.3, 0.3, 0.4]}},
     "scenarios": {
         "n_scenarios_per_variant": 6,
-        "dg_profile": {"availability": {"distribution": "choice", "values": [0.0, 0.5, 1.0],
-                                        "weights": [0.3, 0.3, 0.4]}},
         "source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.02},
     },
-    "labels": {"opf": {"enabled": True, "costs": "sampled"}},
+    "opf": {"costs": {"preset": "sampled"}},
     "settings": {"seed": 5, "num_processes": 1},
 }  # fmt: skip
 
@@ -140,9 +136,9 @@ def test_everything_on_with_opf_labels(tmp_path: Path) -> None:
 
 def test_everything_on_with_the_pv_trip(tmp_path: Path) -> None:
     data = copy.deepcopy(EVERYTHING)
-    data["labels"] = {"opf": {"enabled": False}}
-    trip = {"enabled": True, "ov_pu": 1.02, "uv_pu": 0.90}
-    data["der"]["pv"] |= {"penetration": 1.0, "kwp": 10.0, "trip": trip}
+    data["opf"] = None
+    trip = {"ov_pu": 1.02, "uv_pu": 0.90}
+    data["pv"] |= {"penetration": 1.0, "kwp": 10.0, "trip": trip}
     out = run(tmp_path, data)
     meta = pq.read_table(out / "scenarios" / "scenario_meta").to_pylist()
     assert sum(m["n_pv_tripped"] or 0 for m in meta) > 0

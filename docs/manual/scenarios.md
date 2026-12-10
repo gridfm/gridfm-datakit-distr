@@ -3,9 +3,9 @@
 A *scenario* is one operating point of a [variant](variants.md): load setpoints, PV output,
 storage and dispatchable-generator set-points, source voltage and the state of regulators and
 capacitors, solved in OpenDSS. Keys:
-[`scenarios`](config.md#scenarios), [`scenarios.profiles`](config.md#scenariosprofiles),
-[`scenarios.pv_profile`](config.md#scenariospv_profile), [`controls`](config.md#controls),
-[`labels`](config.md#labels).
+[`scenarios`](config.md#scenarios), [`loads`](config.md#loads), [`pv`](config.md#pv),
+[`storage`](config.md#storage), [`dg`](config.md#dg),
+[`scenarios.controls`](config.md#scenarioscontrols), [`opf`](config.md#opf).
 
 Each scenario, in order:
 
@@ -20,7 +20,7 @@ Each scenario, in order:
 
 ## Loads
 
-The customers are the enabled loads of the variant. `scenarios.profiles.provider` decides their
+The customers are the enabled loads of the variant. `loads.provider` decides their
 setpoints:
 
 | Provider | Setpoints |
@@ -57,7 +57,7 @@ housing unit of 24 residential LV feeders of FeederBW (Netze BW, Zenodo
 half-hourly load per customer at Electricity North West's substations from 0.43 to 2.10 kW (5–95 %
 range), while at `L = 1` the middle half of the catalog's CSIRO feeders lies within 1.10–1.23 kW
 on the FeederBW index. Each variant therefore draws a load level `L`
-(`scenarios.profiles.synthetic.variant_scale`) that multiplies every nominal load of the variant
+(`loads.variant_scale`) that multiplies every nominal load of the variant
 and is recorded as `variant_scale` in `variants/variants.perturbation`. A variant stands for a network of
 the same topology with other customers. The default, log-uniform on [1/k, k] with k = 2.64, has
 median 1 (half the variants below their nominal level, half above) and mean
@@ -83,11 +83,12 @@ against 0.80 kW). k is the widest of the measured ratios to the CSIRO feeders' m
 Only the EDP networks and the IEEE European LV feeder (`ieee_eulv`: one day at 1-minute steps)
 carry loadshapes. `generate`, with or without `--dry-run`, refuses a loadshape provider on any
 other network before any work (exit 2), naming the networks. No source dates its profiles:
-`profile_time_s` counts seconds from the start of the profile. `scenarios.profiles.synthetic` may
-be set only with `provider: synthetic`.
+`profile_time_s` counts seconds from the start of the profile. The keys of the synthetic loads
+(`variant_scale`, `global_scale`, `local_sigma`, `power_factor`) may be set only with
+`provider: synthetic`.
 
 **Load model.** Every load draws constant P and Q (OpenDSS `model=1`, whatever its model in the
-source) between `vminpu` and `vmaxpu` (0.6 and 1.5 pu): OpenDSS's default window is
+source) between `networks.load_vminpu` and `load_vmaxpu` (0.6 and 1.5 pu): OpenDSS's default window is
 widened because outside it a load silently becomes a constant impedance (the scenario would then
 be `off_setpoint`). The stored setpoints therefore determine the voltages
 ([Outputs](outputs.md#scenariosloads)).
@@ -95,11 +96,10 @@ be `off_setpoint`). The stored setpoints therefore determine the voltages
 ## PV output
 
 For each PV unit ([Variants](variants.md#rooftop-pv)), per scenario, the available power is
-`p_avail = kWp · (output per kWp) · a`, the output per kWp from a synthetic clear sky
-(`scenarios.pv_profile.provider: synthetic_clear_sky`).
+`p_avail = kWp · (output per kWp) · a`, the output per kWp from a synthetic clear sky.
 
 **Against measured penetration.** The share of customers with PV
-([`der.pv.penetration`](variants.md#rooftop-pv)) is drawn per variant uniform on [0, 0.8) by
+([`pv.penetration`](variants.md#rooftop-pv)) is drawn per variant uniform on [0, 0.8) by
 default, median 0.40. Electricity North West's 14 374 distribution substations with 5 or more
 customers have a median of 0.043 MCS-certified PV installations per customer (SP Electricity North
 West open data, MCS installations per substation), a lower bound since MCS certifies only part of
@@ -116,9 +116,9 @@ data, LV load duration curves).
 - available power `p_avail = kWp · clear_sky(h) · (1 − 0.75 c^3.4) · a`;
 - `clear_sky(h) = max(0, cos(π (h − 12) / 12))`: sunrise 6:00, noon peak, sunset 18:00, the same
   every day, no location or date;
-- `c`, the cloud cover (`scenarios.pv_profile.cloudiness`, uniform 0–1), one per scenario for the
+- `c`, the cloud cover (`pv.cloudiness`, uniform 0–1), one per scenario for the
   whole network; `1 − 0.75 c^3.4` is the Kasten–Czeplak relation for global irradiance;
-- `a`, the unit's availability (`scenarios.pv_profile.availability`), drawn per unit and scenario
+- `a`, the unit's availability (`pv.availability`), drawn per unit and scenario
   independently: shading, or 0 for a unit out of service. The default 1 gives every unit of a
   variant the same share of its kWp in a scenario, so their outputs are proportional across
   scenarios; a distribution breaks that, e.g. `{distribution: choice, values: [0, 1], weights:
@@ -138,19 +138,19 @@ Manchester (53.48° N; PVGIS 5.3, SARAH-3, 2005–2023, PVGIS's optimal angles, 
 
 The unit injects `p = min(p_avail, s_rated)` (an inverter smaller than its panels clips). The
 power flow never curtails: that is the OPF's job ([OPF labels](opf.md)). Its reactive power
-follows `der.pv.reactive_mode`:
+follows `pv.reactive.mode`:
 
 Both modes keep `|q| ≤ q_lim = min(q_max, √(s_rated² − p²))`. `q_max` is the OPF's limit:
 `reactive_fraction · s_rated`, and 0 when `p_avail < reactive_threshold · s_rated` (0.44 and 0.05
 by default, IEEE 1547-2018 Category B; [OPF labels](opf.md#the-problem)), so the power flow and
 the OPF share one reactive range and the power flow's operating point is one the OPF can take.
 
-- `power_factor` (default): `q = −min(p · tan(acos(pf)), q_lim)`. At the default power factor 1,
+- `power_factor` (default): `q = −min(p · tan(acos(pf)), q_lim)`, `pf` from `pv.reactive.power_factor`. At the default power factor 1,
   `q = 0`; below about 0.915 (`tan(acos(pf)) > 0.44`) the OPF's limit, not the power factor,
   sets `q` at high output, and just after sunrise or before sunset (below the threshold) `q = 0`.
 - `uniform`: `q = u · q_lim`, with `u` drawn per unit and scenario, uniform on [−1, 1). Positive
   `q` is injected, negative absorbed. This is IEEE 1547-2018's constant reactive power mode, with
-  its setpoint drawn per scenario within the limits the OPF applies. `power_factor` must stay 1.
+  its setpoint drawn per scenario within the limits the OPF applies.
 
 Limit of `uniform`: `q` does not follow the voltage. An inverter in IEEE 1547-2018's volt-var
 mode injects only below the zero point of its curve and absorbs only above it; the draw also
@@ -160,7 +160,7 @@ not modelled.
 
 ### PV voltage trip
 
-With `der.pv.trip.enabled: true` the inverters disconnect on over- and under-voltage. Each variant
+With a `pv.trip` section (null by default: no trip) the inverters disconnect on over- and under-voltage. Each variant
 draws one over-voltage threshold `OV` and one under-voltage threshold `UV` (pu of the nominal
 voltage), shared by all its units and recorded as `pv_trip` in `variants/variants.perturbation`:
 
@@ -218,7 +218,7 @@ default thresholds, so its labels could not keep the units the power flow trippe
 ## Storage set-points
 
 Each storage unit ([Variants](variants.md#storage)) is fixed at `p = setpoint · kW` per scenario,
-with `setpoint` (`scenarios.storage_profile.setpoint`, uniform in −1 to 1 by default) drawn per
+with `setpoint` (`storage.setpoint`, uniform in −1 to 1 by default) drawn per
 unit and scenario: positive discharging into the network, negative charging; `q = 0`. A snapshot
 has no state of charge, so any set-point within the rating is admitted, at any hour; the unit is
 fixed in the power flow and in the OPF ([OPF labels](opf.md#the-problem)). In `scenarios/der` its
@@ -227,12 +227,12 @@ rows have `der_type` `bess` and `p_avail_w` equal to `p_w`.
 ## Dispatchable generators
 
 Each dispatchable generator ([Variants](variants.md#dispatchable-generators)) is set in the power
-flow to `p = setpoint · a · P^max`, with `setpoint` (`scenarios.dg_profile.setpoint`, uniform in 0
+flow to `p = setpoint · a · P^max`, with `setpoint` (`dg.setpoint`, uniform in 0
 to 1 by default) drawn per unit and scenario, and `q = 0`. This operating point is an assumption:
 the source of the DG setup gives only the OPF's bounds, in which the OPF then dispatches the units
 ([OPF labels](opf.md#the-problem)).
 
-`a`, the unit's availability (`scenarios.dg_profile.availability`), is drawn per unit and
+`a`, the unit's availability (`dg.availability`), is drawn per unit and
 scenario: the unit has `a · P^max` available, in the power flow and as the OPF's bound of `p` and
 `q`. A unit with `a = 0` is out of service, at `p = q = 0` in both; between 0 and 1 it is derated.
 The default 1 keeps every unit available in every scenario; a distribution takes units out, e.g.
@@ -283,8 +283,8 @@ model's source-bus voltages, and so ignores the negative sequence by constructio
 
 ## Controls
 
-`controls.mode: static_settle` (default): with the scenario's setpoints applied, the regulators and
-switched capacitors settle within one solve (`ControlMode=STATIC`). Then each regulated tap moves
+`scenarios.controls.mode: static_settle` (default): with the scenario's setpoints applied, the
+regulators and switched capacitors settle within one solve (`ControlMode=STATIC`). Then each regulated tap moves
 by a uniform integer number of steps in `[−J, J]` (`J = tap_jitter_steps`, default 2), clipped to
 its limits, and the controls settle again from there. A regulator does not move while its voltage
 is inside its band, so where it stops depends on where it starts: the jitter varies the taps across
@@ -329,7 +329,7 @@ happens:
 | `error` | an exception; `pf_message` holds its type and message | no |
 
 Setpoints (`scenarios/loads`, `scenarios/der`) are stored for every scenario whose draws were made;
-with `der.pv.trip`, a tripped unit's are zero ([PV voltage trip](#pv-voltage-trip)).
+with `pv.trip`, a tripped unit's are zero ([PV voltage trip](#pv-voltage-trip)).
 A sample of scenarios (`settings.residual_sample_rate`, 1 %, chosen by a hash of the scenario id)
 gets the full Kirchhoff residual check of the stored solution; its value is recorded in
 `residual_rel` and does not change `pf_status`.

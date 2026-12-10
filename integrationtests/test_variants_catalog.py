@@ -25,12 +25,10 @@ pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 EXAMPLE = Variants.model_validate(
     {
         "n_variants": 3,
-        "admittance": {
-            "line_length_scale": {"distribution": "uniform", "low": 0.9, "high": 1.1},
-            "neutral_impedance_scale": {"distribution": "uniform", "low": 0.8, "high": 1.25},
-            "grounding_resistance_ohm": {"distribution": "choice", "values": [1.0, 5.0, 20.0]},
-        },
-        "phase_reallocation": {"enabled": True, "fraction": 0.2},
+        "line_length_scale": {"distribution": "uniform", "low": 0.9, "high": 1.1},
+        "neutral_impedance_scale": {"distribution": "uniform", "low": 0.8, "high": 1.25},
+        "grounding_resistance_ohm": {"distribution": "choice", "values": [1.0, 5.0, 20.0]},
+        "phase_reallocation_fraction": 0.2,
     }
 )
 

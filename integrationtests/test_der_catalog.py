@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.config.schema import PV, PVProfile, SyntheticProfiles, Variants
+from gridfm_datakit_distr.config.schema import PV, SyntheticLoads, Variants
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.networks.catalog import load_catalog
@@ -35,12 +35,10 @@ def test_pv_units_deliver_their_sampled_outputs(
 ) -> None:
     network_master(network_id)
     network = load_catalog().network(network_id)
-    variants = Variants.model_validate(
-        {"n_variants": 2, "phase_reallocation": {"enabled": True, "fraction": 0.2}}
-    )
+    variants = Variants.model_validate({"n_variants": 2, "phase_reallocation_fraction": 0.2})
     targets = collect_targets(prepare_network(network))
     results = [
-        generate_variant(network, targets, VariantSpec(variants, der=SPEC), 11, k)
+        generate_variant(network, targets, VariantSpec(variants, pv=SPEC), 11, k)
         for k in range(variants.n_variants)
     ]
     for r in results:
@@ -52,9 +50,9 @@ def test_pv_units_deliver_their_sampled_outputs(
 
     r = results[0]
     assert r.perturbation is not None
-    fleet = PVOutputs(pv_units(r.perturbation, SPEC), SPEC, PVProfile())
+    fleet = PVOutputs(pv_units(r.perturbation, SPEC), SPEC)
     prepared = prepare_network(network, variant_id=r.variant_id, edits=r.script)
-    loads = SyntheticProvider(customers_of(prepared), SyntheticProfiles()).draw(11, 0, 0, 0)
+    loads = SyntheticProvider(customers_of(prepared), SyntheticLoads()).draw(11, 0, 0, 0)
     pv = fleet.draw(11, 0, 0, 0, time_s=12 * 3600)
     ctx = prepared.ctx
     for c, p_w, q_var in zip(customers_of(prepared), loads.p_w, loads.q_var, strict=True):

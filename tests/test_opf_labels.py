@@ -42,24 +42,19 @@ CONFIG: dict[str, Any] = {
     "networks": {"include": ["t/*"]},
     "variants": {
         "n_variants": 1,
-        "admittance": {"line_length_scale": 1.0},
-        "phase_reallocation": {"enabled": False},
+        "line_length_scale": 1.0,
+        "phase_reallocation_fraction": 0.0,
     },  # unperturbed, as before the defaults
-    # inverters rated at their kWp: with headroom the reactive power alone clears the overvoltage
-    "der": {"pv": {"penetration": 1.0, "kwp": 30.0, "inverter_kva_per_kwp": 1.0}},
-    "scenarios": {
-        "n_scenarios_per_variant": 8,
-        "pv_profile": {"cloudiness": 0.0},
-        # the load scale these scenarios were chosen at, before the default was lowered and
-        # before the per-variant load level
-        "profiles": {
-            "synthetic": {
-                "global_scale": {"distribution": "uniform", "low": 0.2, "high": 1.2},
-                "variant_scale": 1.0,
-            }
-        },
+    # the load scale these scenarios were chosen at, before the default was lowered and before
+    # the per-variant load level
+    "loads": {
+        "global_scale": {"distribution": "uniform", "low": 0.2, "high": 1.2},
+        "variant_scale": 1.0,
     },
-    "labels": {"opf": {"enabled": True}},
+    # inverters rated at their kWp: with headroom the reactive power alone clears the overvoltage
+    "pv": {"penetration": 1.0, "kwp": 30.0, "inverter_kva_per_kwp": 1.0, "cloudiness": 0.0},
+    "scenarios": {"n_scenarios_per_variant": 8},
+    "opf": {},
     "settings": {"seed": 4, "chunk_size": 4, "num_processes": 1},
 }
 
@@ -188,7 +183,7 @@ def test_a_variant_without_pv_is_labelled_without_a_solve(
 
     monkeypatch.setattr(OPFLabeller, "_problem", no_problem)
     out = tmp_path / "out"
-    data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"]})
+    data = config(**{"pv.penetration": 0.0, "networks.include": ["t/lv"]})
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     opf = read(out, "opf/opf_meta").to_pylist()
     assert len(opf) == 8  # a raise in the labeller fails its unit: no rows
@@ -256,7 +251,7 @@ def test_a_fixed_label_is_not_solved_again(tmp_path: Path, monkeypatch: pytest.M
     """Without controls, a ``fixed_feasible`` row costs no OpenDSS solve: the power flow is
     already OpenDSS's solution at the dispatch, and its verification is what ``verify`` finds."""
     seen, counts = spy_fixed_rows(monkeypatch)
-    data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"]})
+    data = config(**{"pv.penetration": 0.0, "networks.include": ["t/lv"]})
     generate(data, tmp_path / "out", catalog=catalog(tmp_path), root=tmp_path)
     assert len(seen) == 8
     assert counts["dispatch"] == 0
@@ -277,9 +272,9 @@ def test_a_fixed_label_on_a_regulated_network_reports_controls_hold(
 
     seen, counts = spy_fixed_rows(monkeypatch)
     data = copy.deepcopy(EXECUTOR_CONFIG)
-    data["labels"] = {"opf": {"enabled": True}}
+    data["opf"] = {}
     data["networks"] = {"include": ["t/reg"]}
-    data["der"] = {"pv": {"penetration": 0.0}}
+    data["pv"] = {"penetration": 0.0}
     generate(GenerationConfig.model_validate(data), tmp_path / "out",
              catalog=executor_catalog(tmp_path), root=tmp_path)  # fmt: skip
     assert seen
@@ -297,9 +292,9 @@ def test_a_fixed_label_on_a_regulated_network_reports_controls_hold(
     [
         {},
         {
-            "labels.opf.costs": "sampled",
-            "labels.opf.sampled": {
-                "source_c2": {"distribution": "uniform", "low": 1e-5, "high": 1e-4}
+            "opf.costs": {
+                "preset": "sampled",
+                "source_c2": {"distribution": "uniform", "low": 1e-5, "high": 1e-4},
             },
             "scenarios.source_unbalance": 0.02,
         },
@@ -344,7 +339,7 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
 
     monkeypatch.setattr(OPFLabeller, "label", spy)
     out = tmp_path / "out"
-    data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"], **changes})
+    data = config(**{"pv.penetration": 0.0, "networks.include": ["t/lv"], **changes})
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     assert len(checked) == 8
     for c in checked:
@@ -365,7 +360,7 @@ def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
     common = {"networks.include": ["t/lv"]}
     out, without = tmp_path / "out", tmp_path / "without"
     data = config(**{
-        **common, "der.storage": {"share": 1.0, "kw": 20.0},
+        **common, "storage": {"share": 1.0, "kw": 20.0},
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     generate(config(**common), without, catalog=catalog(tmp_path), root=tmp_path)
@@ -400,13 +395,14 @@ def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
 
 
 def test_a_drawn_pv_reactive_power_meets_its_setpoints(tmp_path: Path) -> None:
-    """With `der.pv.reactive_mode: uniform` every power flow delivers the drawn q (the setpoint
+    """With `pv.reactive.mode: uniform` every power flow delivers the drawn q (the setpoint
     check reads it from the engine), at night too without a threshold, within its limits; the
     OPF, whose class and fallback start come from that power flow, solves and verifies."""
     out = tmp_path / "out"
-    pv = {"penetration": 1.0, "kwp": 5.0, "reactive_mode": "uniform", "reactive_threshold": 0.0}
+    pv = {"penetration": 1.0, "kwp": 5.0, "reactive": {"mode": "uniform"},
+          "reactive_threshold": 0.0}  # fmt: skip
     data = config(**{
-        "networks.include": ["t/lv"], "der.pv": pv, "scenarios.n_scenarios_per_variant": 12,
+        "networks.include": ["t/lv"], "pv": pv, "scenarios.n_scenarios_per_variant": 12,
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     meta = read(out, "scenarios/scenario_meta").to_pylist()
@@ -428,7 +424,7 @@ def test_a_drawn_pv_reactive_power_meets_its_setpoints(tmp_path: Path) -> None:
 
 DG_ONLY: dict[str, Any] = {
     "networks.include": ["t/dg"],
-    "der.pv.penetration": 0.0,
+    "pv.penetration": 0.0,
     # a lower bound the uncontrolled loads cross: class B scenarios without DG
     "networks.voltage_limits": {"vmin_pu": 0.97, "vmax_pu": 1.10},
 }
@@ -439,7 +435,7 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     operational bound is active or they run out of capacity. Every scenario is solved and verified
     in OpenDSS, including the class-B ones that had nothing to move without DG."""
     out, without = tmp_path / "out", tmp_path / "without"
-    generate(config(**DG_ONLY, **{"der.dg": {"enabled": True}}), out,
+    generate(config(**DG_ONLY, **{"dg": {}}), out,
              catalog=dg_catalog(tmp_path), root=tmp_path)  # fmt: skip
     generate(config(**DG_ONLY), without, catalog=dg_catalog(tmp_path), root=tmp_path)
     base = {r["scenario_id"]: r for r in read(without, "opf/opf_meta").to_pylist()}
@@ -478,7 +474,7 @@ def test_dg_out_of_service_are_fixed_at_zero_in_the_opf(tmp_path: Path) -> None:
     and the objective it has without DG: class A ``fixed_feasible`` (its power flow, verified),
     class B ``no_free_variable`` with the DG named in the message."""
     out, without = tmp_path / "out", tmp_path / "without"
-    dg = {"der.dg": {"enabled": True}, "scenarios.dg_profile": {"availability": 0.0}}
+    dg = {"dg": {"availability": 0.0}}
     generate(config(**DG_ONLY, **dg), out, catalog=dg_catalog(tmp_path), root=tmp_path)
     generate(config(**DG_ONLY), without, catalog=dg_catalog(tmp_path), root=tmp_path)
     base = {r["scenario_id"]: r for r in read(without, "opf/opf_meta").to_pylist()}
@@ -511,7 +507,7 @@ def test_a_derated_dg_is_bounded_by_its_available_capacity(tmp_path: Path) -> No
     ``opf_der.q_max_var`` is the unit's ``p_avail_w``."""
     out = tmp_path / "out"
     spec = {"distribution": "choice", "values": [0.0, 0.5], "weights": [0.5, 0.5]}
-    dg = {"der.dg": {"enabled": True}, "scenarios.dg_profile": {"availability": spec}}
+    dg = {"dg": {"availability": spec}}
     generate(config(**DG_ONLY, **dg), out, catalog=dg_catalog(tmp_path), root=tmp_path)
     avail = {
         (r["scenario_id"], r["element_idx"]): r["p_avail_w"]
@@ -540,12 +536,13 @@ def test_sampled_dg_costs_come_after_the_pv_costs(tmp_path: Path) -> None:
     """``sampled`` draws the DG costs after those of the source and the PV units: enabling DG
     leaves every other coefficient as it was."""
     common = {
-        "networks.include": ["t/dg"], "der.pv.penetration": 1.0, "der.pv.kwp": 3.0,
-        "labels.opf.costs": "sampled",
-        "labels.opf.sampled": {"dg_c1": {"distribution": "uniform", "low": 0.05, "high": 0.2}},
+        "networks.include": ["t/dg"], "pv.penetration": 1.0, "pv.kwp": 3.0,
+        "opf.costs": {
+            "preset": "sampled", "dg_c1": {"distribution": "uniform", "low": 0.05, "high": 0.2},
+        },
     }  # fmt: skip
     out, without = tmp_path / "out", tmp_path / "without"
-    generate(config(**common, **{"der.dg": {"enabled": True}}), out,
+    generate(config(**common, **{"dg": {}}), out,
              catalog=dg_catalog(tmp_path), root=tmp_path)  # fmt: skip
     generate(config(**common), without, catalog=dg_catalog(tmp_path), root=tmp_path)
     der = read(out, "scenarios/der").to_pylist()
@@ -570,7 +567,7 @@ def test_sampled_dg_costs_come_after_the_pv_costs(tmp_path: Path) -> None:
 
 def test_without_opf_labels_casadi_is_not_imported(tmp_path: Path) -> None:
     data = config().model_dump(mode="json")
-    data["labels"]["opf"]["enabled"] = False
+    data["opf"] = None
     assert not run_generate(tmp_path, tmp_path / "out", data)
     assert not (tmp_path / "out" / "opf").exists()
 
@@ -590,7 +587,7 @@ def test_a_class_b_scenario_with_nothing_to_dispatch_is_not_solved(tmp_path: Pat
     and no solve (Ipopt would solve the square power-flow equations and ignore the bounds)."""
     out = tmp_path / "out"
     data = config(**{
-        "der.pv.penetration": 0.0, "networks.include": ["t/lv"],
+        "pv.penetration": 0.0, "networks.include": ["t/lv"],
         "networks.voltage_limits": {"vmin_pu": 0.80, "vmax_pu": 0.95},  # every scenario above
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
@@ -603,7 +600,7 @@ def test_a_class_b_scenario_with_nothing_to_dispatch_is_not_solved(tmp_path: Pat
 def test_without_violations_every_scenario_is_class_a_at_full_output(tmp_path: Path) -> None:
     out = tmp_path / "out"
     data = config(**{
-        "der.pv.kwp": 2.0, "networks.include": ["t/lv"],
+        "pv.kwp": 2.0, "networks.include": ["t/lv"],
     })  # fmt: skip
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     opf = read(out, "opf/opf_meta").to_pylist()
@@ -631,7 +628,7 @@ def sampled(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("opf_sampled")
     out = root / "out"
     data = config(**{
-        "labels.opf.costs": "sampled", "networks.include": ["t/lv"],
+        "opf.costs": {"preset": "sampled"}, "networks.include": ["t/lv"],
     })  # fmt: skip
     tables = OPFLabeller.tables
 
@@ -692,7 +689,7 @@ def test_controls_hold_is_reported_on_a_regulated_network(tmp_path: Path) -> Non
     from tests.test_executor import catalog as executor_catalog
 
     data = copy.deepcopy(EXECUTOR_CONFIG)
-    data["labels"] = {"opf": {"enabled": True}}
+    data["opf"] = {}
     data["networks"] = {"include": ["t/reg"]}
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out, catalog=executor_catalog(tmp_path),
@@ -712,7 +709,7 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
     from tests.test_executor import catalog as executor_catalog
 
     data = copy.deepcopy(EXECUTOR_CONFIG)
-    data["labels"] = {"opf": {"enabled": True}}
+    data["opf"] = {}
     data["networks"] = {"include": ["t/reg"]}
     data["variants"]["n_variants"] = 1
     data["settings"]["seed"] = 12  # some scenarios in daylight: OPF problems to build

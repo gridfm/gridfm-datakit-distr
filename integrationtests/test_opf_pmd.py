@@ -9,11 +9,10 @@ within 216.2 to 253.0 V, cost `economic`. The objectives must agree within 1e-6 
 
 The same check runs with each of three options on, then with all three: storage units at every
 eighth load at fixed set-points, half discharging and half charging (PMD: generators with
-``pmin = pmax`` and no cost); a weaker upstream grid (``variants.admittance.
-source_impedance_scale``: the source's sequence impedances times :data:`SOURCE_SCALE`, given to
-both through the same OpenDSS command); a negative-sequence
-source voltage (PMD: the ideal voltages of its virtual source bus set to the own
-:func:`scenario_e`).
+``pmin = pmax`` and no cost); a weaker upstream grid (``variants.source_impedance_scale``: the
+source's sequence impedances times :data:`SOURCE_SCALE`, given to both through the same OpenDSS
+command); a negative-sequence source voltage (PMD: the ideal voltages of its virtual source bus
+set to the own :func:`scenario_e`).
 """
 
 from __future__ import annotations

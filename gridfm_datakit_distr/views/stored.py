@@ -7,7 +7,7 @@ comes from the stored tables:
 - :class:`StoredVariant`: the variant's model (rebuilt with ``io.model_parquet.from_tables``) and
   its extraction plan, the customers and DER units (PV, storage and dispatchable generators) in
   the order of ``scenarios/loads`` and ``scenarios/der``, the network's power base
-  (``catalog/networks``, or the configured ``normalisation.s_base_va``), the solver tolerance of
+  (``catalog/networks``, or the configured ``networks.s_base_va``), the solver tolerance of
   the generation, and the model at any network state of the variant;
 - :class:`StoredScenario`: a converged scenario, with its voltages and the currents into the
   power-delivery elements recomputed as ``Yprim · V`` at its state, the extraction's own formula
@@ -51,7 +51,7 @@ class PosSeqSettings:
     vmax_pu: float
     """``networks.voltage_limits``, pu of each bus's nominal voltage."""
     s_base_va: float | None
-    """``normalisation.s_base_va`` (VA); None for ``auto``: each network's own."""
+    """``networks.s_base_va`` (VA); None for ``auto``: each network's own."""
     validation_tolerance: float
     """``settings.validation_tolerance``: OpenDSS ``Tolerance`` of the generation's solves."""
 
@@ -59,8 +59,9 @@ class PosSeqSettings:
     def from_manifest(cls, config: Mapping[str, Any]) -> PosSeqSettings:
         """From a manifest's resolved config (``manifest.config``); a key a dataset's version did
         not write takes today's default."""
-        limits = config.get("networks", {}).get("voltage_limits", {})
-        s_base = config.get("normalisation", {}).get("s_base_va", "auto")
+        networks = config.get("networks", {})
+        limits = networks.get("voltage_limits", {})
+        s_base = networks.get("s_base_va", "auto")
         tolerance = config.get("settings", {}).get(
             "validation_tolerance", Settings.model_fields["validation_tolerance"].default
         )

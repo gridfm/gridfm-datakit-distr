@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
+from gridfm_datakit_distr.config.schema import LoadshapeLoads, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.seeds import scenario_rng
@@ -72,7 +72,7 @@ class SyntheticProvider:
     name = "synthetic"
 
     def __init__(
-        self, customers: Sequence[Customer], spec: SyntheticProfiles, level: float = 1.0
+        self, customers: Sequence[Customer], spec: SyntheticLoads, level: float = 1.0
     ) -> None:
         """``level``: the variant's load level ``L``."""
         self.customers = tuple(customers)
@@ -225,7 +225,7 @@ ProfileProvider = SyntheticProvider | LoadshapeProvider
 
 
 def make_provider(
-    config: Profiles,
+    config: SyntheticLoads | LoadshapeLoads,
     customers: Sequence[Customer],
     network: Network,
     root: Path | None = None,
@@ -233,15 +233,15 @@ def make_provider(
 ) -> ProfileProvider:
     """The provider ``config.provider`` for a variant's customers; ``level``, the variant's load
     level, scales the synthetic provider's nominal loads (drawn for it only)."""
-    if config.provider == "synthetic":
-        return SyntheticProvider(customers, config.synthetic, level)
+    if isinstance(config, SyntheticLoads):
+        return SyntheticProvider(customers, config, level)
     return LoadshapeProvider(
         customers, read_series(network, root), same_timestamp=config.same_timestamp
     )
 
 
 def profile_issues(
-    config: Profiles, networks: Sequence[Network], root: Path | None = None
+    config: SyntheticLoads | LoadshapeLoads, networks: Sequence[Network], root: Path | None = None
 ) -> list[str]:
     """Why ``config.provider`` cannot serve each network it cannot serve, before any work: a
     loadshape provider reads each network's loadshapes as :func:`make_provider` does."""

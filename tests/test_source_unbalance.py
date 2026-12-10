@@ -121,10 +121,10 @@ def test_a_zero_negative_sequence_changes_nothing(tmp_path: Path, circuit: dict[
     """With the current source at zero, every scenario is the one without it: status,
     iterations and voltages. Adding the source must not change the state the engine solves
     from, whatever the setpoints of the scenario solved first (PV units at full output here)."""
-    pv = {"pv": {"penetration": 1.0, "kwp": 10.0}}
-    balanced = runner(tmp_path / "a", circuit, config(der=pv))
+    pv = {"penetration": 1.0, "kwp": 10.0}
+    balanced = runner(tmp_path / "a", circuit, config(pv=pv))
     r = runner(
-        tmp_path / "b", circuit, config(der=pv, scenarios={"source_unbalance": ZERO_UNBALANCE})
+        tmp_path / "b", circuit, config(pv=pv, scenarios={"source_unbalance": ZERO_UNBALANCE})
     )
     assert r.unbalance is not None
     for s in range(4):
@@ -206,9 +206,9 @@ DATASET: dict[str, Any] = {
     "dataset_name": "b2",
     "networks": {"include": ["t/lv", "t/mvlv"]},
     "variants": {"n_variants": 1},
-    "der": {"pv": {"penetration": 1.0, "kwp": 10.0}},
+    "pv": {"penetration": 1.0, "kwp": 10.0},
     "scenarios": {"n_scenarios_per_variant": 6},
-    "labels": {"opf": {"enabled": True}},
+    "opf": {},
     "settings": {"seed": 3, "num_processes": 1},
 }
 

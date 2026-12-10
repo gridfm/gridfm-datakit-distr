@@ -28,7 +28,7 @@ from gridfm_datakit_distr.config import (
 )
 from gridfm_datakit_distr.config.load import _UniqueKeyLoader
 from gridfm_datakit_distr.config.reference import reference_markdown
-from gridfm_datakit_distr.config.schema import Admittance, SpecRange, Variants
+from gridfm_datakit_distr.config.schema import SampledCosts, SpecRange, Variants
 from gridfm_datakit_distr.config.value_spec import NON_NEGATIVE, Fixed, Floor, Normal, Uniform
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
@@ -79,16 +79,20 @@ def test_a_minimal_config_takes_the_documented_defaults() -> None:
         0.94,
         1.10,
     )
-    assert config.normalisation.s_base_va == "auto"
+    assert config.networks.s_base_va == "auto"
     # defaults perturb the variants (four per network)
     assert config.variants.n_variants == 4
-    assert config.variants.admittance.line_length_scale == Uniform(0.9, 1.1)
-    assert config.variants.admittance.grounding_resistance_ohm is None
-    assert config.variants.phase_reallocation.enabled
-    assert config.der.pv.penetration == Uniform(0.0, 0.8)
-    assert config.scenarios.profiles.synthetic.global_scale == Uniform(0.1, 1.2)
+    assert config.variants.line_length_scale == Uniform(0.9, 1.1)
+    assert config.variants.grounding_resistance_ohm is None
+    assert config.variants.phase_reallocation_fraction == 0.2
+    assert config.pv.penetration == Uniform(0.0, 0.8)
+    assert config.loads.provider == "synthetic"
+    assert config.loads.global_scale == Uniform(0.1, 1.2)
     assert config.scenarios.source_voltage_pu == Uniform(0.98, 1.05)
     assert config.scenarios.source_unbalance == Fixed(0.0)  # balanced
+    assert config.scenarios.controls.mode == "static_settle"
+    # optional sections are off, and so null in the manifest
+    assert (config.pv.trip, config.storage, config.dg, config.opf) == (None, None, None, None)
     assert config.settings.num_processes is None  # all cores
     assert config.settings.validation_tolerance == 1e-10
 
@@ -96,7 +100,7 @@ def test_a_minimal_config_takes_the_documented_defaults() -> None:
 @pytest.mark.parametrize("path", CONFIGS, ids=[p.name for p in CONFIGS])
 def test_example_configs_validate(path: Path) -> None:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if raw.get("labels", {}).get("opf", {}).get("enabled"):
+    if raw.get("opf") is not None:
         pytest.importorskip("casadi")  # refused without the `opf` extra, by design
     config = load_config(path)
     assert config.dataset_name
@@ -122,7 +126,7 @@ def test_dump_round_trip() -> None:
     config = load_config(REPO / "scripts" / "config" / "csiro_enwl_pf.yaml")
     dumped = config.model_dump(mode="json")
     assert validate_config(dumped) == config
-    assert dumped["variants"]["admittance"]["line_length_scale"] == {
+    assert dumped["variants"]["line_length_scale"] == {
         "distribution": "uniform",
         "low": 0.9,
         "high": 1.1,
@@ -130,12 +134,12 @@ def test_dump_round_trip() -> None:
 
 
 def test_the_pv_size_default_covers_uk_installed_sizes() -> None:
-    assert validate_config(MINIMAL).der.pv.kwp == Uniform(0.5, 10.0)
+    assert validate_config(MINIMAL).pv.kwp == Uniform(0.5, 10.0)
 
 
 def test_specs_take_numbers_and_distributions() -> None:
-    config = validate_config(with_("der.pv.kwp", 4))
-    assert config.der.pv.kwp == Fixed(4.0)
+    config = validate_config(with_("pv.kwp", 4))
+    assert config.pv.kwp == Fixed(4.0)
     spec = {"distribution": "normal", "mean": 1.0, "std": 0.02}
     assert validate_config(with_("scenarios.source_voltage_pu", spec)).scenarios.source_voltage_pu
 
@@ -165,8 +169,8 @@ def test_voltage_limit_defaults() -> None:
 
 def test_unknown_keys_are_rejected_at_their_path() -> None:
     one_issue(
-        with_("variants.admittance.line_lenght_scale", 1.0),
-        "variants.admittance.line_lenght_scale",
+        with_("variants.line_lenght_scale", 1.0),
+        "variants.line_lenght_scale",
         "Extra inputs are not permitted",
     )
     one_issue(with_("sedd", 1), "sedd", "Extra inputs are not permitted")
@@ -200,7 +204,9 @@ def test_types_are_not_coerced() -> None:
         with_("settings.overwrite", "yes"), "settings.overwrite", "Input should be a valid boolean"
     )
     one_issue(
-        with_("labels.opf.enabled", 1), "labels.opf.enabled", "Input should be a valid boolean"
+        with_("loads.same_timestamp", 1, with_("loads.provider", "network_loadshapes")),
+        "loads.same_timestamp",
+        "Input should be a valid boolean",
     )
 
 
@@ -253,9 +259,19 @@ def test_ranges() -> None:
         "Input should be less than or equal to 10000",
     )
     one_issue(
-        with_("normalisation.loads.vminpu", 1.0),
-        "normalisation.loads.vminpu",
+        with_("networks.load_vminpu", 1.0),
+        "networks.load_vminpu",
         "Input should be less than 1",
+    )
+    one_issue(
+        with_("networks.load_vmaxpu", 1.0),
+        "networks.load_vmaxpu",
+        "Input should be greater than 1",
+    )
+    one_issue(
+        with_("variants.phase_reallocation_fraction", 1.5),
+        "variants.phase_reallocation_fraction",
+        "Input should be less than or equal to 1",
     )
 
 
@@ -272,10 +288,10 @@ def test_dataset_name_is_a_directory_name() -> None:
 
 
 def test_s_base() -> None:
-    assert validate_config(with_("normalisation.s_base_va", 1e6)).normalisation.s_base_va == 1e6
+    assert validate_config(with_("networks.s_base_va", 1e6)).networks.s_base_va == 1e6
     one_issue(
-        with_("normalisation.s_base_va", -5),
-        "normalisation.s_base_va",
+        with_("networks.s_base_va", -5),
+        "networks.s_base_va",
         r"must be 'auto' or a number > 0 \(VA\), got -5",
     )
 
@@ -283,12 +299,12 @@ def test_s_base() -> None:
 def test_a_spec_object_meets_the_same_bounds_as_its_config_form() -> None:
     """From the Python API a spec object is checked as YAML's number or mapping is."""
     with pytest.raises(ValidationError, match="every value must be > 0"):
-        Admittance(neutral_impedance_scale=Fixed(-5.0))
+        Variants(neutral_impedance_scale=Fixed(-5.0))
     with pytest.raises(ValidationError, match="every value must be > 0"):
-        Admittance(neutral_impedance_scale=Uniform(-1.0, 2.0))
-    assert Admittance(neutral_impedance_scale=Fixed(2.0)).neutral_impedance_scale == Fixed(2.0)
+        Variants(neutral_impedance_scale=Uniform(-1.0, 2.0))
+    assert Variants(neutral_impedance_scale=Fixed(2.0)).neutral_impedance_scale == Fixed(2.0)
     with pytest.raises(ValidationError, match="finite"):  # an empty interval, not unbounded
-        Admittance(neutral_impedance_scale=Normal(1.0, 0.1, lower=math.inf))
+        Variants(neutral_impedance_scale=Normal(1.0, 0.1, lower=math.inf))
     assert Variants()  # the defaults, spec objects themselves, pass
 
 
@@ -301,9 +317,9 @@ def test_validation_tolerance_respects_the_setpoint_check() -> None:
 
 
 def test_several_errors_are_reported_together() -> None:
-    data = with_("settings.chunk_size", 0, with_("labels.opf.enabled", "no"))
+    data = with_("settings.chunk_size", 0, with_("opf.time_limit_s", "no"))
     found = issues(data)
-    assert [line.split(":")[0] for line in found] == ["labels.opf.enabled", "settings.chunk_size"]
+    assert [line.split(":")[0] for line in found] == ["opf.time_limit_s", "settings.chunk_size"]
 
 
 # ------------------------------------------------------------------- value specs
@@ -311,37 +327,31 @@ def test_several_errors_are_reported_together() -> None:
 
 def test_spec_errors_are_located() -> None:
     one_issue(
-        with_(
-            "variants.admittance.line_length_scale",
-            {"distribution": "uniform", "low": 1.1, "high": 0.9},
-        ),
-        "variants.admittance.line_length_scale",
+        with_("variants.line_length_scale", {"distribution": "uniform", "low": 1.1, "high": 0.9}),
+        "variants.line_length_scale",
         "low must be below high, got 1.1 and 0.9",
     )
     one_issue(
-        with_("der.pv.kwp", {"distribution": "uniform", "low": 0, "high": 6}),
-        "der.pv.kwp",
+        with_("pv.kwp", {"distribution": "uniform", "low": 0, "high": 6}),
+        "pv.kwp",
         r"every value must be > 0.0, got 0.0",
     )
 
 
 def test_spec_ceilings() -> None:
     one_issue(
-        with_("der.pv.penetration", {"distribution": "uniform", "low": 0, "high": 1.5}),
-        "der.pv.penetration",
+        with_("pv.penetration", {"distribution": "uniform", "low": 0, "high": 1.5}),
+        "pv.penetration",
         "every value must be <= 1, but draws reach 1.5",
     )
     # an unbounded normal reaches mean + 6 std: a ceiling needs an explicit max
     one_issue(
-        with_(
-            "scenarios.profiles.synthetic.power_factor",
-            {"distribution": "normal", "mean": 0.95, "std": 0.01},
-        ),
-        "scenarios.profiles.synthetic.power_factor",
+        with_("loads.power_factor", {"distribution": "normal", "mean": 0.95, "std": 0.01}),
+        "loads.power_factor",
         "every value must be <= 1, but draws reach 1.01",
     )
     bounded = {"distribution": "normal", "mean": 0.95, "std": 0.01, "max": 1.0}
-    assert validate_config(with_("scenarios.profiles.synthetic.power_factor", bounded))
+    assert validate_config(with_("loads.power_factor", bounded))
 
 
 # ------------------------------------------------------------------- cross-field rules
@@ -355,43 +365,92 @@ def test_voltage_limits() -> None:
     )
 
 
-def test_a_drawn_pv_reactive_power_needs_unit_power_factor() -> None:
+def test_a_drawn_pv_reactive_power_has_no_power_factor() -> None:
+    """`uniform` draws q itself: a power factor is a key of the other mode, an error."""
     one_issue(
-        with_("der.pv", {"reactive_mode": "uniform", "power_factor": 0.95}),
-        "der.pv",
-        "reactive_mode 'uniform' draws q itself: power_factor must be 1",
+        with_("pv.reactive", {"mode": "uniform", "power_factor": 0.95}),
+        "pv.reactive.power_factor",
+        "Extra inputs are not permitted",
     )
-    config = validate_config(with_("der.pv", {"reactive_mode": "uniform"}))
-    assert config.der.pv.reactive_mode == "uniform"
+    config = validate_config(with_("pv.reactive", {"mode": "uniform"}))
+    assert config.pv.reactive.mode == "uniform"
+    assert config.pv.power_factor == Fixed(1.0)
     assert validate_config(config.model_dump(mode="json")) == config  # a stored config reloads
 
 
-def test_synthetic_settings_need_the_synthetic_provider() -> None:
-    data = with_(
-        "scenarios.profiles", {"provider": "network_loadshapes", "synthetic": {"local_sigma": 0.1}}
+def test_a_choice_takes_its_default_variant_without_a_tag() -> None:
+    config = validate_config(with_("pv.reactive", {"power_factor": 0.95}))
+    assert config.pv.power_factor == Fixed(0.95)
+    controls = validate_config(with_("scenarios.controls", {"tap_jitter_steps": 1}))
+    assert controls.scenarios.controls.model_dump() == {
+        "mode": "static_settle",
+        "tap_jitter_steps": 1,
+    }
+    one_issue(  # the error's path is the config's: the variant's tag is not a key
+        with_("loads", {"local_sigma": -1.0}),
+        "loads.local_sigma",
+        "Input should be greater than or equal to 0",
     )
-    one_issue(data, "scenarios.profiles", "synthetic is used only with provider 'synthetic'")
+    one_issue(
+        with_("loads", {"provider": "metered"}),
+        "loads",
+        "Input tag 'metered' found using 'provider' does not match any of the expected tags",
+    )
+
+
+def test_synthetic_settings_need_the_synthetic_provider() -> None:
+    data = with_("loads", {"provider": "network_loadshapes", "local_sigma": 0.1})
+    one_issue(data, "loads.local_sigma", "Extra inputs are not permitted")
+
+
+def test_as_is_controls_have_no_tap_jitter() -> None:
+    data = with_("scenarios.controls", {"mode": "as_is", "tap_jitter_steps": 2})
+    one_issue(data, "scenarios.controls.tap_jitter_steps", "Extra inputs are not permitted")
+
+
+def test_optional_sections_are_on_when_given() -> None:
+    config = validate_config(with_("dg", {}, with_("storage", {"share": 0.5})))
+    assert config.dg is not None
+    assert config.dg.capacity_scale == 1.0
+    assert config.storage is not None
+    assert config.storage.share == Fixed(0.5)
+    one_issue(with_("storage", {}), "storage.share", "Field required")
+    trip = validate_config(with_("pv.trip", {})).pv.trip
+    assert trip is not None
+    assert trip.ov_pu.support() == (1.10, 1.14)
+    stored = config.model_dump(mode="json")
+    assert stored["opf"] is None
+    assert stored["pv"]["trip"] is None
+    assert GenerationConfig.model_validate(stored) == config
+
+
+def test_the_pv_trip_and_opf_labels_exclude_each_other() -> None:
+    one_issue(
+        with_("opf", {}, with_("pv.trip", {})),
+        "configuration",
+        "pv.trip and opf cannot both be set",
+    )
 
 
 def test_the_power_flow_labels_have_no_switch() -> None:
-    """They are always computed: `labels.pf` is an unknown key."""
-    one_issue(with_("labels.pf", True), "labels.pf", "Extra inputs are not permitted")
+    """They are always computed: `labels` is an unknown key."""
+    one_issue(with_("labels.pf", True), "labels", "Extra inputs are not permitted")
 
 
 def test_every_load_is_constant_power() -> None:
     """There is no load-model key: every load is constant power."""
     one_issue(
-        with_("normalisation.loads.model", "constant_power"),
-        "normalisation.loads.model",
+        with_("networks.load_model", "constant_power"),
+        "networks.load_model",
         "Extra inputs are not permitted",
     )
 
 
 def test_a_config_with_a_loadshape_provider_round_trips() -> None:
-    """The manifest stores every key, the default `synthetic` section included."""
-    config = validate_config(with_("scenarios.profiles.provider", "network_loadshapes"))
+    """The manifest stores the provider's own keys only."""
+    config = validate_config(with_("loads.provider", "network_loadshapes"))
     stored = config.model_dump(mode="json")
-    assert "synthetic" in stored["scenarios"]["profiles"]
+    assert stored["loads"] == {"provider": "network_loadshapes", "same_timestamp": True}
     assert GenerationConfig.model_validate(stored) == config
 
 
@@ -408,8 +467,9 @@ def test_networks_must_have_distinct_seed_keys(monkeypatch: pytest.MonkeyPatch) 
 
 def test_opf_labels_are_accepted() -> None:
     pytest.importorskip("casadi")
-    config = validate_config(with_("labels.opf.enabled", True))
-    assert (config.labels.opf.costs, config.labels.opf.time_limit_s) == ("economic", 300.0)
+    config = validate_config(with_("opf", {}))
+    assert config.opf is not None
+    assert (config.opf.costs.preset, config.opf.time_limit_s) == ("economic", 300.0)
 
 
 def test_opf_labels_need_the_opf_extra(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,15 +477,20 @@ def test_opf_labels_need_the_opf_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a: None if name == "casadi" else real(name, *a)
     )
-    one_issue(with_("labels.opf.enabled", True), "labels.opf.enabled", "OPF labels need the 'opf'")
+    one_issue(with_("opf", {}), "opf", "OPF labels need the 'opf'")
 
 
 def test_the_cost_presets_are_economic_and_sampled() -> None:
     pytest.importorskip("casadi")
-    sampled = validate_config(with_("labels.opf", {"enabled": True, "costs": "sampled"}))
-    assert sampled.labels.opf.sampled.source_c1.sample(np.random.default_rng(0)) == 1.0
-    found = issues(with_("labels.opf", {"enabled": True, "costs": "shared"}))
-    assert found[0].startswith("labels.opf.costs: Input should be 'economic' or 'sampled'"), found
+    sampled = validate_config(with_("opf.costs", {"preset": "sampled"}))
+    assert sampled.opf is not None
+    assert isinstance(sampled.opf.costs, SampledCosts)
+    assert sampled.opf.costs.source_c1.sample(np.random.default_rng(0)) == 1.0
+    found = issues(with_("opf.costs", {"preset": "shared"}))
+    assert found[0].startswith("opf.costs: Input tag 'shared' found using 'preset'"), found
+    one_issue(  # the economic preset has no coefficients
+        with_("opf.costs", {"pv_c1": 0.5}), "opf.costs.pv_c1", "Extra inputs are not permitted"
+    )
 
 
 # ------------------------------------------------------------------- network selection
@@ -552,7 +617,11 @@ def test_every_field_is_documented() -> None:
     text = reference_markdown()
     assert "| `settings.seed` | integer ≥ 0 | required |" in text
     expected = "`{distribution: uniform, low: 0.0, high: 0.8}`"
-    assert f"| `der.pv.penetration` | value spec, ≥ 0 and ≤ 1 | {expected} |" in text
+    assert f"| `pv.penetration` | value spec, ≥ 0 and ≤ 1 | {expected} |" in text
+    assert "### `loads` with `provider: network_loadshapes`" in text
+    assert "| `opf.costs.pv_c1` |" in text
+    assert "## `storage`" in text
+    assert "Optional: off when null" in text
     assert "TODO" not in text
 
 

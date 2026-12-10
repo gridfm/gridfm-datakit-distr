@@ -8,17 +8,15 @@ networks:
     vmax_pu: 1.05
 variants:
   n_variants: 4
-  admittance:
-    line_length_scale: {distribution: uniform, low: 0.9, high: 1.1}
-  phase_reallocation: {enabled: false} # as before perturbations entered the defaults
-der:
-  pv:
-    penetration: {distribution: uniform, low: 0.0, high: 0.4}
+  line_length_scale: {distribution: uniform, low: 0.9, high: 1.1}
+  phase_reallocation_fraction: 0.0 # as before perturbations entered the defaults
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.4}
 scenarios:
   n_scenarios_per_variant: 250
-controls:
-  mode: static_settle
-  tap_jitter_steps: 1
+  controls:
+    mode: static_settle
+    tap_jitter_steps: 1
 settings:
   seed: 123
   chunk_size: 250

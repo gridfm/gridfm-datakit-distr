@@ -90,7 +90,7 @@ def dataset_card(
         + ").",
         f"- Variants per network: {config['variants']['n_variants']}; scenarios per variant: "
         f"{config['scenarios']['n_scenarios_per_variant']}; load profiles: "
-        f"{config['scenarios']['profiles']['provider']}; controls: {config['controls']['mode']}.",
+        f"{config['loads']['provider']}; controls: {config['scenarios']['controls']['mode']}.",
         f"- Seed {config['settings']['seed']}; config hash `{manifest.config_hash}`; the resolved "
         "config is in `manifest.json`.",
         "",

@@ -1,27 +1,30 @@
 """Generation config models.
 
 A config is a YAML file (``scripts/config/*.yaml``) read by
-:func:`gridfm_datakit_distr.config.load_config`.
-The models forbid unknown keys and non-finite numbers and do not coerce types (``"1"`` is not an
-integer). Value specs (``value_spec.py``, gridfm-datakit's semantics) are parsed with the range
-their quantity admits. The model docstrings and field descriptions are the user reference:
+:func:`gridfm_datakit_distr.config.load_config`. The models forbid unknown keys and non-finite
+numbers and do not coerce types (``"1"`` is not an integer). A feature is one section; an optional
+one is null when off, and a choice between variants of a section is a discriminated union whose
+tag may be omitted for its default. The docstrings and descriptions are the user reference:
 ``config/reference.py`` renders them as docs/manual/config.md.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
-    PlainSerializer,
+    GetCoreSchemaHandler,
     PlainValidator,
     model_validator,
 )
+from pydantic_core import CoreSchema, core_schema
 
 from gridfm_datakit_distr.config.value_spec import (
     NON_NEGATIVE,
@@ -46,14 +49,26 @@ MAX_TOLERANCE = 1e-8
 
 @dataclass(frozen=True, slots=True)
 class SpecRange:
-    """Values a value-spec field admits: a floor (value-spec semantics) and a ceiling that the
-    spec's whole support must respect (a normal needs an explicit ``max`` then)."""
+    """Range of a value-spec field (:func:`parse_spec`), as the annotation that validates it and
+    dumps its config form."""
 
     floor: Floor | None = None
     ceiling: float | None = None
 
     def parse(self, value: object) -> ValueSpec:
         return parse_spec(value, self.floor, self.ceiling)
+
+    def __get_pydantic_core_schema__(
+        self, source: Any, handler: GetCoreSchemaHandler
+    ) -> CoreSchema:
+        return core_schema.no_info_plain_validator_function(
+            self.parse,
+            serialization=core_schema.plain_serializer_function_ser_schema(_to_config),
+        )
+
+
+def _to_config(spec: ValueSpec) -> float | dict[str, Any]:
+    return spec.to_config()
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,34 +78,11 @@ class DocType:
     text: str
 
 
-def _dump_spec(spec: ValueSpec) -> Any:
-    return spec.to_config()
-
-
-_POSITIVE = SpecRange(POSITIVE)
-_NON_NEGATIVE = SpecRange(NON_NEGATIVE)
-_FRACTION = SpecRange(NON_NEGATIVE, 1.0)
-_POWER_FACTOR = SpecRange(POSITIVE, 1.0)
-_SIGNED_FRACTION = SpecRange(Floor(-1.0, strict=False), 1.0)
-
-PositiveSpec = Annotated[
-    ValueSpec, _POSITIVE, PlainValidator(_POSITIVE.parse), PlainSerializer(_dump_spec)
-]
-NonNegativeSpec = Annotated[
-    ValueSpec, _NON_NEGATIVE, PlainValidator(_NON_NEGATIVE.parse), PlainSerializer(_dump_spec)
-]
-FractionSpec = Annotated[
-    ValueSpec, _FRACTION, PlainValidator(_FRACTION.parse), PlainSerializer(_dump_spec)
-]
-PowerFactorSpec = Annotated[
-    ValueSpec, _POWER_FACTOR, PlainValidator(_POWER_FACTOR.parse), PlainSerializer(_dump_spec)
-]
-SignedFractionSpec = Annotated[
-    ValueSpec,
-    _SIGNED_FRACTION,
-    PlainValidator(_SIGNED_FRACTION.parse),
-    PlainSerializer(_dump_spec),
-]
+PositiveSpec = Annotated[ValueSpec, SpecRange(POSITIVE)]
+NonNegativeSpec = Annotated[ValueSpec, SpecRange(NON_NEGATIVE)]
+FractionSpec = Annotated[ValueSpec, SpecRange(NON_NEGATIVE, 1.0)]
+PowerFactorSpec = Annotated[ValueSpec, SpecRange(POSITIVE, 1.0)]
+SignedFractionSpec = Annotated[ValueSpec, SpecRange(Floor(-1.0, strict=False), 1.0)]
 
 
 def _s_base(value: object) -> str | float:
@@ -107,32 +99,30 @@ def _s_base(value: object) -> str | float:
 
 
 SBase = Annotated[
-    Literal["auto"] | float,
-    DocType("`auto` or a number > 0 (VA)"),
-    PlainValidator(_s_base),
+    Literal["auto"] | float, DocType("`auto` or a number > 0 (VA)"), PlainValidator(_s_base)
 ]
+
+
+def _tag_default(key: str, default: str) -> BeforeValidator:
+    """Fills in a discriminated union's tag ``key`` when omitted: its default member."""
+    return BeforeValidator(lambda v: {key: default, **v} if isinstance(v, Mapping) else v)
 
 
 class _Config(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
 
+# ------------------------------------------------------------------------------------ networks
+
+
 class VoltageLimits(_Config):
     """Voltage limits, per unit of each bus's nominal line-to-neutral voltage
-    (`variants/nodes.kv_nominal_ln`: the base unless the catalog declares a nominal, e.g. 230 V on
-    the 416 V CSIRO feeders). They do not change the power-flow labels: they bound the OPF, count
-    the violations in `stats` and set `min_vm_pu`, `max_vm_pu` of `export-posseq`. The defaults,
-    0.94 to 1.10 pu, are UK ESQCR 2002 (230 V +10 %/-6 %: 216.2 to 253.0 V at LV supply
-    terminals); ANSI C84.1 Range A service voltage is 0.95 to 1.05 pu."""
+    (`variants/nodes.kv_nominal_ln`). They bound the OPF, count the violations in `stats` and
+    set `export-posseq`'s limits; the power-flow labels do not depend on them. Defaults: UK ESQCR
+    (230 V +10 %/-6 %); ANSI C84.1 Range A is 0.95 to 1.05."""
 
-    vmin_pu: float = Field(
-        default=0.94,
-        gt=0,
-        description="Lower limit (pu of the nominal voltage); must be below `vmax_pu`.",
-    )
-    vmax_pu: float = Field(
-        default=1.10, gt=0, description="Upper limit (pu of the nominal voltage)."
-    )
+    vmin_pu: float = Field(default=0.94, gt=0, description="Lower limit; below `vmax_pu`.")
+    vmax_pu: float = Field(default=1.10, gt=0, description="Upper limit.")
 
     @model_validator(mode="after")
     def _ordered(self) -> VoltageLimits:
@@ -144,131 +134,146 @@ class VoltageLimits(_Config):
 
 
 class Networks(_Config):
-    """Which catalog networks enter the dataset and which model of each is loaded
-    ([Networks](networks.md))."""
+    """Which catalog networks enter the dataset, which model of each is loaded and how it is
+    normalised ([Networks](networks.md))."""
 
     include: list[Annotated[str, Field(min_length=1)]] = Field(
         min_length=1,
-        description="Catalog network ids or glob patterns (`fnmatch`, case-sensitive; `*` also "
-        "matches `/`), e.g. `ieee13`, `csiro_enwl/n01_*`, `*`. Each entry must match a network; "
-        "overlapping matches count once. `<pattern>@<representation>` loads that alternative "
-        "model of every network the pattern matches (an error where one lacks it or is already "
-        "selected with another representation) and wins over a plain match of the same network: "
-        "`four_wire` (the default) and `kron` (the source's Kron-reduced model, not yet "
-        "validated) on the CSIRO feeders. Patterns do not skip networks that "
-        "fail the conformance suite: `*` selects `csiro_enwl/n13_f4`, whose variants do not "
-        "converge. The selected networks are sorted by id: that order numbers them in scenario "
-        "ids and file names (`network_idx`); a network's random draws depend on its id only.",
+        description="Catalog ids or `fnmatch` patterns (`*` also matches `/`), each matching a "
+        "network; `<pattern>@<representation>` loads that representation. Sorted by id, they "
+        "number the networks (`network_idx`) ([Networks](networks.md#selecting-networks)).",
     )
     neutral_representation: Literal["explicit", "kron"] = Field(
         default="explicit",
-        description="`kron`: the `kron` representation of every network that has one (the CSIRO "
-        "feeders), the default model elsewhere. `explicit`: each network's default model, and "
-        "`generate` prints a note naming the networks whose default model has no explicit "
-        "neutral (the Kron-reduced IEEE feeders). An `@representation` in `include` overrides "
-        "this key.",
+        description="`kron`: the `kron` representation where a network has one; `explicit`: each "
+        "network's default model. An `@representation` in `include` wins.",
     )
     voltage_limits: VoltageLimits = VoltageLimits()
-
-
-class LoadNormalisation(_Config):
-    """Every enabled load becomes constant P, Q (OpenDSS `model=1`), whatever its model in the
-    source. Outside its voltage window [`vminpu`, `vmaxpu`] OpenDSS turns a load into a constant
-    impedance and still reports convergence; every solve is checked against
-    the setpoints, so a scenario where a load or generator misses its setpoint (1e-6 relative) is
-    `off_setpoint`, without results. The PV units get the same window."""
-
-    vminpu: float = Field(
+    s_base_va: SBase = Field(
+        default="auto",
+        description="Power base (VA) of every network (`catalog/networks.s_base_va`, "
+        "`export-posseq`). `auto`: per network, its largest source-zone transformer, else its "
+        "total nominal load, else 1 MVA.",
+    )
+    load_vminpu: float = Field(
         default=0.6,
         gt=0,
         lt=1,
-        description="Lower end of the window (pu of each load's rated voltage). OpenDSS's own "
-        "0.95 would turn loads into impedances in ordinary undervoltage.",
+        description="Lower end of the voltage window (pu of rated) within which every load and "
+        "DER unit is constant P, Q; outside it OpenDSS makes it an impedance and the scenario is "
+        "`off_setpoint`.",
     )
-    vmaxpu: float = Field(
-        default=1.5,
-        gt=1,
-        description="Upper end of the window (pu of each load's rated voltage).",
+    load_vmaxpu: float = Field(default=1.5, gt=1, description="Upper end of that window.")
+
+
+# ---------------------------------------------------------------------------------- loads
+
+
+class SyntheticLoads(_Config):
+    """`P = L · g · m · P_nominal`, lagging `Q = P · tan(acos(pf))`
+    ([Scenarios](scenarios.md#loads))."""
+
+    provider: Literal["synthetic"] = "synthetic"
+    variant_scale: PositiveSpec = Field(
+        default=LogUniform(1 / 2.64, 2.64),
+        description="Load level `L`, drawn per variant; networks with catalog `load_level: "
+        "false` keep 1 ([Networks](networks.md#load-level)).",
     )
-
-
-class Normalisation(_Config):
-    """Normalisation applied to every network and variant after compilation, printed by
-    `inspect`."""
-
-    loads: LoadNormalisation = LoadNormalisation()
-    s_base_va: SBase = Field(
-        default="auto",
-        description="Power base (VA) of each network: `catalog/networks.s_base_va`, and in "
-        "`export-posseq` the source generator's limits and the balance "
-        "tolerance of the positive-sequence view (itself per unit on 100 MVA). `auto`: per "
-        "network, the rating "
-        "of the largest transformer with a winding in the source zone, else the total nominal "
-        "apparent power of the loads, else 1 MVA. A number: that base for every network.",
+    global_scale: NonNegativeSpec = Field(
+        default=Uniform(0.1, 1.2), description="Factor `g` on every load, drawn per scenario."
     )
-
-
-class Admittance(_Config):
-    """Parameter perturbations, drawn per element and variant. A fixed `1.0` (null for the
-    resistance) keeps the source's values and draws nothing."""
-
-    line_length_scale: PositiveSpec = Field(
-        default=Uniform(0.9, 1.1),
-        description="Factor on each line's length (switches excluded): its series impedance and "
-        "shunt admittance scale with it.",
-    )
-    neutral_impedance_scale: PositiveSpec = Field(
-        default=Fixed(1.0),
-        description="Factor β on the neutral of every line with a neutral conductor: its self "
-        "impedance times β, the phase-neutral mutual impedances times √β. No effect on networks "
-        "without an explicit neutral.",
-    )
-    grounding_resistance_ohm: PositiveSpec | None = Field(
-        default=None,
-        description="Resistance (Ω) of every earth electrode: `Rneut` of grounded wye windings "
-        "and grounding reactors, except the neutral's bond at a source. null: the source's "
-        "values.",
-    )
-    source_impedance_scale: PositiveSpec = Field(
-        default=Fixed(1.0),
-        description="Factor on the impedance of the voltage source (the `Vsource`'s `Z1`, `Z2` "
-        "and `Z0`), drawn per variant: its short-circuit power divided by the factor, a weaker "
-        "(above 1) or stronger (below 1) upstream grid. Applies to every network.",
-    )
-
-
-class PhaseReallocation(_Config):
-    """Moves single-phase loads (one phase conductor, at a bus with another phase) to another
-    phase of their bus, with their neutral; phase-to-phase loads stay. Drawn per variant."""
-
-    enabled: bool = Field(
-        default=True, description="Reallocate in each variant; `false` ignores `fraction`."
-    )
-    fraction: float = Field(
-        default=0.2,
+    local_sigma: float = Field(
+        default=0.3,
         ge=0,
-        le=1,
-        description="Share of the eligible loads moved (rounded to the nearest count), each to "
-        "one of the other phases of its bus, chosen uniformly.",
+        description="Sigma of the mean-1 log-normal factor `m`, drawn per customer and scenario; "
+        "0: none.",
     )
+    power_factor: PowerFactorSpec = Field(
+        default=Uniform(0.9, 0.99),
+        description="Power factor `pf`, drawn per customer and scenario.",
+    )
+
+
+class LoadshapeLoads(_Config):
+    """The loads' daily (else yearly) loadshapes in the source model, at a profile time drawn
+    per scenario ([Scenarios](scenarios.md#loads)); `generate` refuses a network without them."""
+
+    provider: Literal["network_loadshapes"] = "network_loadshapes"
+    same_timestamp: bool = Field(
+        default=True,
+        description="`true`: one profile time per scenario, also the PV hour; `false`: one per "
+        "customer, the PV hour drawn on its own.",
+    )
+
+
+Loads = Annotated[
+    SyntheticLoads | LoadshapeLoads,
+    Field(discriminator="provider"),
+    _tag_default("provider", "synthetic"),
+]
+
+
+# ------------------------------------------------------------------------------- variants
 
 
 class Variants(_Config):
-    """Perturbed copies of each network ([Variants](variants.md)). Each variant draws from its own
-    streams; its base case must converge and pass the Kirchhoff residual check, else it is redrawn,
-    3 attempts at most, and then recorded as failed: its units fail and `generate` exits with an
-    error. The defaults perturb every variant; `line_length_scale: 1.0`,
-    `phase_reallocation.enabled: false` and `der.pv.penetration: 0` keep the source network."""
+    """Perturbed copies of each network ([Variants](variants.md)). A fixed `1.0` (null for the
+    resistance, 0 for the fraction) keeps the source's values and draws nothing."""
 
     n_variants: int = Field(
-        default=4,
-        ge=1,
-        le=MAX_VARIANTS,
-        description="Variants per network (ids `v0000` to `v9999`).",
+        default=4, ge=1, le=MAX_VARIANTS, description="Variants per network (`v0000`-`v9999`)."
     )
-    admittance: Admittance = Admittance()
-    phase_reallocation: PhaseReallocation = PhaseReallocation()
+    line_length_scale: PositiveSpec = Field(
+        default=Uniform(0.9, 1.1),
+        description="Factor on each line's length (switches excluded), drawn per line.",
+    )
+    neutral_impedance_scale: PositiveSpec = Field(
+        default=Fixed(1.0),
+        description="Factor β on each line's neutral self impedance (√β on its phase-neutral "
+        "mutuals), drawn per line with a neutral.",
+    )
+    grounding_resistance_ohm: PositiveSpec | None = Field(
+        default=None,
+        description="Resistance (Ω) of every earth electrode but the source's neutral bond, drawn "
+        "per electrode; null: the source's values.",
+    )
+    source_impedance_scale: PositiveSpec = Field(
+        default=Fixed(1.0),
+        description="Factor on the source impedance (`Z1`, `Z2`, `Z0`), drawn per variant.",
+    )
+    phase_reallocation_fraction: float = Field(
+        default=0.2,
+        ge=0,
+        le=1,
+        description="Share of the single-phase loads moved to another phase of their bus in each "
+        "variant; 0: none.",
+    )
 
+
+# -------------------------------------------------------------------------------------- DER
+
+
+class PowerFactorReactive(_Config):
+    """Reactive power from a power factor: `q = -p · tan(acos(pf))`, within the reactive limit."""
+
+    mode: Literal["power_factor"] = "power_factor"
+    power_factor: PowerFactorSpec = Field(
+        default=Fixed(1.0), description="Power factor of each inverter, drawn per unit and variant."
+    )
+
+
+class UniformReactive(_Config):
+    """Reactive power drawn per unit and scenario, uniform across the reactive limit in both
+    directions (IEEE 1547's constant reactive power mode); power factor 1."""
+
+    mode: Literal["uniform"] = "uniform"
+
+
+Reactive = Annotated[
+    PowerFactorReactive | UniformReactive,
+    Field(discriminator="mode"),
+    _tag_default("mode", "power_factor"),
+]
 
 TRIP_OV_UNION = Choice((1.10, 1.14), (0.5, 0.5))
 """Default over-voltage trip thresholds (pu of nominal), uniform over the effective settings of
@@ -278,29 +283,16 @@ TRIP_UV_UNION = Choice((0.70, 0.80, 0.85, 0.88), (0.25, 0.25, 0.25, 0.25))
 
 
 class PVTrip(_Config):
-    """Over- and under-voltage disconnection of the PV inverters
-    ([Scenarios](scenarios.md#pv-voltage-trip)). Each variant draws one over-voltage and one
-    under-voltage threshold for all its units; a unit whose terminal voltage is beyond either in a
-    solved scenario trips and stays tripped (`p` = `q` = 0, `scenarios/der.tripped`), and the
-    scenario is solved again until no unit trips. The thresholds are effective snapshot values:
-    a power flow has no time, so the trip delays are not represented and a unit beyond a
-    threshold is taken to have tripped. Not with OPF labels."""
+    """Over- and under-voltage disconnection of the PV inverters, thresholds drawn per variant: a
+    unit beyond one in a solved scenario trips (`p = q = 0`) and the scenario is solved again
+    ([Scenarios](scenarios.md#pv-voltage-trip)). Not with `opf`."""
 
-    enabled: bool = Field(
-        default=False,
-        description="Trip the PV units beyond their thresholds. `false` (default): no trip, and "
-        "every output is the same as without this section.",
-    )
     ov_pu: PositiveSpec = Field(
-        default=TRIP_OV_UNION,
-        description="Over-voltage threshold (pu of the nominal voltage), drawn per variant; a "
-        "number fixes it. Default: uniform over 1.10 and 1.14.",
+        default=TRIP_OV_UNION, description="Over-voltage threshold (pu of nominal)."
     )
     uv_pu: PositiveSpec = Field(
         default=TRIP_UV_UNION,
-        description="Under-voltage threshold (pu of the nominal voltage), drawn per variant "
-        "independently of `ov_pu`; a number fixes it. Default: uniform over 0.70, 0.80, 0.85 and "
-        "0.88. Every value must lie below every value of `ov_pu`.",
+        description="Under-voltage threshold (pu of nominal); every value below every `ov_pu`.",
     )
 
     @model_validator(mode="after")
@@ -309,254 +301,130 @@ class PVTrip(_Config):
             raise ValueError("every uv_pu value must lie below every ov_pu value")
         return self
 
-    @property
-    def thresholds(self) -> tuple[ValueSpec, ValueSpec] | None:
-        """The (OV, UV) specs the variants draw from; None when disabled."""
-        return (self.ov_pu, self.uv_pu) if self.enabled else None
-
 
 class PV(_Config):
-    """Rooftop PV units, placed and sized per variant (`variants/variants.perturbation`), output
-    per scenario (`scenarios.pv_profile`). Every enabled load is a customer that can get one: the
-    unit sits on the load's nodes (after any phase move), constant P, Q within the load window."""
+    """Rooftop PV units: placed and sized per variant on the customers (every enabled load), output
+    per scenario from a synthetic clear sky ([Variants](variants.md#rooftop-pv),
+    [Scenarios](scenarios.md#pv-output))."""
 
     penetration: FractionSpec = Field(
         default=Uniform(0.0, 0.8),
-        description="Share of customers with PV, drawn per variant: each customer gets a unit "
-        "with that probability, so the realised share (`scenario_meta.der_penetration`) varies "
-        "around the draw. `0`: no PV. With every default, 16.1 % of the converged scenarios of "
-        "a dataset of the whole catalog (2 variants of 200 scenarios per network, all but "
-        "`csiro_enwl/n13_f4`) have a voltage violation, a phase node outside "
-        "`networks.voltage_limits`.",
+        description="Probability that a customer gets a unit, drawn per variant; 0: no PV.",
     )
     kwp: PositiveSpec = Field(
         default=Uniform(0.5, 10.0),
-        description="Peak power (kW) of each unit, drawn per customer and variant. The default "
-        "spans UK installed sizes at both ends (sources in the Variants manual): its 10th "
-        "percentile (1.45 kW) lies below the measured one (about 1.5 kW) and its 90th (9.05 kW) "
-        "above it (6.3 to 8.9 kW). No export limit: a unit injects up to its rating.",
-    )
-    power_factor: PowerFactorSpec = Field(
-        default=Fixed(1.0),
-        description="Power factor of each inverter in the power flow, drawn per unit and "
-        "variant. Below 1 the inverter absorbs reactive power, `q = -p · tan(acos(pf))`, limited "
-        "to the OPF's reactive limit (`reactive_fraction`, none below `reactive_threshold`) and "
-        "to its rating.",
-    )
-    reactive_mode: Literal["power_factor", "uniform"] = Field(
-        default="power_factor",
-        description="Reactive power of each inverter in the power flow. `power_factor` "
-        "(default): from `power_factor`. `uniform`: drawn per unit and scenario in both "
-        "directions, `q = u · L` with `u` uniform on [-1, 1) and `L` the smaller of the OPF's "
-        "limit (`reactive_fraction` of the rating, none below `reactive_threshold`) and the "
-        "rating's circle at the unit's active power: IEEE 1547-2018's constant reactive power "
-        "mode with its setpoint drawn per scenario. It does not follow the voltage. Needs "
-        "`power_factor: 1`.",
+        description="Peak power (kW) of each unit, drawn per customer and variant.",
     )
     inverter_kva_per_kwp: float = Field(
-        default=1.1,
-        gt=0,
-        description="Inverter rating (kVA) per kWp. Active power is clipped at the rating; with "
-        "`synthetic_clear_sky` the available power never exceeds kWp, so from 1 up it never "
-        "clips.",
+        default=1.1, gt=0, description="Inverter rating (kVA) per kWp; active power clips at it."
     )
     reactive_fraction: FractionSpec = Field(
         default=Fixed(0.44),
-        description="Largest reactive power of each inverter in the OPF and in the power flow "
-        "(either `reactive_mode`), as a fraction of its rating (IEEE 1547-2018 Category B: "
-        "0.44; 1: the rating's circle only); drawn per unit and variant.",
+        description="Reactive limit as a fraction of the rating, in the OPF and the power flow "
+        "(IEEE 1547 Category B: 0.44); drawn per unit and variant.",
     )
     reactive_threshold: FractionSpec = Field(
         default=Fixed(0.05),
-        description="A unit whose available power is below this fraction of its rating gives "
-        "no reactive power in the OPF nor in the power flow (either `reactive_mode`; IEEE "
-        "1547-2018 Category B: 0.05; 0: no threshold); drawn per unit and variant.",
+        description="Below this fraction of its rating in available power, a unit gives no "
+        "reactive power (IEEE 1547 Category B: 0.05); drawn per unit and variant.",
     )
-    trip: PVTrip = PVTrip()
+    reactive: Reactive = Field(
+        default=PowerFactorReactive(),
+        description="Reactive power of each inverter in the power flow.",
+    )
+    cloudiness: FractionSpec = Field(
+        default=Uniform(0.0, 1.0),
+        description="Cloud cover `c`, drawn per scenario: output times `1 - 0.75 c^3.4`.",
+    )
+    availability: FractionSpec = Field(
+        default=Fixed(1.0),
+        description="Factor on each unit's available power, drawn per unit and scenario (0: out "
+        "of service).",
+    )
+    trip: PVTrip | None = Field(
+        default=None, description="Voltage trip of the inverters; null: none."
+    )
 
-    @model_validator(mode="after")
-    def _a_drawn_q_needs_unit_power_factor(self) -> PV:
-        # by value, not by key, so that model_dump() round-trips: it sets every key
-        if self.reactive_mode == "uniform" and self.power_factor != Fixed(1.0):
-            raise ValueError("reactive_mode 'uniform' draws q itself: power_factor must be 1")
-        return self
+    @property
+    def power_factor(self) -> ValueSpec:
+        """The inverters' power factor in the power flow: 1 with a uniform reactive power."""
+        if isinstance(self.reactive, PowerFactorReactive):
+            return self.reactive.power_factor
+        return Fixed(1.0)
 
 
 class Storage(_Config):
-    """Battery storage units, placed and sized per variant, set-point per scenario
-    (`scenarios.storage_profile`). A unit is an OpenDSS generator `Generator.bess_<load>` on the
-    nodes of a customer with PV, with a signed constant power (positive: discharging into the
-    network). It is fixed at its set-point in the power flow and in the OPF: a snapshot has no
-    stored energy to value, so storage is an OPF control only over time sequences."""
+    """Battery storage units at PV customers (`Generator.bess_<load>`), placed and sized per
+    variant, fixed at a signed set-point per scenario in the power flow and the OPF
+    ([Variants](variants.md#storage), [Scenarios](scenarios.md#storage-set-points))."""
 
     share: FractionSpec = Field(
-        default=Fixed(0.0),
-        description="Share of the PV customers with a storage unit, drawn per variant: each PV "
-        "customer gets one with that probability. `0` (default): no storage, and every output "
-        "is the same as without this section.",
+        description="Probability that a PV customer gets a unit, drawn per variant."
     )
     kw: PositiveSpec | None = Field(
         default=None,
-        description="Power rating (kW) of each unit; its `s_rated_va`. null (default): from the "
-        "peak power of its customer's PV unit, by the rule for customer batteries of NREL's "
-        "SMART-DS, a synthetic US dataset: below 4 kWp 4 kW, from 4 to 10 kWp 8 kW, from 10 to "
-        "150 kWp 25 kW, from 150 kWp 100 kW (each lower bound included: our reading of the "
-        "source's bands). A value spec: drawn per unit and variant instead.",
+        description="Rating (kW) of each unit, drawn per unit and variant; null: from its "
+        "customer's kWp by the SMART-DS rule.",
+    )
+    setpoint: SignedFractionSpec = Field(
+        default=Uniform(-1.0, 1.0),
+        description="Active power as a fraction of the rating (positive discharging), drawn per "
+        "unit and scenario.",
     )
 
 
 class DG(_Config):
-    """Dispatchable generators ([Variants](variants.md#dispatchable-generators)), as in the DG
-    case study of Geth, Claeys and Deconinck (PSCC 2022): one unit at every 4th load (in name
-    order), every unit with the same capacity `P^max`, fixed per network (recorded in
-    `manifest.json`). A unit is an OpenDSS generator `Generator.dg_<load>` on the load's nodes;
-    its set-point and availability `a` are drawn per scenario (`scenarios.dg_profile`) and the OPF
-    dispatches it within `0 <= p, q <= a · P^max`."""
+    """Dispatchable generators (`Generator.dg_<load>`) at every 4th load, as in Geth, Claeys and
+    Deconinck (PSCC 2022): capacity `P^max` per network, set-point and availability `a` per
+    scenario; the OPF dispatches `0 <= p, q <= a · P^max`
+    ([Variants](variants.md#dispatchable-generators),
+    [Scenarios](scenarios.md#dispatchable-generators))."""
 
-    enabled: bool = Field(
-        default=False,
-        description="Place the network's dispatchable generators in every variant. `false` "
-        "(default): none, and every output is the same as without this section.",
-    )
     capacity_scale: float = Field(
         default=1.0,
         gt=0,
-        description="Total capacity of a network's units as a multiple of its customers' total "
-        "nominal apparent power, split equally: `P^max = capacity_scale · Σ |S_nominal| / "
-        "n_units`. Our choice, no source: at 1 the units together can supply the nominal load.",
+        description="Total capacity as a multiple of the customers' total nominal apparent power, "
+        "split equally.",
     )
-
-
-class DER(_Config):
-    """Distributed energy resources added to every variant."""
-
-    pv: PV = PV()
-    storage: Storage = Storage()
-    dg: DG = DG()
-
-
-class SyntheticProfiles(_Config):
-    """Synthetic loads, `provider: synthetic` only (this section with another provider is an
-    error): `P = L · g · m · P_nominal` and lagging `Q = P · tan(acos(pf))`, with `L` per variant,
-    `g` per scenario, `m` and `pf` per customer and scenario. The loads' nominal reactive powers
-    are not used."""
-
-    variant_scale: PositiveSpec = Field(
-        default=LogUniform(1 / 2.64, 2.64),
-        description="Load level `L` of a network, drawn per variant: a factor on every nominal "
-        "load of the variant; recorded as `variant_scale` in `variants/variants.perturbation`. "
-        "The networks with catalog `load_level: false` keep `L = 1`: measured nominal loads "
-        "(EDP) and MV feeders (IEEE 13, 34, 37, 123, 8500) ([Networks](networks.md#load-level)). "
-        "Default log-uniform on [1/2.64, 2.64], median 1: the spread of the peak load per "
-        "customer across measured feeders ([Scenarios](scenarios.md#loads)). `1`: no load level "
-        "(every network at its nominal level).",
-    )
-    global_scale: NonNegativeSpec = Field(
-        default=Uniform(0.1, 1.2),
-        description="Factor `g` on every nominal load, drawn per scenario.",
-    )
-    local_sigma: float = Field(
-        default=0.3,
-        ge=0,
-        description="Sigma of the per-customer factor `m = exp(sigma z - sigma²/2)`, `z` standard "
-        "normal, of mean 1 (so the mean load is `L · E[g] · P_nominal`); 0: no per-customer noise.",
-    )
-    power_factor: PowerFactorSpec = Field(
-        default=Uniform(0.9, 0.99),
-        description="Power factor `pf` of each load, drawn per customer and scenario.",
-    )
-
-
-class Profiles(_Config):
-    """Where each scenario's loads come from ([Scenarios](scenarios.md))."""
-
-    provider: Literal["synthetic", "network_loadshapes"] = Field(
-        default="synthetic",
-        description="`synthetic`: nominal loads times random factors (section `synthetic`). "
-        "`network_loadshapes`: the loads' daily (else yearly) loadshapes in the source model, at "
-        "a profile time drawn uniformly over the shortest multi-point loadshape; loads without "
-        "one keep their nominal (or one-point) value; on the EDP networks the loadshapes are the "
-        "smart-meter files. `generate` refuses it on a network without loadshapes before any "
-        "work, also with `--dry-run`.",
-    )
-    same_timestamp: bool = Field(
-        default=True,
-        description="Loadshape providers only (ignored by `synthetic`). `true`: one profile time "
-        "per scenario for all customers (coincident demand), whose time of day is the PV hour "
-        "(the profile start taken as midnight). `false`: one time per customer, and a PV hour "
-        "drawn on its own.",
-    )
-    synthetic: SyntheticProfiles = SyntheticProfiles()
-
-    @model_validator(mode="after")
-    def _synthetic_needs_its_provider(self) -> Profiles:
-        """Refuse a `synthetic` section that differs from its defaults under another provider.
-        By value, not by key presence, so that model_dump() round-trips: a default-valued section
-        means "unset", and a dumped config (the manifest's resolved config) has every key."""
-        if self.provider != "synthetic" and self.synthetic != SyntheticProfiles():
-            raise ValueError(
-                f"synthetic is used only with provider 'synthetic', got provider {self.provider!r}"
-            )
-        return self
-
-
-class PVProfile(_Config):
-    """PV output per scenario: available power = kWp · clear-sky output per kWp · availability,
-    injected up to the inverter rating ([Scenarios](scenarios.md))."""
-
-    provider: Literal["synthetic_clear_sky"] = Field(
-        default="synthetic_clear_sky",
-        description="`synthetic_clear_sky`: `max(0, cos(π (h - 12) / 12))` between 6:00 and "
-        "18:00 times the cloud factor, no date or location. The hour `h` is the load profile's "
-        "time of day when the scenario has one, else uniform over 24 h: with `synthetic` loads "
-        "half the scenarios fall at night, with no PV output.",
-    )
-    cloudiness: FractionSpec = Field(
-        default=Uniform(0.0, 1.0),
-        description="Cloud cover fraction `c`, drawn per scenario for the whole network; the "
-        "clear-sky output is scaled by `1 - 0.75 c^3.4` (Kasten-Czeplak): 1 leaves 25 %.",
-    )
-    availability: FractionSpec = Field(
-        default=Fixed(1.0),
-        description="Factor on each unit's available power, drawn per unit and scenario "
-        "(shading, or 0 for a unit out of service). With 1 every unit of a variant "
-        "delivers the same share of its kWp in a scenario; a distribution makes their outputs "
-        "differ, e.g. `{distribution: choice, values: [0, 1], weights: [0.05, 0.95]}` for "
-        "units out of service.",
-    )
-
-
-class StorageProfile(_Config):
-    """Storage set-points per scenario ([Scenarios](scenarios.md#storage-set-points))."""
-
-    setpoint: SignedFractionSpec = Field(
-        default=Uniform(-1.0, 1.0),
-        description="Active power of each unit as a fraction of its rating, drawn per unit and "
-        "scenario: positive discharging, negative charging; no reactive power. Assumption, no "
-        "source: any operating point within the rating, with no state of charge (a snapshot "
-        "has none).",
-    )
-
-
-class DGProfile(_Config):
-    """Set-points and availability of the dispatchable generators per scenario
-    ([Scenarios](scenarios.md#dispatchable-generators))."""
-
     setpoint: FractionSpec = Field(
         default=Uniform(0.0, 1.0),
-        description="Active power of each unit in the power flow as a fraction of its available "
-        "capacity `a · P^max`, drawn per unit and scenario; no reactive power. Assumption, no "
-        "source: the source gives the OPF's bounds only, so any point within them. In the OPF "
-        "the units are dispatched.",
+        description="Power-flow active power as a fraction of `a · P^max`, drawn per unit and "
+        "scenario.",
     )
     availability: FractionSpec = Field(
         default=Fixed(1.0),
-        description="Factor `a` on each unit's capacity, drawn per unit and scenario: the unit "
-        "has `a · P^max` available, in the power flow and as the OPF's bound of `p` and `q` (0: "
-        "out of service, fixed at zero; between 0 and 1: derated). With 1 every unit is "
-        "available in every scenario; a distribution takes units out, e.g. `{distribution: "
-        "choice, values: [0, 1], weights: [0.05, 0.95]}` for one unit in twenty out of service.",
+        description="Availability `a`, drawn per unit and scenario (0: out of service).",
     )
+
+
+# ------------------------------------------------------------------------------ scenarios
+
+
+class StaticSettleControls(_Config):
+    """`ControlMode=STATIC` settles regulators and capacitors at the scenario's setpoints, the
+    regulated taps are jittered and settle again, and the state is frozen; a load ramp is the
+    fallback ([Scenarios](scenarios.md#controls))."""
+
+    mode: Literal["static_settle"] = "static_settle"
+    tap_jitter_steps: int = Field(
+        default=2,
+        ge=0,
+        description="Largest jitter (tap steps) of each regulated winding's settled tap; 0: "
+        "settle once.",
+    )
+
+
+class AsIsControls(_Config):
+    """The taps and capacitor states as compiled."""
+
+    mode: Literal["as_is"] = "as_is"
+
+
+Controls = Annotated[
+    StaticSettleControls | AsIsControls,
+    Field(discriminator="mode"),
+    _tag_default("mode", "static_settle"),
+]
 
 
 class Scenarios(_Config):
@@ -564,199 +432,134 @@ class Scenarios(_Config):
     own streams."""
 
     n_scenarios_per_variant: int = Field(
-        ge=1,
-        le=MAX_SCENARIOS_PER_VARIANT,
-        description="Scenarios per variant of each network.",
+        ge=1, le=MAX_SCENARIOS_PER_VARIANT, description="Scenarios per variant of each network."
     )
-    profiles: Profiles = Profiles()
-    pv_profile: PVProfile = PVProfile()
-    storage_profile: StorageProfile = StorageProfile()
-    dg_profile: DGProfile = DGProfile()
     source_voltage_pu: PositiveSpec = Field(
         default=Uniform(0.98, 1.05),
-        description="Positive-sequence magnitude of the source's ideal voltage (pu of the "
-        "source's base voltage), drawn per scenario; angle 0. Balanced unless "
-        "`source_unbalance` adds a negative sequence.",
+        description="Positive-sequence magnitude of the source's ideal voltage, drawn per "
+        "scenario.",
     )
     source_unbalance: FractionSpec = Field(
         default=Fixed(0.0),
-        description="Negative-sequence ratio `u2` of the source's ideal voltage, the magnitude "
-        "of its negative sequence `E2` over that of its positive sequence `E1` (behind the source "
-        "impedance, not at the source bus), drawn per scenario; the angle of "
-        "`E2` relative to `E1` is uniform in [0, 2π). 0: a balanced source. For coverage of "
-        "background unbalance, `{distribution: uniform, low: 0, high: 0.02}`: EN 50160 bounds "
-        "the 10-min negative-sequence ratio at 2 % for 95 % of a week and the CIGRE/CIRED "
-        "C4.103 survey finds about 95 % of MV and LV sites below 2 % at the weekly 95th "
-        "percentile (both from secondary sources: the standard's text was not available); "
-        "uniform is a coverage choice, not a measured distribution. No zero sequence: IEC TR "
-        "61000-3-13 defines no compatibility level for it. Needs a three-phase source.",
+        description="Ratio of the negative- to the positive-sequence magnitude of the source's "
+        "ideal voltage, drawn per scenario with a uniform angle; needs a three-phase source "
+        "([Scenarios](scenarios.md#source-voltage)).",
+    )
+    controls: Controls = Field(
+        default=StaticSettleControls(),
+        description="Regulator taps and capacitor states per scenario; ignored on a network "
+        "without them.",
     )
 
 
-class Controls(_Config):
-    """Regulator taps and switched-capacitor states per scenario. The state reached is frozen
-    (`states/`) and the label is the power flow at it with `ControlMode=OFF`. On a network without
-    control elements both keys are ignored: the state is the compiled one."""
+# ------------------------------------------------------------------------------------- OPF
 
-    mode: Literal["static_settle", "as_is"] = Field(
-        default="static_settle",
-        description="`static_settle`: with the scenario's setpoints, `ControlMode=STATIC` "
-        "settles regulators and capacitors, the regulated taps are jittered and settle again "
-        "from there, and the state is frozen; when settling fails, a load ramp reaches the "
-        "scenario ([Scenarios](scenarios.md)). `as_is`: the taps and capacitor states as "
-        "compiled.",
-    )
-    tap_jitter_steps: int = Field(
-        default=2,
-        ge=0,
-        description="Largest jitter `J` (tap steps): each regulated winding's settled tap moves "
-        "by a uniform integer in [-J, J], within its limits, before the controls settle again; "
-        "capacitors are not jittered. 0: settle once. Ignored with `as_is`.",
-    )
+
+class EconomicCosts(_Config):
+    """Source 1 per W, PV units 0 (minimum import), dispatchable generators 0.1."""
+
+    preset: Literal["economic"] = "economic"
 
 
 class SampledCosts(_Config):
-    """Cost coefficients of the preset ``sampled``, drawn per scenario (``c2 p^2 + c1 p``, ``p``
-    in W): one pair for the source, one per PV unit, one per dispatchable generator. Ignored
-    with ``costs: economic``."""
+    """Coefficients of `c2 p^2 + c1 p` (`p` in W) drawn per scenario: one pair for the source,
+    one per PV unit, one per dispatchable generator."""
 
-    source_c1: NonNegativeSpec = Field(
-        default=Fixed(1.0), description="Linear cost of the source's power (per W)."
-    )
-    source_c2: NonNegativeSpec = Field(
-        default=Fixed(0.0), description="Quadratic cost of the source's power (per W²)."
-    )
-    pv_c1: NonNegativeSpec = Field(
-        default=Uniform(0.0, 1.0),
-        description="Linear cost of each PV unit's power (per W), drawn per unit.",
-    )
-    pv_c2: NonNegativeSpec = Field(
-        default=Fixed(0.0), description="Quadratic cost of each PV unit's power (per W²)."
-    )
-    dg_c1: NonNegativeSpec = Field(
-        default=Fixed(0.1),
-        description="Linear cost of each dispatchable generator's power (per W), drawn per unit "
-        "after the source's and the PV units' coefficients. Default: a tenth of the source's, as "
-        "Geth, Claeys and Deconinck (PSCC 2022).",
-    )
-    dg_c2: NonNegativeSpec = Field(
-        default=Fixed(0.0),
-        description="Quadratic cost of each dispatchable generator's power (per W²).",
-    )
+    preset: Literal["sampled"] = "sampled"
+    source_c1: NonNegativeSpec = Field(default=Fixed(1.0), description="Source, per W.")
+    source_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="Source, per W².")
+    pv_c1: NonNegativeSpec = Field(default=Uniform(0.0, 1.0), description="PV unit, per W.")
+    pv_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="PV unit, per W².")
+    dg_c1: NonNegativeSpec = Field(default=Fixed(0.1), description="Generator, per W.")
+    dg_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="Generator, per W².")
 
 
-class OPFLabels(_Config):
-    """OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS
-    ([OPF labels](opf.md)). The power-flow labels stay; the `opf/` tables are added."""
+Costs = Annotated[
+    EconomicCosts | SampledCosts,
+    Field(discriminator="preset"),
+    _tag_default("preset", "economic"),
+]
 
-    enabled: bool = Field(
-        default=False,
-        description="Solve and verify the OPF of every scenario. The config is refused unless the "
-        "`opf` extra (CasADi) is installed. Networks outside the OPF's scope get `not_supported` "
-        "rows.",
-    )
-    costs: Literal["economic", "sampled"] = Field(
-        default="economic",
-        description="Cost preset. `economic`: source 1 per W, PV units 0 (minimum import), "
-        "dispatchable generators 0.1 (a tenth of the source's, as Geth, Claeys and Deconinck, "
-        "PSCC 2022); "
-        "`sampled`: coefficients drawn per scenario from `sampled`.",
-    )
-    sampled: SampledCosts = SampledCosts()
+
+class OPF(_Config):
+    """OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS, next to the
+    power-flow labels ([OPF labels](opf.md)). Needs the `opf` extra (CasADi)."""
+
+    costs: Costs = Field(default=EconomicCosts(), description="Cost coefficients.")
     time_limit_s: float = Field(
         default=300.0,
         gt=0,
-        description="Wall-clock limit (s) of each Ipopt solve (`max_wall_time`). A scenario not "
-        "solved from the flat start is solved once more from its power flow, so it can take "
-        "twice this; not one that ran out of time (`Maximum_WallTime_Exceeded`), which keeps "
-        "that status. Machine-dependent; the 3000-iteration limit is the deterministic bound.",
+        description="Wall-clock limit (s) of each Ipopt solve; a retry from the power flow can "
+        "double it ([OPF labels](opf.md#reproducibility)).",
     )
 
 
-class Labels(_Config):
-    """What is solved and stored for each scenario. The power-flow labels are always computed."""
-
-    opf: OPFLabels = OPFLabels()
+# -------------------------------------------------------------------------------- settings
 
 
 class Settings(_Config):
     """How the run is executed and written. `data_dir`, `num_processes` and `overwrite` are
-    execution-only: the dataset does not depend on them, they are outside the config hash, and
-    `generate` overrides them with `--data-dir`, `--processes` and `--overwrite`."""
+    execution-only: outside the config hash, overridden by `generate`'s options."""
 
     data_dir: str = Field(
         default="./data",
         min_length=1,
-        description="Parent directory of the dataset, `<data_dir>/<dataset_name>`; a relative "
-        "path is relative to the working directory.",
+        description="Parent directory of the dataset, `<data_dir>/<dataset_name>`.",
     )
     seed: int = Field(
         ge=0,
-        description="Root of the seed tree. Every draw is keyed by the seed, the network id, the "
-        "variant and scenario indices and the quantity, never by the order of work: on one "
-        "machine the same config, seed and versions give the same tables, but for the measured "
-        "wall times, for any number of processes ([Scenarios](scenarios.md), "
-        "Reproducibility in [OPF labels](opf.md)); a network's draws do not depend on the other "
-        "networks selected; more variants or scenarios keep the existing ones; changing one "
-        "quantity's spec does not shift the draws of another.",
+        description="Root of the seed tree: every draw is keyed by seed, network id, indices and "
+        "quantity, never by the order of work "
+        "([Scenarios](scenarios.md#seeds-and-reproducibility)).",
     )
     num_processes: int | None = Field(
-        default=None,
-        ge=1,
-        description="Worker processes; null: one per CPU core (`os.cpu_count()`); 1: in the "
-        "main process.",
+        default=None, ge=1, description="Worker processes; null: one per CPU core."
     )
     chunk_size: int = Field(
         default=500,
         ge=1,
-        description="Scenarios per work unit: one Parquet part per scenario table, the unit of "
-        "scheduling, resume and failure, held in memory until written.",
+        description="Scenarios per work unit: one Parquet part per table, the unit of resume.",
     )
     residual_sample_rate: float = Field(
         default=0.01,
         ge=0,
         le=1,
-        description="Share of converged scenarios whose full Kirchhoff (KCL) residual is computed "
-        "and stored in `scenario_meta.residual_rel` (null elsewhere), chosen by a hash of the "
-        "scenario id; it never changes a status.",
+        description="Share of converged scenarios whose Kirchhoff residual is stored "
+        "(`scenario_meta.residual_rel`).",
     )
     overwrite: bool = Field(
         default=False,
-        description="Delete and regenerate the dataset in `<data_dir>/<dataset_name>` when it "
-        "has another config hash or versions; `false` refuses. A directory that is not a "
-        "dataset (no `manifest.json`) is never touched.",
+        description="Replace a dataset of another config hash or versions; `false` refuses.",
     )
     validation_tolerance: float = Field(
         default=1e-10,
         gt=0,
         le=MAX_TOLERANCE,
-        description="OpenDSS `Tolerance` of every solve of the generation, also the solver term "
-        "of the residual check. At most 1e-8: the setpoint check (1e-6 relative) needs a "
-        "tolerance 100 times tighter.",
+        description="OpenDSS `Tolerance` of every solve; at most 1e-8 for the 1e-6 setpoint check.",
     )
 
 
 class GenerationConfig(_Config):
-    """Top-level keys. `networks`, `scenarios` and `settings` hold required keys; the other
-    sections may be omitted."""
+    """Top-level keys, in the order a dataset is built. `storage`, `dg` and `opf` are off when
+    null (the default)."""
 
     dataset_name: str = Field(
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
         description="Name of the dataset: its directory is `<settings.data_dir>/<dataset_name>`.",
     )
     networks: Networks
-    normalisation: Normalisation = Normalisation()
+    loads: Loads = Field(default=SyntheticLoads(), description="Where the loads come from.")
     variants: Variants = Variants()
-    der: DER = DER()
+    pv: PV = PV()
+    storage: Storage | None = None
+    dg: DG | None = None
     scenarios: Scenarios
-    controls: Controls = Controls()
-    labels: Labels = Labels()
+    opf: OPF | None = None
     settings: Settings
 
     @model_validator(mode="after")
     def _trip_without_opf(self) -> GenerationConfig:
-        """The OPF moves the voltages a trip was decided on: its labels would not hold the
-        units the power flow tripped."""
-        if self.der.pv.trip.enabled and self.labels.opf.enabled:
-            raise ValueError("der.pv.trip and labels.opf cannot both be enabled")
+        """The OPF moves the voltages a trip was decided on."""
+        if self.pv.trip is not None and self.opf is not None:
+            raise ValueError("pv.trip and opf cannot both be set")
         return self

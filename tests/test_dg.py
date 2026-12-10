@@ -13,7 +13,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from gridfm_datakit_distr.config.schema import DG, DGProfile, GenerationConfig, Variants
+from gridfm_datakit_distr.config.schema import DG, GenerationConfig, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.model.seeds import scenario_rng
@@ -64,7 +64,7 @@ def test_sites_are_every_fourth_customer_in_name_order(
 
 
 def test_the_default_places_nothing(targets: VariantTargets) -> None:
-    assert DG().enabled is False
+    assert GenerationConfig.model_fields["dg"].default is None
     without = sample_perturbation(VariantSpec(), targets, SEED, 0, 0)
     off = sample_perturbation(VariantSpec(dg_kw=None), targets, SEED, 0, 0)
     assert off == without
@@ -76,7 +76,7 @@ def test_units_sit_on_their_loads_nodes_after_a_phase_move(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, _ = base
-    variants = Variants.model_validate({"phase_reallocation": {"enabled": True, "fraction": 1.0}})
+    variants = Variants.model_validate({"phase_reallocation_fraction": 1.0})
     result = generate_variant(
         network, targets, VariantSpec(variants, dg_kw=12.5), SEED, 0, root=root
     )
@@ -131,31 +131,31 @@ def test_a_network_with_fewer_than_four_loads_gets_no_dg(tmp_path: Path) -> None
 
 def test_setpoints_are_within_the_capacity_and_drawn_per_unit() -> None:
     p = Perturbation(0, dg_kw={"Load.a": 10.0, "Load.b": 10.0, "Load.c": 10.0})
-    fleet = DGSetpoints(dg_units(p), DGProfile())
+    fleet = DGSetpoints(dg_units(p), DG())
     draws = np.array([fleet.draw(SEED, 0, 0, s)[0] for s in range(20)])
     assert (draws >= 0).all()
     assert (draws <= 10e3).all()
     assert np.array_equal(draws[3], fleet.draw(SEED, 0, 0, 3)[0])  # deterministic
     assert len(set(draws[0].round(6))) == 3  # per unit
-    assert DGProfile().setpoint != Fixed(1.0)
-    fixed = DGSetpoints(fleet.units, DGProfile(setpoint=0.5))
+    assert DG().setpoint != Fixed(1.0)
+    fixed = DGSetpoints(fleet.units, DG(setpoint=0.5))
     assert np.array_equal(fixed.draw(SEED, 0, 0, 7)[0], np.full(3, 5e3))
 
 
 def test_a_setpoint_outside_zero_to_one_is_refused() -> None:
     with pytest.raises(ValueError, match=">= 0"):
-        DGProfile.model_validate({"setpoint": -0.5})
+        DG.model_validate({"setpoint": -0.5})
     with pytest.raises(ValueError, match="<= 1"):
-        DGProfile.model_validate({"availability": 1.5})
+        DG.model_validate({"availability": 1.5})
 
 
 THREE_UNITS = Perturbation(0, dg_kw={"Load.a": 10.0, "Load.b": 10.0, "Load.c": 10.0})
 
 
 def test_the_default_availability_draws_nothing() -> None:
-    fleet = DGSetpoints(dg_units(THREE_UNITS), DGProfile())
-    assert fleet.profile.availability == Fixed(1.0)
-    spec = fleet.profile.setpoint
+    fleet = DGSetpoints(dg_units(THREE_UNITS), DG())
+    assert fleet.spec.availability == Fixed(1.0)
+    spec = fleet.spec.setpoint
     for s in range(5):
         p, avail = fleet.draw(SEED, 0, 0, s)
         assert np.array_equal(avail, np.full(3, 10e3))
@@ -165,9 +165,9 @@ def test_the_default_availability_draws_nothing() -> None:
 
 
 def test_a_drawn_availability_scales_the_capacity_and_the_setpoint() -> None:
-    fleet = DGSetpoints(dg_units(THREE_UNITS), DGProfile())
+    fleet = DGSetpoints(dg_units(THREE_UNITS), DG())
     spec = {"distribution": "uniform", "low": 0.5, "high": 1.0}
-    derated = DGSetpoints(fleet.units, DGProfile(availability=spec))
+    derated = DGSetpoints(fleet.units, DG(availability=spec))
     shares = []
     for s in range(10):
         p, avail = derated.draw(SEED, 0, 0, s)
@@ -189,8 +189,8 @@ def runner(tmp_path: Path, kw: float = 10.0, **sections: Any) -> VariantRunner:
         {
             "dataset_name": "t",
             "networks": {"include": ["x"]},
-            "scenarios": {"n_scenarios_per_variant": 10},
-            "controls": {"mode": "as_is"},
+            "scenarios": {"n_scenarios_per_variant": 10, "controls": {"mode": "as_is"}},
+            "dg": {},
             "settings": {"seed": SEED, "residual_sample_rate": 1.0},
             **sections,
         }
@@ -202,7 +202,7 @@ def runner(tmp_path: Path, kw: float = 10.0, **sections: Any) -> VariantRunner:
     result = generate_variant(
         network,
         targets,
-        VariantSpec(cfg.variants, der=cfg.der.pv, storage=cfg.der.storage, dg_kw=kw),
+        VariantSpec(cfg.variants, pv=cfg.pv, storage=cfg.storage, dg_kw=kw),
         SEED,
         0,
         options=options,
@@ -212,7 +212,7 @@ def runner(tmp_path: Path, kw: float = 10.0, **sections: Any) -> VariantRunner:
     return VariantRunner(network, result, cfg, 0, root=tmp_path)
 
 
-ALL_DER: dict[str, Any] = {"der": {"pv": {"penetration": 1.0}, "storage": {"share": 1.0}}}
+ALL_DER: dict[str, Any] = {"pv": {"penetration": 1.0}, "storage": {"share": 1.0}}
 
 
 def test_the_engine_delivers_the_drawn_setpoints(tmp_path: Path) -> None:
@@ -261,7 +261,7 @@ def test_a_unit_out_of_service_injects_nothing(tmp_path: Path) -> None:
     spec = {"distribution": "choice", "values": [0.0, 1.0], "weights": [0.5, 0.5]}
     r = runner(
         tmp_path,
-        scenarios={"n_scenarios_per_variant": 10, "dg_profile": {"availability": spec}},
+        dg={"availability": spec},
     )
     assert r.dg is not None
     api = r.ctx.api
@@ -316,7 +316,7 @@ def test_a_power_flow_dataset_with_dg_records_the_capacity_without_casadi(tmp_pa
         "dataset_name": "dg",
         "networks": {"include": ["t/*"]},
         "variants": {"n_variants": 2},
-        "der": {"dg": {"enabled": True}},
+        "dg": {},
         "scenarios": {"n_scenarios_per_variant": 3},
         "settings": {"seed": 2, "num_processes": 1},
     }

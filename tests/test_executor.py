@@ -67,9 +67,8 @@ CONFIG: dict[str, Any] = {
     "dataset_name": "d",
     "networks": {"include": ["t/*"]},
     "variants": {"n_variants": 2},
-    "der": {"pv": {"penetration": 0.5}},
-    "controls": {"tap_jitter_steps": 1},
-    "scenarios": {"n_scenarios_per_variant": 5},
+    "pv": {"penetration": 0.5},
+    "scenarios": {"n_scenarios_per_variant": 5, "controls": {"tap_jitter_steps": 1}},
     "settings": {"seed": 11, "chunk_size": 2, "num_processes": 1},
 }
 TIMINGS = {"t_solve_s", "t_extract_s"}
@@ -295,7 +294,7 @@ def test_the_identity_holds_casadi_only_with_opf_labels(
 ) -> None:
     """Another CasADi refuses a resume, like another OpenDSS; without OPF labels it is not read."""
     cat = catalog(tmp_path)
-    on = GenerationConfig.model_validate({**CONFIG, "labels": {"opf": {"enabled": True}}})
+    on = GenerationConfig.model_validate({**CONFIG, "opf": {}})
     monkeypatch.setattr(executor, "version", lambda name: "1.0")
     assert executor.versions(on)["casadi"] == "1.0"
     monkeypatch.setattr(executor, "version", lambda name: 1 / 0)  # any read would fail
@@ -381,7 +380,7 @@ def test_a_resume_does_not_prepare_a_done_network_again(
     reads network 0's row of ``catalog/networks`` back, and ends with the dataset of an
     uninterrupted run."""
     data = copy.deepcopy(CONFIG)
-    data["der"] = {**data["der"], "dg": {"enabled": True}}
+    data["dg"] = {}
     data["variants"]["n_variants"] = 1
     cfg, cat = GenerationConfig.model_validate(data), catalog(tmp_path)
     generate(cfg, tmp_path / "full", catalog=cat, root=tmp_path)
@@ -462,10 +461,9 @@ def test_a_dataset_of_an_earlier_config_is_exported(tmp_path: Path) -> None:
     generate(GenerationConfig.model_validate(data), out, catalog=catalog(tmp_path), root=tmp_path)
     path = out / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    manifest["config"]["labels"]["pf"] = True
-    manifest["config"]["normalisation"]["loads"]["model"] = "as_is"
+    manifest["config"]["labels"] = {"pf": True, "element_currents": True}
+    manifest["config"]["normalisation"] = {"loads": {"model": "as_is"}}
     manifest["config"]["settings"]["float_precision"] = "full"
-    manifest["config"]["labels"]["element_currents"] = True
     path.write_text(json.dumps(manifest), encoding="utf-8")
     [result] = export_posseq(out, tmp_path / "export")
     assert result.statuses == {"converged": 5}
@@ -498,12 +496,12 @@ def test_export_refuses_a_network_id_that_leaves_the_output(
 
 
 def test_a_configured_power_base_is_the_datasets(tmp_path: Path) -> None:
-    """A number for ``normalisation.s_base_va`` is every network's power base, in
+    """A number for ``networks.s_base_va`` is every network's power base, in
     ``catalog/networks``."""
     data = copy.deepcopy(CONFIG)
     data["networks"]["include"] = ["t/feeder"]
     data["variants"]["n_variants"] = 1
-    data["normalisation"] = {"s_base_va": 2.5e5}
+    data["networks"]["s_base_va"] = 2.5e5
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out, catalog=catalog(tmp_path), root=tmp_path)
     networks = pq.read_table(out / "catalog" / "networks.parquet")
@@ -600,7 +598,7 @@ def test_the_load_level_scales_each_variant_and_spares_excluded_networks(
         data["variants"]["n_variants"] = 3
         data["scenarios"]["n_scenarios_per_variant"] = 3
         if scale is not None:
-            data["scenarios"]["profiles"] = {"synthetic": {"variant_scale": scale}}
+            data["loads"] = {"variant_scale": scale}
         out = tmp_path / name
         generate(GenerationConfig.model_validate(data), out, catalog=cat, root=tmp_path)
         names = ("variants/variants", "scenarios/scenario_meta", "scenarios/loads")
@@ -649,7 +647,7 @@ def test_storage_and_dg_enter_the_exported_der_columns(tmp_path: Path) -> None:
     data = copy.deepcopy(CONFIG)
     data["networks"]["include"] = ["t/feeder"]
     data["variants"]["n_variants"] = 1
-    data["der"] = {"pv": {"penetration": 1.0}, "storage": {"share": 1.0}, "dg": {"enabled": True}}
+    data |= {"pv": {"penetration": 1.0}, "storage": {"share": 1.0}, "dg": {}}
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out, catalog=catalog(tmp_path), root=tmp_path)
     [result] = export_posseq(out, tmp_path / "export")

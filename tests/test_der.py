@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.config.schema import PV, PVProfile, Variants
+from gridfm_datakit_distr.config.schema import PV, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.model.electrical import GROUND
@@ -51,14 +51,19 @@ def pv(**changes: Any) -> PV:
     return PV.model_validate({**ALL_PV, **changes})
 
 
+def with_(spec: PV, **changes: Any) -> PV:
+    """``spec`` with its per-scenario keys (``cloudiness``, ``availability``) changed."""
+    return PV.model_validate({**spec.model_dump(), **changes})
+
+
 # ------------------------------------------------------------------- placement
 
 
 UNPERTURBED = Variants.model_validate(
     {
         "n_variants": 1,
-        "admittance": {"line_length_scale": 1.0},
-        "phase_reallocation": {"enabled": False},
+        "line_length_scale": 1.0,
+        "phase_reallocation_fraction": 0.0,
     }
 )
 """Variants as the defaults were before they perturbed: the source network."""
@@ -73,7 +78,7 @@ def test_customers_are_every_enabled_load(targets: VariantTargets) -> None:
 
 def test_placement_is_monotone_in_the_penetration(targets: VariantTargets) -> None:
     def placed(rho: float) -> dict[str, float]:
-        return sample_perturbation(VariantSpec(der=pv(penetration=rho)), targets, SEED, 0, 0).pv_kwp
+        return sample_perturbation(VariantSpec(pv=pv(penetration=rho)), targets, SEED, 0, 0).pv_kwp
 
     assert placed(0.0) == {}
     sets = [set(placed(rho)) for rho in (0.2, 0.5, 0.8, 1.0)]
@@ -88,7 +93,7 @@ def test_placement_is_monotone_in_the_penetration(targets: VariantTargets) -> No
 def test_the_penetration_is_drawn_per_variant(targets: VariantTargets) -> None:
     spec = pv(penetration={"distribution": "uniform", "low": 0.0, "high": 1.0})
     drawn = {
-        sample_perturbation(VariantSpec(der=spec), targets, SEED, 0, k).pv_penetration
+        sample_perturbation(VariantSpec(pv=spec), targets, SEED, 0, k).pv_penetration
         for k in range(5)
     }
     assert len(drawn) == 5
@@ -98,8 +103,8 @@ def test_generators_sit_on_their_customers_nodes(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, _ = base
-    variants = Variants.model_validate({"phase_reallocation": {"enabled": True, "fraction": 1.0}})
-    result = generate_variant(network, targets, VariantSpec(variants, der=pv()), SEED, 0, root=root)
+    variants = Variants.model_validate({"phase_reallocation_fraction": 1.0})
+    result = generate_variant(network, targets, VariantSpec(variants, pv=pv()), SEED, 0, root=root)
     assert result.status == "ok", result.failures
     model, p = result.model, result.perturbation
     assert model is not None
@@ -124,10 +129,10 @@ def test_zero_penetration_reproduces_the_base_case(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     network, root, prepared = base
-    p = sample_perturbation(VariantSpec(UNPERTURBED, der=pv(penetration=0.0)), targets, SEED, 0, 0)
+    p = sample_perturbation(VariantSpec(UNPERTURBED, pv=pv(penetration=0.0)), targets, SEED, 0, 0)
     assert edit_script(p, targets) == []
     result = generate_variant(
-        network, targets, VariantSpec(UNPERTURBED, der=pv(penetration=0.0)), SEED, 0, root=root
+        network, targets, VariantSpec(UNPERTURBED, pv=pv(penetration=0.0)), SEED, 0, root=root
     )
     assert result.model is not None
     assert [e.name for e in result.model.elements] == [e.name for e in prepared.model.elements]
@@ -138,7 +143,7 @@ def test_a_drawn_reactive_limit_is_used(targets: VariantTargets) -> None:
         reactive_fraction={"distribution": "uniform", "low": 0.3, "high": 0.5},
         reactive_threshold={"distribution": "uniform", "low": 0.0, "high": 0.1},
     )
-    p = sample_perturbation(VariantSpec(UNPERTURBED, der=spec), targets, SEED, 0, 0)
+    p = sample_perturbation(VariantSpec(UNPERTURBED, pv=spec), targets, SEED, 0, 0)
     units = pv_units(p, spec)  # does not raise
     assert len(units) == 6
     assert [u.reactive_fraction for u in units] == [p.pv_reactive_fraction[u.load] for u in units]
@@ -164,17 +169,19 @@ def outputs(
 ) -> tuple[PVOutputs, Any]:
     network, root, _ = base
     spec = pv(**changes)
-    result = generate_variant(network, targets, VariantSpec(der=spec), SEED, 0, root=root)
+    result = generate_variant(network, targets, VariantSpec(pv=spec), SEED, 0, root=root)
     assert result.perturbation is not None
     units = pv_units(result.perturbation, spec)
-    return PVOutputs(units, spec, PVProfile()), result
+    return PVOutputs(units, spec), result
 
 
 def test_outputs_follow_the_profile_and_the_rating(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     fleet, _ = outputs(
-        base, targets, power_factor={"distribution": "uniform", "low": 0.9, "high": 1.0}
+        base,
+        targets,
+        reactive={"power_factor": {"distribution": "uniform", "low": 0.9, "high": 1.0}},
     )
     kwp = np.array([u.kwp for u in fleet.units])
     rated = np.array([u.s_rated_va for u in fleet.units])
@@ -198,8 +205,8 @@ def test_the_default_availability_changes_nothing(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     fleet, _ = outputs(base, targets)
-    assert fleet.profile.availability == Fixed(1.0)
-    explicit = PVOutputs(fleet.units, fleet.spec, PVProfile(availability=1.0))
+    assert fleet.spec.availability == Fixed(1.0)
+    explicit = PVOutputs(fleet.units, with_(fleet.spec, availability=1.0))
     for s in range(5):
         a = fleet.draw(SEED, 0, 0, s, time_s=11 * 3600)
         b = explicit.draw(SEED, 0, 0, s, time_s=11 * 3600)
@@ -215,7 +222,7 @@ def test_a_drawn_availability_varies_per_unit(
 ) -> None:
     fleet, _ = outputs(base, targets)
     spec = {"distribution": "uniform", "low": 0.5, "high": 1.0}
-    varied = PVOutputs(fleet.units, fleet.spec, PVProfile(availability=spec))
+    varied = PVOutputs(fleet.units, with_(fleet.spec, availability=spec))
     shares = []
     for s in range(10):
         draw = varied.draw(SEED, 0, 0, s, time_s=12 * 3600)
@@ -232,7 +239,7 @@ def test_a_unit_out_of_service_injects_nothing(
 ) -> None:
     fleet, _ = outputs(base, targets)
     spec = {"distribution": "choice", "values": [0.0, 1.0], "weights": [0.5, 0.5]}
-    varied = PVOutputs(fleet.units, fleet.spec, PVProfile(availability=spec))
+    varied = PVOutputs(fleet.units, with_(fleet.spec, availability=spec))
     draws = [varied.draw(SEED, 0, 0, s, time_s=12 * 3600) for s in range(5)]
     off = np.concatenate([d.p_avail_w == 0 for d in draws])
     assert off.any()
@@ -271,16 +278,16 @@ def test_a_uniform_reactive_mode_draws_q_both_ways_within_its_limits(
 ) -> None:
     """Any hour (night, the threshold, the OPF's limit) at the default rating; at 11:00 under a
     clear sky with inverters rated at their kWp the circle binds (p/S 0.97: 0.26 S < 0.44 S)."""
-    cases = ((1.1, PVProfile(), None), (1.0, PVProfile(cloudiness=0.0), 11 * 3600))
+    cases = ((1.1, {}, None), (1.0, {"cloudiness": 0.0}, 11 * 3600))
     binds: set[str] = set()
     q_all: list[Any] = []
     for kva_per_kwp, profile, time_s in cases:
         fleet, _ = outputs(base, targets, inverter_kva_per_kwp=kva_per_kwp)
         drawn_fleet, _ = outputs(
-            base, targets, inverter_kva_per_kwp=kva_per_kwp, reactive_mode="uniform"
+            base, targets, inverter_kva_per_kwp=kva_per_kwp, reactive={"mode": "uniform"}
         )
-        default = PVOutputs(fleet.units, fleet.spec, profile)
-        drawn = PVOutputs(drawn_fleet.units, drawn_fleet.spec, profile)
+        default = PVOutputs(fleet.units, with_(fleet.spec, **profile))
+        drawn = PVOutputs(drawn_fleet.units, with_(drawn_fleet.spec, **profile))
         rated = np.array([u.s_rated_va for u in drawn.units])
         for s in range(40):
             a, b = default.draw(SEED, 0, 0, s, time_s), drawn.draw(SEED, 0, 0, s, time_s)
@@ -311,7 +318,7 @@ def test_a_power_factor_is_held_within_the_reactive_limit(
     """``q = -min(p tan(acos pf), L)``: the power flow's operating point stays within the OPF's
     reactive range. At pf 0.85 (tan 0.62 > 0.44) the OPF's limit binds at high output; just after
     sunrise (available power below the threshold) the unit gives no reactive power."""
-    fleet, _ = outputs(base, targets, power_factor=0.85)
+    fleet, _ = outputs(base, targets, reactive={"power_factor": 0.85})
     tan = np.tan(np.arccos([u.power_factor for u in fleet.units]))
     rated = np.array([u.s_rated_va for u in fleet.units])
     binds: set[str] = set()

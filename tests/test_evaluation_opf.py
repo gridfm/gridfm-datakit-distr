@@ -582,28 +582,24 @@ STORED: dict[str, dict[str, Any]] = {
     "dg": {
         "networks": {"include": ["t/dg"]},
         "variants": {"n_variants": 1},
-        "der": {
-            "pv": {"penetration": 0.8, "reactive_mode": "uniform"},
-            "storage": {"share": 0.5},
-            "dg": {"enabled": True},
-        },
+        "pv": {"penetration": 0.8, "reactive": {"mode": "uniform"}},
+        "storage": {"share": 0.5},
+        "dg": {"availability": {"distribution": "choice", "values": [0.0, 0.5, 1.0],
+                                "weights": [0.3, 0.3, 0.4]}},
         "scenarios": {
             "n_scenarios_per_variant": 6,
-            "dg_profile": {"availability": {"distribution": "choice", "values": [0.0, 0.5, 1.0],
-                                            "weights": [0.3, 0.3, 0.4]}},
             "source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.02},
         },
-        "labels": {"opf": {"enabled": True, "costs": "sampled"}},
+        "opf": {"costs": {"preset": "sampled"}},
         "settings": {"seed": 5, "num_processes": 1},
     },
     # regulators: the model at each scenario's network state
     "reg": {
         "networks": {"include": ["t/reg"]},
         "variants": {"n_variants": 2},
-        "der": {"pv": {"penetration": 0.5}},
-        "controls": {"tap_jitter_steps": 1},
-        "scenarios": {"n_scenarios_per_variant": 5},
-        "labels": {"opf": {"enabled": True}},
+        "pv": {"penetration": 0.5},
+        "scenarios": {"n_scenarios_per_variant": 5, "controls": {"tap_jitter_steps": 1}},
+        "opf": {},
         "settings": {"seed": 11, "chunk_size": 2, "num_processes": 1},
     },
 }  # fmt: skip

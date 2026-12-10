@@ -6,14 +6,10 @@ networks:
   neutral_representation: explicit    # four-wire model with the neutral conductor
 variants:
   n_variants: 5
-  admittance:
-    line_length_scale: 1.0 # unperturbed, as before perturbations entered the defaults
-  phase_reallocation:
-    enabled: true
-    fraction: 0.2
-der:
-  pv:
-    penetration: {distribution: uniform, low: 0.0, high: 0.6}
+  line_length_scale: 1.0 # unperturbed, as before perturbations entered the defaults
+  phase_reallocation_fraction: 0.2
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.6}
 scenarios:
   n_scenarios_per_variant: 200
 settings:

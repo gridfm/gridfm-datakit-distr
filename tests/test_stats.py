@@ -121,8 +121,8 @@ def _one_network(root: Path, files: dict[str, str]) -> Path:
     )
     cfg = GenerationConfig.model_validate({
         "dataset_name": "d", "networks": {"include": ["t/net"]},
-        "variants": {"n_variants": 1, "phase_reallocation": {"enabled": False}},
-        "der": {"pv": {"penetration": 0.0}}, "scenarios": {"n_scenarios_per_variant": 2},
+        "variants": {"n_variants": 1, "phase_reallocation_fraction": 0.0},
+        "pv": {"penetration": 0.0}, "scenarios": {"n_scenarios_per_variant": 2},
         "settings": {"seed": 3, "num_processes": 1},
     })  # fmt: skip
     out = root / "out"

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
+from gridfm_datakit_distr.config.schema import LoadshapeLoads, SyntheticLoads
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import Customer, customers_of, prepare_network
@@ -81,11 +81,11 @@ def test_the_provider_check_names_the_networks_it_cannot_serve(tmp_path: Path) -
     write_circuit(tmp_path / "src" / "lat", LATERAL)
     prof = Network(id="t/prof", source="src", master="prof/master.dss")
     lat = Network(id="t/lat", source="src", master="lat/master.dss")
-    shapes = Profiles.model_validate({"provider": "network_loadshapes"})
+    shapes = LoadshapeLoads.model_validate({"provider": "network_loadshapes"})
     assert profile_issues(shapes, [prof, lat], tmp_path) == [
         "t/lat: no load has a daily or yearly loadshape"
     ]
-    assert profile_issues(Profiles(), [prof, lat], tmp_path) == []  # synthetic: no loadshape
+    assert profile_issues(SyntheticLoads(), [prof, lat], tmp_path) == []  # synthetic: no loadshape
 
 
 def test_generate_refuses_a_provider_it_cannot_serve_before_any_work(
@@ -103,7 +103,7 @@ def test_generate_refuses_a_provider_it_cannot_serve_before_any_work(
     config = tmp_path / "c.yaml"
     config.write_text(
         "dataset_name: d\nnetworks: {include: ['t/*']}\nsettings: {seed: 1}\nscenarios:\n"
-        "  n_scenarios_per_variant: 1\n  profiles: {provider: network_loadshapes}\n"
+        "  n_scenarios_per_variant: 1\nloads: {provider: network_loadshapes}\n"
     )
     data = tmp_path / "data"
     args = ["generate", str(config), "--cache", str(tmp_path), "--data-dir", str(data)]
@@ -111,7 +111,7 @@ def test_generate_refuses_a_provider_it_cannot_serve_before_any_work(
         result = CliRunner().invoke(app, [*args, *dry_run])
         assert result.exit_code == 2, result.output
         for network in ("t/feeder", "t/reg"):
-            expected = f"- scenarios.profiles.provider: {network}: no load has a daily or yearly"
+            expected = f"- loads.provider: {network}: no load has a daily or yearly"
             assert expected in result.output
         assert "dataset d" not in result.output  # the dry run's report
     assert not data.exists()
@@ -120,7 +120,7 @@ def test_generate_refuses_a_provider_it_cannot_serve_before_any_work(
 def provider(profiled: tuple[Network, Path], same_timestamp: bool = True) -> LoadshapeProvider:
     network, root = profiled
     customers = customers_of(prepare_network(network, root=root))
-    config = Profiles.model_validate(
+    config = LoadshapeLoads.model_validate(
         {"provider": "network_loadshapes", "same_timestamp": same_timestamp}
     )
     p = make_provider(config, customers, network, root)
@@ -184,7 +184,7 @@ CUSTOMERS = (Customer("Load.x", 1000.0, 200.0), Customer("Load.y", 3000.0, 0.0))
 
 
 def synthetic(**changes: object) -> SyntheticProvider:
-    spec = SyntheticProfiles.model_validate(changes)
+    spec = SyntheticLoads.model_validate(changes)
     return SyntheticProvider(CUSTOMERS, spec)
 
 
@@ -215,11 +215,11 @@ def test_synthetic_draws_are_positional_and_independent() -> None:
 
 def test_the_load_level_scales_every_nominal_load() -> None:
     a = synthetic().draw(SEED, 1, 2, 3)
-    b = SyntheticProvider(CUSTOMERS, SyntheticProfiles(), 1.7).draw(SEED, 1, 2, 3)
+    b = SyntheticProvider(CUSTOMERS, SyntheticLoads(), 1.7).draw(SEED, 1, 2, 3)
     assert b.global_scale == a.global_scale  # g stays the scenario's factor
     np.testing.assert_allclose(b.p_w, 1.7 * a.p_w, rtol=1e-15)
     np.testing.assert_allclose(b.q_var, 1.7 * a.q_var, rtol=1e-15)
-    assert same(SyntheticProvider(CUSTOMERS, SyntheticProfiles(), 1.0).draw(SEED, 1, 2, 3), a)
+    assert same(SyntheticProvider(CUSTOMERS, SyntheticLoads(), 1.0).draw(SEED, 1, 2, 3), a)
 
 
 def test_customers_take_the_variants_nominal_values(profiled: tuple[Network, Path]) -> None:

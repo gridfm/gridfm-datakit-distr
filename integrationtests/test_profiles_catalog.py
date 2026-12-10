@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.config.schema import Profiles
+from gridfm_datakit_distr.config.schema import LoadshapeLoads
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import customers_of, prepare_network
 from gridfm_datakit_distr.scenarios.profiles import (
@@ -41,7 +41,7 @@ def test_european_lv_on_peak(network_master: Callable[[str], Path]) -> None:
     prepared = prepare_network(network)
     customers = customers_of(prepared)
     provider = make_provider(
-        Profiles.model_validate({"provider": "network_loadshapes"}), customers, network
+        LoadshapeLoads.model_validate({"provider": "network_loadshapes"}), customers, network
     )
     assert isinstance(provider, LoadshapeProvider)
     assert set(provider.series.names) == {c.element for c in customers}
@@ -93,7 +93,7 @@ def test_edp_meter_data(
     prepared = prepare_network(network)  # base loads: c times the mean of each load's shape
     customers = customers_of(prepared)
     provider = make_provider(
-        Profiles.model_validate({"provider": "network_loadshapes"}), customers, network
+        LoadshapeLoads.model_validate({"provider": "network_loadshapes"}), customers, network
     )
     assert isinstance(provider, LoadshapeProvider)
     elements = {c.element for c in customers}

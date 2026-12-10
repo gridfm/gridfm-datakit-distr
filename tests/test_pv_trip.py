@@ -1,4 +1,4 @@
-"""Over- and under-voltage trip of the PV units (``der.pv.trip``)."""
+"""Over- and under-voltage trip of the PV units (``pv.trip``)."""
 
 from __future__ import annotations
 
@@ -44,14 +44,17 @@ from tests.circuits import (
 )
 
 SEED = 11
-TRIP = {"enabled": True, "ov_pu": 1.10, "uv_pu": 0.70}
+TRIP = {"ov_pu": 1.10, "uv_pu": 0.70}
 BASE: dict[str, Any] = {
     "dataset_name": "t",
     "networks": {"include": ["t/lv"]},
-    "variants": {"n_variants": 1, "phase_reallocation": {"enabled": False}},
-    "der": {"pv": {"penetration": 1.0, "kwp": 10.0, "trip": TRIP}},
-    "scenarios": {"n_scenarios_per_variant": 8, "source_voltage_pu": 1.0},
-    "controls": {"mode": "as_is"},
+    "variants": {"n_variants": 1, "phase_reallocation_fraction": 0.0},
+    "pv": {"penetration": 1.0, "kwp": 10.0, "trip": TRIP},
+    "scenarios": {
+        "n_scenarios_per_variant": 8,
+        "source_voltage_pu": 1.0,
+        "controls": {"mode": "as_is"},
+    },
     "settings": {"seed": SEED, "residual_sample_rate": 1.0},
 }
 
@@ -69,11 +72,10 @@ def runner(root: Path, cfg: GenerationConfig, circuit: dict[str, str] = OPF_LOAD
     network = Network(id="t/lv", source="src", master="lv/master.dss")
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, root))
-    trip = cfg.der.pv.trip.thresholds
     result = generate_variant(
         network,
         targets,
-        VariantSpec(cfg.variants, der=cfg.der.pv, pv_trip=trip),
+        VariantSpec(cfg.variants, pv=cfg.pv),
         SEED,
         0,
         options=options,
@@ -186,8 +188,7 @@ def test_tripped_units_stay_tripped(tmp_path: Path) -> None:
     """Units far out push their voltage above OV; once they trip it falls back inside, and they
     stay out: in the label a tripped unit can read a voltage within its thresholds."""
     cfg = config(
-        der={"pv": {"penetration": 1.0, "kwp": 30.0, "trip": TRIP}},
-        scenarios={"source_voltage_pu": 1.04, "n_scenarios_per_variant": 40},
+        pv={"kwp": 30.0}, scenarios={"source_voltage_pu": 1.04, "n_scenarios_per_variant": 40}
     )
     r = runner(tmp_path, cfg)
     assert r.trip is not None
@@ -220,11 +221,14 @@ def test_a_trip_resettles_the_controls(tmp_path: Path) -> None:
     """With a compensated regulator and a switched capacitor: every label is a state the controls
     hold with the tripped units out (a trip at the frozen taps would leave states they move), and
     only the last pass of a scenario reaches the states."""
-    trip = {"enabled": True, "ov_pu": 1.0, "uv_pu": 0.5}
+    trip = {"ov_pu": 1.0, "uv_pu": 0.5}
     cfg = config(
-        der={"pv": {"penetration": 1.0, "kwp": 1000.0, "trip": trip}},
-        scenarios={"n_scenarios_per_variant": 30, "source_voltage_pu": 1.0},
-        controls={"mode": "static_settle"},
+        pv={"kwp": 1000.0, "trip": trip},
+        scenarios={
+            "n_scenarios_per_variant": 30,
+            "source_voltage_pu": 1.0,
+            "controls": {"mode": "static_settle"},
+        },
     )
     # line-drop compensation: the regulator sees the current the unit's trip removes
     ldc = {"master.dss": CONTROLLED["master.dss"].replace("ptratio=60", "ptratio=60 R=10 X=10")}
@@ -251,8 +255,7 @@ def test_a_trip_resettles_the_controls(tmp_path: Path) -> None:
 
 def test_the_trip_is_deterministic_and_order_free(tmp_path: Path) -> None:
     cfg = config(
-        der={"pv": {"penetration": 1.0, "kwp": 30.0, "trip": TRIP}},
-        scenarios={"source_voltage_pu": 1.04, "n_scenarios_per_variant": 12},
+        pv={"kwp": 30.0}, scenarios={"source_voltage_pu": 1.04, "n_scenarios_per_variant": 12}
     )
     a = [runner(tmp_path / "a", cfg).run(s) for s in range(12)]
     rb = runner(tmp_path / "b", cfg)
@@ -269,9 +272,9 @@ def test_unreachable_thresholds_change_no_voltage(tmp_path: Path) -> None:
     """Enabled but never beyond: every outcome bit-equal to the run without trip."""
     pv = {"penetration": 1.0, "kwp": 30.0}
     scenarios = {"source_voltage_pu": 1.04}
-    off = runner(tmp_path / "off", config(der={"pv": pv}, scenarios=scenarios))
-    wide = {"enabled": True, "ov_pu": 100.0, "uv_pu": 0.01}
-    on = runner(tmp_path / "on", config(der={"pv": {**pv, "trip": wide}}, scenarios=scenarios))
+    off = runner(tmp_path / "off", config(pv={**pv, "trip": None}, scenarios=scenarios))
+    wide = {"ov_pu": 100.0, "uv_pu": 0.01}
+    on = runner(tmp_path / "on", config(pv={**pv, "trip": wide}, scenarios=scenarios))
     assert off.trip is None
     assert on.trip is not None
     for s in range(8):
@@ -316,10 +319,11 @@ def test_thresholds_are_drawn_per_variant_from_their_own_stream(tmp_path: Path) 
     targets = collect_targets(
         prepare_network(Network(id="t", source="src", master="master.dss"), root=tmp_path)
     )
-    pv = PV.model_validate({"penetration": 0.5})
 
     def draw(k: int, trip: Any = None) -> Any:
-        return sample_perturbation(VariantSpec(der=pv, pv_trip=trip), targets, SEED, 3, k)
+        thresholds = None if trip is None else dict(zip(("ov_pu", "uv_pu"), trip, strict=True))
+        pv = PV.model_validate({"penetration": 0.5, "trip": thresholds})
+        return sample_perturbation(VariantSpec(pv=pv), targets, SEED, 3, k)
 
     union = (TRIP_OV_UNION, TRIP_UV_UNION)
     without = draw(0)
@@ -352,16 +356,16 @@ def test_thresholds_are_drawn_per_variant_from_their_own_stream(tmp_path: Path) 
 )
 def test_trip_config_errors(trip: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        PVTrip.model_validate({"enabled": True, **trip})
+        PVTrip.model_validate(trip)
 
 
 def test_trip_and_opf_labels_are_refused_together() -> None:
-    with pytest.raises(ValueError, match=r"der\.pv\.trip and labels\.opf cannot both be enabled"):
-        config(labels={"opf": {"enabled": True}})
+    with pytest.raises(ValueError, match=r"pv\.trip and opf cannot both be set"):
+        config(opf={})
 
 
 def test_a_stored_config_reloads() -> None:
-    cfg = config(der={"pv": {"trip": {"enabled": True, "uv_pu": 0.8}}})
+    cfg = config(pv={"trip": {"uv_pu": 0.8}})
     assert GenerationConfig.model_validate(cfg.model_dump(mode="json")) == cfg
 
 
@@ -370,10 +374,11 @@ def test_a_stored_config_reloads() -> None:
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_the_dataset_records_the_trip(tmp_path: Path, enabled: bool) -> None:
-    trip = {"enabled": True, "ov_pu": 1.14, "uv_pu": 0.80} if enabled else {"enabled": False}
+    trip = {"ov_pu": 1.14, "uv_pu": 0.80} if enabled else None
     cfg = config(
         networks={"include": ["t/*"]},
-        der={"pv": {"penetration": 0.6, "kwp": 30.0, "trip": trip}, "storage": {"share": 0.5}},
+        pv={"penetration": 0.6, "kwp": 30.0, "trip": trip},
+        storage={"share": 0.5},
         scenarios={"source_voltage_pu": {"distribution": "uniform", "low": 1.0, "high": 1.12}},
         settings={"seed": SEED, "num_processes": 1},
     )

@@ -26,7 +26,7 @@ def test_a_scenario_unreachable_at_the_initial_taps_converges_after_the_ramp(
     network_master("ieee34")
     data = load_config(REPO / "scripts" / "config" / "health.yaml").model_dump(mode="json")
     data["networks"]["include"] = ["ieee34"]
-    data["scenarios"]["profiles"]["synthetic"]["global_scale"] = {  # the scale it was chosen at
+    data["loads"]["global_scale"] = {  # the scale it was chosen at
         "distribution": "uniform",
         "low": 0.2,
         "high": 1.2,

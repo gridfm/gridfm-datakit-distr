@@ -38,7 +38,7 @@ def check(network_master: Callable[[str], Path], tmp: Path, network_id: str) -> 
             "dataset_name": "loop",
             "networks": {"include": [network_id]},
             "variants": {"n_variants": 1},
-            "der": {"pv": {"penetration": 0.5}},
+            "pv": {"penetration": 0.5},
             "scenarios": {"n_scenarios_per_variant": 3},
             "settings": {"seed": 5, "num_processes": 1},
         }

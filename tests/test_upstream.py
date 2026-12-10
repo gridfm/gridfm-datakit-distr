@@ -1,5 +1,5 @@
 """The upstream grid's strength: a factor on the voltage source's impedance
-(``variants.admittance.source_impedance_scale``), on any network."""
+(``variants.source_impedance_scale``), on any network."""
 
 from __future__ import annotations
 
@@ -48,8 +48,9 @@ def scaled(spec: object) -> VariantSpec:
     return VariantSpec(
         Variants.model_validate(
             {
-                "admittance": {"line_length_scale": 1.0, "source_impedance_scale": spec},
-                "phase_reallocation": {"enabled": False},
+                "line_length_scale": 1.0,
+                "source_impedance_scale": spec,
+                "phase_reallocation_fraction": 0.0,
             }
         )
     )
@@ -93,7 +94,7 @@ def test_the_default_draws_and_edits_nothing(tmp_path: Path) -> None:
     assert p.source_impedance == 1.0
     assert not any(c.startswith("Edit Vsource.") for c in edit_script(p, targets))
     assert "source_impedance_scale" not in p.to_json()
-    assert Variants().admittance.source_impedance_scale == Fixed(1.0)
+    assert Variants().source_impedance_scale == Fixed(1.0)
 
 
 def test_it_draws_once_per_variant_from_its_own_stream(tmp_path: Path) -> None:
@@ -104,7 +105,7 @@ def test_it_draws_once_per_variant_from_its_own_stream(tmp_path: Path) -> None:
         expected = spec.sample(variant_rng(SEED, 9, k, "source_impedance"))
         assert p.source_impedance == float(expected)
     # the other quantities keep their draws whether or not the source is perturbed
-    on = VariantSpec(Variants.model_validate({"admittance": {"source_impedance_scale": 2.0}}))
+    on = VariantSpec(Variants.model_validate({"source_impedance_scale": 2.0}))
     off = VariantSpec(Variants())
     a, b = (sample_perturbation(s, targets, SEED, 9, 0) for s in (on, off))
     assert (a.line_length, a.phases) == (b.line_length, b.phases)

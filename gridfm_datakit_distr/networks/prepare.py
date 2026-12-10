@@ -39,7 +39,8 @@ from gridfm_datakit_distr.normalize.phases import PhaseReport, phase_consistency
 
 @dataclass(frozen=True, slots=True)
 class PrepareOptions:
-    """Normalisation parameters (config ``normalisation``) and solver settings."""
+    """Normalisation parameters (config ``networks``: ``load_vminpu``, ``load_vmaxpu``,
+    ``s_base_va``) and solver settings."""
 
     vminpu: float = 0.6
     vmaxpu: float = 1.5

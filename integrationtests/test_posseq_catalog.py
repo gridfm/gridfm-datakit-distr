@@ -37,7 +37,7 @@ def test_the_export_per_scenario(
             "dataset_name": "t",
             "networks": {"include": [network_id]},
             "scenarios": {"n_scenarios_per_variant": 4},
-            "der": {"pv": {"penetration": 0.3}},
+            "pv": {"penetration": 0.3},
             "settings": {"seed": 3, "num_processes": 1},
         }
     )

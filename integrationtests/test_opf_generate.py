@@ -29,13 +29,13 @@ CONFIG: dict[str, Any] = {
     "networks": {"include": ["csiro_enwl/n02_f5", "ieee13"]},
     "variants": {
         "n_variants": 1,
-        "admittance": {"line_length_scale": 1.0},
-        "phase_reallocation": {"enabled": False},
+        "line_length_scale": 1.0,
+        "phase_reallocation_fraction": 0.0,
     },  # unperturbed, as before the defaults
     # 40 kWp at every customer, inverters rated at their kWp: some scenarios curtail
-    "der": {"pv": {"penetration": 1.0, "kwp": 40.0, "inverter_kva_per_kwp": 1.0}},
-    "scenarios": {"n_scenarios_per_variant": 6, "pv_profile": {"cloudiness": 0.0}},
-    "labels": {"opf": {"enabled": True}},
+    "pv": {"penetration": 1.0, "kwp": 40.0, "inverter_kva_per_kwp": 1.0, "cloudiness": 0.0},
+    "scenarios": {"n_scenarios_per_variant": 6},
+    "opf": {},
     "settings": {"seed": 2, "num_processes": 1},  # two of the six scenarios curtail
 }
 
@@ -94,7 +94,7 @@ def test_storage_on_the_small_opf_config(
     network_master("csiro_enwl/n02_f5")
     path = Path(__file__).resolve().parents[1] / "scripts/config/opf_small.yaml"
     data = yaml.safe_load(path.read_text())
-    data["der"]["storage"] = {"share": 0.5}
+    data["storage"] = {"share": 0.5}
     data["settings"]["num_processes"] = 1
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out)
@@ -116,7 +116,7 @@ def test_dg_on_the_small_opf_config(network_master: Callable[[str], Path], tmp_p
     network_master("csiro_enwl/n02_f5")
     path = Path(__file__).resolve().parents[1] / "scripts/config/opf_small.yaml"
     data = yaml.safe_load(path.read_text())
-    data["der"]["dg"] = {"enabled": True}
+    data["dg"] = {}
     data["settings"]["num_processes"] = 1
     out = tmp_path / "out"
     generate(GenerationConfig.model_validate(data), out)

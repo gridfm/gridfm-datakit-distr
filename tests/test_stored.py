@@ -110,7 +110,7 @@ def test_a_variant_without_converged_scenarios(tmp_path: Path) -> None:
 
 def test_a_variant_without_der(tmp_path: Path) -> None:
     """``scenarios/der`` parts without rows (no DER unit): no DER order, no DER output."""
-    cfg = GenerationConfig.model_validate({**CONFIG, "der": {"pv": {"penetration": 0.0}}})
+    cfg = GenerationConfig.model_validate({**CONFIG, "pv": {"penetration": 0.0}})
     out = tmp_path / "out"
     generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
     store = VariantStore(out, 0, 0, PosSeqSettings.from_config(cfg))
@@ -130,8 +130,8 @@ def test_the_view_settings_of_a_manifest() -> None:
     assert PosSeqSettings.from_config(cfg).s_base_va is None  # auto
     old = copy.deepcopy(data)  # as a v0.1.0 manifest: keys removed since, a configured base
     old["networks"]["voltage_limits"] = {"preset": None, "vmin_pu": 0.95, "vmax_pu": 1.05}
-    old["labels"]["pf"] = True
+    old["labels"] = {"pf": True}
     old["baselines"] = {"lindist_pf": False}
-    old["normalisation"]["s_base_va"] = 1e6
+    old["networks"]["s_base_va"] = 1e6
     assert PosSeqSettings.from_manifest(old) == PosSeqSettings(0.95, 1.05, 1e6, tolerance)
     assert PosSeqSettings.from_manifest({}) == PosSeqSettings(0.94, 1.10, None, 1e-10)

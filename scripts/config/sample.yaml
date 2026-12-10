@@ -9,21 +9,15 @@ networks:
   include: [ieee13, edp/rural]
 variants:
   n_variants: 2
-  admittance:
-    line_length_scale: {distribution: uniform, low: 0.9, high: 1.1}
-  phase_reallocation:
-    enabled: true
-    fraction: 0.2
-der:
-  pv:
-    penetration: {distribution: uniform, low: 0.0, high: 0.3}
-    kwp: {distribution: uniform, low: 1.0, high: 3.0}
+  line_length_scale: {distribution: uniform, low: 0.9, high: 1.1}
+  phase_reallocation_fraction: 0.2
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.3}
+  kwp: {distribution: uniform, low: 1.0, high: 3.0}
 scenarios:
   n_scenarios_per_variant: 200
-labels:
-  opf:
-    enabled: true
-    time_limit_s: 14400 # above any solve here: the wall-clock limit must not decide a label
+opf:
+  time_limit_s: 14400 # above any solve here: the wall-clock limit must not decide a label
 settings:
   seed: 2026
   chunk_size: 100

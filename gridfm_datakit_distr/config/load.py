@@ -13,10 +13,10 @@ import re
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, Networks
 from gridfm_datakit_distr.model.ids import MAX_NETWORK_INDEX, network_key
@@ -149,24 +149,37 @@ def _selection(networks: Networks, catalog: Catalog) -> tuple[list[SelectedNetwo
 
 def _opf_requirements(config: GenerationConfig) -> list[Issue]:
     """OPF labels need CasADi (the ``opf`` extra)."""
-    if not config.labels.opf.enabled or importlib.util.find_spec("casadi") is not None:
+    if config.opf is None or importlib.util.find_spec("casadi") is not None:
         return []
-    return [
-        (
-            "labels.opf.enabled",
-            "OPF labels need the 'opf' extra: pip install 'gridfm-datakit-distr[opf]'",
-        )
-    ]
+    return [("opf", "OPF labels need the 'opf' extra: pip install 'gridfm-datakit-distr[opf]'")]
 
 
 # ------------------------------------------------------------------ error formatting
 
-_NO_INPUT = {"missing", "extra_forbidden", "value_error", "assertion_error"}
+_NO_INPUT = {"missing", "extra_forbidden", "value_error", "assertion_error", "union_tag_invalid"}
+
+
+def _unions(model: type[BaseModel], path: tuple[str, ...] = ()) -> set[tuple[str, ...]]:
+    """Paths of the discriminated unions: pydantic puts the member's tag after them in an error's
+    location, which is not a key of the config."""
+    found: set[tuple[str, ...]] = set()
+    for name, field in model.model_fields.items():
+        if field.discriminator is not None:
+            found.add((*path, name))
+        for sub in (field.annotation, *get_args(field.annotation)):
+            if isinstance(sub, type) and issubclass(sub, BaseModel):
+                found |= _unions(sub, (*path, name))
+    return found
+
+
+_UNIONS = _unions(GenerationConfig)
 
 
 def _location(loc: Sequence[int | str]) -> str:
     text = ""
-    for part in loc:
+    for i, part in enumerate(loc):
+        if tuple(loc[:i]) in _UNIONS:
+            continue
         text += f"[{part}]" if isinstance(part, int) else (f".{part}" if text else str(part))
     return text or "configuration"
 

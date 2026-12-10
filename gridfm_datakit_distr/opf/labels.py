@@ -29,7 +29,7 @@ import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.config.schema import GenerationConfig, SampledCosts
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.cache import BoundedCache
@@ -110,9 +110,10 @@ class OPFLabeller:
     def __init__(self, runner: VariantRunner, config: GenerationConfig) -> None:
         self.runner = runner
         self.seed = config.settings.seed
-        opf = config.labels.opf
-        self.preset = opf.costs
-        self.sampled = opf.sampled
+        opf = config.opf
+        if opf is None:
+            raise ValueError("OPF labels need the config's opf section")
+        self.costs = opf.costs
         self.time_limit_s = opf.time_limit_s
         model = runner.model
         self.reason = unsupported_reason(model)
@@ -271,12 +272,11 @@ class OPFLabeller:
         """The cost coefficients of scenario ``sid``: the preset ``economic``, or ``sampled``
         drawn from the scenario's ``"opf_costs"`` stream (source c1, c2, then c1 and c2 per PV unit,
         then c1 and c2 per DG)."""
-        n, n_dg = len(self.units), len(self.dg_units)
-        if self.preset == "economic":
+        n, n_dg, spec = len(self.units), len(self.dg_units), self.costs
+        if not isinstance(spec, SampledCosts):
             return economic(n, n_dg)
         s = split_scenario_id(sid)[2]
         rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, "opf_costs")
-        spec = self.sampled
         source = [float(spec.source_c1.sample(rng)), float(spec.source_c2.sample(rng))]
         c1 = [float(spec.pv_c1.sample(rng)) for _ in range(n)]
         c2 = [float(spec.pv_c2.sample(rng)) for _ in range(n)]
@@ -326,7 +326,7 @@ class OPFLabeller:
                 "opf_status": r.status,
                 "opf_message": r.message,
                 "opf_class": r.opf_class,
-                "cost_preset": self.preset,
+                "cost_preset": self.costs.preset,
                 "source_c1": float(r.costs.c1[0]) if r.costs is not None else None,
                 "source_c2": float(r.costs.c2[0]) if r.costs is not None else None,
                 "objective": None if r.result is None else r.result.objective,

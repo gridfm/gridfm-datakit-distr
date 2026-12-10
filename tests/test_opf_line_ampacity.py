@@ -213,7 +213,7 @@ def test_without_pv_the_line_ampacity_sets_the_class(
     tmp_path: Path, amps: float, opf_class: str, status: str
 ) -> None:
     out = tmp_path / "out"
-    data = config(**{"der.pv.penetration": 0.0, "networks.include": ["t/lv"],
+    data = config(**{"pv.penetration": 0.0, "networks.include": ["t/lv"],
                      "networks.voltage_limits": WIDE_LIMITS})  # fmt: skip
     generate(data, out, catalog=line_catalog(tmp_path, amps), root=tmp_path)
     rows = read(out, "opf/opf_meta").to_pylist()

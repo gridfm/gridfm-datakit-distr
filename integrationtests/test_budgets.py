@@ -43,7 +43,7 @@ def test_budgets_on_the_median_feeder(
             "dataset_name": "budget",
             "networks": {"include": [NETWORK]},
             "variants": {"n_variants": 1},
-            "der": {"pv": {"penetration": {"distribution": "uniform", "low": 0.0, "high": 0.6}}},
+            "pv": {"penetration": {"distribution": "uniform", "low": 0.0, "high": 0.6}},
             "scenarios": {"n_scenarios_per_variant": SCENARIOS},
             "settings": {"seed": 19, "chunk_size": SCENARIOS, "num_processes": 1},
         }

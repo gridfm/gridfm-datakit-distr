@@ -9,7 +9,7 @@ up to the inverter rating, ``p = min(p_avail, s_rated)`` with ``s_rated = invert
 kWp`` (clipping; no curtailment in PF labels); ``q = -min(p · tan(acos(pf)), q_lim)`` (the
 inverter absorbs reactive power below unit power factor), ``q_lim = min(q_max_var(p_avail),
 sqrt(s_rated² - p²))`` the OPF's limit and the rating's circle, so that the power flow's operating
-point is one the OPF can take. With ``der.pv.reactive_mode: uniform`` (power factor 1)
+point is one the OPF can take. With ``pv.reactive.mode: uniform`` (power factor 1)
 ``q = u · q_lim`` instead, ``u`` uniform on [-1, 1) per unit and scenario from ``"pv_q"``: IEEE
 1547-2018's constant reactive power mode with a setpoint drawn per scenario (it does not follow
 the voltage). The hour is the
@@ -28,7 +28,7 @@ scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``"storage_se
 discharging), ``q = 0``. ``p_avail_w`` of a storage unit is its set-point: it has nothing to
 curtail.
 
-With ``der.pv.trip`` a unit trips (``p = q = 0``) when a voltage its protection reads is beyond
+With ``pv.trip`` a unit trips (``p = q = 0``) when a voltage its protection reads is beyond
 the variant's over- or under-voltage threshold (:class:`VoltageTrip`; the loop is the runner's,
 ``solve/pf_batch.py``).
 
@@ -48,7 +48,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import PV, DGProfile, PVProfile, StorageProfile
+from gridfm_datakit_distr.config.schema import DG, PV, Storage, UniformReactive
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
@@ -86,7 +86,7 @@ class PVUnit:
 
     def q_max_var(self, p_avail_w: float) -> float:
         """The largest |q| (var) the OPF may dispatch at an available power (W), also the bound
-        of the power flow's q in either ``reactive_mode``."""
+        of the power flow's q in either reactive mode."""
         if p_avail_w < self.reactive_threshold * self.s_rated_va:
             return 0.0
         return self.reactive_fraction * self.s_rated_va
@@ -135,10 +135,9 @@ class PVDraw:
 class PVOutputs:
     """The outputs of a variant's PV units, scenario by scenario."""
 
-    def __init__(self, units: Sequence[PVUnit], spec: PV, profile: PVProfile) -> None:
+    def __init__(self, units: Sequence[PVUnit], spec: PV) -> None:
         self.units = tuple(units)
         self.spec = spec
-        self.profile = profile
         self._kwp = np.array([u.kwp for u in self.units], dtype=np.float64)
         self._rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
         self._tan = np.tan(np.arccos([u.power_factor for u in self.units]))
@@ -152,13 +151,13 @@ class PVOutputs:
         else:
             hour = (int(time_s) % DAY_S) / 3600.0
         rng = scenario_rng(seed, net, k, s, "pv_output")
-        cloudiness = float(self.profile.cloudiness.sample(rng))
+        cloudiness = float(self.spec.cloudiness.sample(rng))
         availability = self._availability(seed, net, k, s)
         p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
         return PVDraw(p_avail, *self._setpoints(p_avail, seed, net, k, s))
 
     def _availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
-        spec, n = self.profile.availability, len(self.units)
+        spec, n = self.spec.availability, len(self.units)
         return _draw_factor(spec, n, seed, net, k, s, "pv_availability")
 
     def _setpoints(
@@ -168,7 +167,7 @@ class PVOutputs:
         # PVUnit.q_max_var, unit by unit
         q_opf = np.where(p_avail < self._q_thresh * self._rated, 0.0, self._q_frac * self._rated)
         q_limit = np.minimum(q_opf, np.sqrt(np.maximum(self._rated**2 - p**2, 0.0)))
-        if self.spec.reactive_mode == "uniform":
+        if isinstance(self.spec.reactive, UniformReactive):
             rng = scenario_rng(seed, net, k, s, "pv_q")
             return p, rng.uniform(-1.0, 1.0, len(self.units)) * q_limit
         return p, -np.minimum(p * self._tan, q_limit)
@@ -259,15 +258,15 @@ def _draw_factor(
 class StorageSetpoints:
     """The set-points of a variant's storage units, scenario by scenario."""
 
-    def __init__(self, units: Sequence[RatedUnit], profile: StorageProfile) -> None:
+    def __init__(self, units: Sequence[RatedUnit], spec: Storage) -> None:
         self.units = tuple(units)
-        self.profile = profile
+        self.spec = spec
         self.rated_w = np.array([1e3 * u.kw for u in self.units], dtype=np.float64)
 
     def draw(self, seed: int, net: int, k: int, s: int) -> NDArray[np.float64]:
         """Active power of each unit in scenario ``s`` (W, discharging positive): the set-point
         times the rating."""
-        spec, n = self.profile.setpoint, len(self.units)
+        spec, n = self.spec.setpoint, len(self.units)
         setpoint = _draw_factor(spec, n, seed, net, k, s, "storage_setpoint")
         return setpoint * self.rated_w
 
@@ -276,9 +275,9 @@ class DGSetpoints:
     """The power-flow set-points of a variant's DG, scenario by scenario: a fraction, drawn per
     unit from its own stream, of the available capacity."""
 
-    def __init__(self, units: Sequence[RatedUnit], profile: DGProfile) -> None:
+    def __init__(self, units: Sequence[RatedUnit], spec: DG) -> None:
         self.units = tuple(units)
-        self.profile = profile
+        self.spec = spec
         self.rated_w = np.array([1e3 * u.kw for u in self.units], dtype=np.float64)
 
     def draw(
@@ -287,8 +286,8 @@ class DGSetpoints:
         """``(p, p_avail)`` of each unit in scenario ``s`` (W): the available capacity ``a ·
         P^max``, ``a`` drawn per unit from ``"dg_availability"`` (a fixed value draws nothing),
         and the set-point ``p``, a fraction of it drawn from ``"dg_setpoint"``."""
-        n, profile = len(self.units), self.profile
-        a = _draw_factor(profile.availability, n, seed, net, k, s, "dg_availability")
+        n, spec = len(self.units), self.spec
+        a = _draw_factor(spec.availability, n, seed, net, k, s, "dg_availability")
         avail = a * self.rated_w
-        setpoint = _draw_factor(profile.setpoint, n, seed, net, k, s, "dg_setpoint")
+        setpoint = _draw_factor(spec.setpoint, n, seed, net, k, s, "dg_setpoint")
         return setpoint * avail, avail
