@@ -252,7 +252,7 @@ per scenario (default 0: balanced, and nothing below applies). The angle of the 
 relative to the positive one is uniform in [0, 2π) per scenario: no source prefers an angle, and
 the standards treat `u2` as a ratio of magnitudes. The scenario's ideal source voltages are then
 `E_s = source_v_pu · (E + u2 · exp(j θ) · N)`, `E` the source's voltages at 1 pu and `N` their
-negative sequence ([Outputs §4](outputs.md#variantssourcepart-parquet)). There is no zero
+negative sequence ([Outputs §4](outputs.md#variantsvariantspart-parquet)). There is no zero
 sequence: IEC TR 61000-3-13 defines no compatibility level for it, and the descriptions of EN 50160
 we found (secondary sources) bound the negative sequence only.
 
