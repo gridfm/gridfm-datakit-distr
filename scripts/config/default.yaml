@@ -14,9 +14,11 @@ loads:
 
 variants:
   n_variants: 4 # perturbed copies of each network
+  feeder_length_scale: 1.0 # one factor on every line's length per variant, times line_length_scale
   line_length_scale: {distribution: uniform, low: 0.9, high: 1.1} # one factor per line
   neutral_impedance_scale: 1.0 # factor on the neutral impedances of four-wire lines
   grounding_resistance_ohm: null # null keeps the source's earthing resistances
+  neutral_earthing: null # {}: earth electrodes at a share of the unearthed neutral nodes (PME)
   source_impedance_scale: 1.0 # factor on the voltage source's impedance (upstream grid strength)
   phase_reallocation_fraction: 0.2 # share of single-phase customers moved to another phase; 0: none
 

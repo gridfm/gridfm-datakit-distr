@@ -156,16 +156,30 @@ per scenario ([Scenarios](scenarios.md#loads)); `generate` refuses a network wit
 ## `variants`
 
 Perturbed copies of each network ([Variants](variants.md)). A fixed `1.0` (null for the
-resistance, 0 for the fraction) keeps the source's values and draws nothing.
+resistance and the added earthing, 0 for the fraction) keeps the source's values and draws
+nothing.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `variants.n_variants` | integer ≥ 1 and ≤ 10000 | `4` | Variants per network (`v0000`-`v9999`). |
+| `variants.feeder_length_scale` | value spec, > 0 | `1.0` | Factor on every line's length (switches excluded), drawn once per variant; it multiplies each line's `line_length_scale`. |
 | `variants.line_length_scale` | value spec, > 0 | `{distribution: uniform, low: 0.9, high: 1.1}` | Factor on each line's length (switches excluded), drawn per line. |
 | `variants.neutral_impedance_scale` | value spec, > 0 | `1.0` | Factor β on each line's neutral self impedance (√β on its phase-neutral mutuals), drawn per line with a neutral. |
 | `variants.grounding_resistance_ohm` | value spec, > 0 or null | null | Resistance (Ω) of every earth electrode but the source's neutral bond, drawn per electrode; null: the source's values. |
 | `variants.source_impedance_scale` | value spec, > 0 | `1.0` | Factor on the source impedance (`Z1`, `Z2`, `Z0`), drawn per variant. |
 | `variants.phase_reallocation_fraction` | number ≥ 0 and ≤ 1 | `0.2` | Share of the single-phase loads moved to another phase of their bus in each variant; 0: none. |
+
+### `variants.neutral_earthing`
+
+Multiple earthing of the neutral (PME, MEN): an earth electrode from the neutral to
+ground, `Reactor.pme_<bus>_<node>`, at a share of the neutral nodes not yet earthed, placed
+and sized per variant ([Variants](variants.md#multiple-neutral-earthing)). Only on networks
+with an explicit neutral; elsewhere nothing is drawn. Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `variants.neutral_earthing.share` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 1.0}` | Probability that an eligible neutral node gets an electrode, drawn per variant; 0: none. |
+| `variants.neutral_earthing.resistance_ohm` | value spec, > 0 | `{distribution: log_uniform, low: 1.0, high: 100.0}` | Resistance (Ω) of each electrode, drawn per node and variant. |
 
 ## `pv`
 

@@ -9,7 +9,8 @@ Variant `k` of network `n` is stored as `n/v{k:04d}` with what was drawn
 **Defaults.** 4 variants per network, each with every line length scaled by its own factor
 uniform in 0.9–1.1, 20 % of the movable single-phase customers moved to another phase, and PV at a
 share of the customers drawn uniformly in 0–0.8; no storage, no dispatchable generators and the
-source impedance as compiled. Earthing resistances and neutral impedances stay as in the source. The source network itself is never a variant; this gives one variant equal to it:
+source impedance as compiled. No feeder-wide length factor is drawn and no earth electrode is
+added; earthing resistances and neutral impedances stay as in the source. The source network itself is never a variant; this gives one variant equal to it:
 
 ```yaml
 variants:
@@ -26,10 +27,12 @@ fixes it).
 
 | Perturbation | Key | Elements | What changes |
 |---|---|---|---|
-| Line length | `variants.line_length_scale` | every enabled line that is not a switch | the length × a factor `a`: series impedance and shunt admittance scale by exactly `a` |
+| Feeder length | `variants.feeder_length_scale` | every enabled line that is not a switch | the length × one factor `f` per variant, times the line's own `a`: [below](#feeder-length) |
+| Line length | `variants.line_length_scale` | every enabled line that is not a switch | the length × a factor `a`: series impedance and shunt admittance scale by exactly `a` (`f · a` with a feeder factor) |
 | Neutral impedance | `variants.neutral_impedance_scale` | lines with neutral conductors (models with an explicit neutral) | the neutral self impedances × `β`, the phase-neutral mutual impedances × `√β`, so the line stays passive for any `β > 0`; capacitances unchanged |
 | Source impedance | `variants.source_impedance_scale` | the voltage source (every network) | its `Z1`, `Z2`, `Z0` × a factor `s`, one per variant: its admittance and short-circuit power divided by exactly `s`, [below](#source-impedance) |
 | Earthing resistance | `variants.grounding_resistance_ohm` | existing earth electrodes: wye transformer windings grounded through `Rneut ≥ 0`, grounding reactors (neutral to ground) | their resistance (Ω); `null` keeps the source's |
+| Multiple earthing | `variants.neutral_earthing` | neutral nodes not yet earthed (models with an explicit neutral) | new earth electrodes at a share of them: [below](#multiple-neutral-earthing) |
 | Phase reallocation | `variants.phase_reallocation_fraction` | enabled single-phase loads with one phase conductor, at a bus that has another phase | that fraction of them (rounded; 0: none), chosen uniformly, each moved to one of the other phases of its bus, chosen uniformly; its neutral connection is kept |
 | Rooftop PV | `pv` | every enabled load (a *customer*) | PV units: [below](#rooftop-pv) |
 | Storage | `storage` | the customers with PV | storage units: [below](#storage) |
@@ -45,7 +48,72 @@ multi-phase loads. A perturbation without elements to act on does nothing, and i
   grounded through `Rneut`). The IEEE feeders have none, and the CSIRO feeders' only grounding
   element is the neutral's bond at the source bus: on both, `grounding_resistance_ohm` changes
   nothing;
+- electrodes can be added on the CSIRO feeders (every neutral node but the source's, 906 of
+  907 on `n01_f1`) and on the EDP networks' LV neutrals (535 of 557 on `industrial`: the
+  others are earthed by their winding's `Rneut`); the IEEE feeders have no neutral node;
 - IEEE 37, IEEE 8500 and EDP industrial have no movable single-phase loads.
+
+## Feeder length
+
+`variants.line_length_scale` draws one factor per line, independently. Along a path of `n`
+segments of similar impedance the drop is set by the sum of their factors, whose relative
+spread shrinks as `1/√n`: with the default (uniform on 0.9–1.1, standard deviation
+`0.2/√12 = 0.058`) a path of 100 segments has a total impedance within about ±0.6 % (one
+standard deviation) of the source's. Per-line factors perturb the shape of a feeder, not its
+extent. `variants.feeder_length_scale` (fixed at 1 by default: nothing drawn, no edit) draws one
+factor `f` per variant from its own stream; each line's length becomes `L · f · a`, with `a` its
+own factor (1 when `line_length_scale` is fixed at 1), and its series impedance and shunt
+admittance scale by exactly `f · a`, also with `neutral_impedance_scale`. The edit check holds
+every line's Yprim to `f · a` times the source's within 1e-12. Every impedance along a radial
+path scales by `f`, so the voltage drop and the neutral rise scale by about `f` at fixed load: on
+`csiro_enwl/n21_f3` at nominal load, `f = 1.2` takes the largest phase-to-neutral drop from
+3.37 % to 4.05 % and the largest neutral voltage from 3.22 V to 3.90 V. The factor is recorded
+as `feeder_length_scale` in `variants/variants.perturbation`. No source gives a distribution
+for it: choose one for coverage, e.g. `{distribution: uniform, low: 0.8, high: 1.25}`.
+
+## Multiple neutral earthing
+
+The catalog's four-wire feeders are earthed sparsely: the CSIRO feeders at the source alone (the
+bond, `Reactor.grounding`, carries the whole return current), the EDP LV networks at their
+transformers' star points. Real LV networks are often earthed at many more points: in protective
+multiple earthing (PME, UK) the distributor adds electrodes along the main; in multiple earthed
+neutral (MEN) systems each installation has its own electrode bonded to the neutral. Part of the
+return current then flows through the earth, and the neutral voltage drops. A
+`variants.neutral_earthing` section (null by default: none; `{}`: the defaults below) adds such
+electrodes.
+
+- **Eligible nodes.** Every neutral node (conductor `n`) not yet earthed: without an admittance to
+  ground of at least 1e-3 S (`variants/nodes.is_grounded`: a grounding reactor, a winding's
+  `Rneut`) and not at a bus where the source has its star point on node 0. The electrodes that
+  `grounding_resistance_ohm` redraws are therefore never at an eligible node: both can be on.
+  Networks without neutral nodes (the IEEE feeders) draw nothing.
+- **Placement.** The share (`share`) is drawn once per variant; each eligible node then gets an
+  electrode when its own uniform draw is below it. As for PV, placement is monotone in the share,
+  with the same resistance at every share.
+- **Electrode.** `New Reactor.pme_<bus>_<node> phases=1 bus1=<bus>.<node> bus2=<bus>.0 R=<r> X=0`:
+  a resistance `r` from the neutral node to ground. It appears in the variant's elements; its node
+  becomes grounded, with `r_ground_ohm` equal to `r` (plus any cable shunt at the node).
+- **Default share.** Uniform on [0, 1): from the source's sparse earthing (near 0) to an
+  electrode at every node (near 1), dense as in an MEN system. Our choice, for coverage: the
+  share has no physical counterpart, since a node of these models is a joint of the cable, a
+  customer's connection or both. For reference, the UK's ENA ER G12/4 limits the neutral's
+  combined resistance to earth to 20 Ω and asks for the earth to be within 40 m of the
+  customer's intake, as reported by the IET (Wiring Matters, March 2021); we have not checked the
+  standard itself.
+- **Default resistance.** Log-uniform on [1, 100) Ω, drawn per node: median 10 Ω, two decades.
+  A rod of length `L` and radius `a` in soil of resistivity `ρ` has `R = ρ / (2πL) ·
+  (ln(4L/a) - 1)` (Dwight, 1936); a 2.4 m rod of 8 mm radius gives `R = 0.40 ρ` (Ω, `ρ` in Ω m),
+  4 to 400 Ω across soils of 10 to 1000 Ω m. The range is our choice: its lower end stands for
+  several rods or bonded metalwork at a node, its upper end for one rod in 250 Ω m soil.
+- **Record.** `neutral_earthing_share` and `neutral_earthing_ohm` (electrode → Ω) in
+  `variants/variants.perturbation`.
+
+On `csiro_enwl/n21_f3` at nominal load (measured): an electrode at every neutral node lowers the
+largest neutral voltage from 3.22 V to 1.28 V at 10 Ω each and to 0.72 V at 1 Ω, and raises the
+lowest phase-to-neutral voltage from 0.9663 to 0.9687 pu (10 Ω); at 10 Ω the electrodes carry
+20 A to earth, against 83 A through the source's bond without them. The Kron view ignores the
+electrodes, as it ignores the neutral; the positive-sequence export counts their losses
+(`|V_n|² / r`) in the equivalent demand of their bus.
 
 ## Rooftop PV
 
@@ -153,8 +221,9 @@ it: choose one for coverage, e.g. `{distribution: log_uniform, low: 0.5, high: 2
 1. **The edits are read back.** A variant is the network compiled with its catalog recipe plus an
    OpenDSS edit script. After compiling it, every line's Yprim must match the drawn perturbation
    within 1e-12 (relative), as must the source admittance against the compiled one divided by
-   the drawn factor, and the earthing resistances, load connections, PV and storage units and
-   dispatchable generators must be exactly as drawn. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
+   the drawn factor and each added electrode's Yprim against its drawn resistance (from its
+   neutral node to ground), and the earthing resistances, load connections, PV and storage units
+   and dispatchable generators must be exactly as drawn. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
    redrawn.
 2. **The base case must hold.** With its nominal loads and no DER output, the variant must converge
    (C1) and pass the Kirchhoff residual check (C2) ([conformance suite](networks.md#conformance-suite)).

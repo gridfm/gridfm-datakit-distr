@@ -100,8 +100,8 @@ def physics_failures(prepared: LoadedNetwork) -> list[str]:
 def readback_mismatches(
     p: Perturbation, targets: VariantTargets, prepared: LoadedNetwork
 ) -> list[str]:
-    """Grounding resistances, load connections, DER units and the source admittance of
-    ``prepared`` that differ from ``p``."""
+    """Grounding resistances, added earth electrodes, load connections, DER units and the source
+    admittance of ``prepared`` that differ from ``p``."""
     api, model = prepared.ctx.api, prepared.model
     out = []
     for g in targets.groundings:
@@ -118,6 +118,15 @@ def readback_mismatches(
         if got != ohm:
             out.append(f"{g.key}: resistance {got!r}, drawn {ohm!r}")
     elements = {e.name: e for e in model.elements}
+    node_idx = {n.opendss_node: n.idx for n in model.nodes}
+    for t in targets.neutrals:
+        if t.element not in p.earthing_ohm:
+            continue
+        e, y = elements.get(t.element), 1.0 / p.earthing_ohm[t.element]
+        if e is None or e.yprim is None or e.terminals != [[node_idx.get(t.node)], [GROUND]]:
+            out.append(f"{t.element}: not from {t.node} to ground")
+        elif np.abs(e.yprim - np.array([[y, -y], [-y, y]])).max() > EDIT_TOL * y:
+            out.append(f"{t.element}: Yprim {e.yprim[0, 0]!r}, drawn 1/R = {y!r} S")
     for load, (_, new) in p.phases.items():
         bus, *conductors = new.split(".")
         nodes = [

@@ -1,14 +1,18 @@
 """Sampled perturbations of a variant and the OpenDSS script that realises them.
 
 Each quantity draws from its own stream of the variant's seed, in name order:
-- line length: ``Edit Line.x length=<L·a>`` scales the series impedance and the shunt admittance
-  by ``a`` exactly;
+- line length: ``Edit Line.x length=<L·f·a>`` scales the series impedance and the shunt admittance
+  by ``f·a`` exactly, ``f`` the variant's feeder factor (one draw), ``a`` the line's own;
 - neutral impedance: the series matrix ``Z`` becomes ``D Z D`` with ``D = 1`` except ``sqrt(b)`` at
   the neutral conductors: neutral self terms times ``b``, phase-neutral terms times ``sqrt(b)``,
   positive definite for every ``b > 0``. Written as ``rmatrix``, ``xmatrix``, ``cmatrix`` (per the
   line's unit) followed by ``units`` and ``length``: matrices without them detach the linecode and
   rescale its capacitance wrongly;
 - grounding resistance: ``R`` of a grounding reactor, ``Rneut`` of a grounded wye winding;
+- multiple earthing: the share, then one uniform and one resistance per neutral node not yet
+  earthed, whatever the share: a node with an electrode at one share has it, with the same
+  resistance, at every higher one. Each electrode is ``New Reactor.pme_<bus>_<node> phases=1
+  bus1=<bus>.<node> bus2=<bus>.0 R=<r> X=0``;
 - phase reallocation: ``round(fraction · n)`` of the ``n`` eligible single-phase loads, chosen
   uniformly, each moved to one of the other phases of its bus, neutral kept (nothing drawn at 0);
 - source impedance: ``Edit Vsource.x Z1=.. Z2=.. Z0=..``, each the compiled one times ``s``: the
@@ -33,7 +37,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from gridfm_datakit_distr.config.schema import PV, Storage, Variants
+from gridfm_datakit_distr.config.schema import PV, NeutralEarthing, Storage, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
 from gridfm_datakit_distr.model.seeds import variant_rng, variant_sub_rngs
@@ -61,11 +65,17 @@ class Perturbation:
 
     attempt: int
     line_length: dict[str, float] = field(default_factory=dict)
-    """Line -> length factor."""
+    """Line -> length factor (times :attr:`feeder_length`)."""
+    feeder_length: float = 1.0
+    """Factor on every line's length (1: not drawn)."""
     neutral_impedance: dict[str, float] = field(default_factory=dict)
     """Line -> neutral impedance factor."""
     grounding_ohm: dict[str, float] = field(default_factory=dict)
     """Grounding point -> resistance (ohm)."""
+    earthing_share: float = 0.0
+    """Drawn share of the neutral nodes with an added electrode."""
+    earthing_ohm: dict[str, float] = field(default_factory=dict)
+    """Added electrode (``Reactor.pme_<bus>_<node>``) -> resistance (ohm)."""
     phases: dict[str, tuple[str, str]] = field(default_factory=dict)
     """Load -> (old bus1, new bus1)."""
     pv_penetration: float = 0.0
@@ -103,6 +113,7 @@ class Perturbation:
             ("line_length_scale", self.line_length),
             ("neutral_impedance_scale", self.neutral_impedance),
             ("grounding_resistance_ohm", self.grounding_ohm),
+            ("neutral_earthing_ohm", self.earthing_ohm),
             ("phase_reallocation", {k: list(v) for k, v in self.phases.items()}),
             ("pv_kwp", self.pv_kwp),
             ("pv_power_factor", self.pv_power_factor),
@@ -117,6 +128,10 @@ class Perturbation:
             data["pv_penetration"] = self.pv_penetration
         if self.storage_share:
             data["storage_share"] = self.storage_share
+        if self.earthing_share:
+            data["neutral_earthing_share"] = self.earthing_share
+        if self.feeder_length != 1.0:
+            data["feeder_length_scale"] = self.feeder_length
         if self.source_impedance != 1.0:
             data["source_impedance_scale"] = self.source_impedance
         if self.variant_scale != 1.0:
@@ -153,6 +168,10 @@ def sample_perturbation(
     """Draw the perturbation of variant ``k`` of the network of key ``net`` (attempt
     ``attempt``)."""
     spec = variant.variants
+    feeder = 1.0
+    if spec.feeder_length_scale != _IDENTITY:
+        rng = variant_rng(seed, net, k, "feeder_length", attempt)
+        feeder = float(spec.feeder_length_scale.sample(rng))
     line_length: dict[str, float] = {}
     if spec.line_length_scale != _IDENTITY:
         rng = variant_rng(seed, net, k, "line_length", attempt)
@@ -171,6 +190,7 @@ def sample_perturbation(
         grounding = {
             g.key: float(spec.grounding_resistance_ohm.sample(rng)) for g in targets.groundings
         }
+    earthing_share, earthing = _earthing(spec.neutral_earthing, targets, seed, net, k, attempt)
     phases: dict[str, tuple[str, str]] = {}
     fraction = spec.phase_reallocation_fraction
     if fraction > 0 and targets.loads:
@@ -202,8 +222,11 @@ def sample_perturbation(
     return Perturbation(
         attempt=attempt,
         line_length=line_length,
+        feeder_length=feeder,
         neutral_impedance=neutral,
         grounding_ohm=grounding,
+        earthing_share=earthing_share,
+        earthing_ohm=earthing,
         phases=phases,
         pv_penetration=rho,
         pv_kwp=kwp,
@@ -231,6 +254,27 @@ def storage_kw_for_pv(kwp: float) -> float:
     customer-battery table of NREL's SMART-DS (bands < 4, 4-10, 10-150, > 150 kW; each lower
     bound included, our reading)."""
     return _STORAGE_KW[bisect.bisect_right(_PV_KWP_BOUNDS, kwp)]
+
+
+def _earthing(
+    spec: NeutralEarthing | None,
+    targets: VariantTargets,
+    seed: int,
+    net: int,
+    k: int,
+    attempt: int,
+) -> tuple[float, dict[str, float]]:
+    """Share, then one uniform draw and one resistance per neutral node whatever the share: a
+    node with an electrode at one share has it, with the same resistance, at every higher one."""
+    if spec is None or spec.share == _NO_PV or not targets.neutrals:
+        return 0.0, {}
+    rng = variant_rng(seed, net, k, "neutral_earthing_placement", attempt)
+    share = float(spec.share.sample(rng))
+    chosen = rng.random(len(targets.neutrals)) < share
+    rng = variant_rng(seed, net, k, "neutral_earthing_resistance", attempt)
+    ohm = [float(spec.resistance_ohm.sample(rng)) for _ in targets.neutrals]
+    placed = zip(targets.neutrals, ohm, chosen, strict=True)
+    return share, {t.element: r for t, r, on in placed if on}
 
 
 def _storage(
@@ -295,13 +339,13 @@ def _pv(
 def edit_script(
     p: Perturbation, targets: VariantTargets, window: tuple[float, float] = (0.6, 1.5)
 ) -> list[str]:
-    """OpenDSS commands realising ``p``: lines, grounding points, loads, PV units, storage units,
-    then dispatchable generators (on their customer's nodes, after its phase move; output set per
-    scenario; constant power within the load window ``window``, pu), each in name order; then the
-    source's impedance."""
+    """OpenDSS commands realising ``p``: lines, grounding points, added earth electrodes, loads,
+    PV units, storage units, then dispatchable generators (on their customer's nodes, after its
+    phase move; output set per scenario; constant power within the load window ``window``, pu),
+    each in name order; then the source's impedance."""
     script = []
     for t in targets.lines:
-        alpha = p.line_length.get(t.element, 1.0)
+        alpha = p.feeder_length * p.line_length.get(t.element, 1.0)
         beta = p.neutral_impedance.get(t.element)
         if beta is not None:
             d = _neutral_scaling(t, beta)
@@ -310,11 +354,18 @@ def edit_script(
                 f"xmatrix={lower_triangle_str(t.x * d)} cmatrix={lower_triangle_str(t.c)} "
                 f"units={t.units} length={t.length * alpha!r}"
             )
-        elif t.element in p.line_length:
+        elif alpha != 1.0 or t.element in p.line_length:
             script.append(f"Edit {t.element} length={t.length * alpha!r}")
     for g in targets.groundings:
         if g.key in p.grounding_ohm:
             script.append(f"{g.command}{p.grounding_ohm[g.key]!r}")
+    for n in targets.neutrals:
+        if n.element in p.earthing_ohm:
+            bus = n.node.rsplit(".", 1)[0]
+            script.append(
+                f"New {n.element} phases=1 bus1={n.node} bus2={bus}.0 "
+                f"R={p.earthing_ohm[n.element]!r} X=0"
+            )
     for load in targets.loads:
         if load.element in p.phases:
             script.append(f"Edit {load.element} bus1={p.phases[load.element][1]}")
@@ -344,7 +395,7 @@ def check_edits(p: Perturbation, targets: VariantTargets, model: ElectricalModel
         actual = yprims.get(t.element)
         if actual is None:
             return math.inf
-        alpha = p.line_length.get(t.element, 1.0)
+        alpha = p.feeder_length * p.line_length.get(t.element, 1.0)
         beta = p.neutral_impedance.get(t.element)
         z, shunt = _pi_blocks(t.yprim)
         if beta is not None:

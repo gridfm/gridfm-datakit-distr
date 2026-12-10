@@ -216,12 +216,35 @@ Loads = Annotated[
 # ------------------------------------------------------------------------------- variants
 
 
+class NeutralEarthing(_Config):
+    """Multiple earthing of the neutral (PME, MEN): an earth electrode from the neutral to
+    ground, `Reactor.pme_<bus>_<node>`, at a share of the neutral nodes not yet earthed, placed
+    and sized per variant ([Variants](variants.md#multiple-neutral-earthing)). Only on networks
+    with an explicit neutral; elsewhere nothing is drawn."""
+
+    share: FractionSpec = Field(
+        default=Uniform(0.0, 1.0),
+        description="Probability that an eligible neutral node gets an electrode, drawn per "
+        "variant; 0: none.",
+    )
+    resistance_ohm: PositiveSpec = Field(
+        default=LogUniform(1.0, 100.0),
+        description="Resistance (Ω) of each electrode, drawn per node and variant.",
+    )
+
+
 class Variants(_Config):
     """Perturbed copies of each network ([Variants](variants.md)). A fixed `1.0` (null for the
-    resistance, 0 for the fraction) keeps the source's values and draws nothing."""
+    resistance and the added earthing, 0 for the fraction) keeps the source's values and draws
+    nothing."""
 
     n_variants: int = Field(
         default=4, ge=1, le=MAX_VARIANTS, description="Variants per network (`v0000`-`v9999`)."
+    )
+    feeder_length_scale: PositiveSpec = Field(
+        default=Fixed(1.0),
+        description="Factor on every line's length (switches excluded), drawn once per variant; "
+        "it multiplies each line's `line_length_scale`.",
     )
     line_length_scale: PositiveSpec = Field(
         default=Uniform(0.9, 1.1),
@@ -236,6 +259,10 @@ class Variants(_Config):
         default=None,
         description="Resistance (Ω) of every earth electrode but the source's neutral bond, drawn "
         "per electrode; null: the source's values.",
+    )
+    neutral_earthing: NeutralEarthing | None = Field(
+        default=None,
+        description="Earth electrodes added along the neutral; null: none, `{}`: the defaults.",
     )
     source_impedance_scale: PositiveSpec = Field(
         default=Fixed(1.0),

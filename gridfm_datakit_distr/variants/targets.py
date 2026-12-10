@@ -10,6 +10,9 @@
   the neutral to the source and carries the whole return current (CSIRO's
   ``Reactor.grounding``), so its resistance is not an earthing parameter. Neutrals tied to node 0
   in a bus spec are solid by construction.
+- Neutral nodes (multiple earthing): every neutral node not yet earthed, i.e. without an
+  admittance to ground (``Node.is_grounded``: an electrode, a grounded winding) and not at such a
+  source's bus; an added electrode is ``Reactor.pme_<bus>_<node>``.
 - Loads: enabled single-phase loads with one phase conductor (to neutral or ground) at a bus that
   has another phase; phase-to-phase loads are not moved.
 - Source: the Vsource's sequence impedances ``Z1``, ``Z2``, ``Z0`` (ohm, as the engine reports
@@ -66,6 +69,19 @@ class GroundingTarget:
         """``Reactor.<name>`` or ``Transformer.<name>/w<winding>``: the key of the grounding
         point in the perturbation."""
         return self.element if self.winding is None else f"{self.element}/w{self.winding}"
+
+
+@dataclass(frozen=True, slots=True)
+class NeutralTarget:
+    """A neutral node without earth electrode, where one can be added."""
+
+    node: str
+    """OpenDSS name, ``<bus>.<node>``."""
+
+    @property
+    def element(self) -> str:
+        """``Reactor.pme_<bus>_<node>``: one name per node (a bus name holds no dot)."""
+        return f"Reactor.pme_{self.node.replace('.', '_')}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +148,8 @@ class VariantTargets:
     """Every enabled load (PV placement)."""
     source: SourceTarget | None = None
     """The voltage source; None only in targets built without a network (tests)."""
+    neutrals: tuple[NeutralTarget, ...] = ()
+    """Neutral nodes without earth electrode (multiple earthing)."""
 
 
 def collect_targets(prepared: LoadedNetwork) -> VariantTargets:
@@ -142,7 +160,22 @@ def collect_targets(prepared: LoadedNetwork) -> VariantTargets:
         _loads(prepared),
         _customers(prepared),
         _source(prepared),
+        _neutrals(prepared),
     )
+
+
+def _neutrals(prepared: LoadedNetwork) -> tuple[NeutralTarget, ...]:
+    model = prepared.model
+    bonds = _star_ground_buses(prepared)
+    out = tuple(
+        NeutralTarget(n.opendss_node)
+        for n in model.nodes
+        if n.conductor == "n" and not n.is_grounded and n.bus not in bonds
+    )
+    taken = {e.name.lower() for e in model.elements} & {t.element.lower() for t in out}
+    if taken:  # "New" would redefine the network's own element
+        raise ValueError(f"earth electrode names already in the network: {sorted(taken)[:3]}")
+    return tuple(sorted(out, key=lambda t: t.node))
 
 
 def _source(prepared: LoadedNetwork) -> SourceTarget:
