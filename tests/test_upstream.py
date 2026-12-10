@@ -12,7 +12,7 @@ import pytest
 from gridfm_datakit_distr.config.schema import Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, LogUniform
 from gridfm_datakit_distr.extract.source import read_source
-from gridfm_datakit_distr.model.seeds import VariantStream, variant_rng
+from gridfm_datakit_distr.model.seeds import variant_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.variants.generate import generate_variant
@@ -101,7 +101,7 @@ def test_it_draws_once_per_variant_from_its_own_stream(tmp_path: Path) -> None:
     spec = LogUniform(0.5, 2.0)
     for k in range(3):
         p = sample_perturbation(scaled(spec.to_config()), targets, SEED, 9, k)
-        expected = spec.sample(variant_rng(SEED, 9, k, VariantStream.SOURCE_IMPEDANCE))
+        expected = spec.sample(variant_rng(SEED, 9, k, "source_impedance"))
         assert p.source_impedance == float(expected)
     # the other quantities keep their draws whether or not the source is perturbed
     on = VariantSpec(Variants.model_validate({"admittance": {"source_impedance_scale": 2.0}}))

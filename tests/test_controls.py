@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
@@ -145,7 +145,7 @@ def test_the_controls_settle_again_from_the_jittered_taps(prepared: PreparedNetw
     seen = set()
     for s in range(60):
         apply_state(prepared.ctx, settled)
-        rng = scenario_rng(1, 0, 0, s, ScenarioStream.TAP_JITTER)
+        rng = scenario_rng(1, 0, 0, s, "tap_jitter")
         state, status = settle(prepared.ctx, "static_settle", VID, jitter_steps=2, rng=rng)
         assert status is not None
         assert status.converged

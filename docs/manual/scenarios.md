@@ -349,8 +349,9 @@ quantity drawn (loads, PV, source voltage and unbalance, tap jitter, …). Hence
   with more variants or scenarios and the same seed repeats the draws and solutions of a smaller
   one; between datasets with different network lists a network's data differ only in the network
   bits of `scenario_id` and in `config_hash`;
-- each quantity has its own stream: changing the spec of one (say the cloud cover) leaves the draws
-  of the others unchanged.
+- each quantity has its own stream, named after it (`load_noise`, `pv_output`, `tap_jitter`, …)
+  and keyed by the name's 32-bit BLAKE2b digest, the same in every process and on every platform:
+  changing the spec of one (say the cloud cover) leaves the draws of the others unchanged.
 
 **On one machine**, the same config, seed and library versions give the same tables value for value
 whatever the number of processes, except the measured wall times (`t_solve_s`, `t_extract_s`,

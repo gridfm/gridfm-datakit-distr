@@ -10,7 +10,7 @@ import pytest
 from scipy import stats
 
 from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import Customer, customers_of, prepare_network
 from gridfm_datakit_distr.normalize.loads import normalize_loads
@@ -153,10 +153,8 @@ def test_independent_times_per_customer(profiled: tuple[Network, Path]) -> None:
         [[int(np.flatnonzero(p.series.p_w[c] == d.p_w[c])[0]) for c in range(2)] for d in draws]
     )
     assert np.any(points[:, 0] != points[:, 1])
-    # PV draws its hour from PROFILE_TIME when there is no common time: not the customers' stream
-    pv_hour = [
-        scenario_rng(SEED, 0, 0, s, ScenarioStream.PROFILE_TIME).uniform(0, 24) for s in range(40)
-    ]
+    # PV draws its hour from "profile_time" without a common time: not the customers' stream
+    pv_hour = [scenario_rng(SEED, 0, 0, s, "profile_time").uniform(0, 24) for s in range(40)]
     for c in range(2):
         assert abs(np.corrcoef(pv_hour, points[:, c])[0, 1]) < 0.5, c
 

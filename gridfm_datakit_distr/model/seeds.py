@@ -1,98 +1,39 @@
-"""Seed tree.
+"""Seed tree: every draw comes from a :class:`numpy.random.SeedSequence` fixed by its position in
+the tree, never by the order of the work:
 
-Every random draw comes from a :class:`numpy.random.SeedSequence` fixed by its position in the
-tree, never by the order in which work is done:
+    variant (n, k)            SeedSequence(seed, spawn_key=(n0, n1, k))
+    scenario (n, k, s)        SeedSequence(seed, spawn_key=(n0, n1, k, s))   variant.spawn[s]
+    variant stream t, try a   SeedSequence(seed, spawn_key=(n0, n1, k, 2**31, tag(t), a))
+    its child c               variant stream t, try a .spawn[c]   (:func:`variant_sub_rngs`)
+    scenario stream t         SeedSequence(seed, spawn_key=(n0, n1, k, s, tag(t)))
 
-    variant (n, k)           SeedSequence(seed, spawn_key=(n0, n1, k))
-    scenario (n, k, s)       SeedSequence(seed, spawn_key=(n0, n1, k, s))   variant.spawn[s]
-    variant stream p, try a  SeedSequence(seed, spawn_key=(n0, n1, k, 2**31 + p, a))
-    its child c              variant stream p, try a .spawn[c]   (:func:`variant_sub_rngs`)
-    scenario stream p        SeedSequence(seed, spawn_key=(n0, n1, k, s, p))
-
-``n`` is the network's key, :func:`network_key` of its id, split into two 32-bit words ``n0``,
-``n1``: a network's draws do not depend on the other networks of the dataset. ``k`` is the variant
-index, ``s`` the scenario index. Each quantity draws from its own stream (:class:`VariantStream`,
-:class:`ScenarioStream`), so enabling or resizing one quantity never shifts the draws of another;
-a variant's streams sit above the scenario indices (``s < 2**31``) and never share a key with a
-scenario. The ``seed`` columns (outputs.md §4, §5) are 64-bit fingerprints of a node's sequence; the
-draws come from the sequence itself (128-bit pool).
+``n0``, ``n1`` are the 32-bit words of :func:`network_key` (a network's draws ignore the other
+networks), ``k`` the variant index, ``s < 2**31`` the scenario index, so variant streams never
+share a key with a scenario. Each quantity has its own stream ``t``, a name chosen by its caller
+(``"line_length"``, ``"opf_costs"``, …); ``tag(t)`` is its 32-bit BLAKE2b digest, the same in every
+process (unlike ``hash``): enabling or resizing one quantity never shifts another's draws. The
+``seed`` columns (outputs.md §4, §5) are 64-bit fingerprints of a node's sequence.
 """
 
 from __future__ import annotations
 
-from enum import IntEnum
+import hashlib
 
 import numpy as np
+from numpy.random import Generator, SeedSequence, default_rng
 
 from gridfm_datakit_distr.model.ids import MAX_SCENARIO_INDEX, MAX_VARIANT_INDEX, SCENARIO_BITS
 from gridfm_datakit_distr.model.ids import network_key as network_key
 
-_VARIANT_STREAM_BASE = 1 << SCENARIO_BITS
+
+def _tag(stream: str) -> int:
+    if not stream:
+        raise ValueError("stream name must not be empty")
+    return int.from_bytes(hashlib.blake2b(stream.encode("utf-8"), digest_size=4).digest(), "big")
 
 
-class VariantStream(IntEnum):
-    """Random quantities drawn once per variant. Codes are provenance: append, never renumber."""
-
-    LINE_LENGTH = 0
-    NEUTRAL_IMPEDANCE = 1
-    GROUNDING_RESISTANCE = 2
-    PHASE_REALLOCATION = 3
-    # 4 reserved (formerly RECONFIGURATION); never renumber
-    DER_PLACEMENT = 5
-    DER_SIZE = 6
-    DER_POWER_FACTOR = 7
-    DER_REACTIVE_FRACTION = 8
-    DER_REACTIVE_THRESHOLD = 9
-    STORAGE_PLACEMENT = 10
-    """Which PV customers get a storage unit (``der.storage.share``)."""
-    STORAGE_SIZE = 11
-    """Power rating of each storage unit, drawn only when ``der.storage.kw`` is a value spec."""
-    # 12 reserved (formerly UPSTREAM_RATING); never renumber
-    LOAD_LEVEL = 13
-    """Load level ``L`` of the variant's synthetic loads
-    (``scenarios.profiles.synthetic.variant_scale``)."""
-    # 15 reserved (formerly PV_ORIENTATION); never renumber
-    PV_TRIP = 16
-    """Over- and under-voltage trip thresholds of the variant's PV units (``der.pv.trip``), each
-    from its own child of this stream."""
-    SOURCE_IMPEDANCE = 17
-    """Factor on the voltage source's impedance (``variants.admittance.source_impedance_scale``)."""
-
-
-class ScenarioStream(IntEnum):
-    """Random quantities drawn once per scenario. Codes are provenance: append, never renumber."""
-
-    PROFILE_TIME = 0
-    LOAD_SCALE = 1
-    LOAD_NOISE = 2
-    POWER_FACTOR = 3
-    PV_OUTPUT = 4
-    SOURCE_VOLTAGE = 5
-    TAP_JITTER = 6
-    CUSTOMER_TIMES = 7
-    """Per-customer profile times (``same_timestamp: false``); PV keeps ``PROFILE_TIME``."""
-    OPF_COSTS = 8
-    """Cost coefficients of the OPF's preset ``sampled``."""
-    PV_AVAILABILITY = 9
-    """Availability of each PV unit (``scenarios.pv_profile.availability``)."""
-    STORAGE_SETPOINT = 10
-    """Set-point of each storage unit (``scenarios.storage_profile.setpoint``)."""
-    DG_SETPOINT = 11
-    """Set-point of each dispatchable generator (``scenarios.dg_profile.setpoint``)."""
-    DG_AVAILABILITY = 12
-    """Availability of each dispatchable generator (``scenarios.dg_profile.availability``)."""
-    # 13 reserved (formerly PV_TIME); never renumber
-    SOURCE_UNBALANCE = 14
-    """Negative-sequence ratio and angle of the source (``scenarios.source_unbalance``)."""
-    PV_Q = 15
-    """Reactive power of each PV unit (``der.pv.reactive_mode: uniform``)."""
-
-
-def _words(net: int) -> tuple[int, int]:
-    return net >> 32, net & 0xFFFF_FFFF
-
-
-def _check(seed: int, net: int, k: int, s: int | None = None) -> None:
+def _key(seed: int, net: int, k: int, s: int | None = None) -> tuple[int, ...]:
+    """The checked spawn key ``(n0, n1, k[, s])`` of a node."""
     if seed < 0:
         raise ValueError(f"seed must be >= 0, got {seed}")
     bounds = [("network key", net, 2**64 - 1), ("variant index", k, MAX_VARIANT_INDEX)]
@@ -101,54 +42,43 @@ def _check(seed: int, net: int, k: int, s: int | None = None) -> None:
     for name, value, top in bounds:
         if not 0 <= value <= top:
             raise ValueError(f"{name} must be in [0, {top}], got {value}")
+    return (net >> 32, net & 0xFFFF_FFFF, k) + (() if s is None else (s,))
 
 
-def variant_sequence(seed: int, net: int, k: int) -> np.random.SeedSequence:
+def variant_sequence(seed: int, net: int, k: int) -> SeedSequence:
     """The sequence of variant ``k`` of the network of key ``net``."""
-    _check(seed, net, k)
-    return np.random.SeedSequence(seed, spawn_key=(*_words(net), k))
+    return SeedSequence(seed, spawn_key=_key(seed, net, k))
 
 
-def scenario_sequence(seed: int, net: int, k: int, s: int) -> np.random.SeedSequence:
+def scenario_sequence(seed: int, net: int, k: int, s: int) -> SeedSequence:
     """The sequence of scenario ``s`` of variant ``k`` of the network of key ``net``."""
-    _check(seed, net, k, s)
-    return np.random.SeedSequence(seed, spawn_key=(*_words(net), k, s))
+    return SeedSequence(seed, spawn_key=_key(seed, net, k, s))
 
 
-def _variant_stream(
-    seed: int, net: int, k: int, stream: VariantStream, attempt: int
-) -> np.random.SeedSequence:
-    _check(seed, net, k)
+def _variant_stream(seed: int, net: int, k: int, stream: str, attempt: int) -> SeedSequence:
+    key = _key(seed, net, k)
     if attempt < 0:
         raise ValueError(f"attempt must be >= 0, got {attempt}")
-    key = (*_words(net), k, _VARIANT_STREAM_BASE + int(stream), attempt)
-    return np.random.SeedSequence(seed, spawn_key=key)
+    return SeedSequence(seed, spawn_key=(*key, 1 << SCENARIO_BITS, _tag(stream), attempt))
 
 
-def variant_rng(
-    seed: int, net: int, k: int, stream: VariantStream, attempt: int = 0
-) -> np.random.Generator:
-    """Generator of one per-variant quantity; ``attempt`` numbers the resamplings of a variant
-    that failed its checks."""
-    return np.random.default_rng(_variant_stream(seed, net, k, stream, attempt))
+def variant_rng(seed: int, net: int, k: int, stream: str, attempt: int = 0) -> Generator:
+    """Generator of the per-variant quantity ``stream``; ``attempt`` numbers the resamplings of a
+    variant that failed its checks."""
+    return default_rng(_variant_stream(seed, net, k, stream, attempt))
 
 
 def variant_sub_rngs(
-    seed: int, net: int, k: int, stream: VariantStream, attempt: int, count: int
-) -> list[np.random.Generator]:
+    seed: int, net: int, k: int, stream: str, attempt: int, count: int
+) -> list[Generator]:
     """Generators of ``count`` quantities drawn from one per-variant stream, one per child of its
     sequence (``SeedSequence.spawn``): a quantity that draws nothing does not shift the others."""
-    children = _variant_stream(seed, net, k, stream, attempt).spawn(count)
-    return [np.random.default_rng(child) for child in children]
+    return [default_rng(c) for c in _variant_stream(seed, net, k, stream, attempt).spawn(count)]
 
 
-def scenario_rng(
-    seed: int, net: int, k: int, s: int, stream: ScenarioStream
-) -> np.random.Generator:
-    """Generator of one per-scenario quantity."""
-    _check(seed, net, k, s)
-    key = (*_words(net), k, s, int(stream))
-    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=key))
+def scenario_rng(seed: int, net: int, k: int, s: int, stream: str) -> Generator:
+    """Generator of the per-scenario quantity ``stream``."""
+    return default_rng(SeedSequence(seed, spawn_key=(*_key(seed, net, k, s), _tag(stream))))
 
 
 def variant_seed(seed: int, net: int, k: int) -> int:

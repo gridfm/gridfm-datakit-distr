@@ -2,7 +2,7 @@
 
 ``static_settle``: with the scenario's setpoints applied, ``ControlMode=STATIC`` lets the
 regulators and capacitor controls settle within one solve. With a tap jitter ``J``, the taps of the
-regulated windings then move by a uniform integer number of steps in ``[-J, J]`` (``TAP_JITTER``
+regulated windings then move by a uniform integer number of steps in ``[-J, J]`` (``"tap_jitter"``
 stream), clipped to the tap limits, and the controls settle again from there: a regulator does not
 move while its voltage is inside its band, so where it stops depends on where it starts, and every
 state is one the controls hold. The controls are frozen (``ControlMode=OFF``) at that state, which
@@ -161,7 +161,7 @@ def settle(
     state = read_state(ctx, variant_id, "static_settle", controls)
     if jitter_steps and status.converged:
         if rng is None:
-            raise ValueError("tap jitter needs the scenario's TAP_JITTER generator")
+            raise ValueError("tap jitter needs the scenario's tap_jitter generator")
         jittered = _jitter(state, jitter_steps, rng, controls)
         if jittered != state:  # an unmoved state is one the controls already hold
             apply_state(ctx, jittered)

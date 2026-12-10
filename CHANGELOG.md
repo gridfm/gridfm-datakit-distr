@@ -18,6 +18,11 @@ All notable changes to this project are documented in this file. The format is b
 - Dispatchable generators: `P^max = der.dg.capacity_scale · Σ |S_nominal| / n_units` (new key,
   default 1), computed without a power flow, instead of the smallest capacity that congests the
   network.
+- Random streams (`model/seeds.py`) are named by their callers (`"line_length"`, `"load_noise"`,
+  `"opf_costs"`, …) and keyed by the name's 32-bit BLAKE2b digest instead of the integer codes of
+  the `VariantStream` and `ScenarioStream` enums, which are gone. Every drawn value changes: a seed
+  no longer reproduces the perturbations and scenarios of a 1.0.x dataset. The `seed` columns,
+  fingerprints of the variant and scenario sequences, are unchanged.
 
 ### Removed
 
@@ -32,7 +37,7 @@ All notable changes to this project are documented in this file. The format is b
   `variants/variants.perturbation` are gone. PV output is the synthetic clear sky.
 - `variants.upstream` (the CSIRO-only MV/LV substation: ENWL rating table, transformer and MV
   impedances, the sibling feeders lumped as `Load.upstream_feeders_*` at the source bus) and
-  `manifest.json` `networks[].upstream`. Stream code `UPSTREAM_RATING` (12) is retired.
+  `manifest.json` `networks[].upstream`.
 - The DG capacity search (scan and bisection of OpenDSS solves per network in the main process,
   importing `opf.support` into `variants/`) and its `binding`/`ignored` record and statuses
   other than `ok` and `no_site`.

@@ -17,7 +17,7 @@ from gridfm_datakit_distr.config.schema import (
     Variants,
 )
 from gridfm_datakit_distr.config.value_spec import Fixed
-from gridfm_datakit_distr.model.seeds import VariantStream, variant_rng
+from gridfm_datakit_distr.model.seeds import variant_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.scenarios.der import StorageSetpoints, storage_units
@@ -119,9 +119,9 @@ def test_the_smart_ds_table_maps_pv_size_to_rating(kwp: float, kw: float) -> Non
 def test_the_default_rating_follows_the_customers_pv(
     targets: VariantTargets, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    streams: list[VariantStream] = []
+    streams: list[str] = []
 
-    def recording(seed: int, net: int, k: int, stream: VariantStream, attempt: int = 0) -> Any:
+    def recording(seed: int, net: int, k: int, stream: str, attempt: int = 0) -> Any:
         streams.append(stream)
         return variant_rng(seed, net, k, stream, attempt)
 
@@ -131,20 +131,20 @@ def test_the_default_rating_follows_the_customers_pv(
     assert len(p.storage_kw) == 6
     assert p.storage_kw == {e: storage_kw_for_pv(p.pv_kwp[e]) for e in p.storage_kw}
     assert set(p.storage_kw.values()) == {4.0, 8.0}  # PV of 0.5-10 kWp: two bands
-    assert VariantStream.STORAGE_PLACEMENT in streams
-    assert VariantStream.STORAGE_SIZE not in streams  # no draw for the rating
+    assert "storage_placement" in streams
+    assert "storage_size" not in streams  # no draw for the rating
 
 
 def test_an_explicit_rating_is_drawn_per_unit_as_before(targets: VariantTargets) -> None:
     spec = storage(kw={"distribution": "uniform", "low": 3.0, "high": 5.0})
     p = sample_perturbation(VariantSpec(der=ALL_PV, storage=spec), targets, SEED, 0, 0)
-    assert p.storage_kw == {  # the ratings of the former default U(3, 5), bit for bit
-        "Load.h1": 4.466401725159107,
-        "Load.h2": 3.5716675664249493,
-        "Load.h3": 3.999613081564434,
-        "Load.h4": 3.4203961144864015,
-        "Load.h5": 3.349082499193122,
-        "Load.pp": 4.745911618975316,
+    assert p.storage_kw == {  # U(3, 5) from the "storage_size" stream, bit for bit
+        "Load.h1": 3.2190351386710363,
+        "Load.h2": 4.988586853006357,
+        "Load.h3": 3.2837290198720246,
+        "Load.h4": 3.164106350795377,
+        "Load.h5": 4.842875322292769,
+        "Load.pp": 4.1320487210388395,
     }
 
 

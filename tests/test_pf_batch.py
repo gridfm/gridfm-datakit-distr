@@ -171,7 +171,7 @@ def test_a_state_whose_controls_fail_is_not_registered(
 ) -> None:
     """The registry holds the states of the scenarios that reach the dataset; the failed scenario
     has neither a state nor an origin."""
-    r = runner(tmp_path, CONTROLLED, config())
+    r = runner(tmp_path, CONTROLLED, config(controls={"tap_jitter_steps": 0}))
     failing = (r.initial_state, SolveStatus(False, 7), None)
     monkeypatch.setattr(r, "_controls", lambda s, draws: failing)
     failed = r.run(0)
@@ -189,7 +189,7 @@ def test_each_scenario_records_its_own_origin(
 ) -> None:
     """Scenarios that share a state can reach it by different routes: the origin belongs to the
     scenario, not to the state."""
-    r = runner(tmp_path, CONTROLLED, config())
+    r = runner(tmp_path, CONTROLLED, config(controls={"tap_jitter_steps": 0}))
     settled = r.run(0)
     real = r._controls
 

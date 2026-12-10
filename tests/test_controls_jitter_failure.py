@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import prepare_network
 from gridfm_datakit_distr.scenarios.controls import apply_state, read_state, settle
@@ -42,7 +42,7 @@ def test_a_diverged_jitter_keeps_the_settled_state(
         calls.clear()
         with monkeypatch.context() as m:
             m.setattr(DssContext, "solve", second_fails)
-            rng = scenario_rng(1, 0, 0, s, ScenarioStream.TAP_JITTER)
+            rng = scenario_rng(1, 0, 0, s, "tap_jitter")
             state, status = settle(ctx, "static_settle", VID, jitter_steps=4, rng=rng)
         if len(calls) == 2:
             break

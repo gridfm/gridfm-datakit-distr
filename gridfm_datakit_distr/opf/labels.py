@@ -36,7 +36,7 @@ from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import pair_voltages
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.problem import (
     Costs,
@@ -269,13 +269,13 @@ class OPFLabeller:
 
     def costs_of(self, sid: int) -> Costs:
         """The cost coefficients of scenario ``sid``: the preset ``economic``, or ``sampled``
-        drawn from the scenario's ``OPF_COSTS`` stream (source c1, c2, then c1 and c2 per PV unit,
+        drawn from the scenario's ``"opf_costs"`` stream (source c1, c2, then c1 and c2 per PV unit,
         then c1 and c2 per DG)."""
         n, n_dg = len(self.units), len(self.dg_units)
         if self.preset == "economic":
             return economic(n, n_dg)
         s = split_scenario_id(sid)[2]
-        rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, ScenarioStream.OPF_COSTS)
+        rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, "opf_costs")
         spec = self.sampled
         source = [float(spec.source_c1.sample(rng)), float(spec.source_c2.sample(rng))]
         c1 = [float(spec.pv_c1.sample(rng)) for _ in range(n)]

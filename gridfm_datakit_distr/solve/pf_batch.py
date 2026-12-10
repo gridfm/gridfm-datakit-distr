@@ -45,7 +45,6 @@ from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ids import scenario_id
 from gridfm_datakit_distr.model.seeds import (
-    ScenarioStream,
     network_key,
     scenario_rng,
     scenario_seed,
@@ -353,11 +352,11 @@ class VariantRunner:
             loads = self.loads.draw(seed, net, k, s)
             p_w, q_var = loads.p_w, loads.q_var
             pv = self.pv.draw(seed, net, k, s, loads.time_s) if self.pv is not None else None
-            rng = scenario_rng(seed, net, k, s, ScenarioStream.SOURCE_VOLTAGE)
+            rng = scenario_rng(seed, net, k, s, "source_voltage")
             v_src = float(self.config.scenarios.source_voltage_pu.sample(rng))
             u2, angle = 0.0, None
             if self.unbalance is not None:
-                rng = scenario_rng(seed, net, k, s, ScenarioStream.SOURCE_UNBALANCE)
+                rng = scenario_rng(seed, net, k, s, "source_unbalance")
                 u2 = float(self.config.scenarios.source_unbalance.sample(rng))
                 angle = float(rng.uniform(0.0, 2.0 * np.pi))
             bess = self.storage.draw(seed, net, k, s) if self.storage is not None else None
@@ -466,7 +465,7 @@ class VariantRunner:
             return replace(self.initial_state, origin=origin), None, None
         apply_state(self.ctx, self.initial_state)  # every scenario settles from the same state
         self.ctx.command("Set Mode=Snap")
-        rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
+        rng = scenario_rng(seed, self.net, self.k, s, "tap_jitter")
         args = (self.ctx, controls.mode, self.variant_id)
         jitter = controls.tap_jitter_steps
         state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
@@ -474,7 +473,7 @@ class VariantRunner:
             with self._more_iterations():
                 apply_state(self.ctx, self.initial_state)
                 self.ctx.command("Set Mode=Snap")
-                rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
+                rng = scenario_rng(seed, self.net, self.k, s, "tap_jitter")
                 state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)
         if status is not None and not status.converged:
             return self._ramp(s, draws)
@@ -503,7 +502,7 @@ class VariantRunner:
                     step_status,
                     f"settling failed at the initial taps; {stopped}",
                 )
-        rng = scenario_rng(seed, self.net, self.k, s, ScenarioStream.TAP_JITTER)
+        rng = scenario_rng(seed, self.net, self.k, s, "tap_jitter")
         args = (ctx, controls.mode, self.variant_id)
         jitter = controls.tap_jitter_steps
         state, status = settle(*args, jitter_steps=jitter, rng=rng, controls=self.controls)

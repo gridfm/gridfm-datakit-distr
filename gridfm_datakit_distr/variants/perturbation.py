@@ -36,7 +36,7 @@ import numpy as np
 from gridfm_datakit_distr.config.schema import PV, Storage, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
-from gridfm_datakit_distr.model.seeds import VariantStream, variant_rng, variant_sub_rngs
+from gridfm_datakit_distr.model.seeds import variant_rng, variant_sub_rngs
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
     DG_PREFIX,
@@ -158,11 +158,11 @@ def sample_perturbation(
     spec = config.admittance
     line_length: dict[str, float] = {}
     if spec.line_length_scale != _IDENTITY:
-        rng = variant_rng(seed, net, k, VariantStream.LINE_LENGTH, attempt)
+        rng = variant_rng(seed, net, k, "line_length", attempt)
         line_length = {t.element: float(spec.line_length_scale.sample(rng)) for t in targets.lines}
     neutral: dict[str, float] = {}
     if spec.neutral_impedance_scale != _IDENTITY:
-        rng = variant_rng(seed, net, k, VariantStream.NEUTRAL_IMPEDANCE, attempt)
+        rng = variant_rng(seed, net, k, "neutral_impedance", attempt)
         neutral = {
             t.element: float(spec.neutral_impedance_scale.sample(rng))
             for t in targets.lines
@@ -170,14 +170,14 @@ def sample_perturbation(
         }
     grounding: dict[str, float] = {}
     if spec.grounding_resistance_ohm is not None:
-        rng = variant_rng(seed, net, k, VariantStream.GROUNDING_RESISTANCE, attempt)
+        rng = variant_rng(seed, net, k, "grounding_resistance", attempt)
         grounding = {
             g.key: float(spec.grounding_resistance_ohm.sample(rng)) for g in targets.groundings
         }
     phases: dict[str, tuple[str, str]] = {}
     realloc = config.phase_reallocation
     if realloc.enabled and targets.loads:
-        rng = variant_rng(seed, net, k, VariantStream.PHASE_REALLOCATION, attempt)
+        rng = variant_rng(seed, net, k, "phase_reallocation", attempt)
         n = len(targets.loads)
         chosen = sorted(
             int(c) for c in rng.choice(n, size=int(realloc.fraction * n + 0.5), replace=False)
@@ -192,17 +192,15 @@ def sample_perturbation(
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
     source = 1.0
     if spec.source_impedance_scale != _IDENTITY:
-        rng = variant_rng(seed, net, k, VariantStream.SOURCE_IMPEDANCE, attempt)
+        rng = variant_rng(seed, net, k, "source_impedance", attempt)
         source = float(spec.source_impedance_scale.sample(rng))
     level = 1.0
     load_level = variant.load_level
     if load_level is not None and load_level != _IDENTITY:
-        level = float(
-            load_level.sample(variant_rng(seed, net, k, VariantStream.LOAD_LEVEL, attempt))
-        )
+        level = float(load_level.sample(variant_rng(seed, net, k, "load_level", attempt)))
     trip = None
     if variant.pv_trip is not None:  # one child per threshold: a fixed one does not shift the other
-        rngs = variant_sub_rngs(seed, net, k, VariantStream.PV_TRIP, attempt, 2)
+        rngs = variant_sub_rngs(seed, net, k, "pv_trip", attempt, 2)
         ov, uv = (float(s.sample(rng)) for s, rng in zip(variant.pv_trip, rngs, strict=True))
         trip = (ov, uv)
     return Perturbation(
@@ -253,7 +251,7 @@ def _storage(
     is there, with the same rating, at every higher one."""
     if spec is None or spec.share == _NO_PV or not pv:
         return 0.0, {}
-    rng = variant_rng(seed, net, k, VariantStream.STORAGE_PLACEMENT, attempt)
+    rng = variant_rng(seed, net, k, "storage_placement", attempt)
     share = float(spec.share.sample(rng))
     chosen = rng.random(len(targets.customers)) < share
     placed = [
@@ -261,7 +259,7 @@ def _storage(
     ]
     if spec.kw is None:
         return share, {e: storage_kw_for_pv(pv[e]) for e in placed}
-    rng = variant_rng(seed, net, k, VariantStream.STORAGE_SIZE, attempt)
+    rng = variant_rng(seed, net, k, "storage_size", attempt)
     sizes = {c.element: float(spec.kw.sample(rng)) for c in targets.customers}
     return share, {e: sizes[e] for e in placed}
 
@@ -273,17 +271,17 @@ def _pv(
     a customer with PV at one penetration has it, with the same size, at every higher one."""
     if der is None or der.penetration == _NO_PV or not targets.customers:
         return 0.0, {}, {}, {}, {}
-    rng = variant_rng(seed, net, k, VariantStream.DER_PLACEMENT, attempt)
+    rng = variant_rng(seed, net, k, "der_placement", attempt)
     rho = float(der.penetration.sample(rng))
     chosen = rng.random(len(targets.customers)) < rho
-    rng = variant_rng(seed, net, k, VariantStream.DER_SIZE, attempt)
+    rng = variant_rng(seed, net, k, "der_size", attempt)
     sizes = [float(der.kwp.sample(rng)) for _ in targets.customers]
     kwp = {c.element: s for c, s, on in zip(targets.customers, sizes, chosen, strict=True) if on}
     drawn: list[dict[str, float]] = []
     for spec, stream in (
-        (der.power_factor, VariantStream.DER_POWER_FACTOR),
-        (der.reactive_fraction, VariantStream.DER_REACTIVE_FRACTION),
-        (der.reactive_threshold, VariantStream.DER_REACTIVE_THRESHOLD),
+        (der.power_factor, "der_power_factor"),
+        (der.reactive_fraction, "der_reactive_fraction"),
+        (der.reactive_threshold, "der_reactive_threshold"),
     ):
         values: dict[str, float] = {}
         if not isinstance(spec, Fixed):

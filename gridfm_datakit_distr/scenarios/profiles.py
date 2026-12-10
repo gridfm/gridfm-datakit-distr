@@ -38,7 +38,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import Profiles, SyntheticProfiles
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.cache import BoundedCache
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import Customer
@@ -81,13 +81,11 @@ class SyntheticProvider:
 
     def draw(self, seed: int, net: int, k: int, s: int) -> LoadDraw:
         n = len(self.customers)
-        g = float(
-            self.spec.global_scale.sample(scenario_rng(seed, net, k, s, ScenarioStream.LOAD_SCALE))
-        )
+        g = float(self.spec.global_scale.sample(scenario_rng(seed, net, k, s, "load_scale")))
         sigma = self.spec.local_sigma
-        z = scenario_rng(seed, net, k, s, ScenarioStream.LOAD_NOISE).standard_normal(n)
+        z = scenario_rng(seed, net, k, s, "load_noise").standard_normal(n)
         m = np.exp(sigma * z - sigma**2 / 2)
-        rng = scenario_rng(seed, net, k, s, ScenarioStream.POWER_FACTOR)
+        rng = scenario_rng(seed, net, k, s, "power_factor")
         pf = np.array([float(self.spec.power_factor.sample(rng)) for _ in range(n)])
         p = g * m * self._p_nominal
         q = p * np.tan(np.arccos(pf))
@@ -203,11 +201,9 @@ class LoadshapeProvider:
         self._fixed_q = np.array([f[1] for f in fixed])
 
     def draw(self, seed: int, net: int, k: int, s: int) -> LoadDraw:
-        # one time for all on PROFILE_TIME; per-customer times on their own stream, since the PV
-        # hour of a scenario without a common time is drawn from PROFILE_TIME
-        stream = (
-            ScenarioStream.PROFILE_TIME if self.same_timestamp else ScenarioStream.CUSTOMER_TIMES
-        )
+        # one time for all on "profile_time"; per-customer times on their own stream, since the PV
+        # hour of a scenario without a common time is drawn from "profile_time"
+        stream = "profile_time" if self.same_timestamp else "customer_times"
         rng = scenario_rng(seed, net, k, s, stream)
         n_times = self.series.p_w.shape[1]
         mapped = self._rows >= 0

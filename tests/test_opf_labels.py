@@ -436,8 +436,8 @@ DG_ONLY: dict[str, Any] = {
 
 def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     """Geth et al.'s setup: DG ten times cheaper than the source raise their output until an
-    operational bound is active. Every scenario is solved and verified in OpenDSS, including the
-    class-B ones that had nothing to move without DG."""
+    operational bound is active or they run out of capacity. Every scenario is solved and verified
+    in OpenDSS, including the class-B ones that had nothing to move without DG."""
     out, without = tmp_path / "out", tmp_path / "without"
     generate(config(**DG_ONLY, **{"der.dg": {"enabled": True}}), out,
              catalog=dg_catalog(tmp_path), root=tmp_path)  # fmt: skip
@@ -449,8 +449,6 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     assert {r["opf_status"] for r in opf.values()} == {SOLVED}
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in opf.values())
     assert all(r["curtailment_w"] == 0.0 for r in opf.values())  # PV only
-    active = ("n_vmin_active", "n_vmax_active", "n_rating_active")
-    assert all(sum(r[k] for k in active) >= 1 for r in opf.values())
     (net,) = Manifest.load(out).networks
     p_max = net["dg"]["p_max_w"]
     p_max32 = float(np.float32(p_max))  # q_max_var is stored as float32
@@ -458,6 +456,12 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     dg_idx = {r["element_idx"] for r in der if r["der_type"] == "dg"}
     assert len(dg_idx) == 2
     rows = read(out, "opf/opf_der").to_pylist()
+    avail = {(r["scenario_id"], r["element_idx"]): r["p_avail_w"] for r in der}
+    active = ("n_vmin_active", "n_vmax_active", "n_rating_active")
+    for sid, r in opf.items():
+        dg = [d for d in rows if d["scenario_id"] == sid]
+        at_capacity = all(d["p_w"] >= avail[(sid, d["element_idx"])] * (1 - 1e-4) for d in dg)
+        assert at_capacity or sum(r[k] for k in active) >= 1
     assert {r["element_idx"] for r in rows} == dg_idx
     assert len(rows) == 2 * len(opf)
     assert {(r["c1"], r["c2"], r["q_max_var"]) for r in rows} == {(0.1, 0.0, p_max32)}
@@ -611,7 +615,8 @@ def test_without_violations_every_scenario_is_class_a_at_full_output(tmp_path: P
     }
     for r in read(out, "opf/opf_der").to_pylist():
         expected = avail[(r["scenario_id"], r["element_idx"])]
-        assert r["p_w"] == pytest.approx(expected, rel=1e-6, abs=1e-6)
+        # Ipopt ends within its tolerance of the bound, not on it (up to 7e-6 relative seen)
+        assert r["p_w"] == pytest.approx(expected, rel=1e-4, abs=1e-6)
 
 
 DISPATCH: dict[int, Any] = {}
@@ -710,6 +715,7 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
     data["labels"] = {"opf": {"enabled": True}}
     data["networks"] = {"include": ["t/reg"]}
     data["variants"]["n_variants"] = 1
+    data["settings"]["seed"] = 12  # some scenarios in daylight: OPF problems to build
     cfg = GenerationConfig.model_validate(data)
     cat = executor_catalog(tmp_path)
     generate(cfg, tmp_path / "a", catalog=cat, root=tmp_path)

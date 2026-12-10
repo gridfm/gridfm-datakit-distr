@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.scenarios.controls import (
@@ -60,7 +60,7 @@ def test_settling_and_jitter(network_master: Callable[[str], Path], network_id: 
     seen = set()
     for s in range(30):
         apply_state(p.ctx, settled)
-        rng = scenario_rng(7, 0, 0, s, ScenarioStream.TAP_JITTER)
+        rng = scenario_rng(7, 0, 0, s, "tap_jitter")
         state, _ = settle(p.ctx, "static_settle", vid, jitter_steps=2, rng=rng)
         for t, taps in state.taps:
             for w, tap in enumerate(taps, start=1):

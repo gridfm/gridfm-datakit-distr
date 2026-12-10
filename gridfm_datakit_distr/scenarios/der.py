@@ -10,13 +10,13 @@ kWp`` (clipping; no curtailment in PF labels); ``q = -min(p · tan(acos(pf)), q_
 inverter absorbs reactive power below unit power factor), ``q_lim = min(q_max_var(p_avail),
 sqrt(s_rated² - p²))`` the OPF's limit and the rating's circle, so that the power flow's operating
 point is one the OPF can take. With ``der.pv.reactive_mode: uniform`` (power factor 1)
-``q = u · q_lim`` instead, ``u`` uniform on [-1, 1) per unit and scenario from ``PV_Q``: IEEE
+``q = u · q_lim`` instead, ``u`` uniform on [-1, 1) per unit and scenario from ``"pv_q"``: IEEE
 1547-2018's constant reactive power mode with a setpoint drawn per scenario (it does not follow
 the voltage). The hour is the
 time of day of the load profile when the scenario has one (seconds since the profile start, taken as
-midnight), else drawn uniformly from the scenario's ``PROFILE_TIME`` stream; cloudiness, one per
-scenario for the whole network, from ``PV_OUTPUT``; the availability ``a``, one per unit and
-scenario from ``PV_AVAILABILITY`` (a fixed value draws nothing).
+midnight), else drawn uniformly from the scenario's ``"profile_time"`` stream; cloudiness, one per
+scenario for the whole network, from ``"pv_output"``; the availability ``a``, one per unit and
+scenario from ``"pv_availability"`` (a fixed value draws nothing).
 
 ``clear_sky`` is a synthetic equinox shape, ``max(0, cos(π (h - 12) / 12))``: sunrise 6:00, solar
 noon 12:00, sunset 18:00, no location or date. ``cloud_factor`` is the Kasten-Czeplak relation for
@@ -24,7 +24,7 @@ global irradiance, ``1 - 0.75 · c^3.4`` with ``c`` the cloud cover fraction (Ka
 Solar Energy 24, 1980).
 
 Storage units (``Generator.bess_<load>``, placed with PV customers) are fixed at a set-point per
-scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``STORAGE_SETPOINT`` (positive:
+scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``"storage_setpoint"`` (positive:
 discharging), ``q = 0``. ``p_avail_w`` of a storage unit is its set-point: it has nothing to
 curtail.
 
@@ -34,9 +34,9 @@ the variant's over- or under-voltage threshold (:class:`VoltageTrip`; the loop i
 
 Dispatchable generators (``Generator.dg_<load>``, at every 4th customer, ``variants/dg.py``) are
 set per scenario to ``p = setpoint · a · P^max``, ``setpoint`` drawn per unit from
-``DG_SETPOINT``, ``q = 0``: the power flow's operating point; the OPF dispatches them within
+``"dg_setpoint"``, ``q = 0``: the power flow's operating point; the OPF dispatches them within
 ``0 <= p, q <= a · P^max``. The availability ``a`` (0: out of service), one per unit and scenario
-from ``DG_AVAILABILITY`` (a fixed value draws nothing); ``p_avail_w`` of a DG is ``a · P^max``.
+from ``"dg_availability"`` (a fixed value draws nothing); ``p_avail_w`` of a DG is ``a · P^max``.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from gridfm_datakit_distr.config.schema import PV, DGProfile, PVProfile, Storage
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
 from gridfm_datakit_distr.variants.perturbation import Perturbation
 
@@ -148,10 +148,10 @@ class PVOutputs:
     def draw(self, seed: int, net: int, k: int, s: int, time_s: int | None) -> PVDraw:
         """Setpoints of scenario ``s``; ``time_s``: the load profile's time, if it has one."""
         if time_s is None:
-            hour = float(scenario_rng(seed, net, k, s, ScenarioStream.PROFILE_TIME).uniform(0, 24))
+            hour = float(scenario_rng(seed, net, k, s, "profile_time").uniform(0, 24))
         else:
             hour = (int(time_s) % DAY_S) / 3600.0
-        rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_OUTPUT)
+        rng = scenario_rng(seed, net, k, s, "pv_output")
         cloudiness = float(self.profile.cloudiness.sample(rng))
         availability = self._availability(seed, net, k, s)
         p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
@@ -159,7 +159,7 @@ class PVOutputs:
 
     def _availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
         spec, n = self.profile.availability, len(self.units)
-        return _draw_factor(spec, n, seed, net, k, s, ScenarioStream.PV_AVAILABILITY)
+        return _draw_factor(spec, n, seed, net, k, s, "pv_availability")
 
     def _setpoints(
         self, p_avail: NDArray[np.float64], seed: int, net: int, k: int, s: int
@@ -169,7 +169,7 @@ class PVOutputs:
         q_opf = np.where(p_avail < self._q_thresh * self._rated, 0.0, self._q_frac * self._rated)
         q_limit = np.minimum(q_opf, np.sqrt(np.maximum(self._rated**2 - p**2, 0.0)))
         if self.spec.reactive_mode == "uniform":
-            rng = scenario_rng(seed, net, k, s, ScenarioStream.PV_Q)
+            rng = scenario_rng(seed, net, k, s, "pv_q")
             return p, rng.uniform(-1.0, 1.0, len(self.units)) * q_limit
         return p, -np.minimum(p * self._tan, q_limit)
 
@@ -246,7 +246,7 @@ def dg_units(p: Perturbation) -> tuple[RatedUnit, ...]:
 
 
 def _draw_factor(
-    spec: ValueSpec, n: int, seed: int, net: int, k: int, s: int, stream: ScenarioStream
+    spec: ValueSpec, n: int, seed: int, net: int, k: int, s: int, stream: str
 ) -> float | NDArray[np.float64]:
     """A fixed spec's value (nothing drawn), else ``n`` values, one per unit, drawn from
     scenario ``s``'s ``stream``."""
@@ -268,7 +268,7 @@ class StorageSetpoints:
         """Active power of each unit in scenario ``s`` (W, discharging positive): the set-point
         times the rating."""
         spec, n = self.profile.setpoint, len(self.units)
-        setpoint = _draw_factor(spec, n, seed, net, k, s, ScenarioStream.STORAGE_SETPOINT)
+        setpoint = _draw_factor(spec, n, seed, net, k, s, "storage_setpoint")
         return setpoint * self.rated_w
 
 
@@ -285,10 +285,10 @@ class DGSetpoints:
         self, seed: int, net: int, k: int, s: int
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """``(p, p_avail)`` of each unit in scenario ``s`` (W): the available capacity ``a ·
-        P^max``, ``a`` drawn per unit from ``DG_AVAILABILITY`` (a fixed value draws nothing),
-        and the set-point ``p``, a fraction of it drawn from ``DG_SETPOINT``."""
+        P^max``, ``a`` drawn per unit from ``"dg_availability"`` (a fixed value draws nothing),
+        and the set-point ``p``, a fraction of it drawn from ``"dg_setpoint"``."""
         n, profile = len(self.units), self.profile
-        a = _draw_factor(profile.availability, n, seed, net, k, s, ScenarioStream.DG_AVAILABILITY)
+        a = _draw_factor(profile.availability, n, seed, net, k, s, "dg_availability")
         avail = a * self.rated_w
-        setpoint = _draw_factor(profile.setpoint, n, seed, net, k, s, ScenarioStream.DG_SETPOINT)
+        setpoint = _draw_factor(profile.setpoint, n, seed, net, k, s, "dg_setpoint")
         return setpoint * avail, avail

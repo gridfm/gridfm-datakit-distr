@@ -16,7 +16,7 @@ import pytest
 from gridfm_datakit_distr.config.schema import DG, DGProfile, GenerationConfig, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.model.seeds import ScenarioStream, scenario_rng
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.scenarios.der import DGSetpoints, dg_units
@@ -159,7 +159,7 @@ def test_the_default_availability_draws_nothing() -> None:
     for s in range(5):
         p, avail = fleet.draw(SEED, 0, 0, s)
         assert np.array_equal(avail, np.full(3, 10e3))
-        rng = scenario_rng(SEED, 0, 0, s, ScenarioStream.DG_SETPOINT)
+        rng = scenario_rng(SEED, 0, 0, s, "dg_setpoint")
         before = np.array([float(spec.sample(rng)) for _ in range(3)]) * 10e3
         assert np.array_equal(p, before)  # bit for bit as before
 
