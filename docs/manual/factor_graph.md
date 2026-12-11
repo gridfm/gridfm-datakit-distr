@@ -25,7 +25,7 @@ A scenario is a graph of three node types and seven edge types.
 | `(conductor, branch_q, device)` | the same branch: its second node | `is_ground` |
 | `(conductor, y_state, conductor)` | nonzero entry of `Y_state`, diagonal included | `g`, `b` |
 | `(conductor, y_source, conductor)` | nonzero entry of the source admittance `Y_s` | `g`, `b` |
-| `(conductor, bounded_pair, conductor)` | phase-to-neutral pair with voltage limits | `is_ground`, `vmin_pu`, `vmax_pu` |
+| `(conductor, bounded_pair, conductor)` | pair with voltage limits: a phase and its neutral or ground, or two phases of a `ground_by_convention` zone | `is_ground`, `vmin_pu`, `vmax_pu` |
 
 A device draws its power through its branches (`model.pairs.unit_branches`): `wye_g` (each phase
 to ground), `wye_n` (each phase to a neutral node, the `is_reference` node), `delta` (`ab`, `bc`,
