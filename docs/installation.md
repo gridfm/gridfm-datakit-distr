@@ -1,9 +1,9 @@
 # Installation
 
-You need Python 3.11 or 3.12. The power flow runs in OpenDSS through
-[DSS-Extensions](https://dss-extensions.org/) (OpenDSSDirect.py), installed from PyPI with the
-package. Networks are downloaded afterwards with `fetch`
-([Networks](manual/networks.md#sources-and-the-cache)).
+You need Python 3.11, 3.12 or 3.13 (3.13 from the release after v2.2.0, which needs 3.11 or
+3.12). The power flow runs in OpenDSS through [DSS-Extensions](https://dss-extensions.org/)
+(OpenDSSDirect.py), installed from PyPI with the package. Networks are downloaded afterwards with
+`fetch` ([Networks](manual/networks.md#sources-and-the-cache)).
 
 ## From the repository
 
@@ -14,6 +14,10 @@ gridfm_datakit_distr version
 
 `@v2.2.0` is the latest release; it writes data schema 2.1.0 (2.0.0 plus ZIP loads, and it reads
 2.0.0 datasets), which this documentation describes.
+
+Releases after v2.2.0 are to be published on PyPI as well. Once one is there,
+`pip install gridfm-datakit-distr` installs it, and `pip install "gridfm-datakit-distr[opf]"` with
+an extra; until then, install from the repository as above.
 
 ## For developers
 

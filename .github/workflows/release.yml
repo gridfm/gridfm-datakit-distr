@@ -1,0 +1,165 @@
+name: Release
+
+# A v* tag builds the wheel and the sdist, checks them, publishes them on PyPI and creates the
+# GitHub Release with the version's CHANGELOG section. Run by hand, the workflow builds and checks
+# only, unless publish_target is testpypi or pypi; pypi needs a v* tag as the ref. A PyPI upload
+# cannot be undone, so every check runs in `build`, before it. Publishing uses Trusted Publishing
+# (OIDC, no API token): the pypi and testpypi environments and their trusted publishers on
+# PyPI/TestPyPI must exist.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish_target:
+        description: "Where to publish the build (none: build and check only)"
+        type: choice
+        options: [none, testpypi, pypi]
+        default: none
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: "3.11"
+          enable-cache: false  # no shared cache in the build of what is published
+      - name: Version, tag and changelog agree
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ inputs.publish_target }}
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' gridfm_datakit_distr/__init__.py)
+          echo "__version__: $version"
+          test -n "$version" || { echo "::error::no __version__ in gridfm_datakit_distr/__init__.py"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$TARGET" = pypi ] && [ "$REF_TYPE" != tag ]; then
+            echo "::error::publish_target pypi needs a v* tag as the ref, not $REF_NAME"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = tag ]; then
+            if [ "$REF_NAME" != "v$version" ]; then
+              echo "::error::tag $REF_NAME does not match __version__ $version"
+              exit 1
+            fi
+            # the section under '## [<version>]' (a literal match), up to the next '## ['
+            awk -v h="## [$version]" 'index($0, h) == 1 {on = 1; next} on && /^## \[/ {exit} on' \
+              CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+              echo "::error::CHANGELOG.md has no section '## [$version]', or it is empty"
+              exit 1
+            fi
+          fi
+      - run: uv build
+      - name: The wheel and the sdist install and run, outside the checkout
+        working-directory: ${{ runner.temp }}
+        env:
+          DIST: ${{ github.workspace }}/dist
+        run: |
+          for dist in "$DIST"/*.whl "$DIST"/*.tar.gz; do
+            echo "::group::$dist"
+            out=$(uv run --isolated --no-project --with "$dist" gridfm_datakit_distr version)
+            test "$out" = "$VERSION" || { echo "::error::version printed $out, expected $VERSION"; exit 1; }
+            # the installed package, not the source tree, and its data files (catalog, manifests)
+            uv run --isolated --no-project --with "$dist" python -I -c '
+          import sys, gridfm_datakit_distr as m
+          from gridfm_datakit_distr.networks.catalog import load_catalog
+          assert m.__version__ == sys.argv[1], m.__version__
+          assert "site-packages" in m.__file__, m.__file__
+          print(m.__file__, len(load_catalog().networks), "catalog networks")
+          ' "$VERSION"
+            echo "::endgroup::"
+          done
+      - name: The sdist holds tracked files only
+        run: |
+          tar -tzf dist/*.tar.gz | sed 's|^[^/]*/||' | grep -vx -e '' -e 'PKG-INFO' | sort \
+            > "$RUNNER_TEMP/sdist.txt"
+          git ls-files | sort > "$RUNNER_TEMP/tracked.txt"
+          untracked=$(comm -23 "$RUNNER_TEMP/sdist.txt" "$RUNNER_TEMP/tracked.txt")
+          if [ -n "$untracked" ]; then
+            echo "::error::files in the sdist that git does not track:"
+            echo "$untracked"
+            exit 1
+          fi
+      - name: Metadata that PyPI accepts and renders
+        run: uvx twine==7.0.0 check --strict dist/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: github.event_name == 'push'
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+
+  publish-testpypi:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/gridfm-datakit-distr
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    needs: build
+    if: >-
+      github.event_name == 'push'
+      || (github.event_name == 'workflow_dispatch' && inputs.publish_target == 'pypi')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/gridfm-datakit-distr
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+
+  github-release:
+    needs: [build, publish-pypi]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-notes
+          path: notes/
+      - name: GitHub Release with the wheel, the sdist and the changelog section
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes-file notes/notes.md
