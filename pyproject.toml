@@ -136,6 +136,9 @@ module = [
     "gridfm_datakit_distr.validate.*",
     "gridfm_datakit_distr.config.*",
     "gridfm_datakit_distr.evaluation.*",
+    "gridfm_datakit_distr.views.factor_graph",
+    "gridfm_datakit_distr.views.bus_graph",
+    "gridfm_datakit_distr.views.torch_graph",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

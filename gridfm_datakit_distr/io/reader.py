@@ -334,6 +334,11 @@ class DatasetReader:
         without a state. Cached as the variants and states are."""
         return self._state_model(scenario.variant, scenario.state_id)
 
+    def model_at(self, variant_id: str, state_id: str | None) -> ElectricalModel:
+        """:meth:`state_model` by ids: the model of ``variant_id`` at network state
+        ``state_id``."""
+        return self._state_model(self.variant(variant_id), state_id)
+
     def _state_model(self, variant: VariantData, state_id: str | None) -> ElectricalModel:
         if state_id is None:
             return variant.model
