@@ -52,6 +52,9 @@ class BusGraph:
     def gather(self, x: NDArray[Any]) -> NDArray[Any]:
         """Per-node ``x`` ``(N, ...)`` as ``(B, 4, ...)``, zero in empty slots."""
         x = np.asarray(x)
+        n = int(self.mask.sum())
+        if x.ndim == 0 or x.shape[0] != n:
+            raise ValueError(f"gather: expected ({n}, ...) per node, got shape {x.shape}")
         out = np.zeros((*self.node.shape, *x.shape[1:]), dtype=x.dtype)
         out[self.mask] = x[self.node[self.mask]]
         return out
@@ -59,6 +62,9 @@ class BusGraph:
     def scatter(self, x: NDArray[Any]) -> NDArray[Any]:
         """``(B, 4, ...)`` back to ``(N, ...)``: the inverse of :meth:`gather`."""
         x = np.asarray(x)
+        if x.shape[:2] != self.node.shape:
+            b, slots = self.node.shape
+            raise ValueError(f"scatter: expected ({b}, {slots}, ...), got shape {x.shape}")
         mask = self.mask
         out = np.zeros((int(mask.sum()), *x.shape[2:]), dtype=x.dtype)
         out[self.node[mask]] = x[mask]

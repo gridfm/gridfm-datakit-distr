@@ -14,6 +14,7 @@ import pytest
 import scipy.sparse as sp
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.views.bus_graph import to_bus_graph
 from gridfm_datakit_distr.views.factor_graph import (
@@ -75,7 +76,15 @@ def test_factor_graphs_of_catalog_networks(
         blocks = np.abs(bus.y_self_pu).sum() + np.abs(bus.y_edge_pu).sum()
         assert blocks == pytest.approx(abs(st.y_state_pu).sum(), rel=1e-12)
         if st.network_id == "ieee123":  # bus 610, behind a delta-delta transformer
-            assert st.conductors.ground_by_convention.any()
+            c = st.conductors
+            zone = c.ground_by_convention
+            assert {c.bus_names[b] for b in c.bus_idx[zone]} == {"610"}
+            assert not c.v_limit_mask[zone].any()  # no bound to ground there: pairwise ones
+            assert not c.vmin_pu[zone].any()
+            assert not c.vmax_pu[zone].any()
+            in_zone = st.bounded_pairs[zone[st.bounded_pairs[:, 0]]]
+            assert len(in_zone) == 3
+            assert zone[in_zone[:, 1]].all()
     assert set(seen) == set(NETWORKS)
     assert "n" in seen["csiro_enwl/n01_f1"]
     assert {"s1", "s2"} <= seen["ieee8500"]
@@ -94,9 +103,16 @@ def test_opf_labels_of_catalog_networks(
         labelled[network] = labelled.get(network, 0) + 1
         e = ds.evaluate_opf(g, o.p_pu, o.q_pu)
         assert e.feasible, (network, e)
-        # the label back to rounding (measured <= 1e-12 W); the objective gap (7e-5 on one ieee123
-        # label) is the evaluator's, equal for spec.label_dispatch itself: costs are checked below
+        # the label back to rounding (measured <= 1e-12 W), and the evaluator's objective that of
+        # the stored label itself: its gap (7e-5 on one ieee123 label, the float32 source voltage
+        # on a stiff source) is none of the adapter's
         assert max(e.dispatch.p_max_w, e.dispatch.q_max_var) <= 1e-9
+        sc = ds.scenario(g)
+        spec = OPFScenarioSpec.from_dataset(ds.reader, [g.scenario_id])[g.scenario_id]
+        stored = evaluate_opf_scenario(
+            sc, spec, spec.label_dispatch, model_at_state=ds.reader.state_model(sc)
+        )
+        assert e.objective_pred == pytest.approx(stored.objective_pred, rel=1e-13, abs=0)
         assert kcl_residual(g, o.v_pu, *g.opf_device_power()).backward() <= 1e-6
         ps = o.source_p_pu
         objective = o.source_c1_pu * ps + o.source_c2_pu * ps**2 + o.c1_pu @ o.p_pu

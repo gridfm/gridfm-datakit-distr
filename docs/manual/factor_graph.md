@@ -50,11 +50,13 @@ v_i = V_i / V_b,i      s = S / S_b      i_i = I_i V_b,i / S_b      y_ij = Y_ij V
 ```
 
 so `i = y v` and `s_i = v_i conj(i_i)` hold in per unit as in SI. The same holds for `Y_state`,
-every Yprim (a position on ground takes the base of the element's first position on a node) and
-`Y_s`. Costs follow the powers, `c1_pu = c1 S_b` and `c2_pu = c2 S_b²`, so the objective keeps its
-value. A current rating is in per unit of the current base `S_b / V_b` of the element's first
-position on a node, and an apparent-power rating in per unit of `S_b`. Every map is a scaling by a
-nonzero factor, so the inverse is exact to float64 round-off (§5).
+every Yprim and `Y_s`. A Yprim position on ground takes the base of the first position on a node
+of its own terminal, so each winding of a transformer keeps its own scale; only a terminal entirely
+on ground takes the element's first node's base. Costs follow the powers, `c1_pu = c1 S_b` and
+`c2_pu = c2 S_b²`, so the objective keeps its value. A current rating is in per unit of the
+current base `S_b / V_b` of the element's first position on a node, and an apparent-power rating
+in per unit of `S_b`. Every map is a scaling by a nonzero factor, so the inverse is exact to
+float64 round-off (§5).
 
 ## 3. Reading a dataset
 
@@ -74,7 +76,7 @@ for batch in train.batches(64):  # one read of each table's parts per batch
 
 Scenarios are selected by the first argument given:
 
-1. `scenario_ids`;
+1. `scenario_ids`, which excludes `split` and `splits` (`ValueError` if given together);
 2. the rows of `splits` (a table of `evaluation.SPLIT_SCHEMA` or the path of one), restricted to
    `split` if given;
 3. `split` alone: that split of `make_splits(root, task=task)`, the `in_distribution` regime;
@@ -82,8 +84,10 @@ Scenarios are selected by the first argument given:
 
 `task="pf"` needs a converged power flow. `task="opf"` needs an OPF label (`opf_status`
 `Solve_Succeeded` or `fixed_feasible`), and the graphs then carry `FactorGraph.opf`. A selected
-scenario without a label of the task is a `ValueError`. Scenarios are held in `scenario_id` order.
-The arrays of the `cache_size` (default 64) most recent network states are kept.
+scenario without a label of the task is a `ValueError`. `load(ids)` reads any scenarios of the
+dataset at once, selected or not, and names the `pf_status` of one without a converged power flow
+in its `ValueError`. Scenarios are held in `scenario_id` order. The arrays of the `cache_size`
+(default 64) most recent network states are kept.
 
 ## 4. Features and labels
 
@@ -93,9 +97,18 @@ The arrays of the `cache_size` (default 64) most recent network states are kept.
 
 | Node type | Features |
 |---|---|
-| `conductor` | conductor class (one-hot), `kv_base_ln`, `nominal_ratio` (`kv_nominal_ln / kv_base_ln`), `is_source`, `is_grounded`, `ground_by_convention`, `vmin_pu`, `vmax_pu` (0 on a neutral), the scenario's ideal source voltage `e_s` and the diagonal of `Y_s` (0 off the source) |
+| `conductor` | conductor class (one-hot), `kv_base_ln`, `nominal_ratio` (`kv_nominal_ln / kv_base_ln`), `is_source`, `is_grounded`, `ground_by_convention`, `vmin_pu`, `vmax_pu` (0 on a neutral and on a `ground_by_convention` node, off `v_limit_mask`), the scenario's ideal source voltage `e_s` and the diagonal of `Y_s` (0 off the source) |
 | `pd_element` | class (one-hot), `n_terminals`, `n_conductors`, `is_tap_dependent`, `rating_a_pu` and `rating_va_pu` with their masks `has_rating_a`, `has_rating_va` |
 | `device` | kind (`load`, `pv`, `wind`, `bess`, `dg`, `generator`, `vsource`; one-hot), connection (one-hot), `n_branches`, `p0_pu`, `q0_pu`, the ZIP weights `z_p, i_p, p_p, z_q, i_q, p_q` (`0, 0, 1, 0, 0, 1` for constant power), `v_rated_pu` |
+
+A device's kind `pv`, `wind`, `bess` or `dg` marks a unit the variant placed, as its
+`variants/variants.perturbation` records it. A generator of the network's own files is `generator`,
+whatever its name.
+
+Voltage limits apply to a phase node's voltage to its neutral. On a `ground_by_convention` node
+(for example bus 610 of IEEE 123, behind a delta-delta transformer) the voltage to ground is a
+convention, not a quantity to bound, so `vmin_pu = vmax_pu = 0` there and `v_limit_mask` is off. The
+zone's limits are on its phase-to-phase `bounded_pair` edges.
 
 `p0_pu`, `q0_pu` are the powers a device draws at its set-point, as `ScenarioData.s_drawn`: a
 load's positive, a generator's negative, the source's 0. A ZIP load's are at its rated voltage
@@ -130,9 +143,9 @@ where `s` is a branch's share of its device's power (its ZIP power at `|v_p - v_
 magnitudes of the currents that cancel at node `i`. Nodes whose gross current is below 1e-9 of the
 largest are left out, because a relative error there is round-off. The stored labels satisfy it
 to the precision of the stored set-points: backward error at most 2.5e-8 on IEEE 13, a CSIRO
-feeder, IEEE 123 and IEEE 8500. A generator of the network's own files that the variants did not
-place has no row in `scenarios/der` and is read at zero power, so a scenario with one in service
-does not satisfy it. The residual can serve as a physics loss, or as a check of a
+feeder, IEEE 123 and IEEE 8500. A generator of the network's own files (kind `generator`) has no
+row in `scenarios/der` and is read at zero power, so a scenario with one in service does not
+satisfy it. The residual can serve as a physics loss, or as a check of a
 prediction before it is scored.
 
 ```python
@@ -153,10 +166,10 @@ relative in voltage and in dispatch.
 
 The source voltage is stored in float32, and a stiff source amplifies its rounding.
 `source_power_pu(g, g.opf.v_pu)` and the objective it gives can therefore differ from the label's
-by a relative error of order 1e-4. `g.opf.source_p_pu` (`opf_meta.source_p_w`) gives the objective exactly.
-`evaluate_opf_scenario` of a stored label can likewise show a small objective gap (7e-5
-relative on one IEEE 123 label), the same whether the dispatch comes through this view or from
-`OPFScenarioSpec.label_dispatch`.
+by a relative error of order 1e-4. `g.opf.source_p_pu` (`opf_meta.source_p_w`) gives the
+objective exactly. For the same reason `evaluate_opf_scenario` of a stored label can show a small
+objective gap (7e-5 relative on one IEEE 123 label). It is identical whether the dispatch comes
+through this view or from `OPFScenarioSpec.label_dispatch`.
 
 ## 6. Bus graph
 
@@ -170,6 +183,7 @@ back), and `Y_state` becomes 4 x 4 blocks:
 
 Nothing is recomputed, and `Y_state` is the sum of its blocks. Two cases raise `ValueError`:
 split-phase conductors (`s1`, `s2`, as on IEEE 8500), and an element joining more than two buses.
+`gather` and `scatter` also raise `ValueError` on an array of the wrong leading shape.
 
 ## 7. PyTorch Geometric
 
@@ -185,6 +199,10 @@ from gridfm_datakit_distr.views.torch_graph import TorchFactorGraphDataset, to_h
 data = to_hetero_data(g)  # HeteroData: x per node type, edge_index and edge_attr per edge type
 loader = DataLoader(TorchFactorGraphDataset(train), batch_size=32, shuffle=True)
 ```
+
+`TorchFactorGraphDataset.__getitems__` reads a whole batch with one `FactorGraphDataset.load`.
+PyTorch's `DataLoader` and PyG's call it in place of `__getitem__` per item, so a batch costs one
+read of each table, not one per scenario.
 
 `HeteroData` carries the labels of §4:
 

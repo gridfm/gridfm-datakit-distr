@@ -69,6 +69,8 @@ FLOATING_ZONE = {
     )
     + "\n"
 }
+# DELTA_DELTA's own generator renamed: a native generator whose name has the placed-PV prefix
+NATIVE = {"master.dss": DELTA_DELTA["master.dss"].replace("Generator.pv_x", "Generator.pv_native")}
 CIRCUITS = {
     "devices": DEVICES,  # every load connection: wye to ground, wye to neutral, delta, p2p
     "split": SPLIT_PHASE,  # split phase through a three-winding centre-tap transformer
@@ -77,6 +79,7 @@ CIRCUITS = {
     "floating": FLOATING_ZONE,  # a ground_by_convention zone behind a delta-delta transformer
     "reg": REGULATED,  # regulators: several network states per variant
     "dg": DG_FEEDER,
+    "native": NATIVE,  # its own test: a generator without set-points breaks Kirchhoff's check
 }
 DER: dict[str, Any] = {
     "loads": {"zip": {}},
@@ -87,7 +90,7 @@ DER: dict[str, Any] = {
 }
 PF_CONFIG: dict[str, Any] = {
     "dataset_name": "fg",
-    "networks": {"include": [f"t/{n}" for n in CIRCUITS if n != "dg"]},
+    "networks": {"include": [f"t/{n}" for n in CIRCUITS if n not in ("dg", "native")]},
     "variants": {"n_variants": 2},
     **DER,
     "scenarios": {
@@ -103,6 +106,15 @@ OPF_CONFIG: dict[str, Any] = {
     "scenarios": {**PF_CONFIG["scenarios"], "n_scenarios_per_variant": 6},
     "opf": {"costs": {"preset": "sampled"}},
     "settings": {"seed": 11, "chunk_size": 2, "num_processes": 1},
+}
+
+
+NATIVE_CONFIG: dict[str, Any] = {
+    **PF_CONFIG,
+    "networks": {"include": ["t/native"]},
+    "variants": {"n_variants": 1},
+    "pv": {"penetration": 1.0},
+    "scenarios": {"n_scenarios_per_variant": 1},
 }
 
 
@@ -232,6 +244,51 @@ def test_the_arrays_are_the_readers_model_per_unit(
             y[r, col] = pd.yprim_pu[entry] * s_base / (b[r] * b[col])
             assert e.yprim is not None
             assert np.allclose(y, e.yprim, rtol=1e-14, atol=0)
+
+
+def test_placed_units_come_from_the_perturbation() -> None:
+    perturbation = (
+        '{"attempt": 0, "pv_kwp": {"Load.X": 3.0}, "wind_kw": {"Load.w": 2.0}, '
+        '"storage_kw": {"Load.b": 1.0}, "dg_kw": {"Load.d": 5.0}, "line_length_scale": {}}'
+    )
+    assert fg.placed_units(perturbation) == {
+        "generator.pv_x": "pv", "generator.wind_w": "wind", "generator.bess_b": "bess",
+        "generator.dg_d": "dg",
+    }  # fmt: skip
+    assert fg.placed_units('{"attempt": 0}') == fg.placed_units(None) == {}
+
+
+def test_a_native_generator_is_no_placed_unit(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A generator of the network's own files is ``generator`` though its name has the placed-PV
+    prefix (``Generator.pv_native``); the variant's PV units, from its perturbation, are ``pv``."""
+    out = generated(tmp_path_factory.mktemp("fg_native"), NATIVE_CONFIG)
+    g = FactorGraphDataset(out)[0]
+    dev = g.static.devices
+    kinds = {name.lower(): DEVICE_KINDS[k] for name, k in zip(dev.names, dev.kind, strict=True)}
+    assert kinds["generator.pv_native"] == "generator"
+    row = read_table(out / "variants" / "variants", columns=["perturbation"]).to_pylist()[0]
+    placed = fg.placed_units(row["perturbation"])
+    assert "pv" in placed.values()
+    unit_kinds = {kind for kind, _, _ in fg.PLACED}
+    assert {name: kind for name, kind in kinds.items() if kind in unit_kinds} == placed
+    assert g.p0_pu[dev.names.index("Generator.pv_native")] == 0.0  # no set-point stored
+
+
+def test_a_ground_position_takes_its_terminals_base(pf_graphs: list[FactorGraph]) -> None:
+    """A Yprim position on ground has the base of its terminal's first position on a node (the
+    element's first if the whole terminal is on ground): a delta-delta transformer's 0.48 kV
+    winding keeps its 0.48 kV base on its ground position."""
+    other_winding = 0
+    for g in pf_graphs[::2]:
+        pd, base = g.static.pd_elements, g.static.base_v
+        for p in np.flatnonzero(pd.position_node == GROUND):
+            mine = (pd.position_element == pd.position_element[p]) & (pd.position_node != GROUND)
+            terminal = np.flatnonzero(mine & (pd.position_terminal == pd.position_terminal[p]))
+            first = np.flatnonzero(mine)[0]
+            expected = base[pd.position_node[terminal[0] if terminal.size else first]]
+            assert pd.position_base_v[p] == expected
+            other_winding += bool(expected != base[pd.position_node[first]])
+    assert other_winding
 
 
 def test_scenarios_sharing_a_state_share_its_arrays(
@@ -370,6 +427,32 @@ def test_features_and_edges_have_their_declared_shapes(pf_graphs: list[FactorGra
         lo = st.pair_vmin_pu * st.base_v[st.bounded_pairs[:, 0]]
         assert np.all(lo > 0)
         assert np.all(st.pair_vmax_pu > st.pair_vmin_pu)
+        y_source = fg.edges(g)[Y_SOURCE][1]
+        assert y_source.shape[0] == np.count_nonzero(st.y_s_pu)
+        assert (y_source != 0).any(axis=1).all()
+    y_s = g.static.y_s_pu.copy()
+    y_s[0, 1] = 0.0  # an exact zero of Y_s is no edge
+    h = replace(g, static=replace(g.static, y_s_pu=y_s))
+    assert fg.edges(h)[Y_SOURCE][1].shape[0] == np.count_nonzero(y_s) == y_s.size - 1
+
+
+def test_ground_by_convention_nodes_have_no_bounds_to_ground(pf_graphs: list[FactorGraph]) -> None:
+    """Behind a delta-delta transformer the voltage to ground is a convention: no ``vmin_pu``,
+    ``vmax_pu`` there (``v_limit_mask`` off); its phases are bounded pairwise instead."""
+    st = next(g.static for g in pf_graphs if g.static.network_id == "t/floating")
+    c = st.conductors
+    zone = c.ground_by_convention
+    assert zone.any()
+    assert not c.v_limit_mask[zone].any()
+    assert not c.vmin_pu[zone].any()
+    assert not c.vmax_pu[zone].any()
+    phase = c.conductor != CONDUCTOR_CLASSES.index("n")
+    assert np.array_equal(c.v_limit_mask, phase & ~zone)
+    assert (c.vmin_pu[c.v_limit_mask] > 0).all()
+    pairs_in_zone = st.bounded_pairs[zone[st.bounded_pairs[:, 0]]]
+    assert pairs_in_zone.size
+    assert (pairs_in_zone[:, 1] != GROUND).all()
+    assert zone[pairs_in_zone[:, 1]].all()
 
 
 # ------------------------------------------------------------------------------ selection
@@ -399,12 +482,33 @@ def test_splits_select_the_scenarios(pf_root: Path, tmp_path: Path) -> None:
     if failed:
         with pytest.raises(ValueError, match="without a pf label"):
             FactorGraphDataset(pf_root, scenario_ids=failed[:1])
+    first = [int(everything.scenario_ids[0])]
+    with pytest.raises(ValueError, match="not both"):
+        FactorGraphDataset(pf_root, scenario_ids=first, split="train")
+    with pytest.raises(ValueError, match="not both"):
+        FactorGraphDataset(pf_root, scenario_ids=first, splits=table)
     with pytest.raises(ValueError, match="split must be one of"):
         FactorGraphDataset(pf_root, split="dev")
     with pytest.raises(ValueError, match="no OPF labels"):
         FactorGraphDataset(pf_root, task="opf")
     with pytest.raises(ValueError, match="task must be"):
         FactorGraphDataset(pf_root, task="se")  # type: ignore[arg-type]
+
+
+def test_loading_a_scenario_without_a_power_flow_says_so(
+    monkeypatch: pytest.MonkeyPatch, pf_root: Path
+) -> None:
+    """``load`` of a scenario whose power flow did not converge names its ``pf_status`` (the
+    selection never holds one; ``load`` takes any id)."""
+    ds = FactorGraphDataset(pf_root)
+    sid = int(ds.scenario_ids[1])
+    meta = ds.reader.meta
+    status = pc.if_else(pc.equal(meta["scenario_id"], sid), "diverged", meta["pf_status"])
+    failed = meta.set_column(meta.schema.get_field_index("pf_status"), "pf_status", status)
+    monkeypatch.setattr(ds.reader, "meta", failed)
+    with pytest.raises(ValueError, match=rf"pf_status\): \[\({sid}, 'diverged'\)\]"):
+        ds.load([int(ds.scenario_ids[0]), sid])
+    assert ds.load([int(ds.scenario_ids[0])])[0].scenario_id == ds.scenario_ids[0]
 
 
 def test_a_power_base_override_scales_every_array(
@@ -445,6 +549,12 @@ def test_the_bus_graph_reindexes_four_wire_networks(pf_graphs: list[FactorGraph]
         assert v.shape == (n_bus, 4, 2)
         assert np.array_equal(bus.scatter(v), g.v_pf_pu)
         assert not v[~bus.mask].any()
+        with pytest.raises(ValueError, match="gather: expected"):
+            bus.gather(g.v_pf_pu[1:])
+        with pytest.raises(ValueError, match="scatter: expected"):
+            bus.scatter(v[1:])
+        with pytest.raises(ValueError, match="scatter: expected"):
+            bus.scatter(g.v_pf_pu)
         y = np.zeros((st.n_nodes, st.n_nodes), dtype=complex)
         m = bus.mask
         for b in range(n_bus):
@@ -596,6 +706,39 @@ def test_the_hetero_data_holds_the_arrays(
     assert wrapped[1][0].scenario_id.tolist() == [int(opf.scenario_ids[1])]
 
 
+def same_hetero_data(a: FakeHeteroData, b: FakeHeteroData) -> None:
+    assert a.stores.keys() == b.stores.keys()
+    for key in a.stores:
+        assert vars(a.stores[key]).keys() == vars(b.stores[key]).keys()
+        for name, value in vars(a.stores[key]).items():
+            assert np.array_equal(value, getattr(b.stores[key], name)), (key, name)
+    assert vars(a).keys() == vars(b).keys()
+    for name, value in vars(a).items():
+        if name != "stores":
+            assert np.array_equal(value, getattr(b, name)), name
+
+
+def test_a_loader_batch_is_one_load(
+    monkeypatch: pytest.MonkeyPatch, pf: FactorGraphDataset
+) -> None:
+    """``__getitems__`` (PyTorch's batch hook) reads a batch with one ``load`` and gives what
+    ``__getitem__`` gives item by item."""
+    from gridfm_datakit_distr.views.torch_graph import TorchFactorGraphDataset
+
+    fake_torch(monkeypatch)
+    wrapped = TorchFactorGraphDataset(pf, dtype="float64", transform=lambda d: d)
+    indices = [5, 0, len(pf) - 1, 3, -2]
+    one_by_one = [wrapped[i] for i in indices]
+    calls: list[list[int]] = []
+    load = pf.load
+    monkeypatch.setattr(pf, "load", lambda ids: calls.append(list(ids)) or load(ids))
+    batch = wrapped.__getitems__(indices)
+    assert calls == [[int(pf.scenario_ids[i]) for i in indices]]
+    assert len(batch) == len(one_by_one)
+    for a, b in zip(batch, one_by_one, strict=True):
+        same_hetero_data(a, b)
+
+
 def test_without_torch_the_conversion_names_the_install(
     monkeypatch: pytest.MonkeyPatch, pf: FactorGraphDataset
 ) -> None:
@@ -610,10 +753,10 @@ def test_without_torch_the_conversion_names_the_install(
 
 
 def test_pyg_batches_offset_every_index(
-    pf: FactorGraphDataset, pf_graphs: list[FactorGraph]
+    monkeypatch: pytest.MonkeyPatch, pf: FactorGraphDataset, pf_graphs: list[FactorGraph]
 ) -> None:
     """With PyG installed: each graph validates, a batch of two offsets every edge type's indices,
-    and PyG's loader batches the dataset."""
+    and PyG's loader batches the dataset, one ``load`` per batch (``__getitems__``)."""
     pytest.importorskip("torch_geometric")
     from torch_geometric.data import Batch
     from torch_geometric.loader import DataLoader
@@ -629,10 +772,19 @@ def test_pyg_batches_offset_every_index(
         src, _, dst = key
         tail = batch[key].edge_index[:, -index.shape[1] :].numpy() if index.size else index
         assert np.array_equal(tail, index + np.array([[n_a[src]], [n_a[dst]]]))
+    calls: list[list[int]] = []
+    load = pf.load
+    monkeypatch.setattr(pf, "load", lambda ids: calls.append(list(ids)) or load(ids))
     loader = DataLoader(TorchFactorGraphDataset(pf), batch_size=8)
     first = next(iter(loader))
+    assert calls == [pf.scenario_ids[:8].tolist()]
     assert first.scenario_id.tolist() == pf.scenario_ids[:8].tolist()
     assert first["conductor"].y.shape == (sum(g.static.n_nodes for g in pf_graphs[:8]), 2)
+    expected = Batch.from_data_list([to_hetero_data(g) for g in pf_graphs[:8]])
+    for key in (*fg.edges(a), "conductor"):
+        for name in ("edge_index", "edge_attr", "x", "y"):
+            if hasattr(expected[key], name):
+                assert (getattr(first[key], name) == getattr(expected[key], name)).all()
 
 
 def test_the_adapter_imports_no_engine_casadi_or_torch() -> None:

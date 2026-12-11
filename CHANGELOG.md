@@ -20,6 +20,9 @@ All notable changes to this project are documented in this file. The format is b
   (`denormalize_opf_dispatch`). `views/bus_graph.py` projects a network of phases a, b, c and
   n onto 4 x 4 bus blocks. `views/torch_graph.py` converts to PyTorch Geometric `HeteroData`,
   importing PyTorch only when a conversion runs: neither PyTorch nor PyG is a dependency.
+  `TorchFactorGraphDataset.__getitems__` reads a loader batch with one `load`. Device kinds
+  (`pv`, `wind`, `bess`, `dg`) come from `variants/variants.perturbation`, so a generator of the
+  network's own files is `generator` whatever its name.
   `DatasetReader.model_at(variant_id, state_id)` gives the model at a network state by ids.
   Manual page `docs/manual/factor_graph.md`.
 

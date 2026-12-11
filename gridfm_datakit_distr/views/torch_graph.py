@@ -17,7 +17,8 @@ PyG's batching offsets all of them. Labels:
   ``objective``, ``source_p_pu``, ``source_c1_pu``, ``source_c2_pu``.
 
 :class:`TorchFactorGraphDataset` is a map-style dataset of them (``torch.utils.data.DataLoader``
-and ``torch_geometric.loader.DataLoader`` take it).
+and ``torch_geometric.loader.DataLoader`` take it); its ``__getitems__`` reads a batch's
+scenarios at once.
 
 Back to the evaluation: a prediction per device ``(D,)`` of one graph, gathered at
 ``FactorGraph.opf.unit_device``, goes to :func:`~gridfm_datakit_distr.views.factor_graph.
@@ -28,6 +29,7 @@ factor_graph.denormalize_v`.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -118,5 +120,15 @@ class TorchFactorGraphDataset:
         return len(self.graphs)
 
     def __getitem__(self, i: int) -> Any:
-        data = to_hetero_data(self.graphs[i], dtype=self.dtype)
+        return self._convert(self.graphs[i])
+
+    def __getitems__(self, indices: Sequence[int]) -> list[Any]:
+        """The items ``indices`` from one :meth:`~gridfm_datakit_distr.views.factor_graph.
+        FactorGraphDataset.load` (one read of each table): the batch hook PyTorch's
+        ``DataLoader`` (and PyG's) calls in place of ``__getitem__`` per item."""
+        ids = [int(self.graphs.scenario_ids[i]) for i in indices]
+        return [self._convert(g) for g in self.graphs.load(ids)]
+
+    def _convert(self, graph: FactorGraph) -> Any:
+        data = to_hetero_data(graph, dtype=self.dtype)
         return data if self.transform is None else self.transform(data)

@@ -24,10 +24,11 @@ network has one power base ``S_b`` (VA): ``s_base_va`` if given, else the config
     v_i = V_i / V_b,i    s = S / S_b    i_i = I_i V_b,i / S_b    y_ij = Y_ij V_b,i V_b,j / S_b
 
 so that ``i = y v`` and ``s_i = v_i conj(i_i)`` hold in per unit as in SI (``Y_state``, ``Yprim``
-and ``Y_s`` alike; a Yprim position on ground takes the base of the element's first position on a
-node). Costs follow the powers: ``c1_pu = c1 S_b``, ``c2_pu = c2 S_b²``, so the objective keeps
-its value. Every map is a scaling by a nonzero factor: :func:`denormalize_v` and
-:func:`denormalize_opf_dispatch` invert them to float64 round-off, into the inputs of
+and ``Y_s`` alike; a Yprim position on ground takes the base of its terminal's first position on a
+node, so each winding of a transformer keeps its own scale). Costs follow the powers:
+``c1_pu = c1 S_b``, ``c2_pu = c2 S_b²``, so the objective keeps its value. Every map is a
+scaling by a nonzero factor: :func:`denormalize_v` and :func:`denormalize_opf_dispatch` invert
+them to float64 round-off, into the inputs of
 :func:`~gridfm_datakit_distr.evaluation.evaluate_pf_scenario` and
 :func:`~gridfm_datakit_distr.evaluation.evaluate_opf_scenario`.
 
@@ -43,6 +44,7 @@ of each ``(variant_id, state_id)``, which the scenarios sharing it share.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,6 +74,7 @@ from gridfm_datakit_distr.evaluation.splits import (
 from gridfm_datakit_distr.io.model_parquet import NODES
 from gridfm_datakit_distr.io.reader import (
     NODE_COLUMNS,
+    VARIANTS,
     DatasetReader,
     ScenarioData,
     VariantData,
@@ -82,14 +85,14 @@ from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
 from gridfm_datakit_distr.model.source import scenario_e, vsource_of
-from gridfm_datakit_distr.opf.support import (
-    BESS_UNIT,
-    DG_UNIT,
-    LABEL_STATUSES,
-    PV_UNIT,
-    WIND_UNIT,
-    vpn_bounds,
+from gridfm_datakit_distr.model.units import (
+    BESS_PREFIX,
+    DG_PREFIX,
+    PV_PREFIX,
+    WIND_PREFIX,
+    generator_name,
 )
+from gridfm_datakit_distr.opf.support import LABEL_STATUSES, vpn_bounds
 from gridfm_datakit_distr.views.stored import PosSeqSettings
 
 FloatArray = NDArray[np.float64]
@@ -101,12 +104,17 @@ G = TypeVar("G", bound=np.generic)
 CONDUCTOR_CLASSES = ("a", "b", "c", "n", "s1", "s2")
 PD_ELEMENT_CLASSES = ("line", "switch", "transformer", "capacitor", "reactor")
 DEVICE_KINDS = ("load", "pv", "wind", "bess", "dg", "generator", "vsource")
-"""``generator``: a generator the variants did not place (none in the OPF's scope)."""
+"""``pv``, ``wind``, ``bess``, ``dg``: the units the variant placed (its ``perturbation``,
+:func:`placed_units`); ``generator``: a generator of the network's own files, whatever its name
+(none in the OPF's scope)."""
 CONNECTIONS = ("wye_g", "wye_n", "delta", "p2p", "source")
 OPF_KINDS = ("pv", "wind", "dg")
 """The OPF's controls, in its order (``opf/opf_der``)."""
 CONSTANT_POWER = (0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
 """ZIP weights of a constant-power unit."""
+META_COLUMNS = ("variant_id", "state_id", "pf_status", "source_v_pu", "source_u2",
+                "source_u2_angle_rad")  # fmt: skip
+"""The ``scenarios/scenario_meta`` columns :meth:`FactorGraphDataset.load` reads."""
 DEFAULT_CACHE_SIZE = 64
 """``(variant_id, state_id)`` whose arrays a :class:`FactorGraphDataset` keeps."""
 
@@ -117,9 +125,9 @@ CONDUCTOR_FEATURES = (
 )  # fmt: skip
 """Columns of :func:`node_features` ``["conductor"]``: ``nominal_ratio`` is
 ``kv_nominal_ln / kv_base_ln``; ``vmin_pu``, ``vmax_pu`` the voltage limits of a phase node to its
-neutral in per unit of its base (0 on a neutral: :attr:`Conductors.v_limit_mask`); ``e_s`` the
-scenario's ideal source voltage and ``y_s`` the diagonal of the source admittance (0 off the
-source)."""
+neutral in per unit of its base (0 on a neutral and on a ``ground_by_convention`` node:
+:attr:`Conductors.v_limit_mask`); ``e_s`` the scenario's ideal source voltage and ``y_s`` the
+diagonal of the source admittance (0 off the source)."""
 PD_ELEMENT_FEATURES = (
     *(f"is_{c}" for c in PD_ELEMENT_CLASSES),
     "n_terminals", "n_conductors", "is_tap_dependent", "has_rating_a", "rating_a_pu",
@@ -178,7 +186,9 @@ class Conductors:
     vmin_pu: FloatArray
     vmax_pu: FloatArray
     """``networks.voltage_limits`` of a phase node to its neutral, per unit of its base
-    (``limit · kv_nominal_ln / kv_base_ln``); 0 on a neutral."""
+    (``limit · kv_nominal_ln / kv_base_ln``); 0 off :attr:`v_limit_mask` (a neutral, or a node
+    whose voltage to ground is a convention: its zone's limits are on
+    :attr:`FactorGraphStatic.bounded_pairs`)."""
 
     @property
     def v_label_mask(self) -> NDArray[np.bool_]:
@@ -187,8 +197,10 @@ class Conductors:
 
     @property
     def v_limit_mask(self) -> NDArray[np.bool_]:
-        """Phase nodes (every conductor but ``n``): those :attr:`vmin_pu`, :attr:`vmax_pu` bound."""
-        return np.asarray(self.conductor != CONDUCTOR_CLASSES.index("n"), dtype=bool)
+        """The nodes :attr:`vmin_pu`, :attr:`vmax_pu` bound: phase nodes (every conductor but
+        ``n``) not :attr:`ground_by_convention`."""
+        phase = self.conductor != CONDUCTOR_CLASSES.index("n")
+        return np.asarray(phase & ~self.ground_by_convention, dtype=bool)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -217,7 +229,8 @@ class PDElements:
     position_node: IntArray
     """The node, :data:`~gridfm_datakit_distr.model.electrical.GROUND` (-1) on ground."""
     position_base_v: FloatArray
-    """The position's voltage base (V): its node's, on ground the element's first node's."""
+    """The position's voltage base (V): its node's; on ground, the first node's of its terminal
+    (the element's first node's if the whole terminal is on ground)."""
     yprim_row: IntArray
     yprim_col: IntArray
     yprim_pu: ComplexArray
@@ -517,8 +530,8 @@ def edges(graph: FactorGraph) -> dict[EdgeType, tuple[IntArray, FloatArray]]:
     y = st.y_state_pu.tocoo()
     grounded = dev.branch_q == GROUND
     src = st.source_nodes
-    k = src.size
-    y_s = st.y_s_pu.ravel()
+    s_row, s_col = np.nonzero(st.y_s_pu)
+    y_s = st.y_s_pu[s_row, s_col]
     bp, bq = st.bounded_pairs[:, 0], st.bounded_pairs[:, 1]
     to_ground = bq == GROUND
     return {
@@ -545,7 +558,7 @@ def edges(graph: FactorGraph) -> dict[EdgeType, tuple[IntArray, FloatArray]]:
             np.column_stack([y.data.real, y.data.imag]).astype(np.float64),
         ),
         Y_SOURCE: (
-            np.stack([np.repeat(src, k), np.tile(src, k)]).astype(np.int64),
+            np.stack([src[s_row], src[s_col]]).astype(np.int64),
             np.column_stack([y_s.real, y_s.imag]).astype(np.float64),
         ),
         BOUNDED_PAIR: (
@@ -573,7 +586,7 @@ def _conductors(
     conductor = np.array([CONDUCTOR_CLASSES.index(n.conductor) for n in model.nodes], np.int64)
     kv = np.array([n.kv_base_ln for n in model.nodes], dtype=np.float64)
     ratio = np.array([n.nominal_v_ln / n.base_v_ln for n in model.nodes], dtype=np.float64)
-    phase = conductor != CONDUCTOR_CLASSES.index("n")
+    bounded = (conductor != CONDUCTOR_CLASSES.index("n")) & ~convention
     return Conductors(
         bus_idx=bus_idx,
         bus_names=tuple(buses),
@@ -583,20 +596,32 @@ def _conductors(
         is_source=np.array([n.is_source for n in model.nodes], dtype=bool),
         is_grounded=np.array([n.is_grounded for n in model.nodes], dtype=bool),
         ground_by_convention=convention,
-        vmin_pu=np.where(phase, vmin_pu * ratio, 0.0),
-        vmax_pu=np.where(phase, vmax_pu * ratio, 0.0),
+        vmin_pu=np.where(bounded, vmin_pu * ratio, 0.0),
+        vmax_pu=np.where(bounded, vmax_pu * ratio, 0.0),
     )
 
 
-def _kind(element_class: str, name: str) -> str:
+PLACED = (("pv", "pv_kwp", PV_PREFIX), ("wind", "wind_kw", WIND_PREFIX),
+          ("bess", "storage_kw", BESS_PREFIX), ("dg", "dg_kw", DG_PREFIX))  # fmt: skip
+"""Kind, ``perturbation`` key and name prefix of the units the variants place."""
+
+
+def placed_units(perturbation: str | None) -> dict[str, str]:
+    """Lower-case element name -> kind of each unit a variant's ``perturbation`` (the JSON of
+    ``variants/variants``) placed: a generator of the network's own files is none of them, whatever
+    its name."""
+    data = json.loads(perturbation) if perturbation else {}
+    return {
+        generator_name(prefix, load).lower(): kind
+        for kind, key, prefix in PLACED
+        for load in data.get(key, {})
+    }
+
+
+def _kind(element_class: str, name: str, placed: dict[str, str]) -> str:
     if element_class in ("load", "vsource"):
         return element_class
-    lower = name.lower()
-    for kind, prefix in (("pv", PV_UNIT), ("wind", WIND_UNIT), ("bess", BESS_UNIT),
-                         ("dg", DG_UNIT)):  # fmt: skip
-        if lower.startswith(prefix):
-            return kind
-    return "generator"
+    return placed.get(name.lower(), "generator")
 
 
 def _connection(model: ElectricalModel, branches: list[tuple[int, int]]) -> str:
@@ -614,7 +639,7 @@ def _connection(model: ElectricalModel, branches: list[tuple[int, int]]) -> str:
     raise ValueError(f"{model.variant_id}: branches {branches} of no known connection")
 
 
-def _devices(variant: VariantData) -> Devices:
+def _devices(variant: VariantData, placed: dict[str, str]) -> Devices:
     model, base = variant.model, variant.base_v
     units = sorted(variant.branches)
     vsource = vsource_of(model)
@@ -629,7 +654,7 @@ def _devices(variant: VariantData) -> Devices:
             raise ValueError(f"{variant.variant_id}: {e.name} spans nodes of different bases")
         connection = _connection(model, br)
         names.append(e.name)
-        kinds.append(DEVICE_KINDS.index(_kind(e.element_class, e.name)))
+        kinds.append(DEVICE_KINDS.index(_kind(e.element_class, e.name, placed)))
         connections.append(CONNECTIONS.index(connection))
         n_branches.append(len(br))
         z = variant.zip.get(idx)
@@ -699,7 +724,13 @@ def _pd_elements(model: ElectricalModel, base_v: FloatArray, s_base: float) -> P
         if not on.any():
             raise ValueError(f"{model.variant_id}: {e.name} has no position on a node")
         ref[k] = base_v[local[on][0]]
-        b = np.where(on, base_v[np.maximum(local, 0)], ref[k])
+        # a position on ground: the base of its terminal's first position on a node (a winding
+        # keeps its own scale), the element's if the whole terminal is on ground
+        grid = base_v[np.maximum(local, 0)].reshape(-1, e.n_conductors)
+        on_t = on.reshape(grid.shape)
+        first_on = grid[np.arange(grid.shape[0]), on_t.argmax(axis=1)]
+        fill = np.where(on_t.any(axis=1), first_on, ref[k])
+        b = np.asarray(np.where(on_t, grid, fill[:, None]).ravel(), dtype=np.float64)
         y = e.yprim
         assert y is not None  # pd_elements checked it
         r, c = np.nonzero(y)
@@ -793,12 +824,12 @@ class FactorGraphDataset:
     (``pf``: a converged power flow; ``opf``: ``opf_status`` in ``LABEL_STATUSES``, with the PF
     label too).
 
-    Selection: ``scenario_ids``; else the rows of ``splits`` (a :data:`~gridfm_datakit_distr.
-    evaluation.splits.SPLIT_SCHEMA` table or the path of one, :func:`~gridfm_datakit_distr.
-    evaluation.write_splits`), those of ``split`` if given; else, with ``split`` alone, that split
-    of ``make_splits(root, task=task)`` (``in_distribution``); else every labelled scenario.
-    ``ValueError`` if a selected scenario has no label of ``task``. Scenarios are held in
-    ``scenario_id`` order, which groups them by network, variant and chunk.
+    Selection: ``scenario_ids`` (``ValueError`` with ``split`` or ``splits``); else the rows of
+    ``splits`` (a :data:`~gridfm_datakit_distr.evaluation.splits.SPLIT_SCHEMA` table or the path of
+    one, :func:`~gridfm_datakit_distr.evaluation.write_splits`), those of ``split`` if given; else,
+    with ``split`` alone, that split of ``make_splits(root, task=task)`` (``in_distribution``);
+    else every labelled scenario. ``ValueError`` if a selected scenario has no label of ``task``.
+    Scenarios are held in ``scenario_id`` order, which groups them by network, variant and chunk.
 
     ``s_base_va`` overrides the power base of every network. The arrays of the
     ``cache_size`` most recent ``(variant_id, state_id)`` are kept."""
@@ -827,6 +858,10 @@ class FactorGraphDataset:
         catalog = pq.read_table(root / "catalog" / "networks.parquet",
                                 columns=["network_id", "s_base_va"]).to_pydict()  # fmt: skip
         self._catalog_s_base = dict(zip(catalog["network_id"], catalog["s_base_va"], strict=True))
+        # scenario_id -> row of reader.meta, by binary search: load() takes its rows alone
+        sids = np.asarray(reader.meta.column("scenario_id").to_numpy(), dtype=np.int64)
+        self._meta_order = np.argsort(sids, kind="stable")
+        self._meta_sids = sids[self._meta_order]
         self.scenario_ids: IntArray = self._select(split, splits, scenario_ids)
         self._variants: BoundedCache[str, _VariantArrays] = BoundedCache(cache_size)
         self._states: BoundedCache[tuple[str, str], FactorGraphStatic] = BoundedCache(cache_size)
@@ -846,6 +881,8 @@ class FactorGraphDataset:
     def _select(
         self, split: str | None, splits: pa.Table | Path | None, ids: Sequence[int] | None
     ) -> IntArray:
+        if ids is not None and (split is not None or splits is not None):
+            raise ValueError("give scenario_ids, or split and/or splits, not both")
         labelled = self._labelled()
         if split is not None and split not in SPLITS:
             raise ValueError(f"split must be one of {SPLITS}, not {split!r}")
@@ -913,10 +950,13 @@ class FactorGraphDataset:
             raise ValueError(f"{variant_id}: {convention.num_rows} rows in {NODES}, "
                              f"{variant.model.n_nodes} nodes")  # fmt: skip
         gbc = np.asarray(convention.column("ground_by_convention").to_numpy(), dtype=bool)
+        row = pq.read_table(self.root / VARIANTS / f"part-{variant.part_key}.parquet",
+                            columns=["variant_id", "perturbation"]).to_pydict()  # fmt: skip
+        perturbation = dict(zip(row["variant_id"], row["perturbation"], strict=True))[variant_id]
         return _VariantArrays(
             variant=variant,
             conductors=_conductors(variant.model, gbc, self.vmin_pu, self.vmax_pu),
-            devices=_devices(variant),
+            devices=_devices(variant, placed_units(perturbation)),
         )
 
     def _build(self, variant_id: str, state_id: str) -> FactorGraphStatic:
@@ -956,12 +996,19 @@ class FactorGraphDataset:
         if not ids:
             return []
         reader, opf = self.reader, self.task == "opf"
-        meta = reader.meta.filter(pc.is_in(reader.meta["scenario_id"], pa.array(ids, pa.int64())))
-        m = meta.to_pydict()
-        row = {sid: n for n, sid in enumerate(m["scenario_id"])}
-        unknown = [sid for sid in ids if sid not in row]
-        if unknown:
-            raise ValueError(f"{self.root}: not scenarios of the dataset: {unknown[:5]}")
+        want = np.asarray(ids, dtype=np.int64)
+        at = np.searchsorted(self._meta_sids, want)
+        hit = at < self._meta_sids.size
+        hit[hit] = self._meta_sids[at[hit]] == want[hit]
+        unknown = want[~hit]
+        if unknown.size:
+            raise ValueError(f"{self.root}: not scenarios of the dataset: {unknown[:5].tolist()}")
+        m = reader.meta.select(list(META_COLUMNS)).take(self._meta_order[at]).to_pydict()
+        not_converged = [(sid, s) for sid, s in zip(ids, m["pf_status"], strict=True)
+                         if s != PF_LABEL_STATUS]  # fmt: skip
+        if not_converged:
+            raise ValueError(f"{self.root}: scenarios without a power-flow label (scenario_id, "
+                             f"pf_status): {not_converged[:5]}")  # fmt: skip
         unit = ["scenario_id", "element_idx", "p_w", "q_var"]
         loads = _Rows(reader.rows("scenarios/loads", ids, unit))
         der = _Rows(reader.rows("scenarios/der", ids, [*unit, "p_avail_w", "s_rated_va"]))
@@ -974,8 +1021,7 @@ class FactorGraphDataset:
             opf_der = _Rows(reader.rows("opf/opf_der", ids))
             opf_nodes = _Rows(reader.rows("opf/opf_node_results", ids, NODE_COLUMNS))
         out = []
-        for sid in ids:
-            n = row[sid]
+        for n, sid in enumerate(ids):
             state = m["state_id"][n]
             if state is None or m["source_v_pu"][n] is None:
                 raise ValueError(f"scenario {sid} has no network state or source voltage")
