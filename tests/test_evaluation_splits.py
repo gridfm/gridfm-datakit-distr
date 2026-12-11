@@ -318,7 +318,9 @@ def cli(*args: str | Path) -> Any:
 
     from gridfm_datakit_distr.cli import app
 
-    return CliRunner().invoke(app, ["splits", *map(str, args)])
+    return CliRunner(env={"NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": ""}).invoke(
+        app, ["splits", *map(str, args)]
+    )
 
 
 CLI_CASES: list[tuple[list[str], dict[str, Any]]] = [  # options -> make_splits keywords
