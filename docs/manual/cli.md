@@ -161,10 +161,11 @@ rai:dataCollectionTimeframe: ['2026-01-01', '2026-02-01']   # quoted: text, not 
 Exit 2 if the file is missing or does not parse, or for an unknown key (a key without its prefix
 among them) or a value that is not text, every bad entry named. Whether a field takes one value or
 several is left to `--validate` (mlcroissant warns about a list for a one-value field). mlcroissant
-1.x reads two fields under other names than the specification's (`rai:dataCollectionTimeFrame`,
-`rai:dataDataManipulationProtocol`): the specification's `rai:dataCollectionTimeframe` and
-`rai:dataManipulationProtocol` are written as given and pass validation, but mlcroissant does not
-read them. In Python: `io.croissant.write_croissant(dataset, rai=fields)`.
+1.x reads two fields under other names than the specification's `rai:dataCollectionTimeframe` and
+`rai:dataManipulationProtocol`: `rai:dataCollectionTimeFrame` and
+`rai:dataDataManipulationProtocol`. Both spellings are accepted and written as given; either
+passes validation, but mlcroissant reads only its own. In Python:
+`io.croissant.write_croissant(dataset, rai=fields)`.
 
 `--validate` also validates it with mlcroissant, which needs the `croissant` extra
 ([Installation](../installation.md#optional-extras)). Exit 2 if the extra is missing, 1 if the

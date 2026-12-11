@@ -297,7 +297,9 @@ def test_every_rai_field_passes_the_official_validator(dataset: Path, tmp_path: 
     """Each RAI field set by the publisher, a list where the specification allows several."""
     mlc = pytest.importorskip("mlcroissant")
     rai: dict[str, Any] = {key: f"Text of {key}." for key in RAI_FIELDS}
-    rai.update({"rai:dataCollectionTimeframe": ["2026-01-01", "2026-02-01"], **RAI})
+    timeframe = ["2026-01-01", "2026-02-01"]
+    rai.update({"rai:dataCollectionTimeframe": timeframe, "rai:dataCollectionTimeFrame": timeframe})
+    rai.update(RAI)
     out = tmp_path / "all"
     shutil.copytree(dataset, out)
     path = write_croissant(out, rai=rai)
@@ -306,6 +308,9 @@ def test_every_rai_field_passes_the_official_validator(dataset: Path, tmp_path: 
     assert metadata.data_biases == [RAI["rai:dataBiases"]]
     assert metadata.data_use_cases == RAI["rai:dataUseCases"]
     assert metadata.data_limitations == [RAI["rai:dataLimitations"]]
+    manipulation = rai["rai:dataDataManipulationProtocol"]
+    assert metadata.data_manipulation_protocol == manipulation  # mlcroissant's spelling
+    assert [d.date().isoformat() for d in metadata.data_collection_timeframe] == timeframe
     generated = mlc.Dataset(jsonld=str(write_croissant(dataset))).metadata
     assert generated.data_limitations == croissant(dataset)["rai:dataLimitations"]
 

@@ -89,9 +89,12 @@ RAI_FIELDS = (
     "rai:annotationsPerItem",
     "rai:annotatorDemographics",
     "rai:machineAnnotationTools",
+    "rai:dataCollectionTimeFrame",
+    "rai:dataDataManipulationProtocol",
 )
-"""The properties of the Croissant RAI 1.0 specification (its property table): the keys a
-publisher's ``rai`` fields may set."""
+"""The properties of the Croissant RAI 1.0 specification (its property table), and the two that
+mlcroissant 1.x reads under other names (the last two): the keys a publisher's ``rai`` fields may
+set."""
 RAI_PLACEHOLDERS = (
     "rai:dataCollectionMissingData",
     "rai:dataCollectionRawData",
