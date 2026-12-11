@@ -4,16 +4,18 @@
 partitioned table (``<table>/*.parquet``), one file object with its SHA-256 per single-file table,
 one record set per table with the columns its files store (``io/schema.py`` for this schema
 version; a list column is a repeated field), licences and citations from ``catalog/networks``, and
-the Responsible-AI fields: those this generator
-knows (how the data were made), the others as placeholders for the publisher. Nothing in it
-depends on the date or the machine, so it is the same for the same dataset. Validation
-(``validate``) needs the optional ``mlcroissant``.
+the Responsible-AI (RAI) fields: those this generator knows from the resolved config (how the data
+were made, its known limitations: those of the dataset card), the others as placeholders for the
+publisher, who may set any RAI field (``rai``). Nothing in it depends on the date or the machine,
+so it is the same for the same dataset and fields. Validation (``validate``) needs the optional
+``mlcroissant``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.card import can_be_positive, known_limitations
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 
 CONFORMS_TO = "http://mlcommons.org/croissant/1.0"
@@ -65,25 +68,117 @@ CONTEXT: dict[str, Any] = {
 """The Croissant 1.0 context (as in the specification and mlcroissant's ``make_context``)."""
 PARQUET = "application/x-parquet"
 PLACEHOLDER = "To be completed by the publisher before release."
-RAI_KNOWN = {
-    "rai:dataCollection": (
-        "Simulated. Published distribution network models (see catalog/networks: source, "
-        "licence, citation, checksum) are perturbed into variants and solved in OpenDSS for "
-        "sampled loads, rooftop PV and source voltages (gridfm-datakit-distr)."
-    ),
-    "rai:dataCollectionType": "Simulation",
-}
+RAI_FIELDS = (
+    "rai:dataCollection",
+    "rai:dataCollectionType",
+    "rai:dataCollectionMissingData",
+    "rai:dataCollectionRawData",
+    "rai:dataCollectionTimeframe",
+    "rai:dataImputationProtocol",
+    "rai:dataManipulationProtocol",
+    "rai:dataPreprocessingProtocol",
+    "rai:dataAnnotationProtocol",
+    "rai:dataAnnotationPlatform",
+    "rai:dataAnnotationAnalysis",
+    "rai:dataReleaseMaintenancePlan",
+    "rai:personalSensitiveInformation",
+    "rai:dataSocialImpact",
+    "rai:dataBiases",
+    "rai:dataLimitations",
+    "rai:dataUseCases",
+    "rai:annotationsPerItem",
+    "rai:annotatorDemographics",
+    "rai:machineAnnotationTools",
+)
+"""The properties of the Croissant RAI 1.0 specification (its property table): the keys a
+publisher's ``rai`` fields may set."""
 RAI_PLACEHOLDERS = (
     "rai:dataCollectionMissingData",
     "rai:dataCollectionRawData",
     "rai:dataPreprocessingProtocol",
     "rai:dataBiases",
     "rai:dataUseCases",
-    "rai:dataLimitations",
     "rai:dataSocialImpact",
     "rai:personalSensitiveInformation",
     "rai:dataReleaseMaintenancePlan",
 )
+"""RAI fields only the publisher knows: :data:`PLACEHOLDER` unless ``rai`` sets them."""
+
+
+def check_rai(rai: object) -> dict[str, str | list[str]]:
+    """``rai`` as RAI fields: a mapping of properties of :data:`RAI_FIELDS`, ``rai:`` prefix
+    included, each to a non-empty string or a non-empty list of them; :class:`ValueError` naming
+    every bad entry otherwise. Whether a property takes several values is left to ``validate``."""
+    if not isinstance(rai, Mapping):
+        raise ValueError(f"expected a mapping of rai:* fields, got {type(rai).__name__}")
+    problems = []
+    for key, value in rai.items():
+        if key not in RAI_FIELDS:
+            hint = f" (did you mean 'rai:{key}'?)" if f"rai:{key}" in RAI_FIELDS else ""
+            problems.append(f"{key!r} is not a Croissant RAI field{hint}")
+        elif not (_text(value) or (isinstance(value, list) and value and all(map(_text, value)))):
+            problems.append(f"{key}: expected a non-empty string or a list of them, got {value!r}")
+    if problems:
+        raise ValueError("; ".join(problems))
+    return dict(rai)
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _collection(config: Mapping[str, Any], catalog: Sequence[Mapping[str, Any]]) -> str:
+    """``rai:dataCollection``: how the data were made, from the resolved config (a key the config
+    of an earlier version lacks counts as its default)."""
+    local = [n["source"] == "local" for n in catalog]
+    models = [
+        *(["published distribution network models"] if not all(local) else []),
+        *(["users' own OpenDSS circuits"] if any(local) else []),
+    ]
+    variants, loads, pv = config["variants"], config["loads"], config.get("pv") or {}
+    own = loads["provider"] == "network_loadshapes"
+    profiles = "the networks' loadshapes" if own else "synthetic profiles"
+    inputs = [
+        f"loads from {profiles}"
+        + (" with ZIP voltage dependence" if loads.get("zip") is not None else "")
+    ]
+    if can_be_positive(pv.get("penetration", 1.0)):
+        controls = [
+            *(["volt-var"] if (pv.get("reactive") or {}).get("mode") == "volt_var" else []),
+            *(["volt-watt"] if pv.get("volt_watt") is not None else []),
+            *(["voltage trips"] if pv.get("trip") is not None else []),
+        ]
+        inputs.append(
+            "rooftop PV on a synthetic clear sky"
+            + (f" ({', '.join(controls)})" if controls else "")
+        )
+    wind = config.get("wind")
+    if wind is not None and can_be_positive(wind["penetration"]):
+        inputs.append("small wind turbines")
+    if config.get("storage") is not None:
+        inputs.append("battery storage at drawn set-points")
+    if config.get("dg") is not None:
+        inputs.append("dispatchable generators")
+    scenarios = config["scenarios"]
+    unbalance = can_be_positive(scenarios.get("source_unbalance", 0.0))
+    inputs.append("source voltages" + (" with a negative sequence" if unbalance else ""))
+    inputs.append(f"regulator and capacitor controls ({scenarios['controls']['mode']})")
+    what = " and ".join(models)
+    text = (
+        f"Simulated with gridfm-datakit-distr and OpenDSS. {what[0].upper()}{what[1:]} "
+        "(catalog/networks: source, licence, citation, checksum) are perturbed into "
+        f"{variants['n_variants']} variant(s) each"
+        + (", topology changes included," if variants.get("topology") is not None else "")
+        + " and solved by three-phase unbalanced power flow for sampled scenarios: "
+        + "; ".join(inputs)
+        + "."
+    )
+    if config.get("opf") is not None:
+        text += (
+            " OPF labels: the minimum-cost unbalanced AC OPF of each scenario, solved with Ipopt "
+            "and verified in OpenDSS."
+        )
+    return text
 
 
 def _data_type(t: pa.DataType) -> str:
@@ -126,8 +221,10 @@ def _license(text: str) -> str:
     return text
 
 
-def croissant(root: Path) -> dict[str, Any]:
-    """The Croissant metadata of the dataset in ``root``."""
+def croissant(root: Path, *, rai: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The Croissant metadata of the dataset in ``root``; the RAI fields ``rai``
+    (:func:`check_rai`) replace those generated and the placeholders."""
+    fields = check_rai(rai or {})
     manifest = Manifest.load(root)
     config = manifest.config
     catalog = pq.read_table(root / "catalog" / "networks.parquet").to_pylist()
@@ -187,16 +284,20 @@ def croissant(root: Path) -> dict[str, Any]:
         "keywords": ["power flow", "distribution network", "three-phase", "unbalanced", "OpenDSS"],
         "distribution": distribution,
         "recordSet": record_sets,
-        **RAI_KNOWN,
+        "rai:dataCollection": _collection(config, catalog),
+        "rai:dataCollectionType": "Simulation",
+        "rai:dataLimitations": known_limitations(manifest, catalog),
         **dict.fromkeys(RAI_PLACEHOLDERS, PLACEHOLDER),
+        **fields,
     }
     return doc
 
 
-def write_croissant(root: Path) -> Path:
-    """Write ``croissant.json`` in the dataset; returns its path."""
+def write_croissant(root: Path, *, rai: Mapping[str, Any] | None = None) -> Path:
+    """Write ``croissant.json`` in the dataset, with the RAI fields ``rai``; returns its path."""
     path = root / "croissant.json"
-    atomic_write_text(path, json.dumps(croissant(root), indent=1, ensure_ascii=False) + "\n")
+    text = json.dumps(croissant(root, rai=rai), indent=1, ensure_ascii=False) + "\n"
+    atomic_write_text(path, text)
     return path
 
 

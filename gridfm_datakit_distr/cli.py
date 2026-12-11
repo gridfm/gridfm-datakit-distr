@@ -390,12 +390,32 @@ def croissant(
             help="Also validate it with mlcroissant (needs the 'croissant' extra).",
         ),
     ] = False,
+    rai: Annotated[
+        Path | None,
+        typer.Option(
+            "--rai",
+            help="YAML or JSON mapping of Croissant RAI fields (rai:dataBiases, ...) that replace "
+            "the generated ones and the placeholders.",
+        ),
+    ] = None,
 ) -> None:
     """Write <dataset>/croissant.json (Croissant 1.0 metadata); --validate checks it."""
+    import json
+
+    import yaml
+
     from gridfm_datakit_distr.io import croissant as metadata
 
     _require_dataset(dataset)
-    path = metadata.write_croissant(dataset)
+    fields = None
+    if rai is not None:
+        load = json.loads if rai.suffix.lower() == ".json" else yaml.safe_load  # YAML: no tabs
+        try:
+            fields = metadata.check_rai(load(rai.read_text(encoding="utf-8")))
+        except (OSError, yaml.YAMLError, ValueError) as exc:  # JSONDecodeError: a ValueError
+            typer.echo(f"error: {rai}: {exc}", err=True)
+            raise typer.Exit(2) from exc
+    path = metadata.write_croissant(dataset, rai=fields)
     typer.echo(f"croissant: {path}")
     if not validate:
         return

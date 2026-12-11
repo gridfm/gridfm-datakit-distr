@@ -134,10 +134,41 @@ every network with OPF rows. It reads `opf/opf_meta` only, so it works without t
 
 ## `croissant`
 
-`croissant DATASET [--validate]` writes `<dataset>/croissant.json` (MLCommons Croissant 1.0;
-`generate` does not write it). `--validate` also validates it with mlcroissant, which needs the
-`croissant` extra ([Installation](../installation.md#optional-extras)). Exit 2 if the extra is
-missing, 1 if the metadata are invalid.
+`croissant DATASET [--rai FILE] [--validate]` writes `<dataset>/croissant.json` (MLCommons
+Croissant 1.0; `generate` does not write it). It depends on the dataset and `FILE` only (no date,
+no machine). Of its Responsible-AI (RAI) fields, three come from the dataset:
+`rai:dataCollection` (how the data were made, from the resolved config: the networks' provenance,
+the variants, what each scenario draws, the OPF labels), `rai:dataCollectionType` (`Simulation`)
+and `rai:dataLimitations` (the "Known limitations" of the dataset card, one value each). Those only
+the publisher knows (`rai:dataBiases`, `rai:dataUseCases`, `rai:dataSocialImpact`,
+`rai:personalSensitiveInformation`, `rai:dataReleaseMaintenancePlan`, ...) read "To be completed
+by the publisher before release."
+
+`--rai FILE` sets RAI fields from a YAML mapping (a `.json` file is read as JSON). Its keys are
+properties of the Croissant RAI 1.0 specification, `rai:` prefix included; each value is a
+non-empty string or a list of them. A field it sets replaces the generated value or the
+placeholder, a field it adds comes last:
+
+```yaml
+rai:dataBiases: Feeders of three countries; no meshed urban networks.
+rai:dataUseCases:
+  - Power-flow surrogate models
+  - State estimation
+rai:dataReleaseMaintenancePlan: Versioned releases on the Hub; no scheduled updates.
+rai:dataCollectionTimeframe: ['2026-01-01', '2026-02-01']   # quoted: text, not YAML dates
+```
+
+Exit 2 if the file is missing or does not parse, or for an unknown key (a key without its prefix
+among them) or a value that is not text, every bad entry named. Whether a field takes one value or
+several is left to `--validate` (mlcroissant warns about a list for a one-value field). mlcroissant
+1.x reads two fields under other names than the specification's (`rai:dataCollectionTimeFrame`,
+`rai:dataDataManipulationProtocol`): the specification's `rai:dataCollectionTimeframe` and
+`rai:dataManipulationProtocol` are written as given and pass validation, but mlcroissant does not
+read them. In Python: `io.croissant.write_croissant(dataset, rai=fields)`.
+
+`--validate` also validates it with mlcroissant, which needs the `croissant` extra
+([Installation](../installation.md#optional-extras)). Exit 2 if the extra is missing, 1 if the
+metadata are invalid.
 
 ## `export-posseq`
 

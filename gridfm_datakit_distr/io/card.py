@@ -8,6 +8,7 @@ from typing import Any
 
 import pyarrow as pa
 
+from gridfm_datakit_distr.config.value_spec import parse_spec
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 
@@ -96,10 +97,7 @@ def dataset_card(
         "",
         "## Known limitations",
         "",
-        "- Only `converged` scenarios have result rows; the others are listed in "
-        "`scenarios/scenario_meta` with their status.",
-        "- PV output uses a synthetic clear-sky shape without location or date.",
-        "- Profile times are offsets from the start of the source profiles; no source is dated.",
+        *(f"- {limitation}" for limitation in known_limitations(manifest, networks)),
         "",
         "## Citation",
         "",
@@ -107,6 +105,64 @@ def dataset_card(
     for citation in sorted({n["citation"] for n in networks}):
         lines.append(f"- {citation}")
     return "\n".join(lines) + "\n"
+
+
+def known_limitations(manifest: Manifest, networks: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The known limitations of the dataset, one sentence each, from its resolved config and its
+    ``catalog/networks`` rows: the dataset card's and ``rai:dataLimitations`` of its Croissant
+    metadata. A key the config of an earlier version lacks counts as its default then."""
+    config = manifest.config
+    pv = config.get("pv") or {}
+    reactive = pv.get("reactive") or {}
+    wind = config.get("wind")
+    limitations = [
+        "Only `converged` scenarios have result rows; the others are listed in "
+        "`scenarios/scenario_meta` with their status.",
+        "Each operating point is an independent snapshot: no time series, regulator tap "
+        "history or battery state of charge.",
+    ]
+    if config["loads"]["provider"] == "network_loadshapes":
+        limitations.append(
+            "Profile times are offsets from the start of the source profiles; no source is dated."
+        )
+    if can_be_positive(pv.get("penetration", 1.0)):
+        limitations.append(
+            "PV output uses a synthetic equinox clear-sky shape without location or date."
+        )
+    voltage_control = pv.get("volt_watt") is not None or pv.get("trip") is not None
+    if reactive.get("mode") == "volt_var" or voltage_control:
+        limitations.append(
+            "Inverter voltage controls and trips are steady-state fixed points of a snapshot: no "
+            "response delays, ramp rates or hysteresis."
+        )
+    if wind is not None and can_be_positive(wind["penetration"]):
+        limitations.append(
+            "Wind output is a capacity factor drawn per scenario, independent of the time of "
+            "day, the cloud cover and the loads."
+        )
+    if config.get("storage") is not None:
+        limitations.append(
+            "Storage units sit at set-points drawn per scenario: no state of charge, and the OPF "
+            "does not dispatch them."
+        )
+    if config.get("opf") is not None:
+        limitations.append(
+            "OPF labels are local optima (Ipopt) at each scenario's regulator taps and capacitor "
+            "steps, which stay fixed."
+        )
+    if any(n["source"] == "local" for n in networks):
+        limitations.append(
+            "Custom networks (source `local`) are users' own OpenDSS circuits, not published "
+            "with the dataset; their `source_sha256` covers the master and the files it "
+            "redirects to or compiles at generation time, not the data files they read "
+            "(loadshapes, bus coordinates)."
+        )
+    return limitations
+
+
+def can_be_positive(spec: object) -> bool:
+    """Whether the value spec ``spec`` (its config form) can draw a positive value."""
+    return parse_spec(spec).support()[1] > 0
 
 
 def _dg(network: Mapping[str, Any]) -> str:
