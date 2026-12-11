@@ -7,6 +7,7 @@ a user's own OpenDSS circuit on disk, added to a catalog with :meth:`Catalog.wit
 
 from __future__ import annotations
 
+import codecs
 import functools
 import hashlib
 import os
@@ -259,7 +260,8 @@ def circuit_sha256(master: Path, stop_before: str | None = None) -> str:
     while todo:
         path, data = todo.pop()
         folder = path.parent
-        text = (path.read_bytes() if data is None else data).decode("latin-1")
+        raw = path.read_bytes() if data is None else data
+        text = raw.removeprefix(codecs.BOM_UTF8).decode("latin-1")
         for is_compile, name in _includes(text):
             target = (folder / name).resolve()
             if not target.is_file():

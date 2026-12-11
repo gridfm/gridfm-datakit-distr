@@ -11,6 +11,7 @@ folder is never written).
 
 from __future__ import annotations
 
+import codecs
 import errno
 import os
 import tempfile
@@ -102,7 +103,9 @@ def _load_local_cut(
     if '"' in str(folder):
         raise ValueError(f"the OpenDSS parser cannot read a path containing '\"': {folder}")
     header = f'Set DataPath="{folder}"\r\n'.encode()
+    data = master_cut(master, stop_before)
+    bom = codecs.BOM_UTF8 if data.startswith(codecs.BOM_UTF8) else b""  # read at byte 0 only
     with tempfile.TemporaryDirectory() as tmp:
         cut = Path(tmp) / (master.name + PREFIX_SUFFIX)
-        cut.write_bytes(header + master_cut(master, stop_before))
+        cut.write_bytes(bom + header + data.removeprefix(bom))
         return ctx.load(cut, extra_commands)

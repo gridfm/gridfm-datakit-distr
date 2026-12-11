@@ -34,6 +34,7 @@ from gridfm_datakit_distr.networks.catalog import (
     load_catalog,
     local_network,
 )
+from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.solve.executor import GenerationError, generate
 from tests.circuits import FOUR_WIRE, LATERAL, TWO_BUS, write_circuit
 from tests.test_config import issues
@@ -123,6 +124,21 @@ def test_the_fingerprint_follows_what_the_engine_includes(
     ctx.load(master)
     assert ("l1" in ctx.api.Lines.AllNames()) is followed
     assert (circuit_sha256(master) != sha256(master)) is followed
+
+
+def test_a_master_with_a_byte_order_mark(tmp_path: Path) -> None:
+    """A UTF-8 BOM before the master's first include: followed, and kept at the start of a cut."""
+    files = {"head.dss": HEAD, "sub/line.dss": LINE}
+    master = write_circuit(tmp_path / "m", files, master="head.dss").with_name("master.dss")
+    master.write_bytes(b"\xef\xbb\xbfRedirect head.dss\nRedirect sub/line.dss\nSolve\n")
+    listing = {name: sha256(master.parent / name) for name in ("master.dss", *files)}
+    expected = hashlib.sha256(format_manifest(listing).encode()).hexdigest()
+    network, source = local_network(master, "bom", master_stop_before="solve")
+    assert source.manifest_sha256 == expected
+    for compile_ in (lambda ctx: ctx.load(master), lambda ctx: compile_network(ctx, network)):
+        ctx = DssContext.new()
+        compile_(ctx)
+        assert ctx.api.Lines.AllNames() == ["l1"]
 
 
 def test_the_fingerprint_of_a_circuit(tmp_path: Path) -> None:
@@ -241,24 +257,27 @@ def listing(folder: Path) -> dict[str, tuple[int, bytes]]:
             else b"") for p in sorted(folder.rglob("*"))}  # fmt: skip
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a read-only folder")
-def test_a_cut_custom_master_is_generated_from_a_read_only_folder(tmp_path: Path) -> None:
+@pytest.mark.parametrize("read_only", [False, True])
+def test_a_cut_custom_master_leaves_its_folder_as_it_is(tmp_path: Path, read_only: bool) -> None:
     """``master_stop_before`` on a custom network: the cut is not written next to the master,
-    and the run reads the circuit's files only (the folder and its files are read-only)."""
+    and the run writes nothing under the master's folder (the engine's DataPath), writable or
+    read-only."""
+    if read_only and (os.name != "posix" or os.geteuid() == 0):
+        pytest.skip("needs a read-only folder")
     files = {**TWO_BUS, "master.dss": TWO_BUS["master.dss"] + "Redirect monitors.dss\nSolve\n"}
     master = write_circuit(tmp_path / "nets" / "a", files)
     custom = {"id": "own/a", "master": str(master), "master_stop_before": "redirect MONITORS.dss"}
     folders = [master.parent, master.parent / "lines"]
     for path in [*sorted(master.parent.rglob("*"), reverse=True), master.parent]:
-        path.chmod(0o555 if path in folders else 0o444)
-    before = listing(master.parent)
+        path.chmod((0o555 if path in folders else 0o444) if read_only else path.stat().st_mode)
+    before = listing(tmp_path / "nets")
     try:
         out = tmp_path / "out"
         generate(validate_config(data(custom)), out, root=tmp_path / "cache")
         (row,) = read_table(out / "catalog" / "networks").to_pylist()
         assert row["source_sha256"] == two_bus_sha256(master.parent)
         assert set(DatasetReader(out).meta["pf_status"].to_pylist()) == {"converged"}
-        assert listing(master.parent) == before
+        assert listing(tmp_path / "nets") == before
     finally:
         for path in [master.parent, *master.parent.rglob("*")]:
             path.chmod(0o755 if path.is_dir() else 0o644)
