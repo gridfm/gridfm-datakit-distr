@@ -70,8 +70,8 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 
 # Installation
 
-1. Make sure you have Python 3.11, 3.12 or 3.13 (3.13 from the release after v2.2.0, which
-   needs 3.11 or 3.12).
+1. Make sure you have Python 3.11, 3.12 or 3.13 (v2.2.0 needs 3.11 or 3.12; 3.13 from the next
+   release).
 
 2. Install gridfm-datakit-distr
 
