@@ -125,8 +125,8 @@ print(json.dumps(aggregate_pf(evaluations).to_dict(), indent=1))
 
 ## OPF metrics
 
-A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit and dispatchable
-generator, W and var) is checked by a power flow: in OpenDSS, as the labels are
+A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit, wind unit and
+dispatchable generator, W and var) is checked by a power flow: in OpenDSS, as the labels are
 ([OPF labels](opf.md)), or on the stored tables. `evaluate_opf_dispatch` sets the dispatch on an engine context that holds
 the scenario (loads, storage set-points and source voltage set, controls frozen, the label
 tolerance), solves with the controls off, measures the solution, and gives the generators back
@@ -149,7 +149,7 @@ normalisation's base), and a base guessed from the drawn loads can land a power 
 high, which would pass outputs on a unit of scale 0 that the label's verification rejects. A
 dataset's own labels need none: the OPF fixes a unit whose scale is 0 (a generator out of
 service, `p_max = 0`) with equal bounds, which Ipopt takes out of the problem, so its label is
-exactly 0 (710 such labels on IEEE 37, all zero), and every PV unit has a positive rating; the
+exactly 0 (710 such labels on IEEE 37, all zero), and every PV and wind unit has a positive rating; the
 labels evaluate feasible with `s_base_va` None. A predicted dispatch has to put such units at
 exactly 0 too (their `scenarios/der.p_avail_w` is 0). The engine context must hold the scenario
 as stored, its source voltage included (`scenario_meta.source_v_pu`, float32): at the
@@ -159,8 +159,8 @@ unrounded value a stiff source delivers about 1 W more or less (up to 50 W behin
 `DatasetReader.opf_scenarios(ids)` reads the labels themselves, one `OPFData` per scenario of
 `ids` in that order, labelled or not: the fields of `opf/opf_meta` (`opf_status`, `opf_class`,
 `verified`, `controls_hold`, `objective`, `source_p_w`, `source_c1`, `source_c2`,
-`curtailment_w`), the dispatch of the units as arrays in stored order (the PV units, then the
-generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
+`curtailment_w`), the dispatch of the units as arrays in stored order (the PV units, the wind
+units, then the generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
 the OPF's node voltages `v` (complex, V, in node order). Without a label the arrays are empty and
 `v` is None. Like the rest of `io.reader`, it imports neither OpenDSS nor CasADi.
 
@@ -201,14 +201,14 @@ Per scenario (`OPFScenarioEvaluation`):
   (`|V_p - V_n|` beyond its bounds, per unit of the pair's nominal voltage), transformers
   (largest coil loading above 1), lines and switches with a declared ampacity (largest conductor
   current above it, per unit of it), inverters (`|p + jq|` above the rating, per unit of it), and
-  control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV unit per unit of its rating;
+  control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV or wind unit per unit of its rating;
   `0 ≤ p ≤ p_max`, `0 ≤ q ≤ p_max` of a generator per unit of `p_max`). A unit rated 0 (or a
   generator out of service) has an infinite excess at any output beyond `tol_pu · s_base_va`,
   the round-off the NLP leaves there and the label's verification accepts (at any nonzero
   output when `s_base_va` is not given), and a non-finite control an infinite excess. The voltage,
   transformer and line excesses are NaN when the power flow does not converge;
 - the objective `Σ c2 p² + c1 p` over the source (the active power it delivers at the solved
-  voltages), the PV units and the generators, and its signed gap to the label's objective
+  voltages), the PV and wind units and the generators, and its signed gap to the label's objective
   (negative when the prediction is cheaper), absolute and relative
   (`gap / max(|objective_label|, 1)`);
 - the dispatch error against the label: MAE, RMSE and maximum of `p` (W) and `q` (var), and

@@ -239,7 +239,7 @@ Line.671684             341      0.74
 ### The power flow without OpenDSS
 
 The tables alone determine the solution: the network admittance, the source (the `source_*`
-columns of `variants/variants`: ideal voltages behind an admittance), the setpoints of the loads and PV units and the way each
+columns of `variants/variants`: ideal voltages behind an admittance), the setpoints of the loads and DER units and the way each
 divides its power between its branches (equal shares: [Outputs](outputs.md#scenariosloads)). The
 reference loader reads them into arrays and a fixed-point power flow in NumPy solves them, without
 importing OpenDSS. Solving them and comparing with the stored voltages closes the loop: the dataset

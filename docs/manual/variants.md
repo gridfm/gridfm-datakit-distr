@@ -37,6 +37,7 @@ fixes it).
 | Multiple earthing | `variants.neutral_earthing` | neutral nodes not yet earthed (models with an explicit neutral) | new earth electrodes at a share of them: [below](#multiple-neutral-earthing) |
 | Phase reallocation | `variants.phase_reallocation_fraction` | enabled single-phase loads with one phase conductor, at a bus that has another phase | that fraction of them (rounded; 0: none), chosen uniformly, each moved to one of the other phases of its bus, chosen uniformly; its neutral connection is kept |
 | Rooftop PV | `pv` | every enabled load (a *customer*) | PV units: [below](#rooftop-pv) |
+| Wind | `wind` | every customer | wind units: [below](#wind-turbines) |
 | Storage | `storage` | the customers with PV | storage units: [below](#storage) |
 | Dispatchable generators | `dg` | every 4th customer | not drawn: the same units in every variant, [below](#dispatchable-generators) |
 | Topology | `variants.topology` | open switches with both ends energised (ties), closed switches and lines on a loop | ties closed and switches opened in pairs, lines and switches opened, every node kept fed: [below](#topology) |

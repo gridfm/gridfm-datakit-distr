@@ -6,12 +6,17 @@ generators with a drawn availability, an unbalanced source and OPF labels with s
 then the PV voltage trip without OPF. The stored tables must reproduce the power flow's and the
 OPF's voltages without OpenDSS, and the statistics, the Kron view, the positive-sequence export
 and the Croissant description must build from them.
+
+Then the features of 2.2 together with those: wind units next to PV units on volt-var and
+volt-watt curves (with storage and generators: every DER kind in ``scenarios/der``), and a custom
+local network whose variants switch their topology, with wind units and OPF labels.
 """
 
 from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 from pathlib import Path
 from typing import Any
 
@@ -21,19 +26,21 @@ import pytest
 
 pytest.importorskip("casadi")
 
+from gridfm_datakit_distr.config.load import validate_config
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import datakit_columns as datakit
 from gridfm_datakit_distr.io.croissant import croissant
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.opf.labels import LABEL_STATUSES
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
-from gridfm_datakit_distr.validate.closed_loop import closed_loop
+from gridfm_datakit_distr.validate.closed_loop import closed_loop, droop_check
 from gridfm_datakit_distr.views.kron import kron_solve
 from gridfm_datakit_distr.views.posseq_export import export_posseq
 from tests.balance import power_balance
-from tests.circuits import dg_catalog
+from tests.circuits import dg_catalog, write_circuit
+from tests.test_topology_variants import MESHED
 
 TOLERANCE_PU = 1e-6
 """As for the labels: float32 set points, voltages verified within 1e-6 pu."""
@@ -145,3 +152,91 @@ def test_everything_on_with_the_pv_trip(tmp_path: Path) -> None:
     assert power_flow_gap(out) <= TOLERANCE_PU
     check_views(out, tmp_path / "export")
     assert croissant(out)["recordSet"]
+
+
+def test_wind_next_to_pv_on_volt_var_and_volt_watt(tmp_path: Path) -> None:
+    """Every DER kind in ``scenarios/der``: the PV units settle on their curves, the wind units
+    (power factor, no control) keep their draws, and the engine-free droop check finds the PV
+    setpoints again among the wind, storage and generator rows."""
+    data = copy.deepcopy(EVERYTHING)
+    data["opf"] = None
+    data["pv"] = {
+        "penetration": 1.0,
+        "kwp": 8.0,
+        "cloudiness": 0.0,
+        "reactive": {"mode": "volt_var"},
+        "volt_watt": {},
+    }
+    data["wind"] = {"penetration": 0.6, "kw": 5.0}
+    data["scenarios"]["source_voltage_pu"] = {"distribution": "uniform", "low": 1.0, "high": 1.06}
+    out = run(tmp_path, data)
+    rows = read_table(out / "scenarios" / "der").to_pydict()
+    kinds = np.array(rows["der_type"])
+    assert set(kinds) == {"pv", "wind", "bess", "dg"}
+    wind = kinds == "wind"
+    p, avail, rated = (np.array(rows[c]) for c in ("p_w", "p_avail_w", "s_rated_va"))
+    cap = np.minimum(avail, rated)
+    assert np.allclose(p[wind], cap[wind], rtol=1e-6)  # never curtailed
+    assert all(rows["tripped"][i] is None for i in np.flatnonzero(wind))
+    pv = kinds == "pv"
+    assert np.any(p[pv] < cap[pv] * (1 - 1e-3))  # volt-watt acted
+    assert power_flow_gap(out) <= TOLERANCE_PU
+    reader = DatasetReader(out)
+    ids = [r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged"]
+    stepped = 0
+    for sc in reader.scenarios(ids):
+        d = droop_check(reader, sc)
+        assert d.residual < 1e-5
+        assert d.max_dv_pu < 1e-6
+        assert d.max_dpq < 1e-5
+        stepped += d.steps > 0
+    assert stepped > 0
+    check_views(out, tmp_path / "export")
+
+
+def test_a_custom_network_switched_with_wind_and_opf_labels(tmp_path: Path) -> None:
+    """``networks.custom`` with ``variants.topology``, wind units and OPF labels: the switched
+    variants solve and are labelled, the labels evaluate feasible without the engine, and the
+    Croissant metadata keeps the custom licence as given."""
+    from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario
+
+    master = write_circuit(tmp_path / "feeders" / "mesh", MESHED)
+    data = {
+        "dataset_name": "switched",
+        "networks": {
+            "include": ["own/mesh"],
+            "custom": [{"id": "own/mesh", "master": str(master)}],
+        },
+        "variants": {"n_variants": 2, "topology": {"n_minus_1_outages": 1}},
+        "pv": {"penetration": 0.5, "kwp": 20.0},
+        "wind": {"penetration": 1.0},
+        "scenarios": {"n_scenarios_per_variant": 4},
+        "opf": {},
+        "settings": {"seed": 5, "num_processes": 1},
+    }
+    out = tmp_path / "out"
+    generate(validate_config(data), out, root=tmp_path / "cache")
+    assert {u.status for u in Manifest.load(out).units.values()} == {"done"}
+    (network,) = read_table(out / "catalog" / "networks").to_pylist()
+    assert (network["network_id"], network["source"]) == ("own/mesh", "local")
+    for row in read_table(out / "variants" / "variants").to_pylist():
+        topology = json.loads(row["perturbation"])["topology"]
+        assert topology["closed"] == ["Line.tie"]  # the swap
+        assert len(topology["opened"]) == 2  # a switch of the ring, then one outage
+    der = pq.read_table(out / "scenarios" / "der", columns=["der_type"]).column("der_type")
+    assert "wind" in der.to_pylist()
+    assert power_flow_gap(out) <= TOLERANCE_PU
+    assert opf_gap(out) <= TOLERANCE_PU
+    reader = DatasetReader(out)
+    meta = reader.opf(reader.meta.column("scenario_id").to_pylist())["opf/opf_meta"].to_pylist()
+    labelled = [r["scenario_id"] for r in meta if r["opf_status"] in LABEL_STATUSES]
+    specs = OPFScenarioSpec.from_dataset(reader, labelled)
+    assert all(spec.wind_names for spec in specs.values())
+    for sc in reader.scenarios(labelled):
+        spec = specs[sc.scenario_id]
+        e = evaluate_opf_scenario(
+            sc, spec, spec.label_dispatch, model_at_state=reader.state_model(sc)
+        )
+        assert e.feasible, sc.scenario_id
+        assert abs(e.objective_gap_rel) <= 1e-5
+    assert croissant(out)["license"] == ["custom"]

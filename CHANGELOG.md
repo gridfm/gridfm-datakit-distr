@@ -7,6 +7,44 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+Schema 2.0.0 (unchanged). With every new key at its default the tables are those of 2.1.0, but
+the resolved config gains `networks.custom`, `variants.topology`, `pv.volt_watt` and `wind`, so
+its hash changes and a dataset begun with 2.1.0 does not resume.
+
+### Added
+
+- Inverter volt-var and volt-watt (IEEE 1547-2018): `pv.reactive.mode: volt_var` (Category B
+  breakpoints, `q` clipped to the rating circle: active power priority) and `pv.volt_watt` (null
+  by default, `{}` for `v1_pu` 1.06, `v2_pu` 1.10, `p_min_pu` 0). The runner settles the units on
+  their curves with a damped fixed point (tolerance 1e-6 of each rating, at most 500 steps, else
+  `not_converged` with the reason in `pf_message`) before any `pv.trip` decision;
+  `validate.closed_loop.droop_check` checks the stored setpoints against their curves and solves
+  the controls again without the engine. Neither combines with `opf`
+  ([Scenarios](docs/manual/scenarios.md#volt-var-and-volt-watt)).
+- Wind units, `wind` (null by default): small turbines behind an inverter
+  (`Generator.wind_<load>`) placed and sized per variant as PV, output per scenario
+  `p_avail = kW · cf · a` from one capacity factor for the network and a per-unit availability;
+  PV's inverter limits in the power flow and as OPF controls (`curtailment_w` covers PV and wind;
+  the sampled cost preset draws `wind_c1`, `wind_c2` last). `scenarios/der` rows have `der_type`
+  `wind`; DER order is PV, wind, storage, DG everywhere; `OPFDispatch` and `OPFScenarioSpec` gain
+  wind fields with empty defaults ([Variants](docs/manual/variants.md#wind-turbines),
+  [Scenarios](docs/manual/scenarios.md#wind-output)).
+- Custom networks, `networks.custom`: local OpenDSS masters with a catalog network's recipe,
+  selected by `networks.include` like catalog ids, never fetched. Their `catalog/networks` row has
+  source `local` and the master's SHA-256; a resumed run refuses a changed master. The default
+  licence `custom` is kept as given in the Croissant metadata, not turned into an spdx.org URL
+  ([Networks](docs/manual/networks.md#custom-networks)).
+- Topology perturbations, `variants.topology` (null by default: no draw, no edit): tie-switch
+  swaps and N-1 outages of lines and switches on loops, each drawn uniformly among the edits that
+  keep every energised node energised, recorded as `topology` (`closed`, `opened`) in
+  `variants/variants.perturbation` and checked on read-back
+  ([Variants](docs/manual/variants.md#topology)).
+
+### Changed
+
+- `inspect` and `validate` accept a `.dss` path and `<catalog_id>@<representation>`
+  ([Command-line reference](docs/manual/cli.md)).
+
 ## [2.1.0] - 2026-12-11
 
 Schema 2.0.0 (unchanged). Datasets begun with 2.0.0 do not resume under 2.1.0 because the

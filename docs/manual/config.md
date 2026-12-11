@@ -11,10 +11,12 @@ its type, range, default and effect, generated from the models that validate it.
 
 The sections follow the order in which a dataset is built:
 
-1. `networks`: select catalog networks and normalise their models ([Networks](networks.md)).
+1. `networks`: select catalog networks, or local OpenDSS circuits (`networks.custom`), and
+   normalise their models ([Networks](networks.md)).
 2. `loads`: where each scenario's loads come from ([Scenarios](scenarios.md#loads)).
-3. `variants`, `pv`, `storage`, `dg`: perturb each network into variants and place the DER units,
-   whose output each scenario then draws ([Variants](variants.md), [Scenarios](scenarios.md)).
+3. `variants`, `pv`, `wind`, `storage`, `dg`: perturb each network into variants and place the
+   DER units, whose output each scenario then draws ([Variants](variants.md),
+   [Scenarios](scenarios.md)).
 4. `scenarios`: per scenario, the source voltage and the controls' settling into a network state
    ([Scenarios](scenarios.md)); the power flow at that state is the label.
 5. `opf`: optional OPF labels ([OPF labels](opf.md)). The Kron and positive-sequence views are
@@ -30,8 +32,9 @@ scenarios: {n_scenarios_per_variant: 100}
 settings: {seed: 1}
 ```
 
-- **Optional sections** (`storage`, `dg`, `opf`, `pv.trip`) are off when null, their default, and
-  on when given as a mapping: `dg: {}` turns dispatchable generators on with every default.
+- **Optional sections** (`wind`, `storage`, `dg`, `opf`, `pv.trip`, `pv.volt_watt`,
+  `variants.neutral_earthing`, `variants.topology`) are off when null, their default, and on when
+  given as a mapping: `dg: {}` turns dispatchable generators on with every default.
 - **Choices** (`loads`, `pv.reactive`, `scenarios.controls`, `opf.costs`) take the keys of one
   variant, named by a tag (`provider`, `mode`, `preset`) that may be omitted for the default
   variant: `loads: {provider: network_loadshapes}`, `scenarios: {controls: {tap_jitter_steps: 1}}`.

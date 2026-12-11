@@ -109,8 +109,8 @@ networks:
   manifest's config stores it absolute. A missing master, an id twice in `custom` or an id of a
   catalog network is a config error. `master_stop_before` writes its cut next to the master.
 - **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
-  `opendss`, its `license` (default `custom`; give an SPDX identifier: the Croissant metadata turns
-  a licence without spaces into an spdx.org URL) and `citation`, and `source_sha256` the SHA-256 of
+  `opendss`, its `license` (default `custom`, kept as given; give an SPDX identifier: the
+  Croissant metadata turns any other licence without spaces into an spdx.org URL) and `citation`, and `source_sha256` the SHA-256 of
   the master file when the run started; the files it redirects to are not fingerprinted. A
   resumed dataset whose custom master changed since stops: its units would mix two circuits.
 - **Seeds.** Its draws are keyed by its id, as a catalog network's: renaming it changes them.

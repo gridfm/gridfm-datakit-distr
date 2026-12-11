@@ -5,6 +5,7 @@ dataset_name: my_dataset # directory under settings.data_dir
 networks:
   include: [ieee13] # catalog ids or glob patterns, e.g. csiro_enwl/n01_*
   neutral_representation: explicit # explicit | kron
+  custom: [] # local OpenDSS circuits, e.g. [{id: mine/feeder1, master: feeders/feeder1/Master.dss}]
 
 loads:
   provider: synthetic # synthetic | network_loadshapes
@@ -21,14 +22,18 @@ variants:
   neutral_earthing: null # {}: earth electrodes at a share of the unearthed neutral nodes (PME)
   source_impedance_scale: 1.0 # factor on the voltage source's impedance (upstream grid strength)
   phase_reallocation_fraction: 0.2 # share of single-phase customers moved to another phase; 0: none
+  topology: null # {}: one tie-switch swap per variant; n_minus_1_outages opens lines on loops
 
 pv:
   penetration: {distribution: uniform, low: 0.0, high: 0.8} # share of customers with PV, per variant
   kwp: {distribution: uniform, low: 0.5, high: 10.0} # peak power of each system (kW)
-  reactive: {mode: power_factor, power_factor: 1.0} # or {mode: uniform}: q drawn per scenario
+  reactive: {mode: power_factor, power_factor: 1.0} # or {mode: uniform} (q drawn per scenario) or {mode: volt_var}
   cloudiness: {distribution: uniform, low: 0.0, high: 1.0} # one cloud cover per scenario
   availability: 1.0 # factor per unit and scenario; a distribution makes units differ
   trip: null # {} : inverters trip on over/under-voltage (thresholds drawn per variant)
+  volt_watt: null # {}: IEEE 1547-2018 volt-watt curtailment (not with opf)
+
+wind: null # {}: small wind turbines at a share of the customers, output per scenario
 
 storage: null # {share: 0.3}: storage at that share of the PV customers, set-point per scenario
 dg: null # {}: dispatchable generators at every 4th load, capacity per network

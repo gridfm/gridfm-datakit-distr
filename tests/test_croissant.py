@@ -90,6 +90,32 @@ def test_it_passes_the_official_validator(dataset: Path) -> None:
     assert len(meta) == 20
 
 
+def custom_licence(dataset: Path, out: Path) -> Path:
+    """A copy of ``dataset`` whose networks carry ``custom``, a custom network's default licence."""
+    import pyarrow as pa
+
+    shutil.copytree(dataset, out)
+    path = out / "catalog" / "networks.parquet"
+    table = pq.read_table(path)
+    column = pa.array(["custom"] * table.num_rows, pa.string())
+    pq.write_table(
+        table.set_column(table.schema.get_field_index("license"), "license", column), path
+    )
+    return out
+
+
+def test_a_custom_networks_licence_is_kept_as_given(dataset: Path, tmp_path: Path) -> None:
+    """``custom`` is no SPDX id: no spdx.org URL for it."""
+    assert croissant(custom_licence(dataset, tmp_path / "c"))["license"] == ["custom"]
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")  # rdflib, inside mlcroissant
+def test_a_custom_licence_passes_the_official_validator(dataset: Path, tmp_path: Path) -> None:
+    pytest.importorskip("mlcroissant")
+    path = write_croissant(custom_licence(dataset, tmp_path / "c"))
+    assert all("datePublished" in w for w in validate(path))
+
+
 OPF_TABLES = ("opf/opf_meta", "opf/opf_der", "opf/opf_node_results")
 
 

@@ -35,19 +35,21 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   carries its licence and citation in the catalog, and each is checked by a conformance suite
   (convergence, Kirchhoff residual, admittance consistency, phases, neutral; golden files for a
   reference set of 35): all pass but one CSIRO feeder, `n13_f4`, which does not converge at its
-  nominal loads.
+  nominal loads. Local OpenDSS circuits join them through `networks.custom`.
 * **Structural variants**: line lengths (per line and per feeder), neutral impedances, earthing
   resistances, multiple earthing of the neutral, source impedances, phases of single-phase
-  customers, rooftop PV placement and size, battery storage and dispatchable generators (the
-  feeder factor, the earthing, storage and generators off by default).
+  customers, switching topology (tie-switch swaps, N-1 outages), rooftop PV and small wind
+  placement and size, battery storage and dispatchable generators (the feeder factor, the
+  earthing, the topology, wind, storage and generators off by default).
 * **Operating scenarios**: synthetic or measured load profiles, PV output from time of day and
-  cloud cover, source voltage, regulator taps and capacitor states settled per scenario from
-  jittered starting taps.
+  cloud cover, wind output from a capacity factor shared by the feeder, PV inverters on IEEE
+  1547-2018 volt-var and volt-watt curves (optional), source voltage, regulator taps and capacitor
+  states settled per scenario from jittered starting taps.
 * **Physics-checked labels**: a power flow counts as converged only if every load and generator
   delivers its setpoint; a sample gets the full Kirchhoff residual check; failures are recorded,
   never dropped.
 * **OPF labels**: optionally, the minimum-cost unbalanced AC OPF of every scenario, with the PV
-  units and the dispatchable generators as controls, solved with Ipopt (through CasADi) on the stored admittances; each dispatch
+  and wind units and the dispatchable generators as controls, solved with Ipopt (through CasADi) on the stored admittances; each dispatch
   is verified in OpenDSS.
 * **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
@@ -160,6 +162,7 @@ dataset_name: my_dataset # directory under settings.data_dir
 networks:
   include: [ieee13] # catalog ids or glob patterns, e.g. csiro_enwl/n01_*
   neutral_representation: explicit # explicit | kron
+  custom: [] # local OpenDSS circuits, e.g. [{id: mine/feeder1, master: feeders/feeder1/Master.dss}]
 
 loads:
   provider: synthetic # synthetic | network_loadshapes
@@ -176,14 +179,18 @@ variants:
   neutral_earthing: null # {}: earth electrodes at a share of the unearthed neutral nodes (PME)
   source_impedance_scale: 1.0 # factor on the voltage source's impedance (upstream grid strength)
   phase_reallocation_fraction: 0.2 # share of single-phase customers moved to another phase; 0: none
+  topology: null # {}: one tie-switch swap per variant; n_minus_1_outages opens lines on loops
 
 pv:
   penetration: {distribution: uniform, low: 0.0, high: 0.8} # share of customers with PV, per variant
   kwp: {distribution: uniform, low: 0.5, high: 10.0} # peak power of each system (kW)
-  reactive: {mode: power_factor, power_factor: 1.0} # or {mode: uniform}: q drawn per scenario
+  reactive: {mode: power_factor, power_factor: 1.0} # or {mode: uniform} (q drawn per scenario) or {mode: volt_var}
   cloudiness: {distribution: uniform, low: 0.0, high: 1.0} # one cloud cover per scenario
   availability: 1.0 # factor per unit and scenario; a distribution makes units differ
   trip: null # {} : inverters trip on over/under-voltage (thresholds drawn per variant)
+  volt_watt: null # {}: IEEE 1547-2018 volt-watt curtailment (not with opf)
+
+wind: null # {}: small wind turbines at a share of the customers, output per scenario
 
 storage: null # {share: 0.3}: storage at that share of the PV customers, set-point per scenario
 dg: null # {}: dispatchable generators at every 4th load, capacity per network
@@ -223,17 +230,17 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
   admittances.
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER
   setpoints.
-- **opf/**: with an `opf` section, per scenario the OPF status, the dispatch of the PV units
-  and dispatchable generators, and the node voltages.
+- **opf/**: with an `opf` section, per scenario the OPF status, the dispatch of the PV and wind
+  units and dispatchable generators, and the node voltages.
 - **stats/**: the statistics written by `stats`.
 
 # TODO
 
-- [ ] Wind units, in the scenarios and as OPF controls (the OPF controls the PV units and the
-  dispatchable generators, `dg`), and storage as an OPF control, which needs time sequences
-  of scenarios (storage is now fixed at a set-point per scenario: `storage`).
-- [ ] More variability, ordered by how much each moves the labels: voltage-dependent (ZIP)
-  loads, inverter volt-var and volt-watt.
+- [x] Wind units, in the scenarios and as OPF controls (`wind`).
+- [x] Inverter volt-var and volt-watt (`pv.reactive.mode: volt_var`, `pv.volt_watt`).
+- [ ] Storage as an OPF control, which needs time sequences of scenarios (storage is now fixed at
+  a set-point per scenario: `storage`).
+- [ ] More variability: voltage-dependent (ZIP) loads.
 
 # Related Work
 
