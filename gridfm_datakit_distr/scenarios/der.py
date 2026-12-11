@@ -1,5 +1,5 @@
-"""PV units, storage units and dispatchable generators of a variant and their output per
-scenario.
+"""PV units, wind units, storage units and dispatchable generators of a variant and their output
+per scenario.
 
 Placement is part of the variant (``variants/perturbation.py``): ``Generator.pv_<load>`` on its
 customer's nodes, ``model=1`` (constant P and Q within the load window).
@@ -28,7 +28,14 @@ scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``"storage_se
 discharging), ``q = 0``. ``p_avail_w`` of a storage unit is its set-point: it has nothing to
 curtail.
 
-With ``pv.trip`` a unit trips (``p = q = 0``) when a voltage its protection reads is beyond
+Wind units (``Generator.wind_<load>``, placed as PV) behind an inverter with PV's limits:
+``p_avail = kW · cf · a``, ``cf`` the capacity factor, one per scenario for the whole network
+(wind speed is correlated over a feeder), from ``"wind_output"``; the availability ``a``, one per
+unit and scenario from ``"wind_availability"`` (a fixed value draws nothing). Then, as PV in its
+``power_factor`` mode, ``p = min(p_avail, s_rated)``, ``s_rated = inverter_kva_per_kw · kW``,
+``q = -min(p · tan(acos(pf)), q_lim)``. No time of day: wind blows at night too. No trip.
+
+With ``pv.trip`` a PV unit trips (``p = q = 0``) when a voltage its protection reads is beyond
 the variant's over- or under-voltage threshold (:class:`VoltageTrip`; the loop is the runner's,
 ``solve/pf_batch.py``).
 
@@ -56,12 +63,25 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import DG, PV, Storage, UniformReactive, VoltVarReactive
+from gridfm_datakit_distr.config.schema import (
+    DG,
+    PV,
+    Storage,
+    UniformReactive,
+    VoltVarReactive,
+    Wind,
+)
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
 from gridfm_datakit_distr.model.seeds import scenario_rng
-from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
+from gridfm_datakit_distr.model.units import (
+    BESS_PREFIX,
+    DG_PREFIX,
+    PV_PREFIX,
+    WIND_PREFIX,
+    generator_name,
+)
 
 if TYPE_CHECKING:  # variants.perturbation imports the engine (variants.targets): not at run time
     from gridfm_datakit_distr.variants.perturbation import Perturbation
@@ -97,9 +117,32 @@ class PVUnit:
     def q_max_var(self, p_avail_w: float) -> float:
         """The largest |q| (var) the OPF may dispatch at an available power (W), also the bound
         of the power flow's q in either reactive mode."""
-        if p_avail_w < self.reactive_threshold * self.s_rated_va:
-            return 0.0
-        return self.reactive_fraction * self.s_rated_va
+        return _q_max_var(self, p_avail_w)
+
+
+@dataclass(frozen=True, slots=True)
+class WindUnit:
+    """A wind turbine behind an inverter, with the limits of a :class:`PVUnit`."""
+
+    generator: str
+    """``Generator.wind_<load>``."""
+    load: str
+    kw: float
+    """Rated active power (kW)."""
+    s_rated_va: float
+    power_factor: float
+    reactive_fraction: float
+    reactive_threshold: float
+
+    def q_max_var(self, p_avail_w: float) -> float:
+        """As :meth:`PVUnit.q_max_var`."""
+        return _q_max_var(self, p_avail_w)
+
+
+def _q_max_var(unit: PVUnit | WindUnit, p_avail_w: float) -> float:
+    if p_avail_w < unit.reactive_threshold * unit.s_rated_va:
+        return 0.0
+    return unit.reactive_fraction * unit.s_rated_va
 
 
 def _fixed(spec: ValueSpec) -> float:
@@ -131,9 +174,25 @@ def pv_units(p: Perturbation, spec: PV) -> tuple[PVUnit, ...]:
     )
 
 
+def wind_units(p: Perturbation, spec: Wind) -> tuple[WindUnit, ...]:
+    """The wind units a variant's perturbation placed, ordered by customer."""
+    return tuple(
+        WindUnit(
+            generator=generator_name(WIND_PREFIX, load),
+            load=load,
+            kw=kw,
+            s_rated_va=spec.inverter_kva_per_kw * kw * 1e3,
+            power_factor=_per_unit(p.wind_power_factor, load, spec.power_factor),
+            reactive_fraction=_per_unit(p.wind_reactive_fraction, load, spec.reactive_fraction),
+            reactive_threshold=_per_unit(p.wind_reactive_threshold, load, spec.reactive_threshold),
+        )
+        for load, kw in sorted(p.wind_kw.items())
+    )
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class PVDraw:
-    """One scenario's PV setpoints, ordered as the units."""
+    """One scenario's PV (or wind) setpoints, ordered as the units."""
 
     p_avail_w: NDArray[np.float64]
     p_w: NDArray[np.float64]
@@ -199,6 +258,48 @@ class PVOutputs:
             assert u is not None
             return u * q_limit
         return -np.minimum(p * self._tan, q_limit)
+
+
+def _inverter(
+    p_avail: NDArray[np.float64],
+    rated: NDArray[np.float64],
+    q_frac: NDArray[np.float64],
+    q_thresh: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """An inverter's active power, clipped at its rating, and its reactive range ``|q| <=
+    q_limit``: the OPF's limit (:meth:`PVUnit.q_max_var`, unit by unit) within the rating's
+    circle."""
+    p = np.minimum(p_avail, rated)  # inverter clipping when kVA < kW
+    q_opf = np.where(p_avail < q_thresh * rated, 0.0, q_frac * rated)
+    return p, np.minimum(q_opf, np.sqrt(np.maximum(rated**2 - p**2, 0.0)))
+
+
+WindDraw = PVDraw
+"""One scenario's wind setpoints: available power, active and reactive power, per unit."""
+
+
+class WindOutputs:
+    """The outputs of a variant's wind units, scenario by scenario."""
+
+    def __init__(self, units: Sequence[WindUnit], spec: Wind) -> None:
+        self.units = tuple(units)
+        self.spec = spec
+        self._kw = np.array([u.kw for u in self.units], dtype=np.float64)
+        self._rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
+        self._tan = np.tan(np.arccos([u.power_factor for u in self.units]))
+        self._q_frac = np.array([u.reactive_fraction for u in self.units], dtype=np.float64)
+        self._q_thresh = np.array([u.reactive_threshold for u in self.units], dtype=np.float64)
+
+    def draw(self, seed: int, net: int, k: int, s: int) -> WindDraw:
+        """Setpoints of scenario ``s``: the network's capacity factor times each unit's
+        availability and rating, through the inverter at its power factor."""
+        rng = scenario_rng(seed, net, k, s, "wind_output")
+        capacity_factor = float(self.spec.capacity_factor.sample(rng))
+        spec, n = self.spec.availability, len(self.units)
+        availability = _draw_factor(spec, n, seed, net, k, s, "wind_availability")
+        p_avail = 1e3 * self._kw * capacity_factor * availability
+        p, q_limit = _inverter(p_avail, self._rated, self._q_frac, self._q_thresh)
+        return WindDraw(p_avail, p, -np.minimum(p * self._tan, q_limit))
 
 
 def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int, int]]:

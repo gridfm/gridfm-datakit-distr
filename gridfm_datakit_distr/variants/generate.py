@@ -23,7 +23,7 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ids import variant_id
 from gridfm_datakit_distr.model.seeds import network_key, variant_seed
-from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
+from gridfm_datakit_distr.model.units import generator_name
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions, load_network
 from gridfm_datakit_distr.validate.residual import residual
@@ -32,6 +32,7 @@ from gridfm_datakit_distr.variants.perturbation import (
     VariantSpec,
     check_edits,
     edit_script,
+    placed_units,
     sample_perturbation,
 )
 from gridfm_datakit_distr.variants.targets import VariantTargets
@@ -140,8 +141,7 @@ def readback_mismatches(
         e = elements.get(name)
         return None if e is None else e.terminals[0]
 
-    placed = ((PV_PREFIX, p.pv_kwp), (BESS_PREFIX, p.storage_kw), (DG_PREFIX, p.dg_kw))
-    for prefix, load in [(prefix, load) for prefix, loads in placed for load in loads]:
+    for prefix, load in [(prefix, load) for prefix, loads in placed_units(p) for load in loads]:
         generator = generator_name(prefix, load)
         if nodes_of(generator) is None or nodes_of(generator) != nodes_of(load):
             out.append(f"{generator}: not on the nodes of {load}")

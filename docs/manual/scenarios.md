@@ -1,15 +1,15 @@
 # Scenarios
 
-A *scenario* is one operating point of a [variant](variants.md): load setpoints, PV output,
-storage and dispatchable-generator set-points, source voltage and the state of regulators and
+A *scenario* is one operating point of a [variant](variants.md): load setpoints, PV and wind
+output, storage and dispatchable-generator set-points, source voltage and the state of regulators and
 capacitors, solved in OpenDSS. Keys:
 [`scenarios`](config.md#scenarios), [`loads`](config.md#loads), [`pv`](config.md#pv),
-[`storage`](config.md#storage), [`dg`](config.md#dg),
+[`wind`](config.md#wind), [`storage`](config.md#storage), [`dg`](config.md#dg),
 [`scenarios.controls`](config.md#scenarioscontrols), [`opf`](config.md#opf).
 
 Each scenario, in order:
 
-1. draws its loads, PV output, storage and DG set-points, source voltage and source unbalance;
+1. draws its loads, PV and wind output, storage and DG set-points, source voltage and source unbalance;
 2. sets them in OpenDSS;
 3. resets the controls to the variant's compiled state, then settles and freezes them, or keeps
    them ([controls](#controls));
@@ -307,6 +307,46 @@ OPF labels exclude each other (a config error): the OPF moves
 the voltages a trip was decided on, and its default voltage limits (0.94 to 1.10 pu) lie within the
 default thresholds, so its labels could not keep the units the power flow tripped.
 
+## Wind output
+
+For each wind unit ([Variants](variants.md#wind-turbines)), per scenario, the available power is
+`p_avail = kW · cf · a`:
+
+- `cf`, the capacity factor (`wind.capacity_factor`, uniform on [0, 1] by default): the output
+  per unit of rated power, one per scenario for the whole network (stream `wind_output`). The
+  units of a feeder are a few hundred metres apart and see the same wind; a fault, shelter or
+  maintenance is the unit's own, in `a`;
+- `a`, the unit's availability (`wind.availability`, 1 by default), drawn per unit and scenario
+  (stream `wind_availability`), as PV's: 0 for a unit out of service, between 0 and 1 for a
+  sheltered or derated one;
+- no time of day: the draw does not depend on the profile's time, the cloud cover or the loads.
+  Wind blows at night: a night scenario has PV at 0 and wind at `p_avail`.
+
+The inverter is PV's in `reactive.mode: power_factor` ([Inverter](#inverter)):
+`p = min(p_avail, s_rated)` and `q = −min(p · tan(acos(pf)), q_lim)`, with `q_lim` from the unit's
+`reactive_fraction` and `reactive_threshold`, so the power flow and the OPF share one reactive
+range. There is no `uniform` reactive mode and no voltage trip for wind. In `scenarios/der` the
+rows have `der_type` `wind`, `p_avail_w` the available power, `s_rated_va` the inverter rating
+and `tripped` null.
+
+**Why a capacity factor, not a wind speed.** The alternative draws a wind speed `v` per scenario
+and maps it through a power curve: 0 below the cut-in speed `v_ci`, `(v³ − v_ci³)/(v_r³ − v_ci³)`
+between it and the rated speed `v_r`, 1 up to the cut-out speed, 0 above. That needs a
+wind-speed distribution (a Weibull shape and scale), a hub height and three speeds per turbine
+model, all site-specific, and what reaches the power flow and the OPF is one number per scenario,
+`P(v)/P_r`. Drawing that number directly leaves one key, as PV's `cloudiness`, and loses no
+generality for a feeder whose units share a power curve: any wind-speed distribution through any
+power curve is a distribution of `cf` on [0, 1], which a `choice` spec tabulates (values the
+curve's output at binned speeds, weights the bins' probabilities). What it does not represent:
+different power curves within a network, and speeds that differ from unit to unit beyond the
+factor `a`.
+
+**The default.** Uniform on [0, 1] is a coverage choice: it spans calm to rated output evenly, so
+the labels cover every level. It is not a site's distribution: in service, turbines spend most
+hours well below rated output, and their yearly mean is below the default's 0.5. For a site,
+tabulate its distribution as above; for example (illustrative values, not a measurement)
+`{distribution: choice, values: [0, 0.1, 0.3, 0.6, 1], weights: [0.3, 0.3, 0.2, 0.1, 0.1]}`.
+
 ## Storage set-points
 
 Each storage unit ([Variants](variants.md#storage)) is fixed at `p = setpoint · kW` per scenario,
@@ -435,7 +475,7 @@ stored tables, with the scenario's setpoints, source and network state
 
 There is no global random state. Every draw comes from a `numpy.random.SeedSequence` fixed by
 `settings.seed`, the network's id (via its SHA-256), the variant index, the scenario index and the
-quantity drawn (loads, PV, source voltage and unbalance, tap jitter, …). Hence:
+quantity drawn (loads, PV, wind, source voltage and unbalance, tap jitter, …). Hence:
 
 - a scenario depends only on the seed, its network's id and its indices: not on the other networks
   of the dataset, on the number of variants or scenarios, or on the order of the work. A dataset

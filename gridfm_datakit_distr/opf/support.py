@@ -3,8 +3,9 @@
 The problem of :mod:`gridfm_datakit_distr.opf.problem` covers networks whose power-delivery
 elements (lines, switches, transformers, capacitors, reactors) enter through their admittances at
 the network state, with one voltage source grounded at its second terminal, loads, PV units
-(``Generator.pv_<load>``) and storage units (``Generator.bess_<load>``, fixed at their set-point)
-connected wye (phases to a neutral node or to ground) or delta, on any number of phases
+(``Generator.pv_<load>``), wind units (``Generator.wind_<load>``, inverters as PV) and storage
+units (``Generator.bess_<load>``, fixed at their set-point) connected wye (phases to a neutral node
+or to ground) or delta, on any number of phases
 (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages
@@ -32,13 +33,15 @@ from gridfm_datakit_distr.model.pairs import (
     unit_branches,
 )
 from gridfm_datakit_distr.model.source import Source
-from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX
+from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, WIND_PREFIX
 
 FloatArray = NDArray[np.float64]
 PV_UNIT, BESS_UNIT, DG_UNIT = (f"generator.{p}_" for p in (PV_PREFIX, BESS_PREFIX, DG_PREFIX))
 """Lower-case name prefixes of the generators the variants place (:func:`generator_name`): PV
 units; storage units, fixed injections in the OPF; dispatchable generators, controls of the OPF
-after the PV units."""
+after the PV and wind units."""
+WIND_UNIT = f"generator.{WIND_PREFIX}_"
+"""Wind units: controls of the OPF after the PV units, with the same inverter limits."""
 GROUND_OHM = 1e-8
 """Impedance (ohm) at or below which a one-conductor element from a node to ground is an ideal
 ground (:func:`ideal_grounds`): PowerModelsDistribution's ``transform_loops!`` treats a series
@@ -50,14 +53,15 @@ per unit (:mod:`gridfm_datakit_distr.opf.verify`, :mod:`gridfm_datakit_distr.eva
 SOLVED = "Solve_Succeeded"
 """The only Ipopt status that counts as solved."""
 FIXED_FEASIBLE = "fixed_feasible"
-"""Status of a class-A scenario with nothing free (PV units without available power or a reactive
-range, dispatchable generators out of service or absent): the NLP's equations are the power flow's,
-whose solution meets every bound, so the power flow at p = q = 0 is the label. Not solved with
-Ipopt; verified in OpenDSS and written to ``opf/opf_der`` and ``opf/opf_node_results``."""
+"""Status of a class-A scenario with nothing free (PV and wind units without available power or a
+reactive range, dispatchable generators out of service or absent): the NLP's equations are the
+power flow's, whose solution meets every bound, so the power flow at p = q = 0 is the label. Not
+solved with Ipopt; verified in OpenDSS and written to ``opf/opf_der`` and
+``opf/opf_node_results``."""
 NO_FREE_VARIABLE = "no_free_variable"
-"""Status of a class-B scenario whose PV units and dispatchable generators are all fixed: none
-placed, PV units without available power or a reactive range, generators out of service
-(availability 0). Not solved: nothing can move to remove the violation."""
+"""Status of a class-B scenario whose PV units, wind units and dispatchable generators are all
+fixed: none placed, PV and wind units without available power or a reactive range, generators out
+of service (availability 0). Not solved: nothing can move to remove the violation."""
 LABEL_STATUSES = frozenset({SOLVED, FIXED_FEASIBLE})
 """``opf_status`` values that carry an OPF label (rows in ``opf_der`` and ``opf_node_results``)."""
 
@@ -96,8 +100,9 @@ def _reason(model: ElectricalModel, element: Element) -> str | None:
     if cls == "vsource":
         grounded = all(n == GROUND for terminal in element.terminals[1:] for n in terminal)
         return None if grounded else "voltage source not grounded at its second terminal"
-    if cls == "generator" and not element.name.lower().startswith((PV_UNIT, BESS_UNIT, DG_UNIT)):
-        return "generator that is not a PV, storage or DG unit"
+    placed = (PV_UNIT, WIND_UNIT, BESS_UNIT, DG_UNIT)
+    if cls == "generator" and not element.name.lower().startswith(placed):
+        return "generator that is not a PV, wind, storage or DG unit"
     if cls in ("load", "generator"):
         covered = unit_branches(model, element) is not None
         return None if covered else f"{cls} with a connection not covered by the OPF"
@@ -191,14 +196,18 @@ def enabled_by_name(model: ElectricalModel, element_class: str) -> list[Element]
     return sorted(found, key=lambda e: e.name)
 
 
-def generator_units(model: ElectricalModel) -> tuple[list[Element], list[Element], list[Element]]:
-    """The enabled generators by name, split by their name's prefix: PV units, storage units and
-    dispatchable generators."""
+def generator_units(
+    model: ElectricalModel,
+) -> tuple[list[Element], list[Element], list[Element], list[Element]]:
+    """The enabled generators by name, split by their name's prefix: PV units (every other
+    generator), wind units, storage units and dispatchable generators."""
     generators = enabled_by_name(model, "generator")
-    bess = [e for e in generators if e.name.lower().startswith(BESS_UNIT)]
-    dgs = [e for e in generators if e.name.lower().startswith(DG_UNIT)]
-    pvs = [e for e in generators if not e.name.lower().startswith((BESS_UNIT, DG_UNIT))]
-    return pvs, bess, dgs
+
+    def prefixed(prefix: str) -> list[Element]:
+        return [e for e in generators if e.name.lower().startswith(prefix)]
+
+    pvs = [e for e in generators if not e.name.lower().startswith((WIND_UNIT, BESS_UNIT, DG_UNIT))]
+    return pvs, prefixed(WIND_UNIT), prefixed(BESS_UNIT), prefixed(DG_UNIT)
 
 
 def rated_transformers(model: ElectricalModel) -> list[Element]:
@@ -262,7 +271,7 @@ class OPFBounds:
     pv_names: tuple[str, ...]
     """PV generators by name: the order of the variant's PV units."""
     dg_names: tuple[str, ...]
-    """Dispatchable generators by name, the controls after the PV units."""
+    """Dispatchable generators by name, the controls after the PV and wind units."""
     pairs: NDArray[np.int64]
     """Phase and neutral node (or second phase) of every bounded voltage (:func:`vpn_bounds`)."""
     vpn_lo_v: FloatArray
@@ -278,6 +287,19 @@ class OPFBounds:
     (:func:`rated_lines`)."""
     s_base_va: float
     """Power base of the NLP's scaling (VA)."""
+    wind_names: tuple[str, ...] = ()
+    """Wind generators by name, the controls after the PV units: the order of the variant's wind
+    units."""
+
+    @property
+    def inverter_names(self) -> tuple[str, ...]:
+        """The units bounded by an inverter rating: PV, then wind."""
+        return self.pv_names + self.wind_names
+
+    @property
+    def control_names(self) -> tuple[str, ...]:
+        """The controls of the OPF in its order: PV, wind, then dispatchable generators."""
+        return self.inverter_names + self.dg_names
 
 
 def build_bounds(
@@ -285,10 +307,11 @@ def build_bounds(
 ) -> OPFBounds:
     """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu``
     (:func:`vpn_bounds`) and power base ``s_base_va`` (VA)."""
-    pvs, _, dgs = generator_units(model)
+    pvs, winds, _, dgs = generator_units(model)
     pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu)
     return OPFBounds(
         pv_names=tuple(e.name for e in pvs),
+        wind_names=tuple(e.name for e in winds),
         dg_names=tuple(e.name for e in dgs),
         pairs=pairs,
         vpn_lo_v=lo,

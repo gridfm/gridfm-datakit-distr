@@ -123,7 +123,7 @@ or `rating` bounds active). `--plots` adds PNG figures.
 | `network_id` | string | |
 | `variant_idx` | int32 | |
 | `seed` | uint64 | 64-bit fingerprint of the variant's seed sequence (`generate_state(1, uint64)`); draws come from the sequence fixed by `settings.seed`, the network's id (two 32-bit words of its SHA-256) and the variant index, so a network's variants and scenarios do not depend on the other networks of the dataset |
-| `perturbation` | string (JSON) | sampled parameters (line length scales, grounding resistances, phase reallocations, PV units `pv_kwp`, storage units `storage_kw` (kW) and `storage_share`, dispatchable generators `dg_kw` (kW, the network's capacity, not drawn), `source_impedance_scale`, the factor on the source's impedance, absent when not drawn, [Variants](variants.md#source-impedance); `variant_scale`, the load level `L` that multiplies every nominal load of the variant, absent when not drawn (`L = 1`: `variant_scale: 1`, a loadshape provider, or a network with catalog `load_level: false`, [Networks](networks.md#load-level)), [Scenarios](scenarios.md#loads); with `pv.trip`, `pv_trip`: `{ov_pu, uv_pu}`, the over- and under-voltage trip thresholds of all the variant's PV units, pu of the nominal voltage, [Scenarios](scenarios.md#pv-voltage-trip), …) |
+| `perturbation` | string (JSON) | sampled parameters (line length scales, grounding resistances, phase reallocations, PV units `pv_kwp`, wind units `wind_kw` (kW) and `wind_penetration`, with `wind_power_factor`, `wind_reactive_fraction` and `wind_reactive_threshold` when drawn, [Variants](variants.md#wind-turbines), storage units `storage_kw` (kW) and `storage_share`, dispatchable generators `dg_kw` (kW, the network's capacity, not drawn), `source_impedance_scale`, the factor on the source's impedance, absent when not drawn, [Variants](variants.md#source-impedance); `variant_scale`, the load level `L` that multiplies every nominal load of the variant, absent when not drawn (`L = 1`: `variant_scale: 1`, a loadshape provider, or a network with catalog `load_level: false`, [Networks](networks.md#load-level)), [Scenarios](scenarios.md#loads); with `pv.trip`, `pv_trip`: `{ov_pu, uv_pu}`, the over- and under-voltage trip thresholds of all the variant's PV units, pu of the nominal voltage, [Scenarios](scenarios.md#pv-voltage-trip), …) |
 | `perturbation_script_sha1` | string | hash of the OpenDSS edit script that realises the variant |
 | `n_nodes`, `n_elements` | int32 | |
 | `source_element_idx` | int32 | the voltage source (Vsource) element |
@@ -257,7 +257,7 @@ as the generator does (`ElectricalModel.ybus`).
 | `seed` | uint64 | 64-bit fingerprint of the scenario's seed sequence (keyed by `settings.seed`, the network's id, the variant and scenario indices) |
 | `profile_time_s` | int64, nullable | time of the load profile drawn, seconds since the start of the source's profile (no source is dated); null for synthetic profiles or one time per customer |
 | `profile_source` | string | provider name |
-| `der_penetration` | float32 | share of customers with PV in the variant |
+| `der_penetration` | float32 | share of customers with PV in the variant (wind units not counted: `wind_kw` in `variants/variants.perturbation`) |
 | `source_v_pu` | float32, nullable | sampled source voltage: positive-sequence magnitude of the source's ideal voltage, pu of its base (§4, the `source_*` columns of `variants/variants`); null when the scenario failed before its draws |
 | `source_u2` | float32, nullable | negative-sequence ratio of the source's ideal voltage, the magnitude of its negative sequence over that of its positive sequence (behind the source impedance, not at the source bus), drawn from `scenarios.source_unbalance` ([Scenarios](scenarios.md#source-voltage)); 0 with a balanced source (the default); null when the scenario failed before its draws |
 | `source_u2_angle_rad` | float32, nullable | angle of that negative sequence relative to the positive one (rad, in [0, 2π)); null with the default balanced source (none drawn) or when the scenario failed before its draws |
@@ -314,13 +314,13 @@ tables determine the voltages.
 |---|---|---|
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | DER element (OpenDSS `Generator` in v1) |
-| `der_type` | string | `pv`, `bess` (storage, `Generator.bess_<load>`), `dg` (dispatchable generator, `Generator.dg_<load>`), `ev`, `hp` (EV and HP are modelled as loads in v1; kept for future use) |
+| `der_type` | string | `pv`, `wind` (wind unit, `Generator.wind_<load>`), `bess` (storage, `Generator.bess_<load>`), `dg` (dispatchable generator, `Generator.dg_<load>`), `ev`, `hp` (EV and HP are modelled as loads in v1; kept for future use) |
 | `p_w`, `q_var` | float32 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0; DG: `dg.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0) |
-| `p_avail_w` | float32 | available active power (PV: kWp × the clear-sky shape × cloud factor × the unit's availability, [Scenarios](scenarios.md#pv-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators)) |
-| `s_rated_va` | float32 | inverter rating (storage: its power rating, from the SMART-DS table on the customer's PV peak power unless `storage.kw` overrides it, [Variants](variants.md#storage); DG: its capacity `P^max`; the OPF's box bound of both `p` and `q`, not a circle, is `p_avail_w`) |
-| `tripped` | bool, nullable | with `pv.trip`, a PV unit that tripped on over- or under-voltage: `p_w` and `q_var` are 0 in the label, `p_avail_w` what it had available ([Scenarios](scenarios.md#pv-voltage-trip)); null for storage and DG and without `pv.trip` |
+| `p_avail_w` | float32 | available active power (PV: kWp × the clear-sky shape × cloud factor × the unit's availability, [Scenarios](scenarios.md#pv-output); wind: kW × the scenario's capacity factor × the unit's availability, [Scenarios](scenarios.md#wind-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators)) |
+| `s_rated_va` | float32 | inverter rating (PV and wind; storage: its power rating, from the SMART-DS table on the customer's PV peak power unless `storage.kw` overrides it, [Variants](variants.md#storage); DG: its capacity `P^max`; the OPF's box bound of both `p` and `q`, not a circle, is `p_avail_w`) |
+| `tripped` | bool, nullable | with `pv.trip`, a PV unit that tripped on over- or under-voltage: `p_w` and `q_var` are 0 in the label, `p_avail_w` what it had available ([Scenarios](scenarios.md#pv-voltage-trip)); null for wind, storage and DG and without `pv.trip` |
 
-A scenario's rows list its variant's PV units, then its storage units, then its dispatchable generators, each in name order.
+A scenario's rows list its variant's PV units, then its wind units, then its storage units, then its dispatchable generators, each in name order.
 
 ---
 
@@ -364,7 +364,7 @@ A single-phase equivalent of the three-phase backbone, **solved directly** on it
 - **Branches.** `rate_a` is the sum of the elements' ratings (0 if none: unlimited); `br_status` 1; `ang_min`, `ang_max` ∓360. Transformers: `tap` is the no-load positive-sequence ratio at the from side, the vector-group shift is not modelled (`shift` = 0; the removed shift is in `x_vector_shift_deg`). Shunts at backbone buses (capacitors, reactors) are `GS`, `BS` at 1 pu. `min_vm_pu`, `max_vm_pu` are `networks.voltage_limits` (per unit of each bus's nominal voltage, `variants/nodes.kv_nominal_ln`) restated on the bus's `vn_kv` base, so that they bound the same voltages: on the CSIRO feeders and the European LV feeder, nominally 230 V on a 416 V base, 0.94 and 1.10 become 0.9002 and 1.0534.
 - **Scenarios.** `scenario` = 0 … n − 1 over the scenarios whose view converged, in the order of `scenario_id`; partition k = `scenario` // 200. The stable key is `load_scenario_idx` = `x_scenario_id` = `scenario_id`: `scenario` changes when a dataset grows. Branch flows come from the voltages and the branch admittances (`S = V conj(Y V)` on 100 MVA).
 - **Truth.** `x_truth_Vm`, `x_truth_Va` are the positive-sequence component of the full model's voltages at the bus, in the view's reference: the source at angle 0 and each zone rotated by its cumulative vector-group shift. The component is the same for phase-to-neutral and phase-to-ground voltages, because a common-mode voltage has no positive sequence; hence one pair of columns.
-- **Extra columns** (prefix `x_`, ignored by graphkit). Bus: `x_scenario_id`, `x_truth_Vm`, `x_truth_Va`, and `x_der_p_mw`, `x_der_q_mvar`, `x_der_p_avail_mw` (DER output and available power aggregated at the bus: PV, storage and dispatchable generators, a storage unit counted at its set-point in both, a DG at its set-point and its available capacity). Branch: `x_scenario_id`, `x_vector_shift_deg`. Generator and admittance: `x_scenario_id`.
+- **Extra columns** (prefix `x_`, ignored by graphkit). Bus: `x_scenario_id`, `x_truth_Vm`, `x_truth_Va`, and `x_der_p_mw`, `x_der_q_mvar`, `x_der_p_avail_mw` (DER output and available power aggregated at the bus: PV, wind, storage and dispatchable generators, a storage unit counted at its set-point in both, a DG at its set-point and its available capacity). Branch: `x_scenario_id`, `x_vector_shift_deg`. Generator and admittance: `x_scenario_id`.
 
 The view's power flow is a fixed-point (Z-bus) iteration on the LU factors of its admittance matrix, with the source bus as slack and every other bus at constant power, iterated to round-off; no engine is involved.
 
@@ -390,7 +390,7 @@ The view's power flow is a fixed-point (Z-bus) iteration on the LU factors of it
 
 ## 8. OPF
 
-Written with an `opf` config section (the problem, its scope and its statuses: [OPF labels](opf.md)). Each scenario's OPF is solved at the scenario's network state, loads and source voltage; the PV units and dispatchable generators are dispatched. Parts and keys as the scenario tables (§1, §6). The bounded voltages are phase to neutral (to ground at a bus without neutral), and phase to phase instead of to ground at a bus without neutral in a zone whose nodes are `ground_by_convention` (§4): there the voltages to ground carry no information.
+Written with an `opf` config section (the problem, its scope and its statuses: [OPF labels](opf.md)). Each scenario's OPF is solved at the scenario's network state, loads and source voltage; the PV units, wind units and dispatchable generators are dispatched. Parts and keys as the scenario tables (§1, §6). The bounded voltages are phase to neutral (to ground at a bus without neutral), and phase to phase instead of to ground at a bus without neutral in a zone whose nodes are `ground_by_convention` (§4): there the voltages to ground carry no information.
 
 ### `opf/opf_meta`
 
@@ -399,16 +399,16 @@ One row per scenario of the dataset.
 | Column | Type | Description |
 |---|---|---|
 | `scenario_id` | int64 | |
-| `opf_status` | string | Ipopt's return status of the solve (`Solve_Succeeded` is a label; e.g. `Infeasible_Problem_Detected`, `Maximum_WallTime_Exceeded`, `Maximum_Iterations_Exceeded`); `fixed_feasible` (class A with every PV unit fixed and no dispatchable generator in service: the power flow is the label, verified, without a solve); `not_supported` (network outside the OPF's scope); `no_pf_label` (no power-flow label, not solved); `no_free_variable` (class B with every PV unit fixed and no dispatchable generator in service: nothing can move; not solved); `error` |
+| `opf_status` | string | Ipopt's return status of the solve (`Solve_Succeeded` is a label; e.g. `Infeasible_Problem_Detected`, `Maximum_WallTime_Exceeded`, `Maximum_Iterations_Exceeded`); `fixed_feasible` (class A with every PV and wind unit fixed and no dispatchable generator in service: the power flow is the label, verified, without a solve); `not_supported` (network outside the OPF's scope); `no_pf_label` (no power-flow label, not solved); `no_free_variable` (class B with every PV and wind unit fixed and no dispatchable generator in service: nothing can move; not solved); `error` |
 | `opf_message` | string, nullable | the reason with `not_supported`, the exception with `error`; when the solve from the power-flow start did not succeed either, `flat start: <status>`, Ipopt's status from the flat start (`opf_status` is the second solve's) |
 | `opf_class` | string | `A`: the uncontrolled power flow keeps every bounded voltage (the pairs of the introduction above: phase to neutral, to ground at a bus without neutral, phase to phase in a `ground_by_convention` zone) within the OPF's bounds, every coil of a rated transformer within its share of the rating (`n |V_coil| |I_coil| ≤ rating_va`) and every conductor of a line or switch with a declared `rating_a` within it at both ends (`|I| ≤ rating_a`, [OPF](opf.md#the-problem)); `B`: it does not; `C`: no power-flow label |
-| `cost_preset` | string | `economic` (source 1 per W, PV units 0, dispatchable generators 0.1) or `sampled` (drawn per scenario, `opf.costs`) |
+| `cost_preset` | string | `economic` (source 1 per W, PV and wind units 0, dispatchable generators 0.1) or `sampled` (drawn per scenario, `opf.costs`) |
 | `source_c1`, `source_c2` | float64 | the source's cost coefficients, `c2 p² + c1 p` with `p` the power the source delivers (W): per W, per W² |
-| `objective` | float64, nullable | `Σ c2 p² + c1 p` over the source, the PV units and the dispatchable generators at the returned point (W with `economic`); null without a solve, but with `fixed_feasible` (at the power flow) |
+| `objective` | float64, nullable | `Σ c2 p² + c1 p` over the source, the PV units, the wind units and the dispatchable generators at the returned point (W with `economic`); null without a solve, but with `fixed_feasible` (at the power flow) |
 | `source_p_w` | float64, nullable | the active power the source delivers at the returned point (W), the `p` of its cost: with `opf_der` it reproduces `objective`; null without a solve, but with `fixed_feasible` (at the power flow) |
 | `iterations` | int32, nullable | Ipopt iterations; 0 with `fixed_feasible` |
 | `t_solve_s` | float32, nullable | wall time of the Ipopt solve (s); with `fixed_feasible`, of the evaluation at the power flow |
-| `curtailment_w` | float32, nullable | `Σ (p_pf - p_opf)` over the PV units (W), against the power-flow dispatch (`scenarios/der.p_w`); round-off of the order of 1e-3 W either side |
+| `curtailment_w` | float32, nullable | `Σ (p_pf - p_opf)` over the PV and wind units (W), the renewable power the OPF takes off, against the power-flow dispatch (`scenarios/der.p_w`); round-off of the order of 1e-3 W either side |
 | `verified` | bool, nullable | the dispatch passes the OpenDSS verification; null unless `Solve_Succeeded` or `fixed_feasible` |
 | `verify_reason` | string, nullable | the failed checks: power flow not converged, set points, voltages, voltage bounds, transformer ratings, line ampacities, inverter ratings |
 | `verify_max_dv_pu` | float64, nullable | largest `\|V_opendss - V_opf\|` per unit of the node's line-to-neutral base (in a `ground_by_convention` zone, of the voltages relative to the zone's first node); verified only up to 1e-6 |
@@ -420,14 +420,14 @@ One row per scenario of the dataset.
 
 ### `opf/opf_der`
 
-The dispatch of every PV unit, then of every dispatchable generator, for the scenarios with `opf_status` `Solve_Succeeded` or `fixed_feasible` (every unit at 0). Storage units have no rows: the OPF keeps them at their set-points, stored in `scenarios/der`.
+The dispatch of every PV unit, then of every wind unit, then of every dispatchable generator (the order of `scenarios/der` without storage), for the scenarios with `opf_status` `Solve_Succeeded` or `fixed_feasible` (every unit at 0). Storage units have no rows: the OPF keeps them at their set-points, stored in `scenarios/der`.
 
 | Column | Type | Description |
 |---|---|---|
 | `scenario_id` | int64 | |
-| `element_idx` | int32 | the PV or dispatchable generator |
+| `element_idx` | int32 | the PV unit, wind unit or dispatchable generator |
 | `p_w`, `q_var` | float32 | active and reactive power injected (W, var) |
-| `q_max_var` | float32 | the largest \|q\| the unit could dispatch (var): `pv.reactive_fraction` of its rating, 0 when its available power is below `pv.reactive_threshold` of its rating; a dispatchable generator: its available capacity `p_avail_w` of `scenarios/der` (`0 ≤ q ≤ a · P^max`), 0 when out of service |
+| `q_max_var` | float32 | the largest \|q\| the unit could dispatch (var): `pv.reactive_fraction` of its rating, 0 when its available power is below `pv.reactive_threshold` of its rating (a wind unit: the same from `wind.reactive_fraction` and `wind.reactive_threshold`); a dispatchable generator: its available capacity `p_avail_w` of `scenarios/der` (`0 ≤ q ≤ a · P^max`), 0 when out of service |
 | `c1`, `c2` | float64 | the unit's cost coefficients (per W, per W²) |
 
 ### `opf/opf_node_results`

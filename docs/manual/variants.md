@@ -1,14 +1,15 @@
 # Variants
 
 A *variant* is a perturbed copy of a catalog network: its parameters, the phases of some customers
-and its rooftop PV and storage units are drawn once, then many [scenarios](scenarios.md) are solved on it.
+and its rooftop PV, wind and storage units are drawn once, then many [scenarios](scenarios.md) are solved on it.
 Variant `k` of network `n` is stored as `n/v{k:04d}` with what was drawn
 ([Outputs §4](outputs.md#4-variant-level)). Keys: [`variants`](config.md#variants),
-[`pv`](config.md#pv), [`storage`](config.md#storage), [`dg`](config.md#dg).
+[`pv`](config.md#pv), [`wind`](config.md#wind), [`storage`](config.md#storage),
+[`dg`](config.md#dg).
 
 **Defaults.** 4 variants per network, each with every line length scaled by its own factor
 uniform in 0.9–1.1, 20 % of the movable single-phase customers moved to another phase, and PV at a
-share of the customers drawn uniformly in 0–0.8; no storage, no dispatchable generators and the
+share of the customers drawn uniformly in 0–0.8; no wind, no storage, no dispatchable generators and the
 source impedance as compiled. No feeder-wide length factor is drawn and no earth electrode is
 added; earthing resistances and neutral impedances stay as in the source. The source network itself is never a variant; this gives one variant equal to it:
 
@@ -156,6 +157,40 @@ electrodes, as it ignores the neutral; the positive-sequence export counts their
   for all its units ([Scenarios](scenarios.md#pv-voltage-trip)).
 
 The output of each unit is drawn per scenario ([Scenarios](scenarios.md#pv-output)).
+
+## Wind turbines
+
+Small wind turbines behind the meter, connected through an inverter. A `wind` section (null by
+default: none) places them; `wind: {}` takes the defaults below.
+
+- **Placement.** As PV's, from its own streams: the penetration `ρ` (`wind.penetration`, default
+  uniform on [0, 0.3)) is drawn once per variant and each customer gets a unit when its own
+  uniform draw is below `ρ`. Monotone in `ρ`, with the same size at every penetration. Wind and
+  PV draw independently: a customer may have either, both or neither. `scenario_meta.der_penetration`
+  stays the PV share.
+- **Unit.** An OpenDSS generator `Generator.wind_<load>` on its customer's nodes (after any phase
+  move), connected as the customer's PV unit would be, constant P and Q within the load voltage
+  window. In the edit script and in every table, wind units follow the PV units.
+- **Size and inverter.** `kw` per unit and variant (rated power); inverter rating
+  `inverter_kva_per_kw` × kW (1.1 kVA per kW by default), at which the active power clips;
+  `power_factor`, `reactive_fraction` and `reactive_threshold` per unit, with the meaning of PV's
+  `reactive.mode: power_factor` and reactive limits. A small turbine's generator connects through
+  a full converter, so its grid side is an inverter like PV's; the model carries nothing of the
+  rotor.
+- **Default size.** Uniform on [5, 50) kW. 50 kW is the upper limit of microgeneration in the UK
+  (Energy Act 2004), the scope of MCS certification; IEC 61400-2 calls a turbine small up to a
+  rotor swept area of 200 m², of the order of 50 kW at rated wind. The default is a coverage
+  choice, not a fit to installed sizes: none was found. It is large for an LV customer — a 25 kW
+  unit against a few kW of load — so on an LV feeder with PV as well the units can raise the
+  voltages above the load window, where OpenDSS no longer holds them at their set-points
+  (`pf_status` `off_setpoint`, [Scenarios](scenarios.md#power-flow-and-statuses)). Domestic
+  turbines are 1–10 kW: set `kw` there for an LV study.
+- **No trip.** `pv.trip` trips PV units only; wind units always stay connected.
+- **Record.** `variants/variants.perturbation` holds `wind_penetration` and `wind_kw` per load,
+  and `wind_power_factor`, `wind_reactive_fraction` and `wind_reactive_threshold` per load when
+  drawn (absent when fixed); the read-back check confirms each unit on its customer's nodes.
+
+The output of each unit is drawn per scenario ([Scenarios](scenarios.md#wind-output)).
 
 ## Storage
 

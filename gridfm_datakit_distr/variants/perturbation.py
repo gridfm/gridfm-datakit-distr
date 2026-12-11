@@ -20,7 +20,10 @@ Each quantity draws from its own stream of the variant's seed, in name order:
 - the load level ``L`` (``loads.variant_scale``): a factor on the
   variant's nominal loads, applied by the synthetic provider; no edit;
 - the PV units' trip thresholds (``pv.trip``): one over- and one under-voltage threshold for
-  the variant, each from its own child of the stream; no edit.
+  the variant, each from its own child of the stream; no edit;
+- PV and wind units (:func:`_inverter_units`): the penetration, then one uniform and one size per
+  customer, whatever the penetration, each kind from its own streams (``der_*`` for PV,
+  ``wind_*`` for wind); storage units at PV customers likewise.
 
 Dispatchable generators are not drawn: one at every :data:`DG_EVERY`-th customer
 (:func:`dg_sites`), at the network's capacity (``variants/dg.py``), the same in every variant.
@@ -37,7 +40,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from gridfm_datakit_distr.config.schema import PV, NeutralEarthing, Storage, Variants
+from gridfm_datakit_distr.config.schema import PV, NeutralEarthing, Storage, Variants, Wind
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
 from gridfm_datakit_distr.model.seeds import variant_rng, variant_sub_rngs
@@ -45,6 +48,7 @@ from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
     DG_PREFIX,
     PV_PREFIX,
+    WIND_PREFIX,
     generator_name,
     lower_triangle_str,
 )
@@ -91,6 +95,18 @@ class Perturbation:
     pv_reactive_threshold: dict[str, float] = field(default_factory=dict)
     """Customer load -> available power (fraction of the rating) below which its inverter gives
     no reactive power in the OPF, when drawn."""
+    wind_penetration: float = 0.0
+    """Drawn share of customers with a wind unit (the realised share is ``len(wind_kw) /
+    customers``)."""
+    wind_kw: dict[str, float] = field(default_factory=dict)
+    """Customer load -> rated power of its wind unit (kW)."""
+    wind_power_factor: dict[str, float] = field(default_factory=dict)
+    """Customer load -> power factor of its wind unit's inverter, when drawn."""
+    wind_reactive_fraction: dict[str, float] = field(default_factory=dict)
+    """Customer load -> reactive limit of its wind unit (fraction of the rating), when drawn."""
+    wind_reactive_threshold: dict[str, float] = field(default_factory=dict)
+    """Customer load -> available power (fraction of the rating) below which its wind unit gives
+    no reactive power, when drawn."""
     storage_share: float = 0.0
     """Drawn share of the PV customers with a storage unit."""
     storage_kw: dict[str, float] = field(default_factory=dict)
@@ -119,6 +135,10 @@ class Perturbation:
             ("pv_power_factor", self.pv_power_factor),
             ("pv_reactive_fraction", self.pv_reactive_fraction),
             ("pv_reactive_threshold", self.pv_reactive_threshold),
+            ("wind_kw", self.wind_kw),
+            ("wind_power_factor", self.wind_power_factor),
+            ("wind_reactive_fraction", self.wind_reactive_fraction),
+            ("wind_reactive_threshold", self.wind_reactive_threshold),
             ("storage_kw", self.storage_kw),
             ("dg_kw", self.dg_kw),
         ):
@@ -126,6 +146,8 @@ class Perturbation:
                 data[key] = values
         if self.pv_penetration:
             data["pv_penetration"] = self.pv_penetration
+        if self.wind_penetration:
+            data["wind_penetration"] = self.wind_penetration
         if self.storage_share:
             data["storage_share"] = self.storage_share
         if self.earthing_share:
@@ -149,6 +171,8 @@ class VariantSpec:
     variants: Variants = field(default_factory=Variants)
     pv: PV | None = None
     """The PV units of the customers, with their trip thresholds."""
+    wind: Wind | None = None
+    """The wind units of the customers."""
     storage: Storage | None = None
     """The storage units of the customers with PV."""
     dg_kw: float | None = None
@@ -202,6 +226,12 @@ def sample_perturbation(
             new = t.candidates[int(rng.integers(len(t.candidates)))]
             phases[t.element] = (t.bus1(t.phase), t.bus1(new))
     rho, kwp, pf, q_fraction, threshold = _pv(variant.pv, targets, seed, net, k, attempt)
+    wind = variant.wind
+    w_rho, wind_kw, w_pf, w_fraction, w_threshold = (
+        _inverter_units(wind, wind.kw, "wind", targets, seed, net, k, attempt)
+        if wind is not None
+        else (0.0, {}, {}, {}, {})
+    )
     share, storage_kw = _storage(variant.storage, targets, kwp, seed, net, k, attempt)
     dg_kw = variant.dg_kw
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
@@ -233,12 +263,27 @@ def sample_perturbation(
         pv_power_factor=pf,
         pv_reactive_fraction=q_fraction,
         pv_reactive_threshold=threshold,
+        wind_penetration=w_rho,
+        wind_kw=wind_kw,
+        wind_power_factor=w_pf,
+        wind_reactive_fraction=w_fraction,
+        wind_reactive_threshold=w_threshold,
         storage_share=share,
         storage_kw=storage_kw,
         dg_kw=dg,
         source_impedance=source,
         variant_scale=level,
         pv_trip=trip,
+    )
+
+
+def placed_units(p: Perturbation) -> tuple[tuple[str, dict[str, float]], ...]:
+    """Each kind of generator ``p`` places, with its customers: PV, wind, storage, then DG."""
+    return (
+        (PV_PREFIX, p.pv_kwp),
+        (WIND_PREFIX, p.wind_kw),
+        (BESS_PREFIX, p.storage_kw),
+        (DG_PREFIX, p.dg_kw),
     )
 
 
@@ -304,28 +349,49 @@ def _storage(
     return share, {e: sizes[e] for e in placed}
 
 
+_Units = tuple[float, dict[str, float], dict[str, float], dict[str, float], dict[str, float]]
+
+
 def _pv(
     der: PV | None, targets: VariantTargets, seed: int, net: int, k: int, attempt: int
-) -> tuple[float, dict[str, float], dict[str, float], dict[str, float], dict[str, float]]:
-    """Penetration, then one uniform draw and one size per customer whatever the penetration:
-    a customer with PV at one penetration has it, with the same size, at every higher one."""
-    if der is None or der.penetration == _NO_PV or not targets.customers:
+) -> _Units:
+    """The PV units (:func:`_inverter_units`, streams ``der_*``)."""
+    if der is None:
         return 0.0, {}, {}, {}, {}
-    rng = variant_rng(seed, net, k, "der_placement", attempt)
+    return _inverter_units(der, der.kwp, "der", targets, seed, net, k, attempt)
+
+
+def _inverter_units(
+    der: PV | Wind,
+    size: ValueSpec,
+    stream: str,
+    targets: VariantTargets,
+    seed: int,
+    net: int,
+    k: int,
+    attempt: int,
+) -> _Units:
+    """Penetration, then one uniform draw and one ``size`` per customer whatever the
+    penetration: a customer with a unit at one penetration has it, with the same size, at every
+    higher one; then the drawn power factors and reactive limits, one per customer. Each from its
+    own stream, ``<stream>_placement``, ``<stream>_size``, ..."""
+    if der.penetration == _NO_PV or not targets.customers:
+        return 0.0, {}, {}, {}, {}
+    rng = variant_rng(seed, net, k, f"{stream}_placement", attempt)
     rho = float(der.penetration.sample(rng))
     chosen = rng.random(len(targets.customers)) < rho
-    rng = variant_rng(seed, net, k, "der_size", attempt)
-    sizes = [float(der.kwp.sample(rng)) for _ in targets.customers]
-    kwp = {c.element: s for c, s, on in zip(targets.customers, sizes, chosen, strict=True) if on}
+    rng = variant_rng(seed, net, k, f"{stream}_size", attempt)
+    sizes = [float(size.sample(rng)) for _ in targets.customers]
+    kw = {c.element: s for c, s, on in zip(targets.customers, sizes, chosen, strict=True) if on}
     drawn: list[dict[str, float]] = []
-    for spec, stream in (
-        (der.power_factor, "der_power_factor"),
-        (der.reactive_fraction, "der_reactive_fraction"),
-        (der.reactive_threshold, "der_reactive_threshold"),
+    for spec, name in (
+        (der.power_factor, "power_factor"),
+        (der.reactive_fraction, "reactive_fraction"),
+        (der.reactive_threshold, "reactive_threshold"),
     ):
         values: dict[str, float] = {}
         if not isinstance(spec, Fixed):
-            rng = variant_rng(seed, net, k, stream, attempt)
+            rng = variant_rng(seed, net, k, f"{stream}_{name}", attempt)
             draws = [float(spec.sample(rng)) for _ in targets.customers]
             values = {
                 c.element: v
@@ -333,16 +399,16 @@ def _pv(
                 if on
             }
         drawn.append(values)
-    return rho, kwp, drawn[0], drawn[1], drawn[2]
+    return rho, kw, drawn[0], drawn[1], drawn[2]
 
 
 def edit_script(
     p: Perturbation, targets: VariantTargets, window: tuple[float, float] = (0.6, 1.5)
 ) -> list[str]:
     """OpenDSS commands realising ``p``: lines, grounding points, added earth electrodes, loads,
-    PV units, storage units, then dispatchable generators (on their customer's nodes, after its
-    phase move; output set per scenario; constant power within the load window ``window``, pu),
-    each in name order; then the source's impedance."""
+    PV units, wind units, storage units, then dispatchable generators (on their customer's nodes,
+    after its phase move; output set per scenario; constant power within the load window
+    ``window``, pu), each in name order; then the source's impedance."""
     script = []
     for t in targets.lines:
         alpha = p.feeder_length * p.line_length.get(t.element, 1.0)
@@ -369,8 +435,7 @@ def edit_script(
     for load in targets.loads:
         if load.element in p.phases:
             script.append(f"Edit {load.element} bus1={p.phases[load.element][1]}")
-    units = ((PV_PREFIX, p.pv_kwp), (BESS_PREFIX, p.storage_kw), (DG_PREFIX, p.dg_kw))
-    for prefix, placed in units:
+    for prefix, placed in placed_units(p):
         for c in targets.customers:
             if c.element in placed:
                 bus1 = p.phases[c.element][1] if c.element in p.phases else c.bus1

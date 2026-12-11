@@ -1,9 +1,9 @@
 """The OPF problem of one network state: a nodal current-voltage NLP solved with Ipopt (CasADi).
 
 Unknowns: the node voltages in rectangular coordinates, one current per branch of every load,
-storage unit, PV unit and dispatchable generator (DG), and the active and reactive power of each
-PV unit and DG (the controls, PV units first). A storage unit is fixed at its set-point: a load of
-minus its power. Constraints:
+storage unit, PV unit, wind unit and dispatchable generator (DG), and the active and reactive power
+of each PV unit, wind unit and DG (the controls, in that order: the inverters first). A storage
+unit is fixed at its set-point: a load of minus its power. Constraints:
 
 - Kirchhoff's current law at every node but an ideal ground
   (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0),
@@ -20,8 +20,8 @@ minus its power. Constraints:
 - each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
   wye, delta, one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
   constant power (a storage unit's: minus its set-point), the control's ``p + jq``;
-- PV units: ``0 <= p <= p_avail``, ``p^2 + q^2 <= s_rated^2``, ``|q| <= q_max``
-  (the unit's reactive limit);
+- PV and wind units (inverters): ``0 <= p <= p_avail``, ``p^2 + q^2 <= s_rated^2``,
+  ``|q| <= q_max`` (the unit's reactive limit);
 - DG: ``0 <= p <= p_max`` and ``0 <= q <= p_max``, box bounds without a rating circle (Geth,
   Claeys and Deconinck, PSCC 2022); ``p_max`` is the scenario's available capacity ``a · P^max``
   (0: out of service, fixed at zero as a PV unit at night);
@@ -34,8 +34,8 @@ minus its power. Constraints:
   switch with a declared ampacity (:func:`~gridfm_datakit_distr.opf.support.rated_lines`),
   ``I = Y_prim V`` (:func:`_line_current_matrix`).
 
-Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units and the DG
-(:class:`Costs`),
+Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units, the wind units and the
+DG (:class:`Costs`),
 ``p_k`` the active power element ``k`` delivers; the source's is that of its ideal voltages,
 ``Re sum E conj(Y_s (E - V_s))``. The model is built once per network state; the source voltage
 and the costs are CasADi parameters, the loads, PV limits and ratings enter as the bounds of the
@@ -94,8 +94,9 @@ FloatArray = NDArray[np.float64]
 @dataclass(frozen=True, slots=True, eq=False)
 class Costs:
     """Coefficients of ``c2 p^2 + c1 p`` per controllable element: the source, then the PV units
-    in :attr:`OPFProblem.pv_names` order, then the DG in :attr:`OPFProblem.dg_names` order; ``p``
-    in W, ``c1`` per W, ``c2`` per W^2."""
+    in :attr:`OPFProblem.pv_names` order, the wind units in :attr:`OPFProblem.wind_names` order,
+    then the DG in :attr:`OPFProblem.dg_names` order; ``p`` in W, ``c1`` per W, ``c2`` per
+    W^2."""
 
     c1: FloatArray
     c2: FloatArray
@@ -108,9 +109,9 @@ bus generator")."""
 
 
 def economic(n_pv: int, n_dg: int = 0) -> Costs:
-    """Preset ``economic``: source ``c1 = 1``, DG ``c1 = DG_C1``, everything else 0. Without DG
-    the objective is the power the source delivers (W): the minimum import. Export counts as
-    negative import: with DG the optimum can export."""
+    """Preset ``economic``: source ``c1 = 1``, DG ``c1 = DG_C1``, everything else 0 (``n_pv``:
+    the PV and wind units, both free). Without DG the objective is the power the source delivers
+    (W): the minimum import. Export counts as negative import: with DG the optimum can export."""
     c1 = np.r_[1.0, np.zeros(n_pv), np.full(n_dg, DG_C1)]
     return Costs(c1=c1, c2=np.zeros(1 + n_pv + n_dg))
 
@@ -140,6 +141,12 @@ class OPFResult:
     """Reactive power each DG injects (var)."""
     pv_s_rated_va: FloatArray = field(default_factory=lambda: np.zeros(0))
     """The PV units' inverter ratings the solve bounded ``|p + jq|`` by (VA)."""
+    wind_p_w: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """Active power each wind unit injects (W), in :attr:`OPFProblem.wind_names` order."""
+    wind_q_var: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """Reactive power each wind unit injects (var)."""
+    wind_s_rated_va: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The wind units' inverter ratings (VA)."""
 
     @property
     def solved(self) -> bool:
@@ -185,9 +192,15 @@ class OPFProblem:
         return self.bounds.pv_names
 
     @property
+    def wind_names(self) -> tuple[str, ...]:
+        """Wind generators by name, the controls after the PV units: the order of the variant's
+        wind units."""
+        return self.bounds.wind_names
+
+    @property
     def dg_names(self) -> tuple[str, ...]:
-        """Dispatchable generators by name, the controls after the PV units: the order of the
-        network's DG."""
+        """Dispatchable generators by name, the controls after the PV and wind units: the order
+        of the network's DG."""
         return self.bounds.dg_names
 
     @property
@@ -226,10 +239,10 @@ class OPFProblem:
         return self.bounds.s_base_va
 
     def _set_devices(self, model: ElectricalModel) -> sp.csr_matrix:
-        """The loads (storage units after the customers) and the controls (PV units, then DG)
-        with their branches, the node bases and the ideal grounds; returns the controls'
+        """The loads (storage units after the customers) and the controls (PV units, wind units,
+        then DG) with their branches, the node bases and the ideal grounds; returns the controls'
         ``(branches, controls)`` shares (:func:`_shares`)."""
-        pvs, bess, dgs = generator_units(model)
+        pvs, winds, bess, dgs = generator_units(model)
         loads = enabled_by_name(model, "load")
         self.load_names = tuple(e.name for e in loads)
         """Load elements by name: the order of the scenario's customers."""
@@ -238,7 +251,9 @@ class OPFProblem:
         self._n_customers = len(loads)
         loads = loads + bess  # a storage unit is a load of minus its set-point
         self._n_pv = len(pvs)
-        controls = pvs + dgs
+        self._n_inv = len(pvs) + len(winds)
+        """Controls with an inverter rating: the PV and wind units, first."""
+        controls = pvs + winds + dgs
         n, nl, ng = model.n_nodes, len(loads), len(controls)
         lb, gb = _branches(model, loads), _branches(model, controls)
         self._lb, self._gb = lb, gb
@@ -312,7 +327,7 @@ class OPFProblem:
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
             dvr**2 + dvi**2,  # |V_p - V_n|^2
-            gp[: self._n_pv] ** 2 + gq[: self._n_pv] ** 2,  # PV inverter rating (DG: none)
+            gp[: self._n_inv] ** 2 + gq[: self._n_inv] ** 2,  # inverter ratings (DG: none)
             *phases,  # (n |V_coil| |I_coil| / rating)^2
         )  # fmt: skip
         self._nt = len(phases)
@@ -426,10 +441,11 @@ class OPFProblem:
         """The NLP's variables at a power-flow solution, per unit as the problem scales them."""
         v = start.v / self._vb
         il = _branch_currents(v, self._vb, self._lb, load_pu)
-        p = np.r_[np.asarray(start.pv_p_w), np.asarray(start.dg_p_w)]
-        g = (
-            p + 1j * np.r_[np.asarray(start.pv_q_var), np.asarray(start.dg_q_var)]
-        ) / self.s_base_va
+        p = np.r_[np.asarray(start.pv_p_w), np.asarray(start.wind_p_w), np.asarray(start.dg_p_w)]
+        q = np.r_[
+            np.asarray(start.pv_q_var), np.asarray(start.wind_q_var), np.asarray(start.dg_q_var)
+        ]
+        g = (p + 1j * q) / self.s_base_va
         ig = _branch_currents(v, self._vb, self._gb, g)
         parts = [v.real, v.imag, il.real, il.imag, ig.real, ig.imag, g.real, g.imag]
         return np.asarray(np.concatenate(parts), dtype=np.float64)
@@ -449,6 +465,9 @@ class OPFProblem:
         dg_p_max_w: ArrayLike = (),
         source_u2: float = 0.0,
         source_u2_angle_rad: float | None = None,
+        wind_p_avail_w: ArrayLike = (),
+        wind_s_rated_va: ArrayLike = (),
+        wind_q_max_var: ArrayLike | None = None,
     ) -> OPFResult:
         """Solve one scenario from a flat start (source voltages ``source_v_pu · E``, neutral 0),
         or from ``start``, a power-flow solution of the same scenario. The source's ideal
@@ -457,21 +476,31 @@ class OPFProblem:
 
         Loads in :attr:`load_names` order, PV units in :attr:`pv_names` order (W, var, VA), each
         drawing an equal share through each of its branches; ``pv_q_max_var`` bounds ``|q|`` per
-        unit (default: the rating alone); ``bess_p_w``: the storage units' fixed set-points in
+        unit (default: the rating alone); ``wind_*``: the same for the wind units in
+        :attr:`wind_names` order; ``bess_p_w``: the storage units' fixed set-points in
         :attr:`bess_names` order (W, discharging positive, q = 0); ``dg_p_max_w``: the DG's
         available capacities in :attr:`dg_names` order (W), the bound of both ``p`` and ``q``. The
         status is returned, never raised.
         """
         n, nc, ng, s = self._n, self._n_customers, self._ng, self.s_base_va
-        nb, npv = self._nl - nc, self._n_pv
-        nd = ng - npv
+        nb, npv, ninv = self._nl - nc, self._n_pv, self._n_inv
+        nw, nd = ninv - npv, ng - ninv
         pl = np.r_[_vector(load_p_w, nc, "load_p_w"), -_vector(bess_p_w, nb, "bess_p_w")] / s
         ql = np.r_[_vector(load_q_var, nc, "load_q_var"), np.zeros(nb)] / s
         p_max = _vector(dg_p_max_w, nd, "dg_p_max_w") / s
-        p_avail = np.r_[_vector(pv_p_avail_w, npv, "pv_p_avail_w") / s, p_max]
-        s_rated = _vector(pv_s_rated_va, npv, "pv_s_rated_va") / s
-        q_pv = s_rated if pv_q_max_var is None else _vector(pv_q_max_var, npv, "pv_q_max_var") / s
-        q_lo, q_hi = np.r_[-q_pv, np.zeros(nd)], np.r_[q_pv, p_max]
+        pv_rated = _vector(pv_s_rated_va, npv, "pv_s_rated_va") / s
+        w_rated = _vector(wind_s_rated_va, nw, "wind_s_rated_va") / s
+        q_pv = pv_rated if pv_q_max_var is None else _vector(pv_q_max_var, npv, "pv_q_max_var") / s
+        q_w = (
+            w_rated if wind_q_max_var is None else _vector(wind_q_max_var, nw, "wind_q_max_var") / s
+        )
+        p_avail = np.r_[
+            _vector(pv_p_avail_w, npv, "pv_p_avail_w") / s,
+            _vector(wind_p_avail_w, nw, "wind_p_avail_w") / s,
+            p_max,
+        ]
+        s_rated, q_inv = np.r_[pv_rated, w_rated], np.r_[q_pv, q_w]
+        q_lo, q_hi = np.r_[-q_inv, np.zeros(nd)], np.r_[q_inv, p_max]
         c1, c2 = _vector(costs.c1, 1 + ng, "c1"), _vector(costs.c2, 1 + ng, "c2") * s
         free = np.full(2 * n + 2 * self._nlb + 2 * self._ngb, np.inf)
         plb, qlb = self._load_share @ pl, self._load_share @ ql
@@ -482,7 +511,7 @@ class OPFProblem:
         bounds = {
             "lbx": np.r_[-free, np.zeros(ng), q_lo],
             "ubx": np.r_[free, p_avail, q_hi],
-            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(npv + n_rated, -np.inf)],
+            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(ninv + n_rated, -np.inf)],
             "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, s_rated**2, np.ones(n_rated)],
         }
         if start is None:
@@ -508,9 +537,12 @@ class OPFProblem:
             pv_p_w=x[o : o + npv] * s,
             pv_q_var=x[o + ng : o + ng + npv] * s,
             source_p_w=float(self._p_source(x, par)) * s,
-            dg_p_w=x[o + npv : o + ng] * s,
-            dg_q_var=x[o + ng + npv :] * s,
-            pv_s_rated_va=s_rated * s,
+            dg_p_w=x[o + ninv : o + ng] * s,
+            dg_q_var=x[o + ng + ninv :] * s,
+            pv_s_rated_va=pv_rated * s,
+            wind_p_w=x[o + npv : o + ninv] * s,
+            wind_q_var=x[o + ng + npv : o + ng + ninv] * s,
+            wind_s_rated_va=w_rated * s,
         )
 
 
@@ -528,13 +560,15 @@ class _ScaledSource:
 @dataclass(frozen=True, slots=True, eq=False)
 class PowerFlowStart:
     """A power-flow solution of the scenario as the NLP's start: node voltages (V), the PV
-    units' and the DG's outputs (W, var), in the problem's orders."""
+    units', the DG's and the wind units' outputs (W, var), in the problem's orders."""
 
     v: NDArray[np.complex128]
     pv_p_w: FloatArray
     pv_q_var: FloatArray
     dg_p_w: FloatArray = field(default_factory=lambda: np.zeros(0))
     dg_q_var: FloatArray = field(default_factory=lambda: np.zeros(0))
+    wind_p_w: FloatArray = field(default_factory=lambda: np.zeros(0))
+    wind_q_var: FloatArray = field(default_factory=lambda: np.zeros(0))
 
 
 def power_base(load_va: ArrayLike) -> float:

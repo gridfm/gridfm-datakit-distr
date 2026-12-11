@@ -434,6 +434,52 @@ class PV(_Config):
         return isinstance(self.reactive, VoltVarReactive) or self.volt_watt is not None
 
 
+class Wind(_Config):
+    """Small wind turbines behind an inverter (`Generator.wind_<load>`): placed and sized per
+    variant on the customers, output per scenario from a capacity factor shared by the network
+    times each unit's availability; inverter limits as PV's, in the power flow and the OPF
+    ([Variants](variants.md#wind-turbines), [Scenarios](scenarios.md#wind-output))."""
+
+    penetration: FractionSpec = Field(
+        default=Uniform(0.0, 0.3),
+        description="Probability that a customer gets a unit, drawn per variant; 0: no wind.",
+    )
+    kw: PositiveSpec = Field(
+        default=Uniform(5.0, 50.0),
+        description="Rated power (kW) of each unit, drawn per customer and variant; the default "
+        "spans small wind up to 50 kW, large for an LV customer "
+        "([Variants](variants.md#wind-turbines)).",
+    )
+    inverter_kva_per_kw: float = Field(
+        default=1.1, gt=0, description="Inverter rating (kVA) per kW; active power clips at it."
+    )
+    power_factor: PowerFactorSpec = Field(
+        default=Fixed(1.0),
+        description="Power factor of each inverter in the power flow (absorbing below 1, within "
+        "the reactive limit), drawn per unit and variant.",
+    )
+    reactive_fraction: FractionSpec = Field(
+        default=Fixed(0.44),
+        description="Reactive limit as a fraction of the rating, in the OPF and the power flow "
+        "(as `pv.reactive_fraction`); drawn per unit and variant.",
+    )
+    reactive_threshold: FractionSpec = Field(
+        default=Fixed(0.05),
+        description="Below this fraction of its rating in available power, a unit gives no "
+        "reactive power (as `pv.reactive_threshold`); drawn per unit and variant.",
+    )
+    capacity_factor: FractionSpec = Field(
+        default=Uniform(0.0, 1.0),
+        description="Output per unit of rated power, one for every unit of the network, drawn "
+        "per scenario.",
+    )
+    availability: FractionSpec = Field(
+        default=Fixed(1.0),
+        description="Factor on each unit's available power, drawn per unit and scenario (0: out "
+        "of service).",
+    )
+
+
 class Storage(_Config):
     """Battery storage units at PV customers (`Generator.bess_<load>`), placed and sized per
     variant, fixed at a signed set-point per scenario in the power flow and the OPF
@@ -537,14 +583,15 @@ class Scenarios(_Config):
 
 
 class EconomicCosts(_Config):
-    """Source 1 per W, PV units 0 (minimum import), dispatchable generators 0.1."""
+    """Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1."""
 
     preset: Literal["economic"] = "economic"
 
 
 class SampledCosts(_Config):
     """Coefficients of `c2 p^2 + c1 p` (`p` in W) drawn per scenario: one pair for the source,
-    one per PV unit, one per dispatchable generator."""
+    one per PV unit, one per dispatchable generator, one per wind unit (drawn last: enabling wind
+    leaves the others unchanged)."""
 
     preset: Literal["sampled"] = "sampled"
     source_c1: NonNegativeSpec = Field(default=Fixed(1.0), description="Source, per W.")
@@ -553,6 +600,10 @@ class SampledCosts(_Config):
     pv_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="PV unit, per W².")
     dg_c1: NonNegativeSpec = Field(default=Fixed(0.1), description="Generator, per W.")
     dg_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="Generator, per W².")
+    wind_c1: NonNegativeSpec = Field(
+        default=Uniform(0.0, 1.0), description="Wind unit, per W (as `pv_c1`)."
+    )
+    wind_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="Wind unit, per W².")
 
 
 Costs = Annotated[
@@ -621,8 +672,8 @@ class Settings(_Config):
 
 
 class GenerationConfig(_Config):
-    """Top-level keys, in the order a dataset is built. `storage`, `dg` and `opf` are off when
-    null (the default)."""
+    """Top-level keys, in the order a dataset is built. `wind`, `storage`, `dg` and `opf` are off
+    when null (the default)."""
 
     dataset_name: str = Field(
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
@@ -632,6 +683,7 @@ class GenerationConfig(_Config):
     loads: Loads = Field(default=SyntheticLoads(), description="Where the loads come from.")
     variants: Variants = Variants()
     pv: PV = PV()
+    wind: Wind | None = None
     storage: Storage | None = None
     dg: DG | None = None
     scenarios: Scenarios

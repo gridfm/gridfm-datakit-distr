@@ -3,8 +3,8 @@
 A :class:`VariantRunner` loads a variant once (catalog recipe plus its edit script, normalised) and
 runs scenarios by index. Each scenario:
 
-1. draws its loads (profile provider), PV outputs (at the profile's time of day), storage and
-   DG set-points, source voltage and source unbalance from its own streams;
+1. draws its loads (profile provider), PV outputs (at the profile's time of day), wind outputs,
+   storage and DG set-points, source voltage and source unbalance from its own streams;
 2. sets them (``Loads``/``Generators`` setters, ``Vsources.PU``, the negative-sequence current
    source of :func:`add_negative_sequence_source`);
 3. resets the controls to the variant's compiled state, then settles or keeps them;
@@ -84,9 +84,12 @@ from gridfm_datakit_distr.scenarios.der import (
     PVOutputs,
     StorageSetpoints,
     VoltageTrip,
+    WindDraw,
+    WindOutputs,
     dg_units,
     pv_units,
     storage_units,
+    wind_units,
 )
 from gridfm_datakit_distr.scenarios.profiles import make_provider
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
@@ -162,7 +165,7 @@ def set_setpoints(
     v_src: float,
     i_neg: complex | None = None,
 ) -> None:
-    """Set the customers' loads and the DER generators (PV, storage, DG; W, var), the source's
+    """Set the customers' loads and the DER generators (PV, wind, storage, DG; W, var), the source's
     voltage (pu) and, with ``i_neg`` (A, :func:`negative_sequence_current`), the current of its
     negative-sequence source in the engine; ``der_p_w`` None leaves the generators as they
     are."""
@@ -188,12 +191,15 @@ def der_setpoints(
     pv_q_var: NDArray[np.float64] | None,
     bess_p_w: NDArray[np.float64] | None,
     dg_p_w: NDArray[np.float64] | None = None,
+    wind_p_w: NDArray[np.float64] | None = None,
+    wind_q_var: NDArray[np.float64] | None = None,
 ) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
-    """The DER generators' setpoints in :attr:`VariantRunner.der_generators` order (PV, then
-    storage and DG at q = 0); None without units."""
-    pv = [] if pv_p_w is None or pv_q_var is None else [(pv_p_w, pv_q_var)]
+    """The DER generators' setpoints in :attr:`VariantRunner.der_generators` order (PV, wind,
+    then storage and DG at q = 0); None without units."""
+    pairs = ((pv_p_w, pv_q_var), (wind_p_w, wind_q_var))
+    inverters = [(p, q) for p, q in pairs if p is not None and q is not None]
     fixed = [(p, np.zeros(p.size)) for p in (bess_p_w, dg_p_w) if p is not None]
-    parts = pv + fixed
+    parts = inverters + fixed
     if not parts:
         return None, None
     return np.concatenate([p for p, _ in parts]), np.concatenate([q for _, q in parts])
@@ -209,9 +215,10 @@ class ChunkLayout:
     der_idx: NDArray[np.int32]
     """Element index of each DER generator, in :attr:`VariantRunner.der_generators` order."""
     der_type: tuple[str, ...]
-    """``pv``, ``bess`` or ``dg`` per DER generator."""
+    """``pv``, ``wind``, ``bess`` or ``dg`` per DER generator."""
     rated: NDArray[np.float64]
-    """Rating per DER generator: PV's apparent power (VA), storage's and DG's active power (W)."""
+    """Rating per DER generator: PV's and wind's apparent power (VA), storage's and DG's active
+    power (W)."""
     n_pv: int
     """PV units: the first ``n_pv`` DER generators."""
 
@@ -260,6 +267,11 @@ class ScenarioOutcome:
     ``pv.trip`` or when the scenario failed before its draws."""
     droop_iterations: int = 0
     """Damped volt-var/volt-watt steps the scenario took (0 without them; not stored)."""
+    wind_p_w: NDArray[np.float64] | None = None
+    """Wind set-points (W), in ``runner.wind.units`` order; None without wind units."""
+    wind_q_var: NDArray[np.float64] | None = None
+    wind_p_avail_w: NDArray[np.float64] | None = None
+    """Wind available powers (W), the OPF's bound of their ``p``."""
 
 
 class VariantRunner:
@@ -301,21 +313,30 @@ class VariantRunner:
         self.loads = make_provider(config.loads, self.customers, network, root, level)
         units = pv_units(variant.perturbation, config.pv)
         self.pv = PVOutputs(units, config.pv) if units else None
+        wind_spec = config.wind
+        wind = wind_units(variant.perturbation, wind_spec) if wind_spec is not None else ()
+        self.wind = WindOutputs(wind, wind_spec) if wind and wind_spec else None
         bess = storage_units(variant.perturbation)
         storage, dg_spec = config.storage, config.dg
         self.storage = StorageSetpoints(bess, storage) if bess and storage else None
         dg = dg_units(variant.perturbation)
         self.dg = DGSetpoints(dg, dg_spec) if dg and dg_spec else None
-        names = [u.generator for u in units] + [u.generator for u in (*bess, *dg)]
+        inverters = [u.generator for u in units] + [u.generator for u in wind]
+        names = inverters + [u.generator for u in (*bess, *dg)]
         self.der_generators = tuple(names)
-        """The DER generators: PV units, storage units, then DG (the rows of
+        """The DER generators: PV units, wind units, storage units, then DG (the rows of
         ``scenarios/der``)."""
         index = {e.name: e.idx for e in self.model.elements}
+        kinds = (("pv", units), ("wind", wind), ("bess", bess), ("dg", dg))
         self.layout = ChunkLayout(
             load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
             der_idx=np.array([index[g] for g in self.der_generators], dtype=np.int32),
-            der_type=("pv",) * len(units) + ("bess",) * len(bess) + ("dg",) * len(dg),
-            rated=np.r_[[u.s_rated_va for u in units], [1e3 * u.kw for u in (*bess, *dg)]],
+            der_type=tuple(kind for kind, placed in kinds for _ in placed),
+            rated=np.r_[
+                [u.s_rated_va for u in units],
+                [u.s_rated_va for u in wind],
+                [1e3 * u.kw for u in (*bess, *dg)],
+            ],
             n_pv=len(units),
         )
         n = len(self.customers)
@@ -379,7 +400,8 @@ class VariantRunner:
                 angle = float(rng.uniform(0.0, 2.0 * np.pi))
             bess = self.storage.draw(seed, net, k, s) if self.storage is not None else None
             dg, dg_avail = self.dg.draw(seed, net, k, s) if self.dg is not None else (None, None)
-            drawn = _Draws(p_w, q_var, pv, loads.time_s, v_src, bess, dg, dg_avail, u2, angle)
+            wind = self.wind.draw(seed, net, k, s) if self.wind is not None else None
+            drawn = _Draws(p_w, q_var, pv, loads.time_s, v_src, bess, dg, dg_avail, u2, angle, wind)
             draws = drawn
             if self._trips:
                 tripped = np.zeros(len(pv.p_w) if pv is not None else 0, dtype=bool)
@@ -447,11 +469,14 @@ class VariantRunner:
 
     def _set(self, draws: _Draws) -> None:
         pv = draws.pv
+        wind = draws.wind
         der_p, der_q = der_setpoints(
             pv.p_w if pv is not None else None,
             pv.q_var if pv is not None else None,
             draws.bess,
             draws.dg,
+            wind.p_w if wind is not None else None,
+            wind.q_var if wind is not None else None,
         )
         i_neg = None
         if self.unbalance is not None and draws.u2_angle is not None:
@@ -599,7 +624,7 @@ class VariantRunner:
             message = after if message is None else f"{message}; {after}"
         if draws is None:  # failed before its draws: none recorded
             draws = _NO_DRAWS
-        pv = draws.pv
+        pv, wind = draws.pv, draws.wind
         return ScenarioOutcome(
             scenario_id=scenario_id(self.i, self.k, s),
             network_id=self.network_id,
@@ -631,6 +656,9 @@ class VariantRunner:
             t_extract_s=t_extract_s,
             pv_tripped=None if tripped is None else tripped.copy(),
             droop_iterations=droop,
+            wind_p_w=None if wind is None else wind.p_w,
+            wind_q_var=None if wind is None else wind.q_var,
+            wind_p_avail_w=None if wind is None else wind.p_avail_w,
         )
 
 
@@ -651,6 +679,7 @@ class _Draws:
     """Negative-sequence ratio of the source."""
     u2_angle: float | None = None
     """Its angle (rad); None when not drawn."""
+    wind: WindDraw | None = None
 
 
 _NO_DRAWS = _Draws(np.zeros(0), np.zeros(0), None, None, 0.0, None)
@@ -671,13 +700,16 @@ def _without(draws: _Draws, tripped: NDArray[np.bool_]) -> _Draws:
 
 
 def _scaled(draws: _Draws, factor: float) -> _Draws:
-    """``draws`` with every load, PV, storage and DG setpoint times ``factor`` (source voltage and
-    unbalance unchanged)."""
-    pv = draws.pv
+    """``draws`` with every load, PV, wind, storage and DG setpoint times ``factor`` (source
+    voltage and unbalance unchanged)."""
+    pv, wind = draws.pv, draws.wind
     if pv is not None:
         pv = replace(pv, p_w=factor * pv.p_w, q_var=factor * pv.q_var)
+    if wind is not None:
+        wind = replace(wind, p_w=factor * wind.p_w, q_var=factor * wind.q_var)
     bess = None if draws.bess is None else factor * draws.bess
     dg = None if draws.dg is None else factor * draws.dg
     return replace(
-        draws, p_w=factor * draws.p_w, q_var=factor * draws.q_var, pv=pv, bess=bess, dg=dg
-    )
+        draws, p_w=factor * draws.p_w, q_var=factor * draws.q_var, pv=pv, bess=bess, dg=dg,
+        wind=wind,
+    )  # fmt: skip

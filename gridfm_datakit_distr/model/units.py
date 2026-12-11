@@ -24,6 +24,8 @@ service, in canonical order."""
 PV_PREFIX, BESS_PREFIX, DG_PREFIX = "pv", "bess", "dg"
 """Name prefixes of the PV, storage and dispatchable units the variants place at customers
 (:func:`generator_name`)."""
+WIND_PREFIX = "wind"
+"""Name prefix of the wind units the variants place at customers."""
 
 
 def generator_name(prefix: str, load: str) -> str:

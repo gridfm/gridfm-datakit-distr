@@ -96,8 +96,8 @@ unless mean + 6 std fits; a `[min, max]` outside mean ± 6 std is an error.
 
 ## Top level
 
-Top-level keys, in the order a dataset is built. `storage`, `dg` and `opf` are off when
-null (the default).
+Top-level keys, in the order a dataset is built. `wind`, `storage`, `dg` and `opf` are off
+when null (the default).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -253,6 +253,24 @@ IEEE 1547-2018 volt-watt: a ceiling on each unit's active power,
 | `pv.volt_watt.v2_pu` | number > 0 | `1.1` | Voltage (pu) of the lowest ceiling. |
 | `pv.volt_watt.p_min_pu` | number ≥ 0 and < 1 | `0.0` | Lowest ceiling, as a fraction of the rating `s_rated`. |
 
+## `wind`
+
+Small wind turbines behind an inverter (`Generator.wind_<load>`): placed and sized per
+variant on the customers, output per scenario from a capacity factor shared by the network
+times each unit's availability; inverter limits as PV's, in the power flow and the OPF
+([Variants](variants.md#wind-turbines), [Scenarios](scenarios.md#wind-output)). Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `wind.penetration` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 0.3}` | Probability that a customer gets a unit, drawn per variant; 0: no wind. |
+| `wind.kw` | value spec, > 0 | `{distribution: uniform, low: 5.0, high: 50.0}` | Rated power (kW) of each unit, drawn per customer and variant; the default spans small wind up to 50 kW, large for an LV customer ([Variants](variants.md#wind-turbines)). |
+| `wind.inverter_kva_per_kw` | number > 0 | `1.1` | Inverter rating (kVA) per kW; active power clips at it. |
+| `wind.power_factor` | value spec, > 0 and ≤ 1 | `1.0` | Power factor of each inverter in the power flow (absorbing below 1, within the reactive limit), drawn per unit and variant. |
+| `wind.reactive_fraction` | value spec, ≥ 0 and ≤ 1 | `0.44` | Reactive limit as a fraction of the rating, in the OPF and the power flow (as `pv.reactive_fraction`); drawn per unit and variant. |
+| `wind.reactive_threshold` | value spec, ≥ 0 and ≤ 1 | `0.05` | Below this fraction of its rating in available power, a unit gives no reactive power (as `pv.reactive_threshold`); drawn per unit and variant. |
+| `wind.capacity_factor` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 1.0}` | Output per unit of rated power, one for every unit of the network, drawn per scenario. |
+| `wind.availability` | value spec, ≥ 0 and ≤ 1 | `1.0` | Factor on each unit's available power, drawn per unit and scenario (0: out of service). |
+
 ## `storage`
 
 Battery storage units at PV customers (`Generator.bess_<load>`), placed and sized per
@@ -323,12 +341,13 @@ Cost coefficients. One of the following, by `preset` (default `economic`).
 
 #### `opf.costs` with `preset: economic`
 
-Source 1 per W, PV units 0 (minimum import), dispatchable generators 0.1.
+Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1.
 
 #### `opf.costs` with `preset: sampled`
 
 Coefficients of `c2 p^2 + c1 p` (`p` in W) drawn per scenario: one pair for the source,
-one per PV unit, one per dispatchable generator.
+one per PV unit, one per dispatchable generator, one per wind unit (drawn last: enabling wind
+leaves the others unchanged).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -338,6 +357,8 @@ one per PV unit, one per dispatchable generator.
 | `opf.costs.pv_c2` | value spec, ≥ 0 | `0.0` | PV unit, per W². |
 | `opf.costs.dg_c1` | value spec, ≥ 0 | `0.1` | Generator, per W. |
 | `opf.costs.dg_c2` | value spec, ≥ 0 | `0.0` | Generator, per W². |
+| `opf.costs.wind_c1` | value spec, ≥ 0 | `{distribution: uniform, low: 0.0, high: 1.0}` | Wind unit, per W (as `pv_c1`). |
+| `opf.costs.wind_c2` | value spec, ≥ 0 | `0.0` | Wind unit, per W². |
 
 ## `settings`
 
