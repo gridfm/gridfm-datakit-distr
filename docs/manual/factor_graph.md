@@ -1,0 +1,195 @@
+# Factor-graph view
+
+How to read a dataset as per-unit arrays for a machine-learning model, and how to send a
+model's predictions back to the [evaluation](evaluation.md):
+`gridfm_datakit_distr.views.factor_graph`. The view reads the stored tables alone, through
+`DatasetReader`, and imports none of OpenDSS, CasADi and PyTorch: the PyTorch Geometric form
+(`views/torch_graph.py`) imports PyTorch only when a conversion runs. Nothing is written to the
+dataset, and the schema is unchanged.
+
+## 1. The graph
+
+A scenario is a graph of three node types and seven edge types.
+
+| Node type | One per | From |
+|---|---|---|
+| `conductor` | node `0..N-1` of the variant: a conductor (`a`, `b`, `c`, `n`, `s1`, `s2`) of a bus | `variants/nodes` |
+| `pd_element` | enabled power-delivery element at the scenario's network state: line, switch, transformer, capacitor, reactor | `variants/elements`, `states/yprim_state` or `variants/yprim` |
+| `device` | enabled load or generator (the units of `VariantData.branches`), then the voltage source, last | `variants/elements`, `scenarios/loads`, `scenarios/der` |
+
+| Edge type | One per | Attributes |
+|---|---|---|
+| `(conductor, pd_terminal, pd_element)` | terminal position of an element on a node | `terminal`, `position`, `y_self_re`, `y_self_im` |
+| `(conductor, device_terminal, device)` | node of a device's terminal | `position`, `is_reference` |
+| `(conductor, branch_p, device)` | branch of a device: its first node | none |
+| `(conductor, branch_q, device)` | the same branch: its second node | `is_ground` |
+| `(conductor, y_state, conductor)` | nonzero entry of `Y_state`, diagonal included | `g`, `b` |
+| `(conductor, y_source, conductor)` | nonzero entry of the source admittance `Y_s` | `g`, `b` |
+| `(conductor, bounded_pair, conductor)` | phase-to-neutral pair with voltage limits | `is_ground`, `vmin_pu`, `vmax_pu` |
+
+A device draws its power through its branches (`model.pairs.unit_branches`): `wye_g` (each phase
+to ground), `wye_n` (each phase to a neutral node, the `is_reference` node), `delta` (`ab`, `bc`,
+`ca`) or `p2p` (one pair of phases, the 240 V half of a split-phase service included). The
+`branch_p` and `branch_q` edges come in the same order. Ground (`node_idx = -1` in the stored
+tables) is never an index: a branch or a pair to ground repeats its first node, with
+`is_ground = 1`. A terminal position on ground has no `pd_terminal` edge; its entries stay in the
+element's Yprim. Every node index of the graph is therefore in some edge index, and batching
+offsets all of them.
+
+The arrays of a `(variant_id, state_id)` (`FactorGraphStatic`) are built once and shared by every
+scenario at that network state. Each `FactorGraph` adds its scenario's set-points and labels.
+
+## 2. Per unit
+
+Each node `i` has the line-to-neutral base `V_b,i = kv_base_ln · 1e3` (V) of its bus. A network
+has one power base `S_b` (VA): the `s_base_va` argument if given, else the configured
+`networks.s_base_va`, else `catalog/networks.s_base_va`. Then
+
+```text
+v_i = V_i / V_b,i      s = S / S_b      i_i = I_i V_b,i / S_b      y_ij = Y_ij V_b,i V_b,j / S_b
+```
+
+so `i = y v` and `s_i = v_i conj(i_i)` hold in per unit as in SI. The same holds for `Y_state`,
+every Yprim (a position on ground takes the base of the element's first position on a node) and
+`Y_s`. Costs follow the powers, `c1_pu = c1 S_b` and `c2_pu = c2 S_b²`, so the objective keeps its
+value. A current rating is in per unit of the current base `S_b / V_b` of the element's first
+position on a node, and an apparent-power rating in per unit of `S_b`. Every map is a scaling by a
+nonzero factor, so the inverse is exact to float64 round-off (§5).
+
+## 3. Reading a dataset
+
+```python
+from pathlib import Path
+
+from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset, kcl_residual
+
+root = Path("data/ieee13_small")
+train = FactorGraphDataset(root, split="train")  # make_splits(root, task="pf"): in_distribution
+test = FactorGraphDataset(root, splits=root / "splits" / "held_out_variants.parquet", split="test")
+g = train[0]
+print(g.static.n_nodes, g.v_pf_pu.shape)  # N, (N, 2)
+for batch in train.batches(64):  # one read of each table's parts per batch
+    ...
+```
+
+Scenarios are selected by the first argument given:
+
+1. `scenario_ids`;
+2. the rows of `splits` (a table of `evaluation.SPLIT_SCHEMA` or the path of one), restricted to
+   `split` if given;
+3. `split` alone: that split of `make_splits(root, task=task)`, the `in_distribution` regime;
+4. otherwise, every scenario with a label of `task`.
+
+`task="pf"` needs a converged power flow. `task="opf"` needs an OPF label (`opf_status`
+`Solve_Succeeded` or `fixed_feasible`), and the graphs then carry `FactorGraph.opf`. A selected
+scenario without a label of the task is a `ValueError`. Scenarios are held in `scenario_id` order.
+The arrays of the `cache_size` (default 64) most recent network states are kept.
+
+## 4. Features and labels
+
+`node_features(g)` gives one float64 matrix per node type, its columns named in
+`CONDUCTOR_FEATURES`, `PD_ELEMENT_FEATURES` and `DEVICE_FEATURES`. `edges(g)` gives
+`(edge_index, edge_attr)` per edge type, its columns named in `EDGE_FEATURES`.
+
+| Node type | Features |
+|---|---|
+| `conductor` | conductor class (one-hot), `kv_base_ln`, `nominal_ratio` (`kv_nominal_ln / kv_base_ln`), `is_source`, `is_grounded`, `ground_by_convention`, `vmin_pu`, `vmax_pu` (0 on a neutral), the scenario's ideal source voltage `e_s` and the diagonal of `Y_s` (0 off the source) |
+| `pd_element` | class (one-hot), `n_terminals`, `n_conductors`, `is_tap_dependent`, `rating_a_pu` and `rating_va_pu` with their masks `has_rating_a`, `has_rating_va` |
+| `device` | kind (`load`, `pv`, `wind`, `bess`, `dg`, `generator`, `vsource`; one-hot), connection (one-hot), `n_branches`, `p0_pu`, `q0_pu`, the ZIP weights `z_p, i_p, p_p, z_q, i_q, p_q` (`0, 0, 1, 0, 0, 1` for constant power), `v_rated_pu` |
+
+`p0_pu`, `q0_pu` are the powers a device draws at its set-point, as `ScenarioData.s_drawn`: a
+load's positive, a generator's negative, the source's 0. A ZIP load's are at its rated voltage
+`v_rated_pu`. The full Yprim of each element is in `PDElements.yprim_row`, `yprim_col`,
+`yprim_pu`, indexed by global terminal position (`PDElements.position_*`).
+
+Labels:
+
+| Field | Shape | Content |
+|---|---|---|
+| `g.v_pf_pu` | `(N, 2)` | the power flow's node voltages (re, im); `static.conductors.v_label_mask` marks the nodes to score (all but the ground-by-convention zone's) |
+| `g.opf.v_pu` | `(N, 2)` | the OPF's node voltages |
+| `g.opf.p_pu`, `g.opf.q_pu` | `(U,)` | the dispatch, injected (generation positive), of the controls `g.opf.unit_device`: PV, wind, DG, in the stored order of `opf/opf_der` |
+| `g.opf.p_avail_pu`, `s_rated_pu`, `q_max_pu`, `c1_pu`, `c2_pu` | `(U,)` | each control's bounds and costs |
+| `g.opf.objective`, `source_p_pu`, `source_c1_pu`, `source_c2_pu` | scalar | the label's objective and the source's power and costs |
+
+The OPF's dispatch is injected and the device set-points are drawn: `g.opf_device_power()` gives
+the drawn `(p, q)` per device at the label, the controls at `-p_pu`, `-q_pu`.
+
+## 5. Kirchhoff's law and the way back
+
+`kcl_residual(g, v_pu, p_pu, q_pu)` evaluates the current balance on the per-unit graph alone, at
+every node (source nodes included), with `p_pu`, `q_pu` drawn per device:
+
+```text
+r = Y_state v + Y_s (v - e_s) + Σ_branches (i at its first node, -i at its second),
+i = conj(s(|v_p - v_q|) / (v_p - v_q)),
+```
+
+where `s` is a branch's share of its device's power (its ZIP power at `|v_p - v_q| / v_rated_pu`).
+`KCLResidual.backward()` is the largest `|r_i| / gross_i`, where `gross_i` is the sum of the
+magnitudes of the currents that cancel at node `i`. Nodes whose gross current is below 1e-9 of the
+largest are left out, because a relative error there is round-off. The stored labels satisfy it
+to the precision of the stored set-points: backward error at most 2.5e-8 on IEEE 13, a CSIRO
+feeder, IEEE 123 and IEEE 8500. The residual can serve as a physics loss, or as a check of a
+prediction before it is scored.
+
+```python
+r = kcl_residual(g, g.v_pf_pu, g.p0_pu, g.q0_pu)
+assert r.backward() < 1e-6
+
+e = train.evaluate_pf(g, v_pred_pu)  # evaluate_pf_scenario at the dataset's limits and state
+opf = FactorGraphDataset(root, task="opf", split="test")
+h = opf[0]
+e = opf.evaluate_opf(h, p_pred_pu, q_pred_pu)  # evaluate_opf_scenario of OPFDispatch in SI
+```
+
+`denormalize_v(g, v_pu)` returns the complex SI voltages that `evaluate_pf_scenario` takes.
+`denormalize_opf_dispatch(g, p_pu, q_pu)` returns the `OPFDispatch` (W, var) that
+`evaluate_opf_scenario` takes. `evaluate_pf` and `evaluate_opf` combine them with the scenario's
+stored data. The labels go back to their stored values with errors of about 1e-16 per unit in
+voltage and at most 1e-12 W in dispatch.
+
+The source voltage is stored in float32, and a stiff source amplifies its rounding.
+`source_power_pu(g, g.opf.v_pu)` and the objective it gives can therefore differ from the label's
+by up to about 1e-4 relative. `g.opf.source_p_pu` (`opf_meta.source_p_w`) gives the objective exactly.
+The objective gap of `evaluate_opf_scenario`, which replays the label at the stored source
+voltage, shows the same effect.
+
+## 6. Bus graph
+
+`views.bus_graph.to_bus_graph(g.static)` projects a network of phases `a`, `b`, `c` and neutral
+`n` onto its buses. Examples are the CSIRO and EDP four-wire feeders and IEEE 13, 34, 37 and 123.
+Node arrays `(N, ...)` become `(B, 4, ...)` (`gather`, zero in a slot a bus lacks; `scatter` goes
+back), and `Y_state` becomes 4 x 4 blocks:
+
+- `y_self_pu` `(B, 4, 4)`: one per bus;
+- `y_edge_pu` `(E, 4, 4)`: one per ordered pair of coupled buses (`edge_index`).
+
+Nothing is recomputed, and `Y_state` is the sum of its blocks. Two cases raise `ValueError`:
+split-phase conductors (`s1`, `s2`, as on IEEE 8500), and an element joining more than two buses.
+
+## 7. PyTorch Geometric
+
+PyTorch and PyTorch Geometric are not dependencies of the package; install them with
+`pip install torch torch-geometric`. Without them, the conversions raise `ImportError` with that
+command.
+
+```python
+from torch_geometric.loader import DataLoader
+
+from gridfm_datakit_distr.views.torch_graph import TorchFactorGraphDataset, to_hetero_data
+
+data = to_hetero_data(g)  # HeteroData: x per node type, edge_index and edge_attr per edge type
+loader = DataLoader(TorchFactorGraphDataset(train), batch_size=32, shuffle=True)
+```
+
+`HeteroData` carries the labels of §4:
+
+- `conductor`: `y` (`v_pf_pu`), `v_label_mask`, `base_v`, and `y_opf` with OPF targets;
+- `device`, with OPF targets: `opf_mask` and the dispatch, bounds and costs, scattered per device,
+  0 off the controls;
+- the graph: `scenario_id`, `s_base_va`, and with OPF targets `objective`, `source_p_pu`,
+  `source_c1_pu`, `source_c2_pu`.
+
+A prediction per device `(D,)` of one graph, gathered at `g.opf.unit_device`, goes back through
+`denormalize_opf_dispatch`.

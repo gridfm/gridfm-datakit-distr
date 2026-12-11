@@ -55,6 +55,10 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 * **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
   penetration) and power-flow and OPF metrics ([Evaluation](docs/manual/evaluation.md)).
+* **Factor-graph view for ML**: `gridfm_datakit_distr.views.factor_graph` reads a split as
+  per-unit conductor, element and device arrays with PF and OPF targets, checks Kirchhoff's law
+  in NumPy and maps predictions back to the evaluation; an optional PyTorch Geometric wrapper
+  converts it to `HeteroData` ([Factor-graph view](docs/manual/factor_graph.md)).
 * **Compact, reproducible outputs**: Parquet tables per variant, network state and scenario, with
   Croissant metadata on demand. On one machine the same config, seed and versions give the same
   tables, whatever the number of processes, but for the measured wall times. 10⁶ snapshots of

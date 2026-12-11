@@ -393,6 +393,10 @@ The view's power flow is a fixed-point (Z-bus) iteration on the LU factors of it
 | `backbone_bus` | string | OpenDSS bus name |
 | `aggregated_buses` | string (JSON) | buses aggregated into it (its laterals) |
 
+### 7.3 Factor-graph view (`views/factor_graph.py`; not stored in the dataset)
+
+A scenario as per-unit arrays for machine learning: conductor, power-delivery-element and device nodes, `Y_state` and every Yprim in per unit, the PF and OPF labels, Kirchhoff's residual, and the inverse maps into the evaluation. See [Factor-graph view](factor_graph.md).
+
 ---
 
 ## 8. OPF

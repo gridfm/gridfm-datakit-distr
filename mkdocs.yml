@@ -27,5 +27,6 @@ nav:
       - OPF labels: manual/opf.md
       - Outputs: manual/outputs.md
       - Evaluation: manual/evaluation.md
+      - Factor-graph view: manual/factor_graph.md
       - Configuration reference: manual/config.md
       - Command-line reference: manual/cli.md

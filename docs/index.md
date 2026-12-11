@@ -27,7 +27,8 @@ explicit neutral. It is the distribution counterpart of
 
 Start with [Installation](installation.md) and [Getting started](manual/getting_started.md). The
 manual explains [networks](manual/networks.md), [variants](manual/variants.md),
-[scenarios](manual/scenarios.md), [OPF labels](manual/opf.md) and
-[evaluation](manual/evaluation.md); the references list every
+[scenarios](manual/scenarios.md), [OPF labels](manual/opf.md),
+[evaluation](manual/evaluation.md) and the [factor-graph view](manual/factor_graph.md) for
+machine learning; the references list every
 [output table](manual/outputs.md), [config key](manual/config.md) and
 [command](manual/cli.md).
