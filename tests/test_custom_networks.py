@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from gridfm_datakit_distr.config.load import (
     select_networks,
     validate_config,
 )
+from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.networks import catalog as catalog_module
 from gridfm_datakit_distr.networks.cache import MARKER
@@ -27,6 +29,8 @@ from gridfm_datakit_distr.networks.catalog import (
     Catalog,
     CatalogError,
     Network,
+    circuit_sha256,
+    format_manifest,
     load_catalog,
     local_network,
 )
@@ -39,6 +43,12 @@ from tests.test_config import issues
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def two_bus_sha256(folder: Path) -> str:
+    """The fingerprint of ``TWO_BUS`` in ``folder``: the listing of its master and its line."""
+    files = {name: sha256(folder / name) for name in ("master.dss", "lines/line.dss")}
+    return hashlib.sha256(format_manifest(files).encode()).hexdigest()
 
 
 def data(*custom: dict[str, Any], include: list[str] | None = None) -> dict[str, Any]:
@@ -60,7 +70,7 @@ def test_a_local_network_and_its_provenance(tmp_path: Path) -> None:
         str(master),
     )
     assert (source.id, source.license, source.citation) == ("local", "custom", "")
-    assert source.manifest_sha256 == sha256(master)
+    assert source.manifest_sha256 == two_bus_sha256(master.parent) == circuit_sha256(master)
     packaged = load_catalog()
     merged = packaged.with_local(network, source)
     assert merged.source_of(network) is source
@@ -72,6 +82,76 @@ def test_a_local_network_and_its_provenance(tmp_path: Path) -> None:
         merged.with_local(network.model_copy(update={"id": "ieee13"}), source)
     with pytest.raises(CatalogError, match="no such OpenDSS file"):
         local_network(tmp_path / "missing.dss")
+
+
+HEAD = "Clear\nNew Circuit.c basekv=0.4 pu=1.0 phases=3 bus1=src\n"
+LINE = "New Line.l1 bus1=src bus2=b phases=3 length=1\n"
+
+
+@pytest.mark.parametrize(
+    ("include", "followed"),
+    [
+        ("Redirect sub/line.dss", True),
+        ("  REDIRECT   sub/line.dss  ! a comment", True),
+        ("red sub/line.dss", True),  # abbreviated
+        ("c sub/line.dss", True),  # Compile
+        ("Redirect sub\\line.dss", True),
+        ('Redirect "sub/my line.dss"', True),
+        ("Redirect 'sub/line.dss'", True),
+        ("Redirect (sub/line.dss)", True),
+        ("Redirect [sub/line.dss]", True),
+        ("Redirect {sub/line.dss}", True),
+        ("Redirect File = sub/line.dss", True),
+        ("Redirect sub/line.dss, more", True),
+        ("Redirect ../up/line.dss", True),
+        ("! Redirect sub/line.dss", False),
+        ("// Redirect sub/line.dss", False),
+        ("/*\nRedirect sub/line.dss\n*/", False),
+        ("/* one line */ Redirect sub/line.dss", False),  # the whole line is the comment
+    ],
+)
+def test_the_fingerprint_follows_what_the_engine_includes(
+    tmp_path: Path, include: str, followed: bool
+) -> None:
+    """Each spelling is checked against the engine: it adds ``Line.l1`` exactly when the
+    fingerprint covers the included file."""
+    folder = tmp_path / "m"
+    files = {"master.dss": HEAD + include + "\n", "sub/line.dss": LINE, "sub/my line.dss": LINE}
+    master = write_circuit(folder, files)
+    write_circuit(tmp_path / "up", {"line.dss": LINE})
+    ctx = DssContext.new()
+    ctx.load(master)
+    assert ("l1" in ctx.api.Lines.AllNames()) is followed
+    assert (circuit_sha256(master) != sha256(master)) is followed
+
+
+def test_the_fingerprint_of_a_circuit(tmp_path: Path) -> None:
+    """One file: its SHA-256. Several: the listing of every file the master reaches, by path
+    relative to the master's folder, nested, after a ``Compile`` from the compiled file's
+    folder, each file once (cycles), up to ``master_stop_before``."""
+    single = write_circuit(tmp_path / "one", LATERAL)
+    assert circuit_sha256(single) == sha256(single)
+    files = {
+        "master.dss": HEAD + "Compile sub/a.dss\nRedirect b.dss\nredirect after.dss\n",
+        "sub/a.dss": "Redirect a2.dss\nRedirect ../master.dss\n",  # a cycle back to the master
+        "sub/a2.dss": LINE,
+        "sub/b.dss": "! after the Compile: sub/b.dss, not b.dss\n",
+        "b.dss": "! never read\n",
+    }
+    master = write_circuit(tmp_path / "m", files)
+    listing = {name: sha256(master.parent / name) for name in files if name != "b.dss"}
+    expected = hashlib.sha256(format_manifest(listing).encode()).hexdigest()
+    assert circuit_sha256(master, "Redirect After.dss") == expected  # after.dss does not exist
+    with pytest.raises(CatalogError, match=r"included file 'after\.dss' not found"):
+        circuit_sha256(master)
+    with pytest.raises(CatalogError, match="occurs 0 times"):
+        local_network(master, master_stop_before="redirect other.dss")
+    _, source = local_network(master, master_stop_before="Redirect After.dss")
+    assert source.manifest_sha256 == expected
+    (master.parent / "b.dss").write_text("! still never read\n")
+    assert circuit_sha256(master, "Redirect After.dss") == expected
+    (master.parent / "sub" / "a2.dss").write_text(LINE + "! edited\n")
+    assert circuit_sha256(master, "Redirect After.dss") != expected
 
 
 def test_the_config_resolves_custom_masters(
@@ -141,12 +221,47 @@ def test_generate_records_the_local_provenance(tmp_path: Path) -> None:
         "original_format": "opendss",
         "license": "CC0-1.0",
     }
-    assert (row["citation"], row["source_sha256"]) == ("Us (2026)", sha256(master))
+    assert (row["citation"], row["source_sha256"]) == ("Us (2026)", two_bus_sha256(master.parent))
     assert set(DatasetReader(out).meta["pf_status"].to_pylist()) == {"converged"}
+    text = master.read_text()
     with master.open("a") as f:  # the master changes: resuming would mix two circuits
         f.write("! edited\n")
     with pytest.raises(GenerationError, match=r"own/a: master .* changed since"):
         generate(config, out, root=tmp_path / "cache")
+    master.write_text(text)
+    generate(config, out, root=tmp_path / "cache")  # the same circuit again: resumes
+    with (master.parent / "lines" / "line.dss").open("a") as f:  # so does a file it redirects to
+        f.write("! edited\n")
+    with pytest.raises(GenerationError, match=r"own/a: master .* changed since"):
+        generate(config, out, root=tmp_path / "cache")
+
+
+def listing(folder: Path) -> dict[str, tuple[int, bytes]]:
+    return {p.relative_to(folder).as_posix(): (p.stat().st_mode, p.read_bytes() if p.is_file()
+            else b"") for p in sorted(folder.rglob("*"))}  # fmt: skip
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a read-only folder")
+def test_a_cut_custom_master_is_generated_from_a_read_only_folder(tmp_path: Path) -> None:
+    """``master_stop_before`` on a custom network: the cut is not written next to the master,
+    and the run reads the circuit's files only (the folder and its files are read-only)."""
+    files = {**TWO_BUS, "master.dss": TWO_BUS["master.dss"] + "Redirect monitors.dss\nSolve\n"}
+    master = write_circuit(tmp_path / "nets" / "a", files)
+    custom = {"id": "own/a", "master": str(master), "master_stop_before": "redirect MONITORS.dss"}
+    folders = [master.parent, master.parent / "lines"]
+    for path in [*sorted(master.parent.rglob("*"), reverse=True), master.parent]:
+        path.chmod(0o555 if path in folders else 0o444)
+    before = listing(master.parent)
+    try:
+        out = tmp_path / "out"
+        generate(validate_config(data(custom)), out, root=tmp_path / "cache")
+        (row,) = read_table(out / "catalog" / "networks").to_pylist()
+        assert row["source_sha256"] == two_bus_sha256(master.parent)
+        assert set(DatasetReader(out).meta["pf_status"].to_pylist()) == {"converged"}
+        assert listing(master.parent) == before
+    finally:
+        for path in [master.parent, *master.parent.rglob("*")]:
+            path.chmod(0o755 if path.is_dir() else 0o644)
 
 
 def test_the_cli_inspects_validates_and_generates_a_dss_file(tmp_path: Path) -> None:

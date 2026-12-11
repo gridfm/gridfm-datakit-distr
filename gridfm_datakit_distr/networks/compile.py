@@ -4,24 +4,29 @@ The recipe of a network is part of the catalog: an optional cut of the master
 (``master_stop_before``), OpenDSS commands run after it (``extra_commands``) and the base loads
 policy (``base_loads``). Everything is read by the engine; the cut only stops the master
 at an exact line, before the commands that run simulations and write files. A local network
-compiles from its master where it lies, a catalog network from the cache.
+compiles from its master where it lies, a catalog network from the cache; a catalog network's cut
+is written next to its master in the cache, a local network's in a temporary folder (the user's
+folder is never written).
 """
 
 from __future__ import annotations
 
 import errno
 import os
+import tempfile
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.networks.cache import master_path
-from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, CatalogError, Network
+from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, CatalogError, Network, master_cut
 from gridfm_datakit_distr.normalize.loads import BaseLoads, loads_at_coincident_peak
 
 PREFIX_SUFFIX = ".prefix.dss"
-"""Suffix of the cut master, written next to the master so that relative redirects resolve."""
+"""Suffix of a catalog network's cut master, written next to the master so that relative
+redirects resolve."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +35,8 @@ class CompileRecord:
 
     network_id: str
     master: Path
-    """The file given to ``Redirect``: the master or its cut."""
+    """The file given to ``Redirect``: the master or its cut in the cache; a local network's
+    master (its cut is temporary)."""
     extra_commands: tuple[str, ...]
     load_actions: tuple[str, ...]
     """Actions of ``DssContext.load`` (``CalcVoltageBases`` if some bus had no base)."""
@@ -42,12 +48,7 @@ def master_prefix(master: Path, stop_before: str) -> Path:
     line ``stop_before``, which must occur exactly once (compared stripped, ignoring case). Safe
     from several threads and processes; an up-to-date cut in a read-only cache is used as it is,
     a missing or stale one there is a :class:`CatalogError`."""
-    lines = master.read_bytes().splitlines(keepends=True)
-    marker = stop_before.strip().lower()
-    hits = [i for i, line in enumerate(lines) if line.decode("latin-1").strip().lower() == marker]
-    if len(hits) != 1:
-        raise CatalogError(f"{master}: line {stop_before!r} occurs {len(hits)} times, expected 1")
-    data = b"".join(lines[: hits[0]])
+    data = master_cut(master, stop_before)
     path = master.with_name(master.name + PREFIX_SUFFIX)
     if path.is_file() and path.read_bytes() == data:
         return path
@@ -73,9 +74,13 @@ def compile_network(ctx: DssContext, network: Network, root: Path | None = None)
     master) into ``ctx`` following its catalog recipe."""
     local = network.source == LOCAL_SOURCE
     master = Path(network.master) if local else master_path(network, root)
-    if network.master_stop_before is not None:
-        master = master_prefix(master, network.master_stop_before)
-    load_actions = ctx.load(master, network.extra_commands)
+    stop = network.master_stop_before
+    if stop is not None and local:
+        load_actions = _load_local_cut(ctx, master, stop, network.extra_commands)
+    else:
+        if stop is not None:
+            master = master_prefix(master, stop)
+        load_actions = ctx.load(master, network.extra_commands)
     peak = network.base_loads == "loadshape_coincident_peak"
     base_loads = loads_at_coincident_peak(ctx) if peak else None
     return CompileRecord(
@@ -85,3 +90,19 @@ def compile_network(ctx: DssContext, network: Network, root: Path | None = None)
         load_actions=load_actions,
         base_loads=base_loads,
     )
+
+
+def _load_local_cut(
+    ctx: DssContext, master: Path, stop_before: str, extra_commands: Sequence[str]
+) -> tuple[str, ...]:
+    """Load the cut of a local master from a temporary folder: its first command sets the
+    engine's ``DataPath`` to the master's folder, against which the relative paths of the cut
+    (``Redirect``, ``Compile``, ``File=``, ``PQCSVFile=``, ``Buscoords``) then resolve."""
+    folder = master.resolve().parent
+    if '"' in str(folder):
+        raise ValueError(f"the OpenDSS parser cannot read a path containing '\"': {folder}")
+    header = f'Set DataPath="{folder}"\r\n'.encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        cut = Path(tmp) / (master.name + PREFIX_SUFFIX)
+        cut.write_bytes(header + master_cut(master, stop_before))
+        return ctx.load(cut, extra_commands)

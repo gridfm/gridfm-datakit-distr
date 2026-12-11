@@ -107,12 +107,31 @@ networks:
   in OpenDSS; nothing is fetched or cached. A relative `master` is resolved against the config
   file's folder (the working directory for a config given as a mapping in Python) and the
   manifest's config stores it absolute. A missing master, an id twice in `custom` or an id of a
-  catalog network is a config error. `master_stop_before` writes its cut next to the master.
+  catalog network is a config error. The folder is only read, and may be read-only:
+  `master_stop_before` writes its cut to a temporary folder (a catalog network's goes next to its
+  master in the cache), behind a first line that sets the engine's `DataPath` to the master's
+  folder, so that the cut's relative paths (`Redirect`, `Compile`, `File=`, `PQCSVFile=`,
+  `Buscoords`) resolve as from the master; a `master_stop_before` that is not exactly one line of
+  the master is a config error.
 - **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
   `opendss`, its `license` (default `custom`, kept as given; give an SPDX identifier: the
-  Croissant metadata turns any other licence without spaces into an spdx.org URL) and `citation`, and `source_sha256` the SHA-256 of
-  the master file when the run started; the files it redirects to are not fingerprinted. A
-  resumed dataset whose custom master changed since stops: its units would mix two circuits.
+  Croissant metadata turns any other licence without spaces into an spdx.org URL) and `citation`,
+  and `source_sha256` the fingerprint of the circuit when the run started. A resumed dataset whose
+  circuit changed since stops: its units would mix two circuits.
+- **Fingerprint.** A master that includes no other file: its SHA-256 (`sha256sum Master.dss`).
+  Otherwise the SHA-256 of the listing, in `sha256sum` format, of every file the master reaches by
+  `Redirect` or `Compile`, the master included, each once, by its path relative to the master's
+  folder (`../` included), sorted by path: in the master's folder,
+  `sha256sum Master.dss lines/line.dss ../codes.dss | LC_ALL=C sort -k 2 | sha256sum`. Includes are
+  found as the engine reads them: abbreviated commands (`red`, `c`), quoted paths, `file=`,
+  comments (`!`, `//`, and `/* */` blocks opened at the start of a line); a relative path resolves
+  against the including file's folder, after a `Compile` against the compiled file's; the master is
+  read only up to `master_stop_before`. An included file that does not exist is a config error
+  (the engine would stop on it). Not followed: the data files other commands read (`File=`,
+  `PQCSVFile=`, `Buscoords`: editing a loadshape CSV goes unnoticed) and a `Set DataPath` in the
+  circuit (includes after it are looked up as if it were absent). A dataset started by an earlier
+  version stored the master's SHA-256 alone: if the master includes other files, it stops on
+  resume as changed; generate it again (`settings.overwrite`).
 - **Seeds.** Its draws are keyed by its id, as a catalog network's: renaming it changes them.
 
 In Python, `networks.catalog.local_network(master, id, **recipe)` returns the network and its

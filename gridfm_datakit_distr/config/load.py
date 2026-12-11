@@ -98,9 +98,10 @@ def validate_config(
 
 
 def network_catalog(networks: Networks, catalog: Catalog) -> Catalog:
-    """``catalog`` with the custom networks of ``networks`` (``networks.custom``), each master
-    file read now for its SHA-256; :class:`ConfigError` for one that is missing or takes a catalog
-    network's id."""
+    """``catalog`` with the custom networks of ``networks`` (``networks.custom``), each circuit
+    read now for its fingerprint (:func:`~gridfm_datakit_distr.networks.catalog.circuit_sha256`);
+    :class:`ConfigError` for one that is missing, includes a missing file, lacks its
+    ``master_stop_before`` line or takes a catalog network's id."""
     merged, issues = _with_custom(networks, catalog)
     if issues:
         raise ConfigError("networks", issues)

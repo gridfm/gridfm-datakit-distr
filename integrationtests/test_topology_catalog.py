@@ -18,7 +18,7 @@ from gridfm_datakit_distr.config.load import validate_config
 from gridfm_datakit_distr.config.schema import TopologyPerturbation, Variants
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.topology import SwitchingGraph
-from gridfm_datakit_distr.networks.catalog import load_catalog, local_network
+from gridfm_datakit_distr.networks.catalog import format_manifest, load_catalog, local_network
 from gridfm_datakit_distr.networks.prepare import load_network
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
@@ -130,7 +130,10 @@ def test_a_tied_copy_generates_with_every_consumer(
     assert rows["ieee123"]["source"] == "epri_ieee"
     assert rows["ieee123_ties"]["source"] == "local"
     assert rows["ieee123_ties"]["license"] == "BSD-3-Clause"
-    digest = hashlib.sha256(master.read_bytes()).hexdigest()
+    included = ("IEEELineCodes.DSS", "../IEEELineCodes.DSS", "IEEE123Regulators.DSS")
+    files = (master.name, *included, "IEEE123Loads.DSS")  # what the engine reads
+    listing = {f: hashlib.sha256((master.parent / f).read_bytes()).hexdigest() for f in files}
+    digest = hashlib.sha256(format_manifest(listing).encode()).hexdigest()
     assert rows["ieee123_ties"]["source_sha256"] == digest
     variants = read_table(out / "variants" / "variants").to_pylist()
     topology = {r["variant_id"]: json.loads(r["perturbation"]).get("topology") for r in variants}

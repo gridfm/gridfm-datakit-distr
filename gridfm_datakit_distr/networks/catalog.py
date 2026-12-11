@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -197,8 +198,82 @@ class LocalSource(_Model):
     license: str = "custom"
     citation: str = ""
     manifest_sha256: str
-    """SHA-256 of the master file when the network was added (``catalog/networks.source_sha256``);
-    the files it redirects to are not fingerprinted."""
+    """:func:`circuit_sha256` of the master when the network was added
+    (``catalog/networks.source_sha256``)."""
+
+
+def master_cut(master: Path, stop_before: str) -> bytes:
+    """The bytes of ``master`` before the line ``stop_before``, which must occur exactly once
+    (compared stripped, ignoring case); :class:`CatalogError` otherwise."""
+    lines = master.read_bytes().splitlines(keepends=True)
+    marker = stop_before.strip().lower()
+    hits = [i for i, line in enumerate(lines) if line.decode("latin-1").strip().lower() == marker]
+    if len(hits) != 1:
+        raise CatalogError(f"{master}: line {stop_before!r} occurs {len(hits)} times, expected 1")
+    return b"".join(lines[: hits[0]])
+
+
+_QUOTES = {'"': '"', "'": "'", "(": ")", "[": "]", "{": "}"}
+_INCLUDE = re.compile(r"\s*(\w+)[\s,]+(?:file\s*=\s*)?(.*)", re.IGNORECASE)
+
+
+def _includes(text: str) -> list[tuple[bool, str]]:
+    """``(is_compile, path)`` of each ``Redirect`` and ``Compile`` command of ``text``, as the
+    engine reads them: abbreviated (``red``, ``c``: ``r`` and ``re`` are ``Reset``), the path
+    quoted or up to a blank, ``,`` or ``!``, after an optional ``file=``; a line that starts with
+    ``/*`` opens a block comment, which the first line holding ``*/`` closes."""
+    found, block = [], False
+    for line in text.splitlines():
+        block = block or line.startswith("/*")
+        if block:
+            block = "*/" not in line
+            continue
+        m = _INCLUDE.match(line)
+        if m is None or m[2].startswith("="):
+            continue
+        command, rest = m[1].lower(), m[2]
+        is_compile = "compile".startswith(command)
+        if not (is_compile or (len(command) >= 3 and "redirect".startswith(command))):
+            continue
+        if rest[:1] in _QUOTES:
+            path = rest[1:].partition(_QUOTES[rest[0]])[0]
+        else:
+            path = re.split(r"[\s,!]", rest, maxsplit=1)[0]
+        if path:
+            found.append((is_compile, path.replace("\\", "/")))
+    return found
+
+
+def circuit_sha256(master: Path, stop_before: str | None = None) -> str:
+    """Fingerprint of the OpenDSS circuit of ``master``: the SHA-256 of the master file if it
+    includes no other file, else the SHA-256 of the listing (:func:`format_manifest`) of the
+    SHA-256 of every file the master reaches by ``Redirect`` or ``Compile``, the master included,
+    by path relative to the master's folder. A relative path resolves as in the engine: against
+    the including file's folder, or after a ``Compile`` against the compiled file's; the master's
+    includes after ``stop_before`` (:func:`master_cut`) are not followed. :class:`CatalogError`
+    for an included file that does not exist. Files read otherwise (``File=``, ``PQCSVFile=``,
+    ``Buscoords``, a ``Set DataPath``) are not followed."""
+    master = master.resolve()
+    seen = {master}
+    todo = [(master, master_cut(master, stop_before) if stop_before is not None else None)]
+    while todo:
+        path, data = todo.pop()
+        folder = path.parent
+        text = (path.read_bytes() if data is None else data).decode("latin-1")
+        for is_compile, name in _includes(text):
+            target = (folder / name).resolve()
+            if not target.is_file():
+                raise CatalogError(f"{path}: included file {name!r} not found ({target})")
+            if target not in seen:
+                seen.add(target)
+                todo.append((target, None))
+            if is_compile:  # the engine stays in the compiled file's folder
+                folder = target.parent
+    digests = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in seen}
+    if len(digests) == 1:
+        return digests[master]
+    listing = {Path(os.path.relpath(p, master.parent)).as_posix(): d for p, d in digests.items()}
+    return hashlib.sha256(format_manifest(listing).encode()).hexdigest()
 
 
 def local_network(
@@ -210,15 +285,16 @@ def local_network(
     **recipe: Any,
 ) -> tuple[Network, LocalSource]:
     """The local network compiled from the OpenDSS file ``master`` (made absolute) with the
-    catalog recipe ``recipe`` (``neutral``, ``extra_commands``, ...), and its provenance. Its id
-    defaults to ``<folder>/<stem>`` of the master; :class:`CatalogError` if there is no such
-    file."""
+    catalog recipe ``recipe`` (``neutral``, ``extra_commands``, ...), and its provenance, the
+    :func:`circuit_sha256` of the circuit (up to ``master_stop_before``). Its id defaults to
+    ``<folder>/<stem>`` of the master; :class:`CatalogError` if there is no such file, if it
+    includes a missing file or if ``master_stop_before`` is not one of its lines."""
     path = master.absolute()
     if not path.is_file():
         raise CatalogError(f"{master}: no such OpenDSS file")
     network_id = network_id or f"{path.parent.name}/{path.stem}"
     network = Network(id=network_id, source=LOCAL_SOURCE, master=str(path), **recipe)
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = circuit_sha256(path, network.master_stop_before)
     return network, LocalSource(license=license, citation=citation, manifest_sha256=digest)
 
 

@@ -10,7 +10,12 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
-from gridfm_datakit_distr.networks.catalog import CatalogError, Network, load_catalog
+from gridfm_datakit_distr.networks.catalog import (
+    CatalogError,
+    Network,
+    load_catalog,
+    local_network,
+)
 from gridfm_datakit_distr.networks.compile import PREFIX_SUFFIX, compile_network, master_prefix
 from gridfm_datakit_distr.normalize.loads import LoadNormalisationError, loads_at_coincident_peak
 from gridfm_datakit_distr.scenarios.profiles import ProfileError, read_series
@@ -132,6 +137,68 @@ def test_compile_network_follows_the_recipe(tmp_path: Path) -> None:
     assert record.base_loads is not None
     assert record.base_loads.n_loads == 3
     assert not list(tmp_path.glob("src/*.csv"))  # no export
+
+
+# A local circuit whose cut reads files by every relative form: a nested redirect, a compiled
+# file, loadshapes from PQCSVFile= and File=, bus coordinates.
+LOCAL = {
+    "master.dss": """\
+Clear
+New Circuit.c basekv=0.4 pu=1.0 phases=3 bus1=src
+Redirect lines/line.dss
+New Loadshape.pq npts=2 interval=1 PQCSVFile=shapes/pq.csv
+New Loadshape.pf npts=2 interval=1 mult=(File=shapes/p.txt)
+New Load.ld bus1=load.1.2.3 phases=3 kV=0.4 kW=10 kvar=5 model=1 daily=pq
+Compile comp.dss
+New Load.ld2 bus1=far.2 phases=1 kV=0.23 kW=1 kvar=0 model=1 daily=pf
+Set VoltageBases=[0.4]
+CalcVoltageBases
+Buscoords coords.csv
+redirect MonBus.dss
+New Monitor.m1 Load.ld 1 mode=1
+""",
+    "lines/line.dss": "New Line.l1 bus1=src bus2=load phases=3 length=1\nRedirect nested.dss\n",
+    "lines/nested.dss": "New Line.l2 bus1=load bus2=far phases=3 length=1\n",
+    "comp.dss": "New Load.comp bus1=far.1 phases=1 kV=0.23 kW=1 kvar=0 model=1\n",
+    "shapes/pq.csv": "1.0,0.5\n2.0,1.0\n",
+    "shapes/p.txt": "0.3\n0.6\n",
+    "coords.csv": "src,0,0\nload,1,0\nfar,2,0\n",
+}
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a read-only folder")
+def test_a_local_cut_compiles_without_writing_next_to_the_master(tmp_path: Path) -> None:
+    """The cut of a local master lives in a temporary folder and sets the engine's DataPath to
+    the master's folder: every relative path resolves as from the master, and the (read-only)
+    folder is not written."""
+    folder = tmp_path / "feeder"
+    for relative, text in LOCAL.items():
+        (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+        (folder / relative).write_text(text)
+    master = folder / "master.dss"
+    network, _ = local_network(master, master_stop_before="Redirect monbus.dss")
+    dirs = [folder, folder / "lines", folder / "shapes"]
+    before = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+    for d in dirs:
+        d.chmod(0o555)
+    try:
+        ctx = DssContext.new()
+        record = compile_network(ctx, network)
+        assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*")) == before
+    finally:
+        for d in dirs:
+            d.chmod(0o755)
+    assert record.master == master
+    api = ctx.api
+    assert sorted(api.Lines.AllNames()) == ["l1", "l2"]
+    assert sorted(api.Loads.AllNames()) == ["comp", "ld", "ld2"]
+    assert int(api.Monitors.Count()) == 0  # nothing after the cut ran
+    api.LoadShape.Name("pq")
+    assert (list(api.LoadShape.PMult()), list(api.LoadShape.QMult())) == ([1.0, 2.0], [0.5, 1.0])
+    api.LoadShape.Name("pf")
+    assert list(api.LoadShape.PMult()) == [0.3, 0.6]
+    api.Circuit.SetActiveBus("far")
+    assert (api.Bus.X(), api.Bus.Coorddefined()) == (2.0, True)
 
 
 def test_base_loads_are_the_coincident_peak(tmp_path: Path) -> None:

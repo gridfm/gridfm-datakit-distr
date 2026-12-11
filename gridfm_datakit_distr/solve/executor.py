@@ -308,7 +308,8 @@ def _network_tables(
     stops the run before any unit); with ``dg``, the capacity of each network's dispatchable
     generators, recorded in the manifest and carried by its job. A network whose units are all
     done (a resumed dataset) is not loaded: its row is read back, the rest is in the manifest. A
-    custom network whose master changed since its row was written stops the run."""
+    custom network whose circuit (its master or a file it includes) changed since its row was
+    written stops the run."""
     options = prepare_options(config)
     records, ready = [], []
     done = _done_networks(config, checked.jobs, manifest)
@@ -320,8 +321,9 @@ def _network_tables(
         local = job.network.source == LOCAL_SOURCE  # catalog sources: verify_cached, before
         if local and row is not None and row["source_sha256"] != source.manifest_sha256:
             raise GenerationError(
-                f"{job.network.id}: master {job.network.master} changed since the dataset was "
-                "started; set settings.overwrite or choose another dataset_name"
+                f"{job.network.id}: master {job.network.master} or a file it includes changed "
+                "since the dataset was started; set settings.overwrite or choose another "
+                "dataset_name"
             )
         if job.network_idx in done and job.network.id in known:
             records.append(known[job.network.id])
