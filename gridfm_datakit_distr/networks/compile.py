@@ -3,7 +3,8 @@
 The recipe of a network is part of the catalog: an optional cut of the master
 (``master_stop_before``), OpenDSS commands run after it (``extra_commands``) and the base loads
 policy (``base_loads``). Everything is read by the engine; the cut only stops the master
-at an exact line, before the commands that run simulations and write files.
+at an exact line, before the commands that run simulations and write files. A local network
+compiles from its master where it lies, a catalog network from the cache.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.networks.cache import master_path
-from gridfm_datakit_distr.networks.catalog import CatalogError, Network
+from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, CatalogError, Network
 from gridfm_datakit_distr.normalize.loads import BaseLoads, loads_at_coincident_peak
 
 PREFIX_SUFFIX = ".prefix.dss"
@@ -68,8 +69,10 @@ def master_prefix(master: Path, stop_before: str) -> Path:
 
 
 def compile_network(ctx: DssContext, network: Network, root: Path | None = None) -> CompileRecord:
-    """Compile ``network`` from the cache into ``ctx`` following its catalog recipe."""
-    master = master_path(network, root)
+    """Compile ``network`` (from the cache under ``root``, a local network from its absolute
+    master) into ``ctx`` following its catalog recipe."""
+    local = network.source == LOCAL_SOURCE
+    master = Path(network.master) if local else master_path(network, root)
     if network.master_stop_before is not None:
         master = master_prefix(master, network.master_stop_before)
     load_actions = ctx.load(master, network.extra_commands)

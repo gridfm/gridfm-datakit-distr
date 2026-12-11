@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 import pyarrow as pa
 
 from gridfm_datakit_distr import __version__
-from gridfm_datakit_distr.config.load import ConfigError, select_networks
+from gridfm_datakit_distr.config.load import ConfigError, network_catalog, select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
@@ -51,7 +51,7 @@ from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatu
 from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.networks import cache
-from gridfm_datakit_distr.networks.catalog import Catalog, Network, load_catalog
+from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, Catalog, Network, load_catalog
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.prepare import customers_of, load_network, network_record
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
@@ -139,7 +139,9 @@ def peak_rss_mib() -> float | None:
 
 
 def jobs_of(config: GenerationConfig, catalog: Catalog) -> list[Job]:
-    """The networks of the dataset, in seed-tree order, with their representation's master."""
+    """The networks of the dataset, in seed-tree order, with their representation's master;
+    ``catalog`` need not hold the config's custom networks."""
+    catalog = network_catalog(config.networks, catalog)
     jobs = []
     for i, selected in enumerate(select_networks(config.networks, catalog)):
         network = catalog.network(selected.network_id)
@@ -164,12 +166,13 @@ def preflight(
     require_fetched: bool = False,
     source: str = "<config>",
 ) -> Preflight:
-    """Every check of a generation that needs no output, each file read once: the jobs; with
-    ``require_fetched`` the sources fetched (:class:`GenerationError` naming the fetch); their
-    files unchanged (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the load profile
-    provider serving every network (:class:`ConfigError` of ``source``)."""
+    """Every check of a generation that needs no output, each file read once: the jobs (custom
+    masters present); with ``require_fetched`` the sources fetched (:class:`GenerationError`
+    naming the fetch); their files unchanged
+    (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the load profile provider serving
+    every network (:class:`ConfigError` of ``source``)."""
     jobs = jobs_of(config, catalog)
-    sources = sorted({job.network.source for job in jobs})
+    sources = sorted({job.network.source for job in jobs} - {LOCAL_SOURCE})  # nothing cached
     if require_fetched:
         missing = [s for s in sources if not cache.is_fetched(catalog.source(s), root)]
         if missing:
@@ -215,7 +218,7 @@ def generate(
 ) -> Manifest:
     """Generate (or resume) the dataset of ``config`` in ``out``; returns its manifest.
     ``preflight_data``: the config's :func:`preflight`, run here when None."""
-    catalog = catalog or load_catalog()
+    catalog = network_catalog(config.networks, catalog or load_catalog())
     checked = preflight_data or preflight(config, catalog, root)
     manifest = _open(config, out, checked.jobs)
     writer = DatasetWriter(out)
@@ -304,19 +307,28 @@ def _network_tables(
     """``catalog/networks`` (the networks are loaded once here: a network that does not load
     stops the run before any unit); with ``dg``, the capacity of each network's dispatchable
     generators, recorded in the manifest and carried by its job. A network whose units are all
-    done (a resumed dataset) is not loaded: its row is read back, the rest is in the manifest."""
+    done (a resumed dataset) is not loaded: its row is read back, the rest is in the manifest. A
+    custom network whose master changed since its row was written stops the run."""
     options = prepare_options(config)
     records, ready = [], []
     done = _done_networks(config, checked.jobs, manifest)
     written = read_table_or_none(writer.root / "catalog" / "networks")
     known = {} if written is None else {r["network_id"]: r for r in written.to_pylist()}
     for j, job in enumerate(checked.jobs):
+        source = catalog.source_of(job.network)
+        row = known.get(job.network.id)
+        local = job.network.source == LOCAL_SOURCE  # catalog sources: verify_cached, before
+        if local and row is not None and row["source_sha256"] != source.manifest_sha256:
+            raise GenerationError(
+                f"{job.network.id}: master {job.network.master} changed since the dataset was "
+                "started; set settings.overwrite or choose another dataset_name"
+            )
         if job.network_idx in done and job.network.id in known:
             records.append(known[job.network.id])
             ready.append(job)
             continue
         loaded = load_network(job.network, options, root)
-        records.append(network_record(loaded, catalog.source(job.network.source)))
+        records.append(network_record(loaded, source))
         targets = collect_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
         if config.opf is not None:  # the reason a network has no OPF labels, once

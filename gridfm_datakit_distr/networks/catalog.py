@@ -1,7 +1,8 @@
 """Network catalog: sources (what to download and how to verify it) and networks (masters).
 
 The catalog lives in ``catalog.yaml`` next to this module; per-source checksums live in
-``manifests/<source>.sha256`` (``sha256sum`` format).
+``manifests/<source>.sha256`` (``sha256sum`` format). A local network (:func:`local_network`) is
+a user's own OpenDSS circuit on disk, added to a catalog with :meth:`Catalog.with_local`.
 """
 
 from __future__ import annotations
@@ -10,9 +11,9 @@ import functools
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 import yaml
@@ -184,12 +185,65 @@ class _CatalogFile(_Model):
     collections: list[Collection] = Field(default_factory=list)
 
 
+LOCAL_SOURCE = "local"
+"""Source of every local network: an OpenDSS circuit on disk, outside the catalog."""
+
+
+class LocalSource(_Model):
+    """Provenance of a local network, as ``catalog/networks`` records it. Nothing is fetched or
+    checked against a manifest: the network is compiled from its master where it lies."""
+
+    id: Literal["local"] = "local"
+    license: str = "custom"
+    citation: str = ""
+    manifest_sha256: str
+    """SHA-256 of the master file when the network was added (``catalog/networks.source_sha256``);
+    the files it redirects to are not fingerprinted."""
+
+
+def local_network(
+    master: Path,
+    network_id: str | None = None,
+    *,
+    license: str = "custom",
+    citation: str = "",
+    **recipe: Any,
+) -> tuple[Network, LocalSource]:
+    """The local network compiled from the OpenDSS file ``master`` (made absolute) with the
+    catalog recipe ``recipe`` (``neutral``, ``extra_commands``, ...), and its provenance. Its id
+    defaults to ``<folder>/<stem>`` of the master; :class:`CatalogError` if there is no such
+    file."""
+    path = master.absolute()
+    if not path.is_file():
+        raise CatalogError(f"{master}: no such OpenDSS file")
+    network_id = network_id or f"{path.parent.name}/{path.stem}"
+    network = Network(id=network_id, source=LOCAL_SOURCE, master=str(path), **recipe)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return network, LocalSource(license=license, citation=citation, manifest_sha256=digest)
+
+
 @dataclass(frozen=True)
 class Catalog:
-    """Sources and networks, validated and with collections expanded."""
+    """Sources and networks, validated and with collections expanded, and local networks."""
 
     sources: dict[str, Source]
     networks: dict[str, Network]
+    local: dict[str, LocalSource] = field(default_factory=dict)
+    """Provenance of the local networks (source :data:`LOCAL_SOURCE`) by network id."""
+
+    def with_local(self, network: Network, source: LocalSource) -> Catalog:
+        """This catalog and the local ``network``, which may replace a local network of its id,
+        never a catalog one (:class:`CatalogError`)."""
+        if network.id in self.networks and network.id not in self.local:
+            raise CatalogError(f"{network.id!r} is the id of a catalog network")
+        networks = {**self.networks, network.id: network}
+        return Catalog(self.sources, networks, {**self.local, network.id: source})
+
+    def source_of(self, network: Network) -> Source | LocalSource:
+        """The provenance of ``network``: its catalog source, else its :class:`LocalSource`."""
+        if network.source == LOCAL_SOURCE:
+            return self.local[network.id]
+        return self.source(network.source)
 
     def source(self, source_id: str) -> Source:
         """The source with id ``source_id`` (:class:`CatalogError` if none)."""

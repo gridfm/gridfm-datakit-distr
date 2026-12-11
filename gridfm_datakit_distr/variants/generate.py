@@ -23,6 +23,7 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ids import variant_id
 from gridfm_datakit_distr.model.seeds import network_key, variant_seed
+from gridfm_datakit_distr.model.topology import SwitchingGraph, is_open
 from gridfm_datakit_distr.model.units import generator_name
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import LoadedNetwork, PrepareOptions, load_network
@@ -101,8 +102,9 @@ def physics_failures(prepared: LoadedNetwork) -> list[str]:
 def readback_mismatches(
     p: Perturbation, targets: VariantTargets, prepared: LoadedNetwork
 ) -> list[str]:
-    """Grounding resistances, added earth electrodes, load connections, DER units and the source
-    admittance of ``prepared`` that differ from ``p``."""
+    """Grounding resistances, added earth electrodes, load connections, DER units, the source
+    admittance and the switched elements of ``prepared`` that differ from ``p``, and the nodes the
+    topology edits leave without supply."""
     api, model = prepared.ctx.api, prepared.model
     out = []
     for g in targets.groundings:
@@ -151,6 +153,14 @@ def readback_mismatches(
         deviation = float(np.abs(y_s - y0).max() / np.abs(y0).max())
         if deviation > EDIT_TOL:
             out.append(f"{targets.source.element}: admittance deviates by {deviation:.1e}")
+    for names, closed in ((p.topology_closed, True), (p.topology_opened, False)):
+        for name in names:
+            if name not in elements or is_open(elements[name]) == closed:
+                out.append(f"{name}: not {'closed' if closed else 'open'}")
+    if (p.topology_closed or p.topology_opened) and targets.switching is not None:
+        lost = targets.switching.energized() - SwitchingGraph.of(model).energized()
+        if lost:
+            out.append(f"topology: {len(lost)} nodes without supply, e.g. {sorted(lost)[0]}")
     return out
 
 

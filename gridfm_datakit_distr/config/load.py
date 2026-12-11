@@ -2,7 +2,8 @@
 
 Every problem is reported at once as ``<dotted.path>: <reason>`` lines in a :class:`ConfigError`.
 Structure, types and ranges come from the pydantic models (``schema.py``); the rules here need
-the network catalog or the capabilities of this version, and run once the structure is valid.
+the network catalog, the custom networks' files or the capabilities of this version, and run once
+the structure is valid.
 """
 
 from __future__ import annotations
@@ -20,7 +21,12 @@ from pydantic import BaseModel, ValidationError
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, Networks
 from gridfm_datakit_distr.model.ids import MAX_NETWORK_INDEX, network_key
-from gridfm_datakit_distr.networks.catalog import Catalog, load_catalog
+from gridfm_datakit_distr.networks.catalog import (
+    Catalog,
+    CatalogError,
+    load_catalog,
+    local_network,
+)
 
 MAX_NETWORKS = MAX_NETWORK_INDEX + 1
 """Scenario ids hold 16 bits of network index."""
@@ -48,7 +54,8 @@ class SelectedNetwork:
 
 
 def load_config(path: Path, catalog: Catalog | None = None) -> GenerationConfig:
-    """Read a YAML config file and validate it (:func:`validate_config`)."""
+    """Read a YAML config file and validate it (:func:`validate_config`); relative custom network
+    masters are resolved against the file's folder."""
     source = str(path)
     try:
         text = path.read_text(encoding="utf-8")
@@ -60,33 +67,68 @@ def load_config(path: Path, catalog: Catalog | None = None) -> GenerationConfig:
         raise ConfigError(source, [(f"line {exc.line}", f"duplicate key {exc.key!r}")]) from None
     except yaml.YAMLError as exc:
         raise ConfigError(source, [("configuration", f"invalid YAML: {exc}")]) from None
-    return validate_config(data, source, catalog)
+    return validate_config(data, source, catalog, base_dir=path.parent)
 
 
 def validate_config(
-    data: Any, source: str = "<mapping>", catalog: Catalog | None = None
+    data: Any,
+    source: str = "<mapping>",
+    catalog: Catalog | None = None,
+    *,
+    base_dir: Path | None = None,
 ) -> GenerationConfig:
-    """Validate a parsed config: the models first, then the rules of this module."""
+    """Validate a parsed config: the models first, then the rules of this module. Relative custom
+    network masters are resolved against ``base_dir`` (None: the working directory)."""
     if not isinstance(data, Mapping):
         raise ConfigError(
             source, [("configuration", f"expected a mapping, got {type(data).__name__}")]
         )
     try:
-        config = GenerationConfig.model_validate(data)
+        config = GenerationConfig.model_validate(data, context={"base_dir": base_dir})
     except ValidationError as exc:
         raise ConfigError(
             source, [_issue(error) for error in exc.errors(include_url=False)]
         ) from None
-    catalog = catalog or load_catalog()
-    issues = _opf_requirements(config)
+    catalog, issues = _with_custom(config.networks, catalog or load_catalog())
+    issues += _opf_requirements(config)
     issues += _selection(config.networks, catalog)[1]
     if issues:
         raise ConfigError(source, issues)
     return config
 
 
+def network_catalog(networks: Networks, catalog: Catalog) -> Catalog:
+    """``catalog`` with the custom networks of ``networks`` (``networks.custom``), each master
+    file read now for its SHA-256; :class:`ConfigError` for one that is missing or takes a catalog
+    network's id."""
+    merged, issues = _with_custom(networks, catalog)
+    if issues:
+        raise ConfigError("networks", issues)
+    return merged
+
+
+def _with_custom(networks: Networks, catalog: Catalog) -> tuple[Catalog, list[Issue]]:
+    issues: list[Issue] = []
+    for i, custom in enumerate(networks.custom):
+        recipe = custom.model_dump(exclude={"id", "master", "license", "citation"})
+        try:
+            catalog = catalog.with_local(
+                *local_network(
+                    Path(custom.master),
+                    custom.id,
+                    license=custom.license,
+                    citation=custom.citation,
+                    **recipe,
+                )
+            )
+        except CatalogError as exc:
+            issues.append((f"networks.custom[{i}]", str(exc)))
+    return catalog, issues
+
+
 def select_networks(networks: Networks, catalog: Catalog) -> list[SelectedNetwork]:
-    """The networks of a valid config, ordered by id (network index of the seed tree)."""
+    """The networks of a valid config, ordered by id (network index of the seed tree), from the
+    ``catalog`` holding its custom networks (:func:`network_catalog`)."""
     selected, issues = _selection(networks, catalog)
     if issues:
         raise ConfigError("networks", issues)

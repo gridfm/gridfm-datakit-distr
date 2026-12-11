@@ -23,7 +23,16 @@ Each quantity draws from its own stream of the variant's seed, in name order:
   the variant, each from its own child of the stream; no edit;
 - PV and wind units (:func:`_inverter_units`): the penetration, then one uniform and one size per
   customer, whatever the penetration, each kind from its own streams (``der_*`` for PV,
-  ``wind_*`` for wind); storage units at PV customers likewise.
+  ``wind_*`` for wind); storage units at PV customers likewise;
+- topology (``variants.topology``): tie-switch swaps, then outages, each on the topology the
+  previous ones left and touching an element at most once. A swap draws a uniform permutation of
+  the tie switches (:meth:`SwitchingGraph.ties`) and, for each in turn, of the closed switches on
+  the loop it forms (:meth:`SwitchingGraph.loops` with the tie closed); an outage draws one
+  permutation of the closed lines and switches on a loop, each list sorted by name first. Of each
+  permutation the first that leaves every node the base energises energised is taken: uniform
+  over those that do (the tie over the ties with such a loop switch).
+  ``Close <e> term=1`` and ``term=2`` (an open switch may be open at either end), ``Open <e>
+  term=1``, after every other edit.
 
 Dispatchable generators are not drawn: one at every :data:`DG_EVERY`-th customer
 (:func:`dg_sites`), at the network's capacity (``variants/dg.py``), the same in every variant.
@@ -40,10 +49,18 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from gridfm_datakit_distr.config.schema import PV, NeutralEarthing, Storage, Variants, Wind
+from gridfm_datakit_distr.config.schema import (
+    PV,
+    NeutralEarthing,
+    Storage,
+    TopologyPerturbation,
+    Variants,
+    Wind,
+)
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
 from gridfm_datakit_distr.model.seeds import variant_rng, variant_sub_rngs
+from gridfm_datakit_distr.model.topology import SwitchingGraph
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
     DG_PREFIX,
@@ -121,6 +138,10 @@ class Perturbation:
     pv_trip: tuple[float, float] | None = None
     """Over- and under-voltage trip thresholds of the variant's PV units (pu of nominal);
     None: no trip."""
+    topology_closed: tuple[str, ...] = ()
+    """Open switches the topology edits close, in name order."""
+    topology_opened: tuple[str, ...] = ()
+    """Closed lines and switches the topology edits open, in name order."""
 
     def to_json(self) -> str:
         """The ``perturbation`` column of ``variants.parquet``: the drawn quantities only."""
@@ -160,6 +181,11 @@ class Perturbation:
             data["variant_scale"] = self.variant_scale
         if self.pv_trip is not None:
             data["pv_trip"] = {"ov_pu": self.pv_trip[0], "uv_pu": self.pv_trip[1]}
+        if self.topology_closed or self.topology_opened:
+            data["topology"] = {
+                "closed": list(self.topology_closed),
+                "opened": list(self.topology_opened),
+            }
         return json.dumps(data, sort_keys=True)
 
 
@@ -249,6 +275,7 @@ def sample_perturbation(
         rngs = variant_sub_rngs(seed, net, k, "pv_trip", attempt, 2)  # does not shift the other
         ov, uv = (float(s.sample(rng)) for s, rng in zip(specs, rngs, strict=True))
         trip = (ov, uv)
+    closed, opened = _topology(spec.topology, targets.switching, seed, net, k, attempt)
     return Perturbation(
         attempt=attempt,
         line_length=line_length,
@@ -274,6 +301,8 @@ def sample_perturbation(
         source_impedance=source,
         variant_scale=level,
         pv_trip=trip,
+        topology_closed=closed,
+        topology_opened=opened,
     )
 
 
@@ -285,6 +314,63 @@ def placed_units(p: Perturbation) -> tuple[tuple[str, dict[str, float]], ...]:
         (BESS_PREFIX, p.storage_kw),
         (DG_PREFIX, p.dg_kw),
     )
+
+
+def _topology(
+    spec: TopologyPerturbation | None,
+    graph: SwitchingGraph | None,
+    seed: int,
+    net: int,
+    k: int,
+    attempt: int,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The switches closed and the lines and switches opened: swaps, then outages."""
+    if spec is None or graph is None:
+        return (), ()
+    live = graph.energized()
+    switches = {b.name for b in graph.branches if b.element_class == "switch"}
+    state: dict[str, bool] = {}
+    rng = variant_rng(seed, net, k, "topology_switch", attempt)
+    for _ in range(spec.switch_reconfigurations):
+        ties = sorted(t for t in graph.ties(state) if t not in state)
+        swap = None
+        for i in rng.permutation(len(ties)):
+            closing = {**state, ties[i]: True}
+            loops = graph.loops(closing)
+            label = loops.pop(ties[i])
+            free = switches - state.keys()
+            loop = sorted(s for s, c in loops.items() if c == label and s in free)
+            if (opened := _first_kept(graph, closing, loop, live, rng)) is not None:
+                swap = {**closing, opened: False}
+                break
+        if swap is None:
+            break
+        state = swap
+    rng = variant_rng(seed, net, k, "topology_outage", attempt)
+    for _ in range(spec.n_minus_1_outages):
+        lines = sorted(b for b in graph.loops(state) if b not in state)
+        if (opened := _first_kept(graph, state, lines, live, rng)) is None:
+            break
+        state = {**state, opened: False}
+    return (
+        tuple(sorted(name for name, closed in state.items() if closed)),
+        tuple(sorted(name for name, closed in state.items() if not closed)),
+    )
+
+
+def _first_kept(
+    graph: SwitchingGraph,
+    state: dict[str, bool],
+    candidates: list[str],
+    live: frozenset[str],
+    rng: np.random.Generator,
+) -> str | None:
+    """The first of a uniform permutation of ``candidates`` whose opening keeps ``live``
+    energised: uniform over those that do; None if none does."""
+    for i in rng.permutation(len(candidates)):
+        if graph.energized({**state, candidates[i]: False}) == live:
+            return candidates[i]
+    return None
 
 
 def dg_sites(targets: VariantTargets) -> tuple[CustomerTarget, ...]:
@@ -408,7 +494,7 @@ def edit_script(
     """OpenDSS commands realising ``p``: lines, grounding points, added earth electrodes, loads,
     PV units, wind units, storage units, then dispatchable generators (on their customer's nodes,
     after its phase move; output set per scenario; constant power within the load window
-    ``window``, pu), each in name order; then the source's impedance."""
+    ``window``, pu), each in name order; then the source's impedance; then the topology edits."""
     script = []
     for t in targets.lines:
         alpha = p.feeder_length * p.line_length.get(t.element, 1.0)
@@ -448,15 +534,21 @@ def edit_script(
         if targets.source is None:
             raise ValueError("a source impedance factor needs the targets' source")
         script.append(targets.source.edit(p.source_impedance))
+    for name in p.topology_closed:
+        script += [f"Close {name} term=1", f"Close {name} term=2"]
+    script += [f"Open {name} term=1" for name in p.topology_opened]
     return script
 
 
 def check_edits(p: Perturbation, targets: VariantTargets, model: ElectricalModel) -> float:
     """Largest deviation of a line Yprim of ``model`` from the one ``p`` predicts, relative to
-    its largest entry (round-off: ~1e-15)."""
+    its largest entry (round-off: ~1e-15); a line the topology opens is read back instead
+    (``variants.generate.readback_mismatches``)."""
     yprims = {e.name: e.yprim for e in model.elements}
     worst = 0.0
     for t in targets.lines:
+        if t.element in p.topology_opened:
+            continue
         actual = yprims.get(t.element)
         if actual is None:
             return math.inf

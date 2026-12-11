@@ -11,7 +11,8 @@ Variant `k` of network `n` is stored as `n/v{k:04d}` with what was drawn
 uniform in 0.9–1.1, 20 % of the movable single-phase customers moved to another phase, and PV at a
 share of the customers drawn uniformly in 0–0.8; no wind, no storage, no dispatchable generators and the
 source impedance as compiled. No feeder-wide length factor is drawn and no earth electrode is
-added; earthing resistances and neutral impedances stay as in the source. The source network itself is never a variant; this gives one variant equal to it:
+added; earthing resistances and neutral impedances stay as in the source, and so does the
+topology. The source network itself is never a variant; this gives one variant equal to it:
 
 ```yaml
 variants:
@@ -38,8 +39,9 @@ fixes it).
 | Rooftop PV | `pv` | every enabled load (a *customer*) | PV units: [below](#rooftop-pv) |
 | Storage | `storage` | the customers with PV | storage units: [below](#storage) |
 | Dispatchable generators | `dg` | every 4th customer | not drawn: the same units in every variant, [below](#dispatchable-generators) |
+| Topology | `variants.topology` | open switches with both ends energised (ties), closed switches and lines on a loop | ties closed and switches opened in pairs, lines and switches opened, every node kept fed: [below](#topology) |
 
-Not perturbed: switches (impedance and state; topology never changes), a grounding reactor that
+Not perturbed: switches' impedance (their state only with `variants.topology`), a grounding reactor that
 bonds the neutral to a source's star point (CSIRO's `Reactor.grounding`, which carries the whole
 return current), neutrals tied solidly to node 0 in a bus definition, phase-to-phase and
 multi-phase loads. A perturbation without elements to act on does nothing, and in the catalog:
@@ -251,6 +253,52 @@ source. Above 1 the upstream grid is weaker, below 1 stiffer; the factor is reco
 `source_impedance_scale` in `variants/variants.perturbation`. No source gives a distribution for
 it: choose one for coverage, e.g. `{distribution: log_uniform, low: 0.5, high: 20}`.
 
+## Topology
+
+`variants.topology` (null by default: the source's topology) switches the network's own switches
+and lines, per variant; `topology: {}` makes one tie-switch swap per variant. A variant's topology
+differs from the source's but the source still energises exactly the same nodes.
+
+- **Swaps** (`switch_reconfigurations`, default 1 when the section is set). A *tie* is an open
+  switch (no coupling between its terminals: OpenDSS `Open`, not `enabled=false`) between two buses
+  whose every node is energised. Closing it forms a loop; a closed switch on that loop (in its
+  block, the biconnected component of the bus graph: two branches share a block when a loop passes
+  through both) is opened. On a radial network the result is radial again. Each swap draws a
+  uniform permutation of the ties and, for each in turn, a uniform permutation of the closed
+  switches on its loop; the first pair that keeps every node fed is taken: the tie is uniform over
+  the ties with such a switch, the switch uniform over those of its loop.
+- **Outages** (`n_minus_1_outages`, default 0), after the swaps. A closed line or switch on a loop
+  (not a bridge of the bus graph) is opened, drawn the same way among those whose opening keeps
+  every node fed: an N-1 outage that islands no bus and no customer.
+- Fed is not within voltage limits: a swap or outage may leave the variant without an OPF label
+  (below).
+- **Fed** is per conductor: a line, switch, series reactor or capacitor joins each conductor's two
+  ends, a transformer all its nodes, a shunt nothing, from the nodes of the source buses. A
+  three-phase line in parallel with a single-phase one lies on a loop of the bus graph, yet
+  opening it leaves two phases unfed: it is never drawn.
+- Each swap and outage acts on the topology the previous ones left, and an element changes state
+  at most once per variant. Where the network offers fewer than asked, fewer are made, none on a
+  radial network without ties. Two streams: `topology_switch`, `topology_outage`.
+- **Edits**, after every other edit: `Close <e> term=1` and `Close <e> term=2` for a tie (it may
+  be open at either end), `Open <e> term=1` for an opened element. An opened line keeps its shunt
+  admittance at its closed end, and its other perturbations (its length is still drawn).
+- **Record.** `variants/variants.perturbation` holds `"topology": {"closed": [...], "opened":
+  [...]}` (names in order) when something was switched; `elements` and `yprim` hold the switched
+  state. The schema is unchanged.
+
+In the catalog: no network has a tie switch. IEEE 123's normally open switches Sw7 and Sw8 end at
+the dangling buses `300_OPEN` and `94_OPEN`, its eight switches are closed and it is radial: a
+no-op there. A [custom](networks.md#custom-networks) copy tying Sw7 to bus 300 and Sw8 to bus 94
+(`extra_commands: [Edit Line.Sw7 bus2=300, Edit Line.Sw8 bus2=94.1, Open Line.Sw7 term=1, Open
+Line.Sw8 term=1]`) passes the conformance suite and swaps Sw7 with one of Sw2–Sw5; Sw8, a
+single-phase tie, cannot replace the three-phase Sw4 on its loop
+(`integrationtests/test_topology_catalog.py`). Opening Sw3 or Sw5 keeps its nodes at 0.96 pu or
+more; opening Sw2 or Sw4 feeds their section from bus 300 through Sw7, its nodes fall to 0.80–0.92
+pu and the OPF finds no feasible point (seeds 1–5, two variants of two scenarios each). Lines on loops for outages: IEEE 37's phase-b
+jumper of its open-delta regulators, one mesh of four lines in EDP rural, 183 lines in EDP
+industrial. IEEE 8500's loops are the per-phase feeds of its capacitor banks, never opened (each
+leaves a phase fed through the capacitor only).
+
 ## Checks and failures
 
 1. **The edits are read back.** A variant is the network compiled with its catalog recipe plus an
@@ -258,7 +306,9 @@ it: choose one for coverage, e.g. `{distribution: log_uniform, low: 0.5, high: 2
    within 1e-12 (relative), as must the source admittance against the compiled one divided by
    the drawn factor and each added electrode's Yprim against its drawn resistance (from its
    neutral node to ground), and the earthing resistances, load connections, PV and storage units
-   and dispatchable generators must be exactly as drawn. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
+   and dispatchable generators must be exactly as drawn; a switched element must be in its drawn
+   state (a line the topology opens is read back instead of its Yprim), and every node the base
+   case feeds must still be fed. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
    redrawn.
 2. **The base case must hold.** With its nominal loads and no DER output, the variant must converge
    (C1) and pass the Kirchhoff residual check (C2) ([conformance suite](networks.md#conformance-suite)).

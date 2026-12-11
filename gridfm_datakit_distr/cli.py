@@ -11,7 +11,7 @@ from gridfm_datakit_distr import __version__
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.config.schema import GenerationConfig
-    from gridfm_datakit_distr.networks.catalog import Source
+    from gridfm_datakit_distr.networks.catalog import Catalog, LocalSource, Network, Source
     from gridfm_datakit_distr.solve.executor import Job
 
 app = typer.Typer(
@@ -103,23 +103,43 @@ def fetch(
             )
 
 
+def _network(catalog: Catalog, ident: str) -> tuple[Network, Source | LocalSource]:
+    """The network named on the command line and its provenance: an OpenDSS file (an existing
+    file, or a path ending in .dss) is a local network, anything else a catalog id with an
+    optional ``@<representation>``; :class:`CatalogError` if there is no such network."""
+    from gridfm_datakit_distr.networks.catalog import local_network
+
+    if Path(ident).is_file() or ident.lower().endswith(".dss"):
+        return local_network(Path(ident))
+    network_id, _, representation = ident.partition("@")
+    network = catalog.network(network_id)
+    if representation:
+        network = network.with_representation(representation)
+    return network, catalog.source(network.source)
+
+
 @app.command()
 def inspect(
-    network_id: Annotated[str, typer.Argument(help="Network id, e.g. ieee13, csiro_enwl/n02_f5.")],
+    network_id: Annotated[
+        str,
+        typer.Argument(
+            help="Network id, e.g. ieee13, csiro_enwl/n02_f5, csiro_enwl/n02_f5@kron, or the "
+            "path of an OpenDSS master file."
+        ),
+    ],
     cache: CacheOpt = None,
 ) -> None:
     """Prepare a network (recipe, normalisation, base case) and print its summary."""
-    from gridfm_datakit_distr.networks.catalog import CatalogError, load_catalog
+    from gridfm_datakit_distr.networks.catalog import CatalogError, LocalSource, load_catalog
     from gridfm_datakit_distr.networks.prepare import inspect_text, prepare_network
 
-    catalog = load_catalog()
     try:
-        network = catalog.network(network_id)
+        network, source = _network(load_catalog(), network_id)
     except CatalogError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    source = catalog.source(network.source)
-    _ensure_cached([source], cache)
+    if not isinstance(source, LocalSource):  # a local network is compiled where it lies
+        _ensure_cached([source], cache)
     typer.echo(inspect_text(prepare_network(network, root=cache), source.license), nl=False)
 
 
@@ -128,8 +148,9 @@ def validate(
     idents: Annotated[
         list[str],
         typer.Argument(
-            help="Network ids, source ids (all their networks) or 'all' (every "
-            "network whose source is in the cache)."
+            help="Network ids (<id>@<representation> for another model), source ids (all their "
+            "networks), 'all' (every network whose source is in the cache) or paths of OpenDSS "
+            "master files."
         ),
     ],
     out: Annotated[
@@ -137,42 +158,50 @@ def validate(
     ] = Path("validation"),
     cache: CacheOpt = None,
 ) -> None:
-    """Run the conformance suite (C1-C6, bases, setpoints) and write the reports."""
+    """Run the conformance suite (C1-C6, bases, setpoints) and write the reports, each named by
+    its network (<id>@<representation> for another model)."""
+    from dataclasses import replace
+
     from gridfm_datakit_distr.networks.cache import is_fetched
-    from gridfm_datakit_distr.networks.catalog import load_catalog
+    from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, CatalogError, load_catalog
     from gridfm_datakit_distr.validate.report import write_reports
     from gridfm_datakit_distr.validate.suite import validate_network
 
     catalog = load_catalog()
     fetched = {s for s in catalog.sources if is_fetched(catalog.source(s), cache)}
-    ids: list[str] = []
+    named: dict[str, Network] = {}  # report name -> network
     for ident in idents:
         if ident == "all":
-            ids += [n for n, net in catalog.networks.items() if net.source in fetched]
+            named |= {n: net for n, net in catalog.networks.items() if net.source in fetched}
         elif ident in catalog.sources:
-            ids += [n for n, net in catalog.networks.items() if net.source == ident]
-        elif ident in catalog.networks:
-            ids.append(ident)
+            named |= {n: net for n, net in catalog.networks.items() if net.source == ident}
         else:
-            typer.echo(f"error: unknown network or source {ident!r}", err=True)
-            raise typer.Exit(2)
-    ids = list(dict.fromkeys(ids))
-    needed = sorted({catalog.network(i).source for i in ids})
+            try:
+                network, _ = _network(catalog, ident)
+            except CatalogError as exc:
+                typer.echo(f"error: unknown network or source {ident!r} ({exc})", err=True)
+                raise typer.Exit(2) from exc
+            name = network.id if network.source == LOCAL_SOURCE else ident
+            if named.get(name, network) != network:  # two masters of one folder name and stem
+                typer.echo(f"error: two networks named {name!r}", err=True)
+                raise typer.Exit(2)
+            named[name] = network
+    needed = sorted({net.source for net in named.values()} - {LOCAL_SOURCE})
     missing = sorted(set(needed) - fetched)
     if missing:
         typer.echo(f"error: sources not fetched: {', '.join(missing)}", err=True)
         raise typer.Exit(1)
-    if not ids:
+    if not named:
         typer.echo("error: no network to validate (nothing fetched?)", err=True)
         raise typer.Exit(1)
     _ensure_cached([catalog.source(s) for s in needed], cache)
     results = []
-    for network_id in ids:
-        result = validate_network(catalog.network(network_id), root=cache)
+    for name, network in named.items():
+        result = replace(validate_network(network, root=cache), network_id=name)
         results.append(result)
         failures = [f"{c.id}: {c.detail}" for c in result.checks if c.status == "fail"]
         verdict = "pass" if result.passed else f"FAIL {result.error or '; '.join(failures)}"
-        typer.echo(f"{network_id}: {verdict} ({result.seconds:.1f} s)")
+        typer.echo(f"{name}: {verdict} ({result.seconds:.1f} s)")
     summary = write_reports(results, out)
     n_failed = sum(not r.passed for r in results)
     typer.echo(f"{len(results) - n_failed}/{len(results)} pass; summary: {summary}")
@@ -234,7 +263,12 @@ def generate(
     cache: CacheOpt = None,
 ) -> None:
     """Generate a dataset from a config, or resume it (same config); --dry-run counts it."""
-    from gridfm_datakit_distr.config.load import ConfigError, load_config, select_networks
+    from gridfm_datakit_distr.config.load import (
+        ConfigError,
+        load_config,
+        network_catalog,
+        select_networks,
+    )
     from gridfm_datakit_distr.io.manifest import EXECUTION_ONLY
     from gridfm_datakit_distr.networks.catalog import load_catalog
     from gridfm_datakit_distr.networks.fetch import FetchError
@@ -252,6 +286,7 @@ def generate(
     assert set(updates) <= set(EXECUTION_ONLY)  # not part of the config hash
     try:
         config = load_config(config_path, catalog)
+        catalog = network_catalog(config.networks, catalog)  # and its custom networks
         settings = config.settings.model_copy(update=updates)
         config = config.model_copy(update={"settings": settings})
         if config.networks.neutral_representation == "explicit":

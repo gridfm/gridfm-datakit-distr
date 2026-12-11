@@ -105,12 +105,12 @@ when null (the default).
 
 ## `networks`
 
-Which catalog networks enter the dataset, which model of each is loaded and how it is
-normalised ([Networks](networks.md)).
+Which catalog and custom networks enter the dataset, which model of each is loaded and how
+it is normalised ([Networks](networks.md)).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `networks.include` | list of strings (each of at least 1 character), at least 1 item | required | Catalog ids or `fnmatch` patterns (`*` also matches `/`), each matching a network; `<pattern>@<representation>` loads that representation. Sorted by id, they number the networks (`network_idx`) ([Networks](networks.md#selecting-networks)). |
+| `networks.include` | list of strings (each of at least 1 character), at least 1 item | required | Catalog or custom network ids or `fnmatch` patterns (`*` also matches `/`), each matching a network; `<pattern>@<representation>` loads that representation. Sorted by id, they number the networks (`network_idx`) ([Networks](networks.md#selecting-networks)). |
 | `networks.neutral_representation` | one of `explicit`, `kron` | `explicit` | `kron`: the `kron` representation where a network has one; `explicit`: each network's default model. An `@representation` in `include` wins. |
 | `networks.s_base_va` | `auto` or a number > 0 (VA) | `auto` | Power base (VA) of every network (`catalog/networks.s_base_va`, `export-posseq`). `auto`: per network, its largest source-zone transformer, else its total nominal load, else 1 MVA. |
 | `networks.load_vminpu` | number > 0 and < 1 | `0.6` | Lower end of the voltage window (pu of rated) within which every load and DER unit is constant P, Q; outside it OpenDSS makes it an impedance and the scenario is `off_setpoint`. |
@@ -127,6 +127,26 @@ set `export-posseq`'s limits; the power-flow labels do not depend on them. Defau
 |---|---|---|---|
 | `networks.voltage_limits.vmin_pu` | number > 0 | `0.94` | Lower limit; below `vmax_pu`. |
 | `networks.voltage_limits.vmax_pu` | number > 0 | `1.1` | Upper limit. |
+
+### `networks.custom[]`
+
+A local OpenDSS circuit, outside the catalog, that `include` selects by its id like a
+catalog network ([Networks](networks.md#custom-networks)): the recipe keys of a catalog
+network, and its licence and citation. Its row of `catalog/networks` has source `local` and
+the master file's SHA-256.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `networks.custom[].id` | string: `/`-separated names of letters, digits, `.`, `_`, `-` | required | Network id, unique and not a catalog network's; each name starts with a letter or digit. |
+| `networks.custom[].master` | string of at least 1 character | required | Path of the OpenDSS master file; a relative one is resolved against the config file's folder (the working directory for a mapping) and stored absolute. |
+| `networks.custom[].neutral` | one of `explicit`, `kron`, `mixed` or null | null | Expected neutral representation (check C6); null: any. |
+| `networks.custom[].extra_commands` | list of strings | `[]` | OpenDSS commands run right after the master. |
+| `networks.custom[].master_stop_before` | string or null | null | Compile only the lines of the master before this line (compared stripped, ignoring case); the cut is written next to the master. |
+| `networks.custom[].base_loads` | one of `as_is`, `loadshape_coincident_peak` | `as_is` | `loadshape_coincident_peak`: each load's base kW and kvar from its loadshape, scaled to the network's coincident peak ([Networks](networks.md#how-a-network-is-prepared)). |
+| `networks.custom[].nominal_kv_ln` | mapping of number (kV, line to line) to number (kV) | `{}` | Nominal phase-to-neutral voltage (kV) of the buses of a voltage level, keyed by the level's line-to-line base (kV), where it differs from the base. |
+| `networks.custom[].load_level` | boolean | `true` | Whether its variants draw the load level `loads.variant_scale`. |
+| `networks.custom[].license` | string | `custom` | Licence (`catalog/networks.license`). |
+| `networks.custom[].citation` | string | `` | Citation (`catalog/networks.citation`). |
 
 ## `loads`
 
@@ -180,6 +200,18 @@ with an explicit neutral; elsewhere nothing is drawn. Optional: off when null (t
 |---|---|---|---|
 | `variants.neutral_earthing.share` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 1.0}` | Probability that an eligible neutral node gets an electrode, drawn per variant; 0: none. |
 | `variants.neutral_earthing.resistance_ohm` | value spec, > 0 | `{distribution: log_uniform, low: 1.0, high: 100.0}` | Resistance (Ω) of each electrode, drawn per node and variant. |
+
+### `variants.topology`
+
+Switching of the network's own switches and lines, drawn per variant: the variant's
+topology differs from the source's but energises the same nodes
+([Variants](variants.md#topology)). Where the network offers fewer candidates than asked,
+fewer are switched (none on a radial network without tie switches). Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `variants.topology.switch_reconfigurations` | integer ≥ 0 | `1` | Tie-switch swaps per variant: an open switch with both ends energised is closed and a closed switch on the loop it forms is opened, each drawn uniformly; 0: none. |
+| `variants.topology.n_minus_1_outages` | integer ≥ 0 | `0` | Closed lines or switches opened per variant after the swaps, each drawn uniformly among those whose opening leaves every energised node fed; 0: none. |
 
 ## `pv`
 

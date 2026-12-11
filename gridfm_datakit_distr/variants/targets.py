@@ -17,6 +17,8 @@
   has another phase; phase-to-phase loads are not moved.
 - Source: the Vsource's sequence impedances ``Z1``, ``Z2``, ``Z0`` (ohm, as the engine reports
   them, to full precision) and its admittance ``Y_s``.
+- Switching: the enabled PD elements over the nodes (:class:`SwitchingGraph`), from which the
+  topology edits draw their tie switches and their loops.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, ComplexMatrix
 from gridfm_datakit_distr.model.ground import is_grounding_reactor
 from gridfm_datakit_distr.model.source import vsource_of
-from gridfm_datakit_distr.model.topology import is_open
+from gridfm_datakit_distr.model.topology import SwitchingGraph, is_open
 from gridfm_datakit_distr.model.units import PHASES
 from gridfm_datakit_distr.networks.prepare import LoadedNetwork
 
@@ -150,6 +152,9 @@ class VariantTargets:
     """The voltage source; None only in targets built without a network (tests)."""
     neutrals: tuple[NeutralTarget, ...] = ()
     """Neutral nodes without earth electrode (multiple earthing)."""
+    switching: SwitchingGraph | None = None
+    """The unperturbed network's switching graph (topology edits); None only in targets built
+    without a network (tests)."""
 
 
 def collect_targets(prepared: LoadedNetwork) -> VariantTargets:
@@ -161,6 +166,7 @@ def collect_targets(prepared: LoadedNetwork) -> VariantTargets:
         _customers(prepared),
         _source(prepared),
         _neutrals(prepared),
+        SwitchingGraph.of(prepared.model),
     )
 
 

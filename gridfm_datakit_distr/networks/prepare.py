@@ -29,7 +29,7 @@ from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import base_variant_id
 from gridfm_datakit_distr.model.topology import galvanic_zones
 from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
-from gridfm_datakit_distr.networks.catalog import Network, Source
+from gridfm_datakit_distr.networks.catalog import LocalSource, Network, Source
 from gridfm_datakit_distr.networks.compile import CompileRecord, compile_network
 from gridfm_datakit_distr.normalize.bases import BaseReport, check_bases, fix_bases, s_base_va
 from gridfm_datakit_distr.normalize.loads import LoadNormalisation, normalize_loads
@@ -200,11 +200,11 @@ def customers_of(prepared: LoadedNetwork) -> tuple[Customer, ...]:
     return tuple(sorted(out, key=lambda c: c.element))
 
 
-def network_record(loaded: LoadedNetwork, source: Source) -> dict[str, Any]:
+def network_record(loaded: LoadedNetwork, source: Source | LocalSource) -> dict[str, Any]:
     """The row of ``catalog/networks`` of a network right after :func:`load_network` (its context
     unchanged since), but for its index and representation in the dataset (``manifest.json``):
-    provenance from its catalog ``source``, counts, neutral representation, power base,
-    frequency and engine version."""
+    provenance from its catalog ``source`` (a local network's: ``local``, the master's SHA-256),
+    counts, neutral representation, power base, frequency and engine version."""
     ctx, model, opts = loaded.ctx, loaded.model, loaded.options
     zones = galvanic_zones([n.bus for n in model.nodes], model.elements)
     s_base = s_base_va(ctx, model, zones)[0] if opts.s_base_va is None else opts.s_base_va

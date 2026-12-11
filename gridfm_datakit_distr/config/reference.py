@@ -143,7 +143,8 @@ def _section(
         if name == tag:
             continue
         if members := _models(field.annotation):
-            children.append((dotted, field, members))
+            listed = get_origin(field.annotation) is list  # its keys: `<dotted>[].<key>`
+            children.append((dotted + "[]" * listed, field, members))
             continue
         rows.append(
             f"| `{dotted}` | {_type(field)} | {_default(field)} | {field.description or ''} |"
@@ -172,7 +173,9 @@ def _section(
 
 
 def _models(annotation: Any) -> list[type[BaseModel]]:
-    """The models of a section, several for a choice; none for a value."""
+    """The models of a section, several for a choice, one for a list of them; none for a value."""
+    if get_origin(annotation) is list:
+        (annotation,) = get_args(annotation)
     union = get_origin(annotation) in (Union, types.UnionType)
     args = get_args(annotation) if union else (annotation,)
     return [a for a in args if inspect.isclass(a) and issubclass(a, BaseModel)]

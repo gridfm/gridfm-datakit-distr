@@ -1,15 +1,26 @@
-"""Topology helpers on terminal maps: galvanic groups and zones, node reachability.
+"""Topology helpers on terminal maps: galvanic groups and zones, node reachability, switching.
 
 Pure functions on node bus names and elements, usable before the model is assembled.
+:class:`SwitchingGraph` reads which nodes the source energises and which switches and lines can
+change state without changing that: tie switches (open, both ends energised: closing one forms a
+loop) and the closed branches on a loop, by block (biconnected component) of the bus graph: two
+branches lie on a common loop if and only if they share a block. A bus-level loop is
+necessary, not sufficient, for an opening to keep every node fed (a three-phase line in parallel
+with a single-phase one): callers compare :meth:`SwitchingGraph.energized` before and after.
+Energised is stricter than :func:`reachable_nodes`, which joins every node of a closed element: a
+series element (line, switch, reactor, capacitor between buses) joins each conductor's ends only,
+a transformer all its nodes, and a shunt nothing; the roots are the nodes of the source buses
+(their neutral included).
 """
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Generic, TypeVar
 
-from gridfm_datakit_distr.model.electrical import GROUND, Element
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 
 T = TypeVar("T", str, int)
 
@@ -99,3 +110,168 @@ def reachable_nodes(n_nodes: int, sources: Iterable[int], elements: Iterable[Ele
             seen.add(nxt)
             queue.append(nxt)
     return seen
+
+
+SWITCHABLE = frozenset({"line", "switch"})
+"""Classes a topology edit opens or closes."""
+
+
+@dataclass(frozen=True, slots=True)
+class Branch:
+    """An enabled PD element as switching sees it."""
+
+    name: str
+    element_class: str
+    terminals: tuple[tuple[int, ...], ...]
+    """Node indices of each terminal, :data:`GROUND` for node 0."""
+    closed: bool
+    """Whether its terminals are coupled as compiled (not :func:`is_open`)."""
+
+
+State = Mapping[str, bool]
+"""Branch name -> closed, overriding the compiled state of the branches it names."""
+
+
+@dataclass(frozen=True, slots=True)
+class SwitchingGraph:
+    """The enabled PD elements of a model over its nodes."""
+
+    nodes: tuple[str, ...]
+    """OpenDSS name of each node, ``<bus>.<node>``."""
+    sources: tuple[int, ...]
+    branches: tuple[Branch, ...]
+    """In element order."""
+
+    @classmethod
+    def of(cls, model: ElectricalModel) -> SwitchingGraph:
+        branches = tuple(
+            Branch(e.name, e.element_class, tuple(map(tuple, e.terminals)), not is_open(e))
+            for e in model.elements
+            if e.is_pd and e.enabled
+        )
+        sources = tuple(int(k) for k in model.source_nodes())
+        return cls(tuple(n.opendss_node for n in model.nodes), sources, branches)
+
+    def _closed(self, branch: Branch, state: State) -> bool:
+        return state.get(branch.name, branch.closed)
+
+    def _buses(self, branch: Branch) -> list[str]:
+        """The distinct buses of ``branch``, in terminal order."""
+        buses = (self.nodes[k].rsplit(".", 1)[0] for k in _nodes(branch) if k != GROUND)
+        return list(dict.fromkeys(buses))
+
+    def energized(self, state: State | None = None) -> frozenset[str]:
+        """Names of the nodes joined to a source bus through closed branches: each conductor of a
+        series element, every node of a transformer."""
+        state = state or {}
+        neighbours: list[set[int]] = [set() for _ in self.nodes]
+        for b in self.branches:
+            if not self._closed(b, state):
+                continue
+            series = b.element_class != "transformer"
+            links = zip(*b.terminals, strict=True) if series else [_nodes(b)]
+            for link in links:
+                kept = [k for k in link if k != GROUND]
+                for k in kept:
+                    neighbours[k].update(kept)
+        buses = {self.nodes[k].rsplit(".", 1)[0] for k in self.sources}
+        seen = {k for k, name in enumerate(self.nodes) if name.rsplit(".", 1)[0] in buses}
+        queue = deque(seen)
+        while queue:
+            for nxt in neighbours[queue.popleft()] - seen:
+                seen.add(nxt)
+                queue.append(nxt)
+        return frozenset(self.nodes[k] for k in seen)
+
+    def ties(self, state: State | None = None) -> list[str]:
+        """Open switches between two buses whose every node is energised: closing one forms a
+        loop. In element order."""
+        state = state or {}
+        live = self.energized(state)
+        return [
+            b.name
+            for b in self.branches
+            if b.element_class == "switch"
+            and len(b.terminals) == 2
+            and not self._closed(b, state)
+            and len(self._buses(b)) == 2
+            and all(self.nodes[k] in live for k in _nodes(b) if k != GROUND)
+        ]
+
+    def loops(self, state: State | None = None) -> dict[str, int]:
+        """Closed two-terminal lines and switches between two energised buses that lie on a loop
+        of the bus graph, each with the label of its block: opening one keeps every bus connected
+        to the source, and two share a label if and only if a loop passes through both."""
+        state = state or {}
+        index: dict[str, int] = {}
+        edges: list[tuple[int, int, str]] = []
+        for b in self.branches:
+            if not self._closed(b, state):
+                continue
+            buses = [index.setdefault(bus, len(index)) for bus in self._buses(b)]
+            edges += [(buses[0], other, b.name) for other in buses[1:]]
+        adjacency: list[list[tuple[int, int]]] = [[] for _ in index]
+        for e, (u, v, _) in enumerate(edges):
+            adjacency[u].append((v, e))
+            adjacency[v].append((u, e))
+        roots = {index[self.nodes[k].rsplit(".", 1)[0]] for k in self.sources}
+        candidates = {
+            b.name
+            for b in self.branches
+            if b.element_class in SWITCHABLE and len(b.terminals) == 2 and len(self._buses(b)) == 2
+        }
+        return {
+            edges[e][2]: label
+            for label, block in enumerate(_blocks(adjacency, sorted(roots)))
+            if len(block) > 1  # one edge: a bridge
+            for e in block
+            if edges[e][2] in candidates
+        }
+
+
+def _nodes(branch: Branch) -> list[int]:
+    return [k for t in branch.terminals for k in t]
+
+
+def _blocks(
+    adjacency: Sequence[Sequence[tuple[int, int]]], roots: Iterable[int]
+) -> list[list[int]]:
+    """The blocks (biconnected components, as edge ids) reached from ``roots`` of a multigraph
+    given as ``vertex -> [(neighbour, edge id)]``, by Hopcroft and Tarjan's edge stack
+    (iterative): parallel edges share a block, a bridge is a block of its own."""
+    order = [-1] * len(adjacency)
+    low = [0] * len(adjacency)
+    blocks: list[list[int]] = []
+    pending_edges: list[int] = []
+    clock = 0
+    for root in roots:
+        if order[root] >= 0:
+            continue
+        order[root] = low[root] = clock
+        clock += 1
+        stack = [(root, -1, iter(adjacency[root]))]
+        while stack:
+            v, via, pending = stack[-1]
+            for w, e in pending:
+                if e == via:
+                    continue
+                if order[w] < 0:  # a tree edge
+                    pending_edges.append(e)
+                    order[w] = low[w] = clock
+                    clock += 1
+                    stack.append((w, e, iter(adjacency[w])))
+                    break
+                if order[w] < order[v]:  # a back edge (from its lower end only)
+                    pending_edges.append(e)
+                    low[v] = min(low[v], order[w])
+            else:
+                stack.pop()
+                if stack:
+                    u = stack[-1][0]
+                    low[u] = min(low[u], low[v])
+                    if low[v] >= order[u]:  # u separates v's subtree: a block ends at ``via``
+                        block: list[int] = []
+                        while not block or block[-1] != via:
+                            block.append(pending_edges.pop())
+                        blocks.append(block)
+    return blocks

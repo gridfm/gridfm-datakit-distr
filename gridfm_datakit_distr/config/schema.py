@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -22,6 +23,8 @@ from pydantic import (
     Field,
     GetCoreSchemaHandler,
     PlainValidator,
+    ValidationInfo,
+    field_validator,
     model_validator,
 )
 from pydantic_core import CoreSchema, core_schema
@@ -133,15 +136,78 @@ class VoltageLimits(_Config):
         return self
 
 
+NetworkId = Annotated[
+    str,
+    DocType("string: `/`-separated names of letters, digits, `.`, `_`, `-`"),
+    Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"),
+]
+
+
+class CustomNetwork(_Config):
+    """A local OpenDSS circuit, outside the catalog, that `include` selects by its id like a
+    catalog network ([Networks](networks.md#custom-networks)): the recipe keys of a catalog
+    network, and its licence and citation. Its row of `catalog/networks` has source `local` and
+    the master file's SHA-256."""
+
+    id: NetworkId = Field(
+        description="Network id, unique and not a catalog network's; each name starts with a "
+        "letter or digit."
+    )
+    master: str = Field(
+        min_length=1,
+        description="Path of the OpenDSS master file; a relative one is resolved against the "
+        "config file's folder (the working directory for a mapping) and stored absolute.",
+    )
+    neutral: Literal["explicit", "kron", "mixed"] | None = Field(
+        default=None,
+        description="Expected neutral representation (check C6); null: any.",
+    )
+    extra_commands: list[str] = Field(
+        default_factory=list, description="OpenDSS commands run right after the master."
+    )
+    master_stop_before: str | None = Field(
+        default=None,
+        description="Compile only the lines of the master before this line (compared stripped, "
+        "ignoring case); the cut is written next to the master.",
+    )
+    base_loads: Literal["as_is", "loadshape_coincident_peak"] = Field(
+        default="as_is",
+        description="`loadshape_coincident_peak`: each load's base kW and kvar from its "
+        "loadshape, scaled to the network's coincident peak "
+        "([Networks](networks.md#how-a-network-is-prepared)).",
+    )
+    nominal_kv_ln: Annotated[
+        dict[float, float], DocType("mapping of number (kV, line to line) to number (kV)")
+    ] = Field(
+        default_factory=dict,
+        description="Nominal phase-to-neutral voltage (kV) of the buses of a voltage level, keyed "
+        "by the level's line-to-line base (kV), where it differs from the base.",
+    )
+    load_level: bool = Field(
+        default=True,
+        description="Whether its variants draw the load level `loads.variant_scale`.",
+    )
+    license: str = Field(default="custom", description="Licence (`catalog/networks.license`).")
+    citation: str = Field(default="", description="Citation (`catalog/networks.citation`).")
+
+    @field_validator("master")
+    @classmethod
+    def _absolute(cls, value: str, info: ValidationInfo) -> str:
+        base = (info.context or {}).get("base_dir")
+        path = Path(value).expanduser()
+        return str((Path(base) / path if base is not None else path).absolute())
+
+
 class Networks(_Config):
-    """Which catalog networks enter the dataset, which model of each is loaded and how it is
-    normalised ([Networks](networks.md))."""
+    """Which catalog and custom networks enter the dataset, which model of each is loaded and how
+    it is normalised ([Networks](networks.md))."""
 
     include: list[Annotated[str, Field(min_length=1)]] = Field(
         min_length=1,
-        description="Catalog ids or `fnmatch` patterns (`*` also matches `/`), each matching a "
-        "network; `<pattern>@<representation>` loads that representation. Sorted by id, they "
-        "number the networks (`network_idx`) ([Networks](networks.md#selecting-networks)).",
+        description="Catalog or custom network ids or `fnmatch` patterns (`*` also matches `/`), "
+        "each matching a network; `<pattern>@<representation>` loads that representation. "
+        "Sorted by id, they number the networks (`network_idx`) "
+        "([Networks](networks.md#selecting-networks)).",
     )
     neutral_representation: Literal["explicit", "kron"] = Field(
         default="explicit",
@@ -164,6 +230,19 @@ class Networks(_Config):
         "`off_setpoint`.",
     )
     load_vmaxpu: float = Field(default=1.5, gt=1, description="Upper end of that window.")
+    custom: list[CustomNetwork] = Field(
+        default_factory=list,
+        description="Local OpenDSS circuits that `include` can select "
+        "([Networks](networks.md#custom-networks)).",
+    )
+
+    @model_validator(mode="after")
+    def _unique_custom(self) -> Networks:
+        ids = [c.id for c in self.custom]
+        if len(set(ids)) < len(ids):
+            duplicated = sorted({i for i in ids if ids.count(i) > 1})
+            raise ValueError(f"custom network ids must be unique, got {duplicated} twice")
+        return self
 
 
 # ---------------------------------------------------------------------------------- loads
@@ -233,6 +312,26 @@ class NeutralEarthing(_Config):
     )
 
 
+class TopologyPerturbation(_Config):
+    """Switching of the network's own switches and lines, drawn per variant: the variant's
+    topology differs from the source's but energises the same nodes
+    ([Variants](variants.md#topology)). Where the network offers fewer candidates than asked,
+    fewer are switched (none on a radial network without tie switches)."""
+
+    switch_reconfigurations: int = Field(
+        default=1,
+        ge=0,
+        description="Tie-switch swaps per variant: an open switch with both ends energised is "
+        "closed and a closed switch on the loop it forms is opened, each drawn uniformly; 0: none.",
+    )
+    n_minus_1_outages: int = Field(
+        default=0,
+        ge=0,
+        description="Closed lines or switches opened per variant after the swaps, each drawn "
+        "uniformly among those whose opening leaves every energised node fed; 0: none.",
+    )
+
+
 class Variants(_Config):
     """Perturbed copies of each network ([Variants](variants.md)). A fixed `1.0` (null for the
     resistance and the added earthing, 0 for the fraction) keeps the source's values and draws
@@ -274,6 +373,11 @@ class Variants(_Config):
         le=1,
         description="Share of the single-phase loads moved to another phase of their bus in each "
         "variant; 0: none.",
+    )
+    topology: TopologyPerturbation | None = Field(
+        default=None,
+        description="Switching of switches and lines; null: the source's topology, `{}`: one "
+        "tie-switch swap per variant.",
     )
 
 

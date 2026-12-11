@@ -19,7 +19,8 @@ dataset card.
 
 ## How a network is prepared
 
-Every command that uses a network (`inspect`, `validate`, `generate`) prepares it the same way:
+Every command that uses a network (`inspect`, `validate`, `generate`) prepares it the same way,
+a [custom network](#custom-networks) too:
 
 1. **Compile.** OpenDSS compiles the master file with the network's catalog recipe: an optional cut
    of the master before a given line, documented correction commands, base loads. The model is read
@@ -41,8 +42,9 @@ checks. It is not stored; a dataset keeps one row per network in `catalog/networ
 ## Selecting networks
 
 [`networks.include`](config.md#networks) takes catalog ids or `fnmatch` patterns
-(`csiro_enwl/n01_*`; `*` is the whole catalog). Networks are ordered by id; that order numbers them
-in `scenario_id`.
+(`csiro_enwl/n01_*`; `*` is the whole catalog), and the ids of [custom networks](#custom-networks),
+which the patterns match too. Networks are ordered by id; that order numbers them in
+`scenario_id`.
 
 Some networks have other **representations** of the same feeder, selected with `@`:
 
@@ -68,8 +70,54 @@ either representation (the neutral impedance and grounding draws, four-wire only
 their own): the [Kron view](outputs.md#71-kron-view-viewskronpy-not-stored-in-the-dataset) of a
 four-wire scenario solves to the voltages of the same scenario of its `@kron` (6e-8 pu, from the
 float32 setpoints stored). A dataset holds one representation of each feeder. `validate` and
-`inspect` take catalog ids, which load the default model; the suite runs on the `kron` models in
-the integration test above.
+`inspect` take catalog ids, which load the default model, and `<id>@<representation>`, which loads
+that one: `validate csiro_enwl/n01_f1 csiro_enwl/n01_f1@kron` writes `n01_f1.json` and
+`n01_f1@kron.json`. The suite runs on every `kron` model in the integration test above.
+
+## Custom networks
+
+A local OpenDSS circuit, outside the catalog, enters `inspect`, `validate` and `generate` without
+editing `catalog.yaml`, and is prepared as a catalog network is. On the command line, a path to an
+OpenDSS file (an existing file, or a path ending in `.dss`) is one:
+
+```bash
+gridfm_datakit_distr inspect path/to/feeder/Master.dss
+gridfm_datakit_distr validate path/to/feeder/Master.dss --out validation
+```
+
+Its id is `<folder>/<file stem>` of the master (`feeder/Master`), which names its report. In a
+config, [`networks.custom`](config.md#networkscustom) lists them, each with an id that `include`
+selects like a catalog id, and the recipe keys of a catalog network:
+
+```yaml
+networks:
+  include: [ieee13, mine/*]
+  custom:
+    - id: mine/feeder1
+      master: feeders/feeder1/Master.dss   # relative to this config file's folder
+      neutral: explicit                    # expected by C6; null (default): any
+      nominal_kv_ln: {0.416: 0.23}
+      extra_commands: [Set VoltageBases=[11 0.416]]
+      license: CC-BY-4.0
+      citation: Our feeder survey (2026)
+    - {id: mine/feeder2, master: /data/feeder2/Master.dss, load_level: false}
+```
+
+- **Files.** The master is compiled where it lies, so its relative `Redirect`s resolve as they do
+  in OpenDSS; nothing is fetched or cached. A relative `master` is resolved against the config
+  file's folder (the working directory for a config given as a mapping in Python) and the
+  manifest's config stores it absolute. A missing master, an id twice in `custom` or an id of a
+  catalog network is a config error. `master_stop_before` writes its cut next to the master.
+- **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
+  `opendss`, its `license` (default `custom`; give an SPDX identifier: the Croissant metadata turns
+  a licence without spaces into an spdx.org URL) and `citation`, and `source_sha256` the SHA-256 of
+  the master file when the run started; the files it redirects to are not fingerprinted. A
+  resumed dataset whose custom master changed since stops: its units would mix two circuits.
+- **Seeds.** Its draws are keyed by its id, as a catalog network's: renaming it changes them.
+
+In Python, `networks.catalog.local_network(master, id, **recipe)` returns the network and its
+provenance and `Catalog.with_local` adds them to a catalog; `config.load.network_catalog` adds a
+config's custom networks.
 
 ## Conformance suite
 

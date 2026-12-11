@@ -53,18 +53,23 @@ three times, after 1, 2 and 4 s.
 
 ## `inspect`
 
-`inspect NETWORK_ID [--cache DIR]` compiles the network with its catalog
+`inspect NETWORK [--cache DIR]` compiles the network with its catalog
 recipe, normalises it, solves its base case and prints its summary: licence, recipe, buses, nodes
 and elements, neutral representation, voltage levels, power base, total load, normalisation,
-base case and checks.
+base case and checks. NETWORK is a catalog id, `<id>@<representation>`
+([representations](networks.md#selecting-networks)) or the path of an OpenDSS master file: an
+existing file, or a path ending in `.dss`, is a [custom network](networks.md#custom-networks)
+with id `<folder>/<file stem>`, compiled where it lies (no cache).
 
 ## `validate`
 
 `validate ID... [--out DIR] [--cache DIR]` runs the
-[conformance suite](networks.md#conformance-suite). IDs are network ids, source ids (all their
-networks) or `all` (every network whose source is in the cache). It prints one verdict per network
-and writes `<out>/<network_id>.json` and `<out>/summary.md` (default `--out validation`).
-Exit 1 if a network fails.
+[conformance suite](networks.md#conformance-suite). IDs are network ids, `<id>@<representation>`,
+source ids (all their networks), `all` (every network whose source is in the cache) or paths of
+OpenDSS master files, as for `inspect`. It prints one verdict per network and writes
+`<out>/<name>.json` and `<out>/summary.md` (default `--out validation`), the name being the ID
+as given (`csiro_enwl/n01_f1@kron`), a file's `<folder>/<file stem>`. Exit 1 if a network fails,
+2 if an ID names none.
 
 ## `generate`
 
@@ -80,7 +85,8 @@ Exit 1 if a network fails.
 | `--cache DIR` | cache directory |
 
 **What it checks first.** The config: every problem is listed as `<dotted.path>: <reason>`, exit
-2. The sources of its networks must be in the cache (exit 1 otherwise). A loadshape provider
+2. The sources of its catalog networks must be in the cache (exit 1 otherwise); a custom network's
+master must exist (a config error). A loadshape provider
 (`network_loadshapes`) must find loadshapes in every network: the networks
 without them are listed as `loads.provider: <network_id>: <reason>`, exit 2, also
 with `--dry-run`. Every network is prepared once before any work: one that does not load stops

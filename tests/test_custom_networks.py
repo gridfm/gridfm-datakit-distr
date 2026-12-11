@@ -1,0 +1,219 @@
+"""Custom networks: local OpenDSS circuits outside the catalog, in the config
+(``networks.custom``), in ``generate`` and its ``catalog/networks`` provenance, and in the CLI's
+``inspect`` and ``validate`` (a ``.dss`` path; a catalog id with ``@<representation>``)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from gridfm_datakit_distr.cli import app
+from gridfm_datakit_distr.config.load import (
+    load_config,
+    network_catalog,
+    select_networks,
+    validate_config,
+)
+from gridfm_datakit_distr.io.reader import DatasetReader, read_table
+from gridfm_datakit_distr.networks import catalog as catalog_module
+from gridfm_datakit_distr.networks.cache import MARKER
+from gridfm_datakit_distr.networks.catalog import (
+    ArchivesSource,
+    Catalog,
+    CatalogError,
+    Network,
+    load_catalog,
+    local_network,
+)
+from gridfm_datakit_distr.solve.executor import GenerationError, generate
+from tests.circuits import FOUR_WIRE, LATERAL, TWO_BUS, write_circuit
+from tests.test_config import issues
+
+# TWO_BUS redirects its line from a sub-folder: the redirect resolves next to the master.
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def data(*custom: dict[str, Any], include: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "dataset_name": "own",
+        "networks": {"include": include or [c["id"] for c in custom], "custom": list(custom)},
+        "variants": {"n_variants": 2},
+        "scenarios": {"n_scenarios_per_variant": 3},
+        "settings": {"seed": 5, "chunk_size": 2, "num_processes": 1},
+    }
+
+
+def test_a_local_network_and_its_provenance(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "feeder1", TWO_BUS)
+    network, source = local_network(master)
+    assert (network.id, network.source, network.master) == (
+        "feeder1/master",
+        "local",
+        str(master),
+    )
+    assert (source.id, source.license, source.citation) == ("local", "custom", "")
+    assert source.manifest_sha256 == sha256(master)
+    packaged = load_catalog()
+    merged = packaged.with_local(network, source)
+    assert merged.source_of(network) is source
+    assert merged.with_local(network, source) == merged  # a local id may be added again
+    assert packaged.local == {}
+    assert network.id not in packaged.networks
+    assert merged.source_of(merged.network("ieee13")) is packaged.source("epri_ieee")
+    with pytest.raises(CatalogError, match="'ieee13' is the id of a catalog network"):
+        merged.with_local(network.model_copy(update={"id": "ieee13"}), source)
+    with pytest.raises(CatalogError, match="no such OpenDSS file"):
+        local_network(tmp_path / "missing.dss")
+
+
+def test_the_config_resolves_custom_masters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    master = write_circuit(tmp_path / "nets" / "a", TWO_BUS)
+    path = tmp_path / "nets" / "config.yaml"
+    path.write_text(
+        "dataset_name: own\n"
+        "networks:\n"
+        "  include: ['mine/*', ieee13]\n"
+        "  custom:\n"
+        "    - {id: mine/a, master: a/master.dss, nominal_kv_ln: {0.4: 0.23}, license: CC0-1.0}\n"
+        "scenarios: {n_scenarios_per_variant: 1}\n"
+        "settings: {seed: 1}\n"
+    )
+    config = load_config(path)  # relative to the config file's folder
+    (custom,) = config.networks.custom
+    assert custom.master == str(master)
+    assert custom.nominal_kv_ln == {0.4: 0.23}
+    monkeypatch.chdir(tmp_path / "nets")  # a mapping: relative to the working directory
+    assert validate_config(data({"id": "mine/a", "master": "a/master.dss"})).networks.custom[
+        0
+    ].master == str(master)
+    catalog = network_catalog(config.networks, load_catalog())
+    assert [s.network_id for s in select_networks(config.networks, catalog)] == [
+        "ieee13",
+        "mine/a",
+    ]
+    assert catalog.network("mine/a").nominal_kv_ln == {0.4: 0.23}
+    assert catalog.source_of(catalog.network("mine/a")).license == "CC0-1.0"
+    stored = config.model_dump(mode="json")["networks"]["custom"][0]
+    assert stored["master"] == str(master)  # the manifest keeps the absolute path
+
+
+def test_the_config_reports_every_bad_custom_network(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "a", TWO_BUS)
+    missing = tmp_path / "nope.dss"
+    assert issues(data({"id": "x", "master": str(missing)})) == [
+        f"networks.custom[0]: {missing}: no such OpenDSS file",
+        "networks.include[0]: 'x' matches no catalog network",  # every problem at once
+    ]
+    assert issues(data({"id": "ieee13", "master": str(master)})) == [
+        "networks.custom[0]: 'ieee13' is the id of a catalog network"
+    ]
+    assert issues(data({"id": "x", "master": str(master)}, {"id": "x", "master": str(master)})) == [
+        "networks: custom network ids must be unique, got ['x'] twice"
+    ]
+    for bad in ("../x", "/x", "x@kron", "x/*", "a//b"):
+        [issue] = issues(data({"id": bad, "master": str(master)}, include=["ieee13"]))
+        assert issue.startswith("networks.custom[0].id: String should match pattern"), issue
+    assert issues(data({"id": "x", "master": str(master)}, include=["y*"])) == [
+        "networks.include[0]: 'y*' matches no catalog network"
+    ]
+
+
+def test_generate_records_the_local_provenance(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "nets" / "a", TWO_BUS)
+    custom = {"id": "own/a", "master": str(master), "license": "CC0-1.0", "citation": "Us (2026)"}
+    config = validate_config(data(custom))
+    out = tmp_path / "out"
+    generate(config, out, root=tmp_path / "cache")  # nothing cached, nothing fetched
+    (row,) = read_table(out / "catalog" / "networks").to_pylist()
+    assert {k: row[k] for k in ("network_id", "source", "original_format", "license")} == {
+        "network_id": "own/a",
+        "source": "local",
+        "original_format": "opendss",
+        "license": "CC0-1.0",
+    }
+    assert (row["citation"], row["source_sha256"]) == ("Us (2026)", sha256(master))
+    assert set(DatasetReader(out).meta["pf_status"].to_pylist()) == {"converged"}
+    with master.open("a") as f:  # the master changes: resuming would mix two circuits
+        f.write("! edited\n")
+    with pytest.raises(GenerationError, match=r"own/a: master .* changed since"):
+        generate(config, out, root=tmp_path / "cache")
+
+
+def test_the_cli_inspects_validates_and_generates_a_dss_file(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "feeder1", TWO_BUS)
+    runner = CliRunner()
+    result = runner.invoke(app, ["inspect", str(master)])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("feeder1/master (local; licence: custom)\n")
+    assert f"master: {master}\n" in result.output
+    assert result.output.endswith("checks: all pass\n")
+    result = runner.invoke(app, ["validate", str(master), "--out", str(tmp_path / "v")])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("feeder1/master: pass")
+    report = json.loads((tmp_path / "v" / "feeder1" / "master.json").read_text())
+    assert report["network_id"] == "feeder1/master"
+    result = runner.invoke(app, ["inspect", str(tmp_path / "none.dss")])
+    assert result.exit_code == 2
+    assert "no such OpenDSS file" in result.output
+    path = tmp_path / "feeder1" / "config.yaml"
+    path.write_text(
+        "dataset_name: own\nnetworks: {include: [mine], custom: [{id: mine, master: master.dss}]}\n"
+        "variants: {n_variants: 1}\nscenarios: {n_scenarios_per_variant: 2}\n"
+        "settings: {seed: 3, num_processes: 1}\n"
+    )
+    args = ["generate", str(path), "--data-dir", str(tmp_path / "data"), "--cache", str(tmp_path)]
+    result = runner.invoke(app, [*args, "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "  mine: " in result.output
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "data" / "own" / "catalog" / "networks.parquet").is_file()
+
+
+def representation_catalog(root: Path) -> Catalog:
+    """``t/f``: a four-wire model and a three-wire (``kron``) one, fetched under ``root``."""
+    write_circuit(root / "src" / "four", FOUR_WIRE)
+    write_circuit(root / "src" / "kron", LATERAL)
+    source = ArchivesSource(
+        kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
+        citation="-", archives={},
+    )  # fmt: skip
+    (root / "src" / MARKER).write_text(json.dumps({"manifest_sha256": source.manifest_sha256}))
+    representations = {"explicit": "four/master.dss", "kron": "kron/master.dss"}
+    network = Network(
+        id="t/f", source="src", master="four/master.dss", representations=representations
+    )
+    return Catalog(sources={"src": source}, networks={"t/f": network})
+
+
+def test_the_cli_takes_a_representation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(catalog_module, "load_catalog", lambda: representation_catalog(tmp_path))
+    runner = CliRunner()
+    cache = ["--cache", str(tmp_path)]
+    result = runner.invoke(app, ["inspect", "t/f@kron", *cache])
+    assert result.exit_code == 0, result.output
+    assert "master: kron/master.dss\n" in result.output
+    out = tmp_path / "v"
+    result = runner.invoke(app, ["validate", "t/f", "t/f@kron", "--out", str(out), *cache])
+    assert result.exit_code == 0, result.output
+    assert [line.split(":")[0] for line in result.output.splitlines()[:2]] == ["t/f", "t/f@kron"]
+    reports = {p.relative_to(out).as_posix() for p in out.rglob("*.json")}
+    assert reports == {"t/f.json", "t/f@kron.json"}  # no collision
+    kron = json.loads((out / "t" / "f@kron.json").read_text())
+    assert kron["network_id"] == "t/f@kron"
+    result = runner.invoke(app, ["inspect", "t/f@other", *cache])
+    assert result.exit_code == 2
+    assert "no representation 'other'" in result.output
+    result = runner.invoke(app, ["validate", "t/f@other", *cache])
+    assert result.exit_code == 2
+    assert "unknown network or source 't/f@other'" in result.output
