@@ -15,6 +15,7 @@ extra is installed, or uv removes it).
 | [`croissant`](#croissant) | write (and optionally validate) a dataset's Croissant metadata |
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
 | [`splits`](#splits) | split a dataset's scenarios into train, val and test |
+| [`evaluate`](#evaluate) | score PF or OPF predictions against a dataset's labels |
 
 **Exit codes.** 0: done. 2: invalid input (config, unknown id, not a dataset, missing extra).
 1: the work failed (a download, a check, a unit). An unexpected exception prints a traceback.
@@ -178,3 +179,48 @@ gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants \
 It prints `<regime> (<task>): train N, val N, test N of N scenarios`, then `splits: FILE` when it
 wrote one. Exit 2 on an invalid option and on `--task opf` for a dataset without OPF labels
 (no `opf/opf_meta`; `--all-scenarios` does not read it).
+
+## `evaluate`
+
+`evaluate DATASET PREDICTIONS [options]` scores predictions against the dataset's labels and
+prints the metrics ([Evaluation](evaluation.md): what each one measures). PREDICTIONS is a Parquet
+file or a directory of `*.parquet` parts (other files ignored) with the columns of the dataset's
+own label table. Other columns are ignored, so the label table itself scores without error, a
+self-check.
+
+| `--task` | Columns | One row per | Label table |
+|---|---|---|---|
+| `pf` (default) | `scenario_id` (int64), `node_idx` (int32 or int64), `v_re`, `v_im` (float32 or float64, V) | node of the scenario's variant | `scenarios/node_results` |
+| `opf` | `scenario_id` (int64), `element_idx` (int32 or int64), `p_w`, `q_var` (float32 or float64, W and var) | PV unit, wind unit and dispatchable generator of the scenario's OPF label | `opf/opf_der` |
+
+| Option | Effect |
+|---|---|
+| `--task TASK` | `pf`: the node voltages (`evaluate_pf_scenario`); `opf`: the dispatch, checked by a power flow on the stored tables (`evaluate_opf_scenario`) |
+| `--splits FILE` | score the scenarios of this split table (`splits --out`) |
+| `--split NAME` | only those of `train`, `val` or `test`: of `--splits`, else of the `in_distribution` splits of `--task` |
+| `--out FILE` | also write the JSON report to `FILE` (parent directories created, an existing file replaced) |
+| `--json` | print the JSON report, nothing else |
+
+Without `--splits` and `--split`, every scenario predicted is scored. With them, the predictions of
+other scenarios are ignored and every selected scenario must be predicted. A scored scenario must
+have a label of the task (a converged power flow; an OPF label, `Solve_Succeeded` or
+`fixed_feasible`), and its rows must name each of its nodes (each of its units) once. A scenario
+without PV, wind or dispatchable units has no `opf/opf_der` rows: it is scored, at its stored
+set-points, only when a split selects it. Every scenario is scored at the model of its network
+state, against the dataset's `networks.voltage_limits`; an OPF dispatch is feasible within 1e-6 pu.
+
+```bash
+gridfm_datakit_distr splits data/ieee13_small --out data/ieee13_small/splits/in_distribution.parquet
+gridfm_datakit_distr evaluate data/ieee13_small predictions/ \
+    --splits data/ieee13_small/splits/in_distribution.parquet --split test --out metrics.json
+gridfm_datakit_distr evaluate data/ieee13_small data/ieee13_small/scenarios/node_results  # no error
+```
+
+It prints `<task> (<split>): N scenarios of DATASET, voltage limits [vmin, vmax] pu` and a line
+per metric, then `metrics: FILE` when it wrote one. The JSON report holds `dataset`,
+`predictions`, `task`, `split` (null without `--split`), `n_scenarios`, `voltage_limits_pu` and
+`metrics` (`PFMetrics.to_dict()` or `OPFMetrics.to_dict()`); an undefined metric is `NaN` and an
+unbounded excess `Infinity`, as Python's `json` writes them. Exit 2 on an invalid option, a
+missing dataset, predictions file or split table, a column missing or of another type, a null or
+a duplicate row in the predictions, a selected scenario without predictions or without a label,
+and on `--task opf` for a dataset without OPF labels.

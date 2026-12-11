@@ -1,4 +1,5 @@
-"""Evaluation protocol: benchmark splits and metrics of predictions against a dataset's labels.
+"""Evaluation protocol: benchmark splits and metrics of predictions against a dataset's labels;
+:func:`evaluate_predictions` scores a Parquet file of them (``gridfm_datakit_distr evaluate``).
 
 Importing this package imports neither the engine nor CasADi.
 """
@@ -23,6 +24,11 @@ from gridfm_datakit_distr.evaluation.opf import (
     evaluate_opf_dispatch,
     evaluate_opf_scenario,
 )
+from gridfm_datakit_distr.evaluation.runner import (
+    PREDICTION_COLUMNS,
+    EvaluationResult,
+    evaluate_predictions,
+)
 from gridfm_datakit_distr.evaluation.splits import (
     OPF_LABEL_STATUSES,
     SPLIT_SCHEMA,
@@ -35,10 +41,12 @@ from gridfm_datakit_distr.evaluation.splits import (
 
 __all__ = [
     "OPF_LABEL_STATUSES",
+    "PREDICTION_COLUMNS",
     "SPLIT_SCHEMA",
     "ConfusionCounts",
     "DispatchError",
     "ErrorSummary",
+    "EvaluationResult",
     "OPFDispatch",
     "OPFMetrics",
     "OPFScenarioEvaluation",
@@ -53,6 +61,7 @@ __all__ = [
     "evaluate_opf_dispatch",
     "evaluate_opf_scenario",
     "evaluate_pf_scenario",
+    "evaluate_predictions",
     "make_splits",
     "read_splits",
     "split_counts",

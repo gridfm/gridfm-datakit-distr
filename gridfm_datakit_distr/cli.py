@@ -539,3 +539,85 @@ def splits(
     typer.echo(f"{regime} ({task}): {counts} of {table.num_rows} scenarios")
     if out is not None:
         typer.echo(f"splits: {write_splits(table, out)}")
+
+
+@app.command()
+def evaluate(
+    dataset: DatasetArg,
+    predictions: Annotated[
+        Path,
+        typer.Argument(
+            help="Predictions: a Parquet file or a directory of *.parquet parts with the columns "
+            "of scenarios/node_results (pf) or opf/opf_der (opf)."
+        ),
+    ],
+    task: Annotated[
+        str,
+        typer.Option(
+            "--task", help="pf: node voltages; opf: dispatch of the PV, wind and DG units."
+        ),
+    ] = "pf",
+    splits: Annotated[
+        Path | None,
+        typer.Option("--splits", help="Split table (splits --out): score its scenarios."),
+    ] = None,
+    split: Annotated[
+        str | None,
+        typer.Option(
+            "--split",
+            help="Only this split (train, val or test) of --splits, else of the in_distribution "
+            "splits.",
+        ),
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Also write the metrics to this JSON file.")
+    ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the metrics as JSON, nothing else.")
+    ] = False,
+) -> None:
+    """Score predictions against the labels of a dataset, power flow (node voltages) or OPF
+    (dispatch), and print the metrics (docs/manual/evaluation.md); without --splits and --split,
+    every scenario predicted."""
+    import json
+
+    from gridfm_datakit_distr.evaluation.runner import evaluate_predictions
+    from gridfm_datakit_distr.io.manifest import atomic_write_text
+
+    _require_dataset(dataset)
+    if not (predictions.is_file() or any(predictions.glob("*.parquet"))):
+        typer.echo(f"error: no predictions at {predictions} (a file or *.parquet parts)", err=True)
+        raise typer.Exit(2)
+    if splits is not None and not splits.is_file():
+        typer.echo(f"error: no split table {splits}", err=True)
+        raise typer.Exit(2)
+    options: dict[str, Any] = {"task": task, "splits": splits, "split": split}  # checked there
+    try:
+        result = evaluate_predictions(dataset, predictions, **options)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    text = json.dumps(result.to_dict(), indent=1)
+    if out is not None:
+        atomic_write_text(out, text + "\n")
+    if as_json:
+        typer.echo(text)
+        return
+    lo, hi = result.voltage_limits_pu
+    where = f" ({result.split})" if result.split else ""
+    typer.echo(f"{result.task}{where}: {result.n_scenarios} scenarios of {result.dataset}, "
+               f"voltage limits [{lo}, {hi}] pu")  # fmt: skip
+    for name, value in result.metrics.to_dict().items():
+        if name != "n_scenarios":
+            typer.echo("\n".join(_metric_lines(name, value)))
+    if out is not None:
+        typer.echo(f"metrics: {out}")
+
+
+def _metric_lines(name: str, value: Any) -> list[str]:
+    """``name: key value, ...`` for a summary or counts, one line per member of a group."""
+    if isinstance(value, dict) and not {"count", "tp"} & set(value):  # e.g. per phase
+        return [line for k, v in value.items() for line in _metric_lines(f"{name}.{k}", v)]
+    if isinstance(value, dict):
+        return [f"  {name}: " + ", ".join(f"{k} {v:.6g}" for k, v in value.items())]
+    return [f"  {name}: {value:.6g}"]

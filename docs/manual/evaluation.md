@@ -227,3 +227,22 @@ summarised as a distribution over scenarios, signs kept: `count`, `mean`, `min`,
 `p95`, `p99` (each the smallest value with at least that share of the values at or below it)
 and `max`, NaN without values (`ValueSummary`). A negative `objective_gap_abs.min` is a
 prediction cheaper than its label, feasible or not.
+
+## Scoring a prediction file
+
+`evaluate_predictions(dataset, predictions, task, splits=..., split=...)` runs the loops above on a
+Parquet file of predictions (or a directory of parts) in the layout of the label tables:
+`scenarios/node_results` for `pf`, `opf/opf_der` for `opf`. It selects the scenarios of a split
+as `FactorGraphDataset` does (else every scenario predicted), reads them in batches, scores each at
+the model of its network state against the manifest's voltage limits, and returns an
+`EvaluationResult` (`to_dict()` for JSON). Like the metrics, it imports neither
+OpenDSS nor CasADi. The command line runs it: `gridfm_datakit_distr evaluate DATASET PREDICTIONS
+--splits FILE --split test` ([Command-line reference](cli.md#evaluate): the columns, the checks
+and the report).
+
+```python
+from gridfm_datakit_distr.evaluation import evaluate_predictions
+
+result = evaluate_predictions(root, Path("predictions.parquet"), "opf", splits=path, split="test")
+print(json.dumps(result.to_dict(), indent=1))
+```
