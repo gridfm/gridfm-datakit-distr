@@ -11,6 +11,7 @@ extra is installed, or uv removes it).
 | [`inspect`](#inspect) | prepare one network and print its summary |
 | [`validate`](#validate) | run the conformance suite on networks |
 | [`generate`](#generate) | generate, resume or count a dataset |
+| [`merge`](#merge) | merge datasets of one config into a new dataset |
 | [`stats`](#stats) | statistics of a dataset |
 | [`croissant`](#croissant) | write (and optionally validate) a dataset's Croissant metadata |
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
@@ -113,6 +114,57 @@ scenario count). Never run two `generate` commands on the same directory at once
 failure's message, if any unit failed; every unit's status and message is in `manifest.json`. With
 `networks.neutral_representation: explicit`, a note lists the selected networks whose source
 model has no neutral conductor.
+
+## `merge`
+
+`merge DATASET... --out DIR [--overwrite]` merges two or more datasets of one config into a new
+dataset in `DIR`: networks generated in separate runs, or more variants or scenarios of the same
+networks. The inputs are only read; the result is the dataset `generate` writes for the merged
+config, but for the timings and the residual sample (below).
+
+**What may differ.** Only the networks (`networks.include`, `networks.custom`), the numbers of
+variants (`variants.n_variants`) and of scenarios (`scenarios.n_scenarios_per_variant`), the name
+and `settings.data_dir`, `num_processes` and `overwrite`. Everything else must be equal: the
+schema version, the versions (generator, OpenDSS, CasADi), OPF labels or none, and every other
+config key, the seed and `chunk_size` included. Every input must be complete (every unit
+`done`), and a network in several inputs must have the same `catalog/networks` row and
+`manifest.json` entry (but for `network_idx`), a custom network the same definition (its
+`master` path included: the same circuit generated from two folders is refused).
+
+**One generation.** The merged dataset must have, as one run of `generate`, the same variants on
+every network and the same scenarios in every variant: merging `ieee13` with 2 variants and
+`ieee34` with 4 is refused, as is extending some variants of a network but not the others. A
+variant in several inputs (the same `(network_id, variant_idx)`) is copied whole from the first
+input holding most of its scenarios: its variant tables, its states and its scenario and OPF parts,
+so each scenario and state is stored once. Its copies in the other inputs, the same draws (keyed by
+seed, network id and indices), are not read, but their `variants/variants` row (`seed`,
+`perturbation`, `perturbation_script_sha1`) must be the copied one's, and so must a network state
+they share (`states/states`: `taps`, `capacitor_states`).
+
+**Renumbering.** Networks are numbered by id in the merged dataset ([Outputs
+§1](outputs.md#1-conventions)), so a network's `network_idx` can change: its parts are renamed and
+the network bits of `scenario_id` rewritten in every scenario and OPF table. The key
+`(network_id, variant_idx, s)` does not change, nor the [splits](evaluation.md#splits). The
+merged config has the networks sorted by id in `networks.include` (`<id>@<representation>` for a
+network loaded in a named representation), the inputs' custom networks, the merged counts,
+`dataset_name` the name of `DIR` and `settings.data_dir` its parent; its `config_hash` is computed
+again. `scenario_meta.residual_rel` is kept as generated: its sample
+(`settings.residual_sample_rate`) is drawn from the scenario id, so a fresh run can check other
+scenarios.
+
+**Output directory.** Its name is the dataset's (`dataset_name`: letters, digits, `.`, `_`, `-`).
+`DIR` must be new or empty, or hold a dataset with `--overwrite` (replaced);
+a non-empty directory without `manifest.json` is refused and left untouched, as is a `DIR` that is
+an input, lies inside one or holds one. The dataset is written next to `DIR` and renamed into
+place when complete: a failure leaves `DIR` as it was. `croissant.json` and `stats/` are not
+copied: run [`croissant`](#croissant) and [`stats`](#stats) on the result.
+
+**Output.** `merged N datasets: networks x variants x scenarios`, the summary of `generate`, the
+dataset's path. Exit 2 when the inputs do not merge, with the reason, or `DIR` may not be written.
+
+```bash
+gridfm_datakit_distr merge data/feeders_a data/feeders_b --out data/feeders
+```
 
 ## `stats`
 

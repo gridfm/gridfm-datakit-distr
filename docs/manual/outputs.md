@@ -21,7 +21,7 @@ This document is the contract between the generator and its consumers (models, b
 - `network_id`: string from `networks/catalog.yaml`, e.g. `ieee13`, `csiro_enwl/n01_f1`, `edp/rural`.
 - `variant_id`: `"{network_id}/v{k:04d}"`.
 - `state_id`: first 16 hex chars of SHA-1 over (`variant_id`, tap vector rounded to 1e-9, capacitor states) — content-addressed, deduplicated.
-- `scenario_id`: `int64`, unique within a dataset; assigned deterministically from the seed tree. Its network bits are the network's index in the dataset; the key of a scenario that is the same in every dataset holding its network is (`network_id`, `variant_idx`, `s`).
+- `scenario_id`: `int64`, unique within a dataset; assigned deterministically from the seed tree. Its network bits are the network's index in the dataset ([`merge`](cli.md#merge) rewrites them); the key of a scenario that is the same in every dataset holding its network is (`network_id`, `variant_idx`, `s`).
 - `node_idx`, `element_idx`: `int32`, dense, 0-based, stable within a variant.
 - Ground is never a node: terminal positions connected to ground have `node_idx = -1`.
 

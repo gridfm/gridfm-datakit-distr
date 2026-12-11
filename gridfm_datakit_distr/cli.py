@@ -350,6 +350,38 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
 
 
 @app.command()
+def merge(
+    datasets: Annotated[
+        list[Path], typer.Argument(help="Datasets to merge (directories with manifest.json).")
+    ],
+    out: Annotated[
+        Path, typer.Option("--out", help="Directory of the merged dataset: new or empty.")
+    ],
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="Replace a dataset already in --out.")
+    ] = False,
+) -> None:
+    """Merge datasets of one config (other networks, more variants or scenarios) into a new
+    dataset; the inputs are only read."""
+    from gridfm_datakit_distr.io.merge import merge as run_merge
+    from gridfm_datakit_distr.stats.compute import summary, summary_text
+
+    try:
+        manifest = run_merge(datasets, out, overwrite=overwrite)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    config = manifest.config
+    typer.echo(
+        f"merged {len(datasets)} datasets: {len(manifest.networks)} network(s) x "
+        f"{config['variants']['n_variants']} variant(s) x "
+        f"{config['scenarios']['n_scenarios_per_variant']} scenarios"
+    )
+    typer.echo(summary_text(summary(out)), nl=False)
+    typer.echo(f"dataset: {out}")
+
+
+@app.command()
 def stats(
     dataset: DatasetArg,
     plots: Annotated[

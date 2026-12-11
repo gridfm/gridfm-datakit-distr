@@ -814,12 +814,16 @@ class Settings(_Config):
     )
 
 
+DATASET_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+"""What a dataset name (``dataset_name``, its directory's name) may be."""
+
+
 class GenerationConfig(_Config):
     """Top-level keys, in the order a dataset is built. `wind`, `storage`, `dg` and `opf` are off
     when null (the default)."""
 
     dataset_name: str = Field(
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        pattern=DATASET_NAME,
         description="Name of the dataset: its directory is `<settings.data_dir>/<dataset_name>`.",
     )
     networks: Networks
