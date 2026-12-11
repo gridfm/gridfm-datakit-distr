@@ -142,7 +142,8 @@ def evaluate_predictions(
     unlabelled = np.setdiff1d(chosen, labelled)
     if unlabelled.size:
         raise ValueError(f"{dataset}: no {task} label for scenarios {unlabelled[:5].tolist()}"
-                         f"{' ...' if unlabelled.size > 5 else ''}")  # fmt: skip
+                         f"{' ...' if unlabelled.size > 5 else ''} (splits made with "
+                         f"task={task!r} select the labelled ones)")  # fmt: skip
     if chosen.size == 0:
         raise ValueError(f"{predictions}: no scenario to evaluate")
     needed = chosen  # opf: the scenarios with units; one without has no rows
