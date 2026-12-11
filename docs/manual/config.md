@@ -214,6 +214,21 @@ Reactive power from a power factor: `q = -p · tan(acos(pf))`, within the reacti
 Reactive power drawn per unit and scenario, uniform across the reactive limit in both
 directions (IEEE 1547's constant reactive power mode); power factor 1.
 
+#### `pv.reactive` with `mode: volt_var`
+
+IEEE 1547-2018 volt-var: `q` follows the unit's terminal voltage `v` (pu of nominal) on a
+piecewise-linear curve, `+q_max` at or below `v1_pu`, 0 between `v2_pu` and `v3_pu`, `-q_max`
+at or above `v4_pu`, linear between; then clipped to the rating circle at the unit's active
+power (active power priority: volt-var never curtails). Power factor 1. Defaults: Category B,
+`VRef` 1.0 ([Scenarios](scenarios.md#volt-var-and-volt-watt)). Not with `opf`.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `pv.reactive.v1_pu` | number > 0 | `0.92` | End of full injection (pu). |
+| `pv.reactive.v2_pu` | number > 0 | `0.98` | Start of the deadband (pu). |
+| `pv.reactive.v3_pu` | number > 0 | `1.02` | End of the deadband (pu). |
+| `pv.reactive.v4_pu` | number > 0 | `1.08` | Start of full absorption (pu). |
+
 ### `pv.trip`
 
 Over- and under-voltage disconnection of the PV inverters, thresholds drawn per variant: a
@@ -224,6 +239,19 @@ unit beyond one in a solved scenario trips (`p = q = 0`) and the scenario is sol
 |---|---|---|---|
 | `pv.trip.ov_pu` | value spec, > 0 | `{distribution: choice, values: [1.1, 1.14], weights: [0.5, 0.5]}` | Over-voltage threshold (pu of nominal). |
 | `pv.trip.uv_pu` | value spec, > 0 | `{distribution: choice, values: [0.7, 0.8, 0.85, 0.88], weights: [0.25, 0.25, 0.25, 0.25]}` | Under-voltage threshold (pu of nominal); every value below every `ov_pu`. |
+
+### `pv.volt_watt`
+
+IEEE 1547-2018 volt-watt: a ceiling on each unit's active power,
+`p_lim = s_rated · (1 - (1 - p_min_pu) · clip((v - v1_pu) / (v2_pu - v1_pu), 0, 1))`, so
+`p = min(p_avail, p_lim)` ([Scenarios](scenarios.md#volt-var-and-volt-watt)). Not with
+`opf`. Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `pv.volt_watt.v1_pu` | number > 0 | `1.06` | Voltage (pu) above which the ceiling falls. |
+| `pv.volt_watt.v2_pu` | number > 0 | `1.1` | Voltage (pu) of the lowest ceiling. |
+| `pv.volt_watt.p_min_pu` | number ≥ 0 and < 1 | `0.0` | Lowest ceiling, as a fraction of the rating `s_rated`. |
 
 ## `storage`
 

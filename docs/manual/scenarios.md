@@ -13,7 +13,9 @@ Each scenario, in order:
 2. sets them in OpenDSS;
 3. resets the controls to the variant's compiled state, then settles and freezes them, or keeps
    them ([controls](#controls));
-4. solves the power flow with the controls frozen (`ControlMode=OFF`);
+4. solves the power flow with the controls frozen (`ControlMode=OFF`); with volt-var, volt-watt
+   or a PV trip, steps 2 to 4 repeat until the PV units hold
+   ([Volt-var and volt-watt](#volt-var-and-volt-watt), [PV voltage trip](#pv-voltage-trip));
 5. checks that every load and generator delivers its setpoint and, on a sample, the Kirchhoff
    residual;
 6. stores its row in `scenarios/scenario_meta`, its setpoints and, if converged, its voltages.
@@ -137,10 +139,10 @@ Manchester (53.48° N; PVGIS 5.3, SARAH-3, 2005–2023, PVGIS's optimal angles, 
 ### Inverter
 
 The unit injects `p = min(p_avail, s_rated)` (an inverter smaller than its panels clips). The
-power flow never curtails: that is the OPF's job ([OPF labels](opf.md)). Its reactive power
-follows `pv.reactive.mode`:
+power flow curtails only under volt-watt ([below](#volt-var-and-volt-watt)); otherwise curtailing
+is the OPF's job ([OPF labels](opf.md)). Its reactive power follows `pv.reactive.mode`:
 
-Both modes keep `|q| ≤ q_lim = min(q_max, √(s_rated² − p²))`. `q_max` is the OPF's limit:
+Every mode keeps `|q| ≤ q_lim = min(q_max, √(s_rated² − p²))`. `q_max` is the OPF's limit:
 `reactive_fraction · s_rated`, and 0 when `p_avail < reactive_threshold · s_rated` (0.44 and 0.05
 by default, IEEE 1547-2018 Category B; [OPF labels](opf.md#the-problem)), so the power flow and
 the OPF share one reactive range and the power flow's operating point is one the OPF can take.
@@ -151,12 +153,101 @@ the OPF share one reactive range and the power flow's operating point is one the
 - `uniform`: `q = u · q_lim`, with `u` drawn per unit and scenario, uniform on [−1, 1). Positive
   `q` is injected, negative absorbed. This is IEEE 1547-2018's constant reactive power mode, with
   its setpoint drawn per scenario within the limits the OPF applies.
+- `volt_var`: `q` follows the unit's voltage on IEEE 1547-2018's volt-var curve, power factor 1
+  ([below](#volt-var-and-volt-watt)).
 
 Limit of `uniform`: `q` does not follow the voltage. An inverter in IEEE 1547-2018's volt-var
 mode injects only below the zero point of its curve and absorbs only above it; the draw also
 gives reactive power injected at high voltage, absorbed at low voltage, and inside a volt-var
-deadband, states that volt-var never produces. Voltage-dependent control (volt-var, volt-watt) is
-not modelled.
+deadband, states that `volt_var` never produces.
+
+### Volt-var and volt-watt
+
+`pv.reactive.mode: volt_var` and the `pv.volt_watt` section (null by default; `{}` for the
+defaults) make each unit's output a function of its own voltage `v`, either alone or together.
+The settings are fixed numbers, the same for every unit and network; nothing is drawn.
+
+**Volt-var.** `q = clip(f(v) · q_max, −√(s_rated² − p²), √(s_rated² − p²))`, with `f` piecewise
+linear: 1 at or below `v1_pu`, falling to 0 at `v2_pu`, 0 up to `v3_pu`, falling to −1 at
+`v4_pu`, −1 above. Positive `q` is injected. `q_max` is the reactive limit above
+(`reactive_fraction · s_rated`, 0 below `reactive_threshold`). The defaults, 0.92, 0.98, 1.02 and
+1.08 pu with `q_max` 44 % of the rating, are IEEE 1547-2018's Category B curve with `VRef` at
+nominal; `VRef` does not adapt.
+
+**Volt-watt.** A ceiling on active power, `p = min(p_avail, s_rated, p_lim(v))` with
+`p_lim(v) = s_rated · (1 − (1 − p_min_pu) · clip((v − v1_pu) / (v2_pu − v1_pu), 0, 1))`. The ceiling
+is a share of the rating, as IEEE 1547-2018's curve is of rated power, not of the available
+power: a unit producing half its rating is cut only once the ceiling falls below that, above 1.08
+pu with the defaults (`v1_pu` 1.06 and `v2_pu` 1.10, IEEE 1547-2018's defaults; `p_min_pu` 0, the
+ceiling reaching zero output; set it to an area's floor). `p_avail_w` keeps the available power,
+so the curtailment of a unit is `min(p_avail_w, s_rated_va) − p_w`. With `power_factor` or
+`uniform` reactive power, `q` is that mode's at the curtailed `p`.
+
+**Active power priority.** `q` is clipped to the rating circle at the unit's `p`: volt-var never
+curtails, as in the other modes and in the OPF's feasible set, and volt-watt's cut frees room on
+the circle for volt-var. IEEE 1547-2018 asks for the opposite, reactive power priority (active
+power must not constrain reactive power), which curtails `p` to deliver `q`. The two differ only
+where the circle binds: at the default sizing (1.1 kVA per kWp, `p ≤` kWp, `q_max` 0.484 kWp)
+above `p` = 0.988 kWp, where this gives up to 5.3 % of `q_max` and reactive priority would curtail
+up to 1.2 % of `p`; with an undersized inverter (`inverter_kva_per_kwp` below 1.093) the gap grows.
+
+**What a unit measures.** The mean magnitude of the voltages across its own terminals, each per
+unit of its nominal: phase to neutral on the four-wire feeders, phase to ground where the neutral
+is the ground (Kron-reduced and MV feeders), phase to phase for a delta unit. A unit on several
+phases responds to the average of its phase voltages, as IEEE 1547-2018 has multiphase units do.
+The trip reads more pairs (phase to phase too) and acts on the extreme one: protection acts on
+the worst phase, regulation on the average.
+
+**The label: a fixed point.** The draw is the uncontrolled start, `p = min(p_avail, s_rated)` and
+the mode's `q` (0 under volt-var). After each converged solve at its setpoints `x`, the curves
+give `T(x)` at the solved voltages; while a unit is more than 1e-6 of its rating off its curves,
+the setpoints move a damped step, `x ← (1 − ω) x + ω T(x)`, and the scenario is solved again from
+the start of its controls, as a trip pass is. The label is the last solve: its stored `p_w` and
+`q_var` are within 1e-6 of their rating from the curves at its stored voltages. `ω` starts at 1,
+halves when the residual `T(x) − x` grows or turns against the last one (an oscillation, whose
+norm can fall very slowly), and grows back by 1.25 (up to 1) otherwise. Damping is
+needed: linearised, the loop gain is a curve's slope times the voltage's sensitivity to the
+unit's power, and on an LV feeder, mostly resistive, volt-watt's gain is well above 1, where the
+undamped iteration oscillates (it never settled on the four-wire test feeder of the tests at the
+default curves); `ω` below `2 / (1 + gain)` contracts it. Each step is a convex combination of two
+operating points within `p_avail`, `q_max` and the rating circle, so every pass is one too. A
+scenario not settled after 500 steps is `not_converged`, its `pf_message` saying so.
+
+**With a trip and with regulators.** A trip is decided on settled passes only: the units settle,
+then those beyond a threshold trip, and the others settle again from where they were (the curves
+act within seconds; the trip thresholds are the ones that hold for minutes). With regulators and
+capacitors each pass settles them again at its setpoints, so the label is a state the controls
+hold with the units on their curves; a tap that flips from pass to pass can keep the loop from
+settling (`not_converged`).
+
+**Checked without the engine.** `validate/closed_loop.py`: `closed_loop` solves the stored
+scenario again from its stored setpoints, `droop_check(reader, scenario)` measures the stored
+setpoints against their curves at the stored voltages and solves the controls again from the
+uncontrolled start with the Z-bus iteration and the same damped loop.
+
+**Measured.** Two CSIRO four-wire LV feeders, 2 variants of 100 scenarios each, `pv.penetration`
+0.6, seed 21, the other keys at their defaults; `vmax` is the highest voltage a PV unit measures in
+a scenario. On `csiro_enwl/n01_f1`, uncontrolled, `vmax` reaches 1.196 pu and is above 1.10 in
+27.5 % of the scenarios; volt-var alone lowers it by 0.003 pu on average where it was above 1.06
+(at most 0.030, raised in 30 of 127) and leaves 26.5 % above 1.10; with volt-watt it falls by
+0.021 pu on average (at most 0.098), to at most 1.1003 pu (1.5 % above 1.10), curtailing 29 % of
+the available power summed over the scenarios. On `csiro_enwl/n05_f2`: 1.136 pu and 8 % above
+1.10 uncontrolled; volt-var alone changes nothing on average (−0.0002 pu, raised in 42 of 120:
+the neutral shift below); with volt-watt at most 1.098 pu, none above 1.10, 20 % curtailed. Every
+scenario converged. The stored labels solve again without the engine within 6e-8 pu
+(`closed_loop`), sit within 1e-6 of their ratings from their curves, and the engine-free droop
+solve finds them again within 6e-8 pu and 1.4e-6 of the ratings. In one variant of each feeder
+the scenarios the curves act on took a median of 23 and 10 damped steps, at most 30 and 14
+(steeper curves take more: up to 235 with both ramps over 0.005 pu); generation took 2 to 4 times
+as long as uncontrolled.
+
+**Limits.** A snapshot, not a dynamic study: no response times, ramp rates or hysteresis, and
+the loop's path does not matter, only its fixed point. One setting for the whole dataset (no
+area-by-area settings, nothing drawn). On LV feeders reactive power moves the voltage little (R
+much larger than X): volt-var absorbs at its limit with a small effect, volt-watt does most of the
+work. On a four-wire feeder the reactive current of one phase shifts the neutral, so absorbing on
+one phase can raise another phase's voltage. Volt-var, volt-watt and OPF labels exclude each
+other (a config error): the OPF dispatches `p` and `q` itself.
 
 ### PV voltage trip
 
@@ -210,8 +301,9 @@ EN 50549-1:2019 sets only ranges (4.9.2: over-voltage down to 1.0 pu, under-volt
 1.0 pu), whose edges would trip at nominal voltage, so the union is taken over the published
 settings, not over the ranges. The discrete uniform covers each published setting; it does not
 follow how common each is. One pair per variant stands for one setting per network area, as a
-grid code or an area operator gives; mixed settings within a feeder are not drawn. Volt-watt
-curtailment is not modelled. Trip and OPF labels exclude each other (a config error): the OPF moves
+grid code or an area operator gives; mixed settings within a feeder are not drawn. With volt-var or
+volt-watt the units settle before a trip is decided ([above](#volt-var-and-volt-watt)). Trip and
+OPF labels exclude each other (a config error): the OPF moves
 the voltages a trip was decided on, and its default voltage limits (0.94 to 1.10 pu) lie within the
 default thresholds, so its labels could not keep the units the power flow tripped.
 
@@ -325,11 +417,12 @@ happens:
 |---|---|---|
 | `converged` | converged, and every load and generator delivers its setpoint within 1e-6 (relative) | yes |
 | `off_setpoint` | converged, but `n_off_setpoint` loads or generators do not deliver their setpoint (for instance a load outside its voltage window) | no |
-| `not_converged` | no converged solution; `pf_message` reports the load ramp if it was tried | no |
+| `not_converged` | no converged solution, or volt-var/volt-watt not settled; `pf_message` reports the load ramp if it was tried, or the loop | no |
 | `error` | an exception; `pf_message` holds its type and message | no |
 
 Setpoints (`scenarios/loads`, `scenarios/der`) are stored for every scenario whose draws were made;
-with `pv.trip`, a tripped unit's are zero ([PV voltage trip](#pv-voltage-trip)).
+with `pv.trip`, a tripped unit's are zero ([PV voltage trip](#pv-voltage-trip)); with volt-var or
+volt-watt, the settled ones ([Volt-var and volt-watt](#volt-var-and-volt-watt)).
 A sample of scenarios (`settings.residual_sample_rate`, 1 %, chosen by a hash of the scenario id)
 gets the full Kirchhoff residual check of the stored solution; its value is recorded in
 `residual_rel` and does not change `pf_status`.

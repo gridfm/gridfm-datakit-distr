@@ -296,11 +296,56 @@ class UniformReactive(_Config):
     mode: Literal["uniform"] = "uniform"
 
 
+class VoltVarReactive(_Config):
+    """IEEE 1547-2018 volt-var: `q` follows the unit's terminal voltage `v` (pu of nominal) on a
+    piecewise-linear curve, `+q_max` at or below `v1_pu`, 0 between `v2_pu` and `v3_pu`, `-q_max`
+    at or above `v4_pu`, linear between; then clipped to the rating circle at the unit's active
+    power (active power priority: volt-var never curtails). Power factor 1. Defaults: Category B,
+    `VRef` 1.0 ([Scenarios](scenarios.md#volt-var-and-volt-watt)). Not with `opf`."""
+
+    mode: Literal["volt_var"] = "volt_var"
+    v1_pu: float = Field(default=0.92, gt=0, description="End of full injection (pu).")
+    v2_pu: float = Field(default=0.98, gt=0, description="Start of the deadband (pu).")
+    v3_pu: float = Field(default=1.02, gt=0, description="End of the deadband (pu).")
+    v4_pu: float = Field(default=1.08, gt=0, description="Start of full absorption (pu).")
+
+    @model_validator(mode="after")
+    def _ordered(self) -> VoltVarReactive:
+        if not self.v1_pu < self.v2_pu <= self.v3_pu < self.v4_pu:
+            raise ValueError("need v1_pu < v2_pu <= v3_pu < v4_pu")
+        return self
+
+
 Reactive = Annotated[
-    PowerFactorReactive | UniformReactive,
+    PowerFactorReactive | UniformReactive | VoltVarReactive,
     Field(discriminator="mode"),
     _tag_default("mode", "power_factor"),
 ]
+
+
+class VoltWatt(_Config):
+    """IEEE 1547-2018 volt-watt: a ceiling on each unit's active power,
+    `p_lim = s_rated · (1 - (1 - p_min_pu) · clip((v - v1_pu) / (v2_pu - v1_pu), 0, 1))`, so
+    `p = min(p_avail, p_lim)` ([Scenarios](scenarios.md#volt-var-and-volt-watt)). Not with
+    `opf`."""
+
+    v1_pu: float = Field(
+        default=1.06, gt=0, description="Voltage (pu) above which the ceiling falls."
+    )
+    v2_pu: float = Field(default=1.10, gt=0, description="Voltage (pu) of the lowest ceiling.")
+    p_min_pu: float = Field(
+        default=0.0,
+        ge=0,
+        lt=1,
+        description="Lowest ceiling, as a fraction of the rating `s_rated`.",
+    )
+
+    @model_validator(mode="after")
+    def _ordered(self) -> VoltWatt:
+        if self.v1_pu >= self.v2_pu:
+            raise ValueError(f"v1_pu must be below v2_pu, got {self.v1_pu} and {self.v2_pu}")
+        return self
+
 
 TRIP_OV_UNION = Choice((1.10, 1.14), (0.5, 0.5))
 """Default over-voltage trip thresholds (pu of nominal), uniform over the effective settings of
@@ -371,13 +416,22 @@ class PV(_Config):
     trip: PVTrip | None = Field(
         default=None, description="Voltage trip of the inverters; null: none."
     )
+    volt_watt: VoltWatt | None = Field(
+        default=None,
+        description="Volt-watt curtailment of the inverters; null: none, `{}`: the defaults.",
+    )
 
     @property
     def power_factor(self) -> ValueSpec:
-        """The inverters' power factor in the power flow: 1 with a uniform reactive power."""
+        """The inverters' power factor in the power flow: 1 unless set by `power_factor`."""
         if isinstance(self.reactive, PowerFactorReactive):
             return self.reactive.power_factor
         return Fixed(1.0)
+
+    @property
+    def voltage_control(self) -> bool:
+        """Whether a unit's output follows its voltage (volt-var or volt-watt)."""
+        return isinstance(self.reactive, VoltVarReactive) or self.volt_watt is not None
 
 
 class Storage(_Config):
@@ -586,7 +640,13 @@ class GenerationConfig(_Config):
 
     @model_validator(mode="after")
     def _trip_without_opf(self) -> GenerationConfig:
-        """The OPF moves the voltages a trip was decided on."""
-        if self.pv.trip is not None and self.opf is not None:
+        """The OPF moves the voltages a trip or a voltage control was decided on."""
+        if self.opf is None:
+            return self
+        if self.pv.trip is not None:
             raise ValueError("pv.trip and opf cannot both be set")
+        if isinstance(self.pv.reactive, VoltVarReactive):
+            raise ValueError("pv.reactive.mode volt_var and opf cannot both be set")
+        if self.pv.volt_watt is not None:
+            raise ValueError("pv.volt_watt and opf cannot both be set")
         return self

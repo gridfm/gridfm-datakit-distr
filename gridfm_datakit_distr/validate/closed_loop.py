@@ -7,19 +7,40 @@ currents the constant-power loads and DER inject: each branch ``(a, b)`` of a un
 power. :func:`fixed_point` iterates
 ``V ← A⁻¹ (Y_s E + I(V))`` (the Z-bus method) from the no-load voltage. Errors are per unit of
 each node's line-to-neutral base. Engine-free, like the reader.
+
+With volt-var or volt-watt (``pv.reactive.mode: volt_var``, ``pv.volt_watt``) the stored PV
+setpoints are those the units' curves give at the stored voltages: :func:`droop_check` measures
+that, and solves the controls again from the uncontrolled start, the runner's
+:class:`~gridfm_datakit_distr.scenarios.der.DroopLoop` around :func:`fixed_point`'s iteration.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io.reader import ScenarioData
+from gridfm_datakit_distr.config.schema import GenerationConfig, UniformReactive
+from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, read_table
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.ids import network_key, split_scenario_id
+from gridfm_datakit_distr.model.seeds import scenario_rng
+from gridfm_datakit_distr.scenarios.der import (
+    DroopLoop,
+    InverterControl,
+    PVDraw,
+    PVOutputs,
+    pv_units,
+)
+
+if TYPE_CHECKING:
+    from gridfm_datakit_distr.variants.perturbation import Perturbation
 
 TOL_PU = 1e-13
 """Fixed point: stop when no node moves more than this (pu) in one iteration..."""
@@ -61,15 +82,18 @@ class _System:
         )
         self.rhs = np.zeros(n, dtype=np.complex128)
         self.rhs[var.source_nodes] = var.y_s @ e
-        a, b, s = [], [], []
+        a, b, s, owner = [], [], [], []
         for idx, power in sc.s_drawn.items():
             br = var.branches[idx]
             for x, y in br:
                 a.append(x)
                 b.append(y)
                 s.append(power / len(br))
+                owner.append(idx)
         self.a, self.b = np.array(a, dtype=np.int64), np.array(b, dtype=np.int64)
         self.s = np.array(s, dtype=np.complex128)
+        self.owner = np.array(owner, dtype=np.int64)
+        """Element index of each branch."""
         self.n = n
         self.scenario_id, self.names = sc.scenario_id, [m.opendss_node for m in var.model.nodes]
 
@@ -99,8 +123,14 @@ def fixed_point(sc: ScenarioData, max_iter: int = MAX_ITER) -> tuple[NDArray[np.
     """Node voltages (V) of the power flow and the iterations it took; ``ValueError`` if it does
     not settle within ``max_iter``."""
     system = _System(sc)
-    base = sc.variant.base_v
     v = system.solve(np.zeros(system.n, dtype=np.complex128))
+    return _iterate(system, v, sc.variant.base_v, max_iter)
+
+
+def _iterate(
+    system: _System, v: NDArray[np.complex128], base: NDArray[np.float64], max_iter: int
+) -> tuple[NDArray[np.complex128], int]:
+    """:func:`fixed_point`'s iteration from ``v``."""
     previous = np.inf
     for k in range(1, max_iter + 1):
         new = system.solve(system.injections(v))
@@ -109,7 +139,7 @@ def fixed_point(sc: ScenarioData, max_iter: int = MAX_ITER) -> tuple[NDArray[np.
         if step <= TOL_PU or FLOOR_PU > step >= previous:
             return v, k
         previous = step
-    raise ValueError(f"scenario {sc.scenario_id}: no fixed point in {max_iter} iterations")
+    raise ValueError(f"scenario {system.scenario_id}: no fixed point in {max_iter} iterations")
 
 
 def closed_loop(sc: ScenarioData) -> ClosedLoop:
@@ -119,3 +149,116 @@ def closed_loop(sc: ScenarioData) -> ClosedLoop:
     v, iterations = fixed_point(sc)
     err = float(np.max(np.abs(v - sc.v) / sc.variant.base_v))
     return ClosedLoop(scenario_id=sc.scenario_id, iterations=iterations, max_dv_pu=err)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class StoredPV:
+    """A stored scenario's PV units under their voltage controls."""
+
+    control: InverterControl
+    drawn: PVDraw
+    """The uncontrolled start: the stored available power, ``p = min(p_avail, s_rated)``, the
+    reactive mode's ``q`` at it (0 under volt-var) and, with ``uniform``, the draw ``u`` (from its
+    stream)."""
+    stored: PVDraw
+    """The stored setpoints (``scenarios/der``)."""
+    tripped: NDArray[np.bool_] | None
+    """``scenarios/der.tripped``; None without ``pv.trip``."""
+
+
+def stored_pv(reader: DatasetReader, sc: ScenarioData) -> StoredPV:
+    """The PV units of a stored scenario with volt-var or volt-watt: their curves from the
+    dataset's config and the variant's perturbation, their setpoints from ``scenarios/der``.
+    ``ValueError`` if the dataset has neither control or the scenario no PV unit."""
+    config = GenerationConfig.model_validate(reader.manifest.config)
+    spec = config.pv
+    if not spec.voltage_control:
+        raise ValueError("the dataset has neither volt-var nor volt-watt")
+    path, wanted = reader.root / "variants" / "variants", sc.variant.variant_id
+    columns = ["network_id", "perturbation"]
+    (row,) = read_table(path, [("variant_id", "==", wanted)], columns).to_pylist()
+    drawn = json.loads(row["perturbation"])
+    # the perturbation's PV fields, all pv_units reads (variants.perturbation imports the engine)
+    keys = ("pv_kwp", "pv_power_factor", "pv_reactive_fraction", "pv_reactive_threshold")
+    placed = cast("Perturbation", SimpleNamespace(**{k: drawn.get(k, {}) for k in keys}))
+    outputs = PVOutputs(pv_units(placed, spec), spec)
+    if not outputs.units:
+        raise ValueError(f"scenario {sc.scenario_id} has no PV unit")
+    control = InverterControl(sc.variant.model, outputs)
+    der_columns = ["element_idx", "p_w", "q_var", "p_avail_w", "tripped"]
+    der = reader.rows("scenarios/der", [sc.scenario_id], der_columns).to_pydict()
+    at = {int(e): n for n, e in enumerate(der["element_idx"])}
+    rows = [at[int(e)] for e in control.element_idx]
+
+    def column(name: str) -> NDArray[np.float64]:
+        return np.array([der[name][n] for n in rows], dtype=np.float64)
+
+    p_avail = column("p_avail_w")
+    u = None
+    if isinstance(spec.reactive, UniformReactive):
+        _, k, s = split_scenario_id(sc.scenario_id)
+        rng = scenario_rng(config.settings.seed, network_key(row["network_id"]), k, s, "pv_q")
+        u = rng.uniform(-1.0, 1.0, len(outputs.units))
+    p = np.minimum(p_avail, outputs.rated)
+    flags = [der["tripped"][n] for n in rows]
+    return StoredPV(
+        control=control,
+        drawn=PVDraw(p_avail, p, outputs.reactive(p, p_avail, u), u),
+        stored=PVDraw(p_avail, column("p_w"), column("q_var"), u),
+        tripped=None if flags[0] is None else np.array(flags, dtype=bool),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DroopCheck:
+    scenario_id: int
+    residual: float
+    """Largest distance of a stored setpoint from its curves at the stored voltages, per unit of
+    the unit's rating (``InverterControl.residual``)."""
+    max_dv_pu: float
+    """Largest ``|V - V_stored|`` of the controls solved again here, per unit of the node's base."""
+    max_dpq: float
+    """Largest ``|p - p_stored|``, ``|q - q_stored|`` of those setpoints, per unit of the rating."""
+    steps: int
+    """Damped steps they took (:class:`~gridfm_datakit_distr.scenarios.der.DroopLoop`)."""
+
+
+def droop_fixed_point(
+    sc: ScenarioData, pv: StoredPV, max_iter: int = MAX_ITER
+) -> tuple[NDArray[np.complex128], PVDraw, int]:
+    """The power flow of ``sc`` with its PV units on their curves, solved here from the
+    uncontrolled start (``pv.drawn``; the stored setpoints of its other loads and units): node
+    voltages (V), the settled setpoints and the damped steps. :class:`DroopNotConverged` as in the
+    runner, ``ValueError`` from :func:`fixed_point`."""
+    system = _System(sc)
+    base = sc.variant.base_v
+    slots = [np.flatnonzero(system.owner == e) for e in pv.control.element_idx]
+    loop, current = DroopLoop(pv.control, pv.drawn), pv.drawn
+    v = system.solve(np.zeros(system.n, dtype=np.complex128))
+    while True:
+        for slot, p, q in zip(slots, current.p_w, current.q_var, strict=True):
+            system.s[slot] = -complex(p, q) / slot.size  # generation: drawn negative
+        v, _ = _iterate(system, v, base, max_iter)
+        moved = loop.step(v, current, pv.tripped)
+        if moved is None:
+            return v, current, loop.iterations
+        current = moved
+
+
+def droop_check(reader: DatasetReader, sc: ScenarioData) -> DroopCheck:
+    """A stored scenario's PV setpoints against their curves at its stored voltages, and against
+    the controls solved again from the uncontrolled start (:func:`droop_fixed_point`)."""
+    if sc.v is None:
+        raise ValueError(f"scenario {sc.scenario_id} has no stored voltages")
+    pv = stored_pv(reader, sc)
+    residual = pv.control.residual(sc.v, pv.stored, pv.drawn, pv.tripped)
+    v, settled, steps = droop_fixed_point(sc, pv)
+    scale = np.maximum(pv.control.outputs.rated, 1.0)
+    dp, dq = np.abs(settled.p_w - pv.stored.p_w), np.abs(settled.q_var - pv.stored.q_var)
+    return DroopCheck(
+        scenario_id=sc.scenario_id,
+        residual=float(residual.max()),
+        max_dv_pu=float(np.max(np.abs(v - sc.v) / sc.variant.base_v)),
+        max_dpq=float(np.max(np.maximum(dp, dq) / scale)),
+        steps=steps,
+    )

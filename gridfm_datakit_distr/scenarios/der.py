@@ -32,6 +32,13 @@ With ``pv.trip`` a unit trips (``p = q = 0``) when a voltage its protection read
 the variant's over- or under-voltage threshold (:class:`VoltageTrip`; the loop is the runner's,
 ``solve/pf_batch.py``).
 
+With volt-var (``pv.reactive.mode: volt_var``) or volt-watt (``pv.volt_watt``) a unit's setpoints
+follow its measured voltage ``v`` (:meth:`InverterControl.measured_pu`: the mean magnitude of its
+terminal branches, each per unit of its nominal): ``p = min(p_avail, s_rated, p_lim(v))``, then
+``q`` of the reactive mode at that ``p`` (active power priority: volt-var clips ``q`` to the
+rating circle, it never curtails). The draw is the uncontrolled start, ``q = 0`` under volt-var;
+:class:`DroopLoop` damps the fixed point the runner and ``validate/closed_loop.py`` iterate.
+
 Dispatchable generators (``Generator.dg_<load>``, at every 4th customer, ``variants/dg.py``) are
 set per scenario to ``p = setpoint · a · P^max``, ``setpoint`` drawn per unit from
 ``"dg_setpoint"``, ``q = 0``: the power flow's operating point; the OPF dispatches them within
@@ -43,18 +50,21 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import DG, PV, Storage, UniformReactive
+from gridfm_datakit_distr.config.schema import DG, PV, Storage, UniformReactive, VoltVarReactive
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, generator_name
-from gridfm_datakit_distr.variants.perturbation import Perturbation
+
+if TYPE_CHECKING:  # variants.perturbation imports the engine (variants.targets): not at run time
+    from gridfm_datakit_distr.variants.perturbation import Perturbation
 
 DAY_S = 86400
 
@@ -130,6 +140,8 @@ class PVDraw:
     """Injected active power (generation positive)."""
     q_var: NDArray[np.float64]
     """Injected reactive power (negative: absorbed)."""
+    u: NDArray[np.float64] | None = None
+    """``pv.reactive.mode: uniform``: each unit's draw on [-1, 1), ``q = u · q_lim``."""
 
 
 class PVOutputs:
@@ -139,7 +151,7 @@ class PVOutputs:
         self.units = tuple(units)
         self.spec = spec
         self._kwp = np.array([u.kwp for u in self.units], dtype=np.float64)
-        self._rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
+        self.rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
         self._tan = np.tan(np.arccos([u.power_factor for u in self.units]))
         self._q_frac = np.array([u.reactive_fraction for u in self.units], dtype=np.float64)
         self._q_thresh = np.array([u.reactive_threshold for u in self.units], dtype=np.float64)
@@ -154,23 +166,39 @@ class PVOutputs:
         cloudiness = float(self.spec.cloudiness.sample(rng))
         availability = self._availability(seed, net, k, s)
         p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
-        return PVDraw(p_avail, *self._setpoints(p_avail, seed, net, k, s))
+        p = np.minimum(p_avail, self.rated)  # inverter clipping when kVA < kWp
+        u = None
+        if isinstance(self.spec.reactive, UniformReactive):
+            u = scenario_rng(seed, net, k, s, "pv_q").uniform(-1.0, 1.0, len(self.units))
+        return PVDraw(p_avail, p, self.reactive(p, p_avail, u), u)
 
     def _availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
         spec, n = self.spec.availability, len(self.units)
         return _draw_factor(spec, n, seed, net, k, s, "pv_availability")
 
-    def _setpoints(
-        self, p_avail: NDArray[np.float64], seed: int, net: int, k: int, s: int
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        p = np.minimum(p_avail, self._rated)  # inverter clipping when kVA < kWp
+    def reactive(
+        self,
+        p: NDArray[np.float64],
+        p_avail: NDArray[np.float64],
+        u: NDArray[np.float64] | None = None,
+        v_pu: NDArray[np.float64] | None = None,
+    ) -> NDArray[np.float64]:
+        """Reactive power (var) of each unit at active power ``p`` under ``pv.reactive``: ``u``
+        the uniform draw; ``v_pu`` the measured voltages of volt-var (None: 0, its start)."""
         # PVUnit.q_max_var, unit by unit
-        q_opf = np.where(p_avail < self._q_thresh * self._rated, 0.0, self._q_frac * self._rated)
-        q_limit = np.minimum(q_opf, np.sqrt(np.maximum(self._rated**2 - p**2, 0.0)))
-        if isinstance(self.spec.reactive, UniformReactive):
-            rng = scenario_rng(seed, net, k, s, "pv_q")
-            return p, rng.uniform(-1.0, 1.0, len(self.units)) * q_limit
-        return p, -np.minimum(p * self._tan, q_limit)
+        q_opf = np.where(p_avail < self._q_thresh * self.rated, 0.0, self._q_frac * self.rated)
+        room = np.sqrt(np.maximum(self.rated**2 - p**2, 0.0))  # the rating circle at p
+        mode = self.spec.reactive
+        if isinstance(mode, VoltVarReactive):
+            if v_pu is None:
+                return np.zeros(len(self.units))
+            curve = (mode.v1_pu, mode.v2_pu, mode.v3_pu, mode.v4_pu), (1.0, 0.0, 0.0, -1.0)
+            return np.clip(np.interp(v_pu, *curve) * q_opf, -room, room)
+        q_limit = np.minimum(q_opf, room)
+        if isinstance(mode, UniformReactive):
+            assert u is not None
+            return u * q_limit
+        return -np.minimum(p * self._tan, q_limit)
 
 
 def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int, int]]:
@@ -215,6 +243,127 @@ class VoltageTrip:
         pu = np.abs(pair_voltages(v, self._pairs)) / self._base
         out = (pu > self.ov_pu) | (pu < self.uv_pu)
         return np.bincount(self._unit[out], minlength=self.n_units) > 0
+
+
+DROOP_TOL = 1e-6
+"""Volt-var and volt-watt have settled when no unit's setpoint is further than this from its
+curves, as a fraction of its rating (at least 1 VA)."""
+MAX_DROOP_ITER = 500
+"""Damped steps of :class:`DroopLoop` before the scenario is ``not_converged``."""
+
+
+class InverterControl:
+    """Volt-var and volt-watt of a variant's PV units: the setpoints their curves give at node
+    voltages. Engine-free: only the model's nodes and the units' terminals."""
+
+    def __init__(self, model: ElectricalModel, outputs: PVOutputs) -> None:
+        elements = {e.name.lower(): e for e in model.elements}
+        rows = []
+        for i, u in enumerate(outputs.units):
+            element = elements[u.generator.lower()]
+            branches = unit_branches(model, element)
+            if branches is None:
+                raise ValueError(f"{element.name}: connection not covered by the voltage control")
+            rows += [(p, q, i) for p, q in branches]
+        n = len(outputs.units)
+        self.outputs = outputs
+        self.element_idx = np.array([elements[u.generator.lower()].idx for u in outputs.units])
+        """Model element index of each unit."""
+        self._pairs = np.array([r[:2] for r in rows], dtype=np.int64).reshape(-1, 2)
+        self._unit = np.array([r[2] for r in rows], dtype=np.int64)
+        self._count = np.bincount(self._unit, minlength=n)
+        self._base = np.array([branch_nominal_v(model, p, q) for p, q, _ in rows], dtype=np.float64)
+
+    def measured_pu(self, v: NDArray[np.complex128]) -> NDArray[np.float64]:
+        """Per unit: the mean magnitude of its terminal branches (``unit_branches``), each per
+        unit of its nominal; ``v`` the node voltages (V) in the model's node order."""
+        pu = np.abs(pair_voltages(v, self._pairs)) / self._base
+        return np.bincount(self._unit, weights=pu, minlength=self._count.size) / self._count
+
+    def targets(
+        self,
+        v: NDArray[np.complex128],
+        drawn: PVDraw,
+        tripped: NDArray[np.bool_] | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(p, q)`` of each unit's curves at node voltages ``v`` (V): ``drawn`` gives the
+        available power (and ``u``); a tripped unit's are 0."""
+        o, v_pu = self.outputs, self.measured_pu(v)
+        p = np.minimum(drawn.p_avail_w, o.rated)
+        vw = o.spec.volt_watt
+        if vw is not None:
+            ceiling = np.interp(v_pu, (vw.v1_pu, vw.v2_pu), (1.0, vw.p_min_pu))
+            p = np.minimum(p, ceiling * o.rated)
+        q = o.reactive(p, drawn.p_avail_w, drawn.u, v_pu)
+        if tripped is not None:
+            p, q = np.where(tripped, 0.0, p), np.where(tripped, 0.0, q)
+        return p, q
+
+    def residual(
+        self,
+        v: NDArray[np.complex128],
+        current: PVDraw,
+        drawn: PVDraw,
+        tripped: NDArray[np.bool_] | None = None,
+    ) -> NDArray[np.float64]:
+        """Per unit: ``max(|p - p_curve|, |q - q_curve|)`` of the setpoints ``current`` at the
+        voltages ``v`` they gave, per unit of its rating (at least 1 VA)."""
+        p, q = self.targets(v, drawn, tripped)
+        scale = np.maximum(self.outputs.rated, 1.0)
+        return np.maximum(np.abs(current.p_w - p), np.abs(current.q_var - q)) / scale
+
+
+class DroopNotConverged(ValueError):
+    """Volt-var and volt-watt did not settle within :data:`MAX_DROOP_ITER` steps."""
+
+
+class DroopLoop:
+    """Damped fixed point of volt-var and volt-watt: after a power flow at setpoints ``x`` whose
+    curves give ``T(x)`` (:meth:`InverterControl.targets`), ``x ← (1 - ω) x + ω T(x)``.
+
+    Linearised, ``T(x) = c + J x`` with ``J`` the curves' slopes (falling with ``v``) times the
+    network's voltage sensitivity; the damped map's eigenvalues are ``1 - ω (1 - λ)``, ``λ``
+    those of ``J``. Undamped, a stiff loop (``λ < -1``: a steep curve on a weak feeder)
+    oscillates; ``ω < 2 / (1 - λ_min)`` contracts it, for real ``λ < 1``. ``ω`` starts at 1, is
+    halved when the residual ``T(x) - x`` (per unit of the ratings) grows or turns against the
+    last one (an oscillation: at ``λ`` near -1 its norm barely falls), and regrows by 1.25 (up to
+    1) otherwise. Each step is a convex combination of two operating points within ``p_avail``,
+    ``q_max`` and the rating circle, so every pass is one too."""
+
+    def __init__(self, control: InverterControl, drawn: PVDraw) -> None:
+        self.control, self.drawn = control, drawn
+        self.omega = 1.0
+        self.iterations = 0
+        self._last: NDArray[np.float64] | None = None
+        """The last pass's residual."""
+
+    def step(
+        self, v: NDArray[np.complex128], current: PVDraw, tripped: NDArray[np.bool_] | None = None
+    ) -> PVDraw | None:
+        """The next setpoints after a power flow at ``current`` gave node voltages ``v``; None
+        when ``current`` is on its curves (within :data:`DROOP_TOL`). :class:`DroopNotConverged`
+        after :data:`MAX_DROOP_ITER` steps."""
+        p, q = self.control.targets(v, self.drawn, tripped)
+        scale = np.maximum(self.control.outputs.rated, 1.0)
+        off = np.r_[current.p_w - p, current.q_var - q] / np.r_[scale, scale]
+        worst = float(np.abs(off).max(initial=0.0))
+        if worst <= DROOP_TOL:
+            return None
+        if self.iterations >= MAX_DROOP_ITER:
+            raise DroopNotConverged(
+                f"volt-var/volt-watt not settled in {MAX_DROOP_ITER} steps (a setpoint "
+                f"{worst:.1e} of its rating off its curve)"
+            )
+        last, self._last = self._last, off
+        if last is not None and (off @ off >= last @ last or off @ last < 0):
+            self.omega /= 2
+        else:
+            self.omega = min(1.0, 1.25 * self.omega)
+        self.iterations += 1
+        w = self.omega
+        return replace(
+            current, p_w=(1 - w) * current.p_w + w * p, q_var=(1 - w) * current.q_var + w * q
+        )
 
 
 @dataclass(frozen=True, slots=True)

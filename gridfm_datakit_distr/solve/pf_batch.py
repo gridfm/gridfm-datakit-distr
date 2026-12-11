@@ -13,7 +13,10 @@ runs scenarios by index. Each scenario:
    ``pv.trip``, a converged solve at its setpoints where PV units are beyond their trip
    thresholds trips them all (``p = q = 0``, latched) and steps 2-4 run again, until no unit
    trips: the tripped set only grows, and the label is the power flow, at a state the controls
-   hold, of the scenario with those units out;
+   hold, of the scenario with those units out. With volt-var or volt-watt, a converged solve at its
+   setpoints whose PV units are off their curves moves them a damped step towards them
+   (:class:`DroopLoop`) and steps 2-4 run again, until every unit is on its curves (then the trip
+   check); past ``MAX_DROOP_ITER`` steps the scenario is ``not_converged``;
 5. returns a :class:`ScenarioOutcome`: status, draws and, if converged at its setpoints, the node
    voltages (element currents are ``Yprim · V``, recomputed when needed). Any exception becomes
    ``pf_status = error`` with its message: nothing is dropped.
@@ -74,6 +77,9 @@ from gridfm_datakit_distr.scenarios.controls import (
 )
 from gridfm_datakit_distr.scenarios.der import (
     DGSetpoints,
+    DroopLoop,
+    DroopNotConverged,
+    InverterControl,
     PVDraw,
     PVOutputs,
     StorageSetpoints,
@@ -252,6 +258,8 @@ class ScenarioOutcome:
     pv_tripped: NDArray[np.bool_] | None = None
     """Per PV unit: tripped in the label (its ``pv_p_w``, ``pv_q_var`` are 0); None without
     ``pv.trip`` or when the scenario failed before its draws."""
+    droop_iterations: int = 0
+    """Damped volt-var/volt-watt steps the scenario took (0 without them; not stored)."""
 
 
 class VariantRunner:
@@ -316,6 +324,12 @@ class VariantRunner:
         self.trip = VoltageTrip(self.model, units, *thresholds) if thresholds and units else None
         """The PV units' protection (``pv.trip``); None without trip or without units."""
         self._trips = thresholds is not None
+        self.control = (
+            InverterControl(self.model, self.pv)
+            if self.pv is not None and config.pv.voltage_control
+            else None
+        )
+        """Volt-var and volt-watt of the PV units; None without either or without units."""
         self.controls = read_controls(self.ctx)
         """What the circuit's controls act on, read once."""
         self.initial_state = read_state(self.ctx, self.variant_id, "as_is", self.controls)
@@ -369,7 +383,10 @@ class VariantRunner:
             draws = drawn
             if self._trips:
                 tripped = np.zeros(len(pv.p_w) if pv is not None else 0, dtype=bool)
-            while True:  # one pass without trip; with it, until no unit trips
+            droop = None if self.control is None or pv is None else DroopLoop(self.control, pv)
+            unsettled: str | None = None  # why the voltage controls did not settle
+            steps = 0  # damped steps, over every trip pass
+            while True:  # one pass without trip or control; else until both hold
                 self._set(draws)
                 state, status, note = self._controls(s, draws)
                 if status is not None and not status.converged:
@@ -382,30 +399,46 @@ class VariantRunner:
                 v: NDArray[np.complex128] | None = None  # of a converged solve at its setpoints
                 if report is not None and report.passes():
                     v = self.ctx.ynode_voltages()[self._to_model]
-                if self.trip is None or v is None:  # a trip is decided on such solutions only
+                if v is None:  # a control or a trip acts on such solutions only
+                    break
+                if droop is not None:
+                    assert draws.pv is not None
+                    try:
+                        moved = droop.step(v, draws.pv, tripped)
+                    except DroopNotConverged as exc:
+                        unsettled = str(exc)
+                        break
+                    if moved is not None:
+                        draws, steps = replace(draws, pv=moved), steps + 1
+                        continue
+                if self.trip is None:
                     break
                 assert tripped is not None
                 new = self.trip.beyond(v) & ~tripped
                 if not new.any():
                     break
                 tripped = tripped | new  # latched: tripped units stay out in every next pass
-                draws = _without(drawn, tripped)
+                draws = _without(draws, tripped)
+                if droop is not None:  # the others settle again, from where they are
+                    droop = DroopLoop(droop.control, droop.drawn)
             solved = time.perf_counter()
             model = self._at_state(state)  # the state's Yprims, rebuilt by this solve
             extracted = time.perf_counter()
-            if report is None:
+            if report is None or unsettled is not None:
                 return self._outcome(
-                    s, draws, start, "not_converged", state, status.iterations, tripped=tripped
-                )
+                    s, draws, start, "not_converged", state, status.iterations,
+                    note=unsettled, tripped=tripped, droop=steps,
+                )  # fmt: skip
             if v is None:
                 return self._outcome(
                     s, draws, start, "off_setpoint", state, status.iterations,
-                    n_off=len(report.off), tripped=tripped,
+                    n_off=len(report.off), tripped=tripped, droop=steps,
                 )  # fmt: skip
             return self._outcome(
                 s, draws, start, "converged", state, status.iterations,
                 rel=self._residual(s, model, v), v=v,
                 t_solve_s=solved - start, t_extract_s=extracted - solved, tripped=tripped,
+                droop=steps,
             )  # fmt: skip
         except Exception as exc:  # recorded, never dropped
             return self._outcome(s, draws, start, "error", None, 0, error=exc, tripped=tripped)
@@ -555,6 +588,7 @@ class VariantRunner:
         error: Exception | None = None,
         note: str | None = None,
         tripped: NDArray[np.bool_] | None = None,
+        droop: int = 0,
     ) -> ScenarioOutcome:
         message = note
         if error is not None:
@@ -596,6 +630,7 @@ class VariantRunner:
             v=v,
             t_extract_s=t_extract_s,
             pv_tripped=None if tripped is None else tripped.copy(),
+            droop_iterations=droop,
         )
 
 

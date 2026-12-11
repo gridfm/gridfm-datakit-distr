@@ -418,9 +418,13 @@ def test_optional_sections_are_on_when_given() -> None:
     trip = validate_config(with_("pv.trip", {})).pv.trip
     assert trip is not None
     assert trip.ov_pu.support() == (1.10, 1.14)
+    volt_watt = validate_config(with_("pv.volt_watt", {})).pv.volt_watt
+    assert volt_watt is not None
+    assert (volt_watt.v1_pu, volt_watt.v2_pu, volt_watt.p_min_pu) == (1.06, 1.10, 0.0)
     stored = config.model_dump(mode="json")
     assert stored["opf"] is None
     assert stored["pv"]["trip"] is None
+    assert stored["pv"]["volt_watt"] is None
     assert GenerationConfig.model_validate(stored) == config
 
 
@@ -429,6 +433,24 @@ def test_the_pv_trip_and_opf_labels_exclude_each_other() -> None:
         with_("opf", {}, with_("pv.trip", {})),
         "configuration",
         "pv.trip and opf cannot both be set",
+    )
+
+
+def test_the_pv_voltage_controls_and_opf_labels_exclude_each_other() -> None:
+    one_issue(
+        with_("opf", {}, with_("pv.reactive", {"mode": "volt_var"})),
+        "configuration",
+        "pv.reactive.mode volt_var and opf cannot both be set",
+    )
+    one_issue(
+        with_("opf", {}, with_("pv.volt_watt", {})),
+        "configuration",
+        "pv.volt_watt and opf cannot both be set",
+    )
+    one_issue(
+        with_("pv.reactive", {"mode": "volt_var", "v2_pu": 1.03}),
+        "pv.reactive",
+        "need v1_pu < v2_pu <= v3_pu < v4_pu",
     )
 
 
