@@ -10,7 +10,7 @@ import json
 import math
 import subprocess
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -687,7 +687,11 @@ def test_the_stored_tables_evaluate_as_opendss_does(stored: Stored) -> None:
         assert free.setpoints_ok == free.converged  # constant power: at its set-points
         assert free.inverter_excess_pu == ref.inverter_excess_pu
         assert free.control_bound_excess_pu == ref.control_bound_excess_pu
-        assert free.dispatch == ref.dispatch
+        # p_rel_l1 may be NaN: from Python 3.13 a dataclass's == compares field by field,
+        # without the identity check of a tuple comparison, so NaN != NaN
+        assert asdict(free.dispatch) == pytest.approx(
+            asdict(ref.dispatch), rel=0, abs=0, nan_ok=True
+        )
         if case == "diverging":
             assert not free.converged
             assert all(math.isnan(getattr(free, name)) for name in UNDEFINED)
