@@ -94,8 +94,8 @@ def test_opf_labels_of_catalog_networks(
         labelled[network] = labelled.get(network, 0) + 1
         e = ds.evaluate_opf(g, o.p_pu, o.q_pu)
         assert e.feasible, (network, e)
-        # the label back to rounding (measured <= 1e-12 W); the evaluator's objective gap (a replay
-        # at the stored float32 source voltage, ~7e-5 here) is its own: the costs are checked below
+        # the label back to rounding (measured <= 1e-12 W); the objective gap (7e-5 on one ieee123
+        # label) is the evaluator's, equal for spec.label_dispatch itself: costs are checked below
         assert max(e.dispatch.p_max_w, e.dispatch.q_max_var) <= 1e-9
         assert kcl_residual(g, o.v_pu, *g.opf_device_power()).backward() <= 1e-6
         ps = o.source_p_pu

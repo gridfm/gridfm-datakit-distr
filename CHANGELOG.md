@@ -12,15 +12,16 @@ All notable changes to this project are documented in this file. The format is b
 - Factor-graph view for machine learning, `views/factor_graph.py` (no schema change, nothing
   written to the dataset): `FactorGraphDataset` reads the scenarios of a task (`pf`, `opf`) and
   split (`make_splits`, `read_splits`) in batches, as conductor, power-delivery-element and
-  device nodes with `Y_state`, Yprims, source and set-points in per unit (`V_b = kv_base_ln`,
+  device nodes with `Y_state`, Yprims, source and set-points in per unit (`V_b = kv_base_ln · 1e3`,
   `S_b` the network's power base) and their edges. The arrays of each
   `(variant_id, state_id)` are shared and cached. It gives the PF voltages and OPF targets as
-  labels, a NumPy Kirchhoff residual (`kcl_residual`), and the exact inverse maps into
+  labels, a NumPy Kirchhoff residual (`kcl_residual`), and inverse maps, exact to round-off, into
   `evaluate_pf_scenario` (`denormalize_v`) and `evaluate_opf_scenario`
   (`denormalize_opf_dispatch`). `views/bus_graph.py` projects a network of phases a, b, c and
   n onto 4 x 4 bus blocks. `views/torch_graph.py` converts to PyTorch Geometric `HeteroData`,
   importing PyTorch only when a conversion runs: neither PyTorch nor PyG is a dependency.
-  `DatasetReader.model_at(variant_id, state_id)`. Manual page `docs/manual/factor_graph.md`.
+  `DatasetReader.model_at(variant_id, state_id)` gives the model at a network state by ids.
+  Manual page `docs/manual/factor_graph.md`.
 
 ## [2.2.0] - 2026-12-11
 

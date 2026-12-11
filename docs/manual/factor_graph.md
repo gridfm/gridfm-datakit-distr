@@ -130,7 +130,9 @@ where `s` is a branch's share of its device's power (its ZIP power at `|v_p - v_
 magnitudes of the currents that cancel at node `i`. Nodes whose gross current is below 1e-9 of the
 largest are left out, because a relative error there is round-off. The stored labels satisfy it
 to the precision of the stored set-points: backward error at most 2.5e-8 on IEEE 13, a CSIRO
-feeder, IEEE 123 and IEEE 8500. The residual can serve as a physics loss, or as a check of a
+feeder, IEEE 123 and IEEE 8500. A generator of the network's own files that the variants did not
+place has no row in `scenarios/der` and is read at zero power, so a scenario with one in service
+does not satisfy it. The residual can serve as a physics loss, or as a check of a
 prediction before it is scored.
 
 ```python
@@ -146,14 +148,15 @@ e = opf.evaluate_opf(h, p_pred_pu, q_pred_pu)  # evaluate_opf_scenario of OPFDis
 `denormalize_v(g, v_pu)` returns the complex SI voltages that `evaluate_pf_scenario` takes.
 `denormalize_opf_dispatch(g, p_pu, q_pu)` returns the `OPFDispatch` (W, var) that
 `evaluate_opf_scenario` takes. `evaluate_pf` and `evaluate_opf` combine them with the scenario's
-stored data. The labels go back to their stored values with errors of about 1e-16 per unit in
-voltage and at most 1e-12 W in dispatch.
+stored data. The labels go back to their stored values to float64 round-off, about 1e-16
+relative in voltage and in dispatch.
 
 The source voltage is stored in float32, and a stiff source amplifies its rounding.
 `source_power_pu(g, g.opf.v_pu)` and the objective it gives can therefore differ from the label's
-by up to about 1e-4 relative. `g.opf.source_p_pu` (`opf_meta.source_p_w`) gives the objective exactly.
-The objective gap of `evaluate_opf_scenario`, which replays the label at the stored source
-voltage, shows the same effect.
+by a relative error of order 1e-4. `g.opf.source_p_pu` (`opf_meta.source_p_w`) gives the objective exactly.
+`evaluate_opf_scenario` of a stored label can likewise show a small objective gap (7e-5
+relative on one IEEE 123 label), the same whether the dispatch comes through this view or from
+`OPFScenarioSpec.label_dispatch`.
 
 ## 6. Bus graph
 
