@@ -137,7 +137,7 @@ set `export-posseq`'s limits; the power-flow labels do not depend on them. Defau
 A local OpenDSS circuit, outside the catalog, that `include` selects by its id like a
 catalog network ([Networks](networks.md#custom-networks)): the recipe keys of a catalog
 network, and its licence and citation. Its row of `catalog/networks` has source `local` and
-the master file's SHA-256.
+the fingerprint of the master and the files it includes.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -145,7 +145,7 @@ the master file's SHA-256.
 | `networks.custom[].master` | string of at least 1 character | required | Path of the OpenDSS master file; a relative one is resolved against the config file's folder (the working directory for a mapping) and stored absolute. |
 | `networks.custom[].neutral` | one of `explicit`, `kron`, `mixed` or null | null | Expected neutral representation (check C6); null: any. |
 | `networks.custom[].extra_commands` | list of strings | `[]` | OpenDSS commands run right after the master. |
-| `networks.custom[].master_stop_before` | string or null | null | Compile only the lines of the master before this line (compared stripped, ignoring case); the cut is written next to the master. |
+| `networks.custom[].master_stop_before` | string or null | null | Compile only the lines of the master before this line (compared stripped, ignoring case); the cut is written to a temporary folder, not next to the master. |
 | `networks.custom[].base_loads` | one of `as_is`, `loadshape_coincident_peak` | `as_is` | `loadshape_coincident_peak`: each load's base kW and kvar from its loadshape, scaled to the network's coincident peak ([Networks](networks.md#how-a-network-is-prepared)). |
 | `networks.custom[].nominal_kv_ln` | mapping of number (kV, line to line) to number (kV) | `{}` | Nominal phase-to-neutral voltage (kV) of the buses of a voltage level, keyed by the level's line-to-line base (kV), where it differs from the base. |
 | `networks.custom[].load_level` | boolean | `true` | Whether its variants draw the load level `loads.variant_scale`. |

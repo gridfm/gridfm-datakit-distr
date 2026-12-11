@@ -147,7 +147,7 @@ class CustomNetwork(_Config):
     """A local OpenDSS circuit, outside the catalog, that `include` selects by its id like a
     catalog network ([Networks](networks.md#custom-networks)): the recipe keys of a catalog
     network, and its licence and citation. Its row of `catalog/networks` has source `local` and
-    the master file's SHA-256."""
+    the fingerprint of the master and the files it includes."""
 
     id: NetworkId = Field(
         description="Network id, unique and not a catalog network's; each name starts with a "
@@ -168,7 +168,7 @@ class CustomNetwork(_Config):
     master_stop_before: str | None = Field(
         default=None,
         description="Compile only the lines of the master before this line (compared stripped, "
-        "ignoring case); the cut is written next to the master.",
+        "ignoring case); the cut is written to a temporary folder, not next to the master.",
     )
     base_loads: Literal["as_is", "loadshape_coincident_peak"] = Field(
         default="as_is",
