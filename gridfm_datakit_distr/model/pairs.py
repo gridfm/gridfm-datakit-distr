@@ -9,7 +9,7 @@ from collections.abc import Collection
 import numpy as np
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
 
@@ -87,3 +87,18 @@ def pair_voltages(v: NDArray[np.complex128], pairs: NDArray[np.int64]) -> NDArra
     voltages ``v``, ``(n_nodes,)`` or ``(n_scenarios, n_nodes)``: pairs along the last axis."""
     p, q = pairs[:, 0], pairs[:, 1]
     return np.asarray(v[..., p] - np.where(q == GROUND, 0.0, v[..., np.maximum(q, 0)]))
+
+
+def unit_power(
+    model: ElectricalModel, element: Element, s0: complex, v: NDArray[np.complex128]
+) -> complex:
+    """The power (VA) a load or DER unit of setpoint ``s0`` draws at node voltages ``v``: ``s0``,
+    or a ZIP load's sum over its branches (:func:`unit_branches`) of its share at their
+    voltages."""
+    z = element.zip
+    branches = unit_branches(model, element) if z is not None else None
+    if z is None or branches is None:
+        return s0
+    dv = pair_voltages(v, np.array(branches, dtype=np.int64))
+    share = np.full(dv.size, s0 / dv.size, dtype=np.complex128)
+    return complex(zip_power(share, np.abs(dv) / z.v_rated_v, np.array(z.weights)).sum())

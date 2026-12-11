@@ -92,8 +92,11 @@ other network before any work (exit 2), naming the networks. No source dates its
 **Load model.** Every load draws constant P and Q (OpenDSS `model=1`, whatever its model in the
 source) between `networks.load_vminpu` and `load_vmaxpu` (0.6 and 1.5 pu): OpenDSS's default window is
 widened because outside it a load silently becomes a constant impedance (the scenario would then
-be `off_setpoint`). The stored setpoints therefore determine the voltages
-([Outputs](outputs.md#scenariosloads)).
+be `off_setpoint`). With `loads.zip` each customer is a ZIP load instead (OpenDSS `model=8`, same
+window): its setpoint `P0 + jQ0` is drawn as above, and it draws
+`(P0/n)(z_p r² + i_p r + p_p) + j(Q0/n)(z_q r² + i_q r + p_q)` per branch at `r = |V_branch| / V_0`,
+with weights drawn per variant ([Variants](variants.md#zip-loads)). The stored setpoints (and the
+ZIP weights) therefore determine the voltages ([Outputs](outputs.md#scenariosloads)).
 
 ## PV output
 
@@ -455,7 +458,7 @@ happens:
 
 | `pf_status` | Meaning | Voltages stored |
 |---|---|---|
-| `converged` | converged, and every load and generator delivers its setpoint within 1e-6 (relative) | yes |
+| `converged` | converged, and every load and generator delivers its setpoint within 1e-6 (relative); a ZIP load its ZIP power at its voltages | yes |
 | `off_setpoint` | converged, but `n_off_setpoint` loads or generators do not deliver their setpoint (for instance a load outside its voltage window) | no |
 | `not_converged` | no converged solution, or volt-var/volt-watt not settled; `pf_message` reports the load ramp if it was tried, or the loop | no |
 | `error` | an exception; `pf_message` holds its type and message | no |

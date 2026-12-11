@@ -393,8 +393,9 @@ def evaluate_opf_scenario(
     and loads as stored), solved by
     :func:`~gridfm_datakit_distr.validate.closed_loop.fixed_point` on the admittance of its
     network state and the stored source, then measured as :func:`evaluate_opf_dispatch` does.
-    The fixed point keeps every load and generator at constant power, so ``setpoints_ok`` is
-    True whenever it converges: OpenDSS's switch to constant impedance below ``vminpu`` has no
+    The fixed point keeps every generator and constant-power load at its power and a ZIP load
+    at its ZIP power at the voltage reached, so ``setpoints_ok`` is True whenever it converges:
+    OpenDSS's switch to constant impedance outside ``[vminpu, vmaxpu]`` has no
     counterpart here. ``model_at_state`` is the model at the scenario's network state
     (``DatasetReader.state_model``), required when the variant has tap-dependent elements;
     the variant's model by default. The source voltage is the scenario's, as stored (float32),

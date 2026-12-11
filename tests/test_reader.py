@@ -240,6 +240,28 @@ def test_a_dataset_of_another_major_schema_is_refused(dataset: Path, tmp_path: P
     assert "dataset of schema 1.0.0" in result.output
 
 
+def test_a_dataset_of_schema_2_0_0_reads(dataset: Path, tmp_path: Path) -> None:
+    """Schema 2.1.0 only adds nullable ZIP columns to ``variants/elements``: a 2.0.0 dataset,
+    without them, opens with every load at constant power and passes the closed loop."""
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    parts = sorted((copy / "variants" / "elements").rglob("*.parquet"))
+    assert parts
+    for part in parts:
+        pq.write_table(pq.read_table(part).drop_columns(list(schema.ZIP_COLUMNS)), part)
+    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    manifest["schema_version"] = "2.0.0"
+    (copy / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    reader = DatasetReader(copy)
+    meta = reader.meta.to_pylist()
+    ids = [r["scenario_id"] for r in meta if r["pf_status"] == "converged"]
+    assert len(ids) >= len(meta) // 2
+    for sc in reader.scenarios(ids):
+        assert sc.variant.zip == {}
+        assert all(e.zip is None for e in sc.variant.model.elements)
+        assert closed_loop(sc).max_dv_pu <= 1e-6
+
+
 def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:
     """No ids, or only ids without node results (failed power flows): no voltages, no error."""
     assert list(DatasetReader(dataset).scenarios([])) == []

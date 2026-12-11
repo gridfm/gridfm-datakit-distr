@@ -19,8 +19,9 @@ from gridfm_datakit_distr.model.classes import (
     PD_CLASSES,
     SOURCE_CLASSES,
 )
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.electrical import GROUND, ZIP, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import ground_admittance_of
+from gridfm_datakit_distr.model.units import load_v_rated
 from gridfm_datakit_distr.normalize.phases import PhaseError, conductor_labels
 
 log = logging.getLogger(__name__)
@@ -117,6 +118,31 @@ def _kv_bases(ctx: DssContext, names: list[str]) -> list[float]:
             api.Circuit.SetActiveBus(bus)
             by_bus[bus] = float(api.Bus.kVBase())
     return [by_bus[name.rpartition(".")[0]] for name in names]
+
+
+ZIP_MODEL = 8
+"""OpenDSS load model ``ZIPV``."""
+
+
+def load_zips(ctx: DssContext) -> dict[str, ZIP]:
+    """The :class:`ZIP` of every enabled load of model ``ZIPV`` (8), by lower-case full name:
+    its first six ``ZIPV`` and OpenDSS's ``VBase`` (:func:`load_v_rated`). A cut-off
+    (``ZIPV[7] > 0``) raises: the model has no counterpart for it."""
+    api = ctx.api
+    out = {}
+    with ctx.engine_call("Loads ZIPV"):
+        i = api.Loads.First()
+        while i > 0:
+            if int(api.Loads.Model()) == ZIP_MODEL:
+                name = f"load.{str(api.Loads.Name()).lower()}"
+                zipv = [float(x) for x in api.Loads.ZipV()]
+                if len(zipv) != 7 or zipv[6] != 0.0:
+                    raise ExtractionError(f"{name}: ZIPV {zipv} needs 7 values, cut-off 0")
+                kv, phases = float(api.Loads.kV()), int(api.Loads.Phases())
+                v_rated = load_v_rated(kv, phases, bool(api.Loads.IsDelta()))
+                out[name] = ZIP(v_rated, *zipv[:6])
+            i = api.Loads.Next()
+    return out
 
 
 def _terminals(raw: _Raw, index: dict[str, int]) -> list[list[int]]:
@@ -260,8 +286,9 @@ def extract_circuit(
     split-phase zones, :func:`conductor_labels`; LN base from
     ``Bus.kVBase``), elements from ``AllElementNames`` with terminal maps from ``NodeOrder``,
     Yprims of enabled PD elements, tap dependence (RegControl transformers, CapControl
-    capacitors), grounded neutrals (admittance to ground >= ``GROUNDING_MIN_S``, from the row
-    sums of the network admittance), source nodes (Vsource terminal 1). Controllers and
+    capacitors), the ZIP of the loads of model 8 (:func:`load_zips`), grounded neutrals
+    (admittance to ground >= ``GROUNDING_MIN_S``, from the row sums of the network admittance),
+    source nodes (Vsource terminal 1). Controllers and
     meters are skipped; disabled elements are left out (their terminal maps are not readable,
     see :func:`_raw_elements`); enabled elements of other classes raise
     :class:`UnsupportedElementError`.
@@ -288,6 +315,7 @@ def extract_circuit(
         raise ExtractionError(f"PD classification differs from the engine's PD lists: {diff[:10]}")
 
     controlled = _controlled(ctx)
+    zips = load_zips(ctx)
     lines = [r.name.lower() for r in kept if r.element_class in LINE_CLASSES]
     rated_codes = (
         _rated_linecodes(ctx)
@@ -320,6 +348,7 @@ def extract_circuit(
                 is_tap_dependent=raw.name.lower() in controlled,
                 rating_a=rating_a,
                 rating_va=rating_va,
+                zip=zips.get(raw.name.lower()),
             )
         )
         if element_class == "vsource":

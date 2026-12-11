@@ -7,7 +7,11 @@ generator delivers its setpoint:
     |S_delivered - S_set| <= rel_tol * max(|S_set|, 1 VA),   rel_tol = 1e-6,
 
 with ``S_delivered`` the sum of ``CktElement.Powers()`` over the element's conductors (consumed
-power; a generator's setpoint is minus its kW + j kvar). PV systems and storage units have no
+power; a generator's setpoint is minus its kW + j kvar). A load of model ``ZIPV`` (8) has the
+setpoint its own ``ZIPV`` gives at its solved terminal voltages (:func:`zip_setpoints`): within
+its voltage window OpenDSS follows that polynomial, outside it switches to an impedance (confirmed
+by experiment on every connection), which this check catches as for a constant-power load; a pure
+constant-impedance load is that impedance on both sides. PV systems and storage units have no
 single setpoint and are not checked.
 
 The delivered power lags the setpoint by about the last voltage update of the solver: measured
@@ -20,11 +24,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
-from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
+from gridfm_datakit_distr.model.electrical import zip_power
+from gridfm_datakit_distr.model.units import load_v_rated
 
 TOLERANCE_MARGIN = 100.0
 """``rel_tol`` must exceed the solver tolerance by this factor."""
+ZIP_MODEL = 8
+"""OpenDSS load model ``ZIPV``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +83,10 @@ def setpoint_report(ctx: DssContext, *, rel_tol: float = 1e-6) -> SetpointReport
     where = [(c, j) for c, (s, _) in enumerate((loads, generators)) for j in range(s.size)]
     if not where:
         return SetpointReport(n_checked=0, off=(), max_rel=0.0, worst="")
+    zips = np.flatnonzero(ctx.enabled_load_models() == ZIP_MODEL)
+    if zips.size:
+        loads = (loads[0].copy(), loads[1])
+        loads[0][zips] = zip_setpoints(ctx, zips.tolist())
     target = np.r_[loads[0], -generators[0]] * 1e3  # consumed VA
     delivered = np.r_[loads[1], generators[1]] * 1e3
     d = delivered - target  # hypot as Python's abs(complex); np.abs differs in the last bit
@@ -92,3 +105,27 @@ def setpoint_report(ctx: DssContext, *, rel_tol: float = 1e-6) -> SetpointReport
         max_rel=float(rel[k]),
         worst=names[where[k]],
     )
+
+
+def zip_setpoints(ctx: DssContext, places: list[int]) -> NDArray[np.complex128]:
+    """The power (kW + j kvar) that each enabled load at ``places`` (of
+    :meth:`DssContext.enabled_setpoints`'s order, model ``ZIPV``) takes by its ``ZIPV`` at its
+    solved terminal voltages: per branch, ``(kW + j kvar) / phases`` scaled as
+    :func:`~gridfm_datakit_distr.model.electrical.zip_power` at ``|V_branch| / VBase``. Branches
+    as OpenDSS forms them: phase ``i`` to the last conductor for a wye, to the next conductor for
+    a delta; ``VBase`` :func:`~gridfm_datakit_distr.model.units.load_v_rated`."""
+    api = ctx.api
+    out = np.empty(len(places), dtype=np.complex128)
+    for j, name in enumerate(ctx.enabled_names("Load", places)):
+        with ctx.engine_call(f"ZIPV of {name}"):
+            api.Loads.Name(name.split(".", 1)[1])  # also the active circuit element
+            zipv = np.asarray(api.Loads.ZipV(), dtype=np.float64)
+            kv, phases, delta = float(api.Loads.kV()), int(api.Loads.Phases()), api.Loads.IsDelta()
+            s0 = complex(api.Loads.kW(), api.Loads.kvar())
+            v = complex_from_interleaved(np.asarray(api.CktElement.Voltages(), dtype=np.float64))
+        k = np.arange(phases)
+        dv = v[k] - v[(k + 1) % v.size] if delta else v[k] - v[-1]
+        share = np.full(phases, s0 / phases, dtype=np.complex128)
+        r = np.abs(dv) / load_v_rated(kv, phases, delta)
+        out[j] = zip_power(share, r, zipv[:6]).sum()
+    return out

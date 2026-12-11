@@ -5,12 +5,12 @@ and its rooftop PV, wind and storage units are drawn once, then many [scenarios]
 Variant `k` of network `n` is stored as `n/v{k:04d}` with what was drawn
 ([Outputs §4](outputs.md#4-variant-level)). Keys: [`variants`](config.md#variants),
 [`pv`](config.md#pv), [`wind`](config.md#wind), [`storage`](config.md#storage),
-[`dg`](config.md#dg).
+[`dg`](config.md#dg), [`loads.zip`](config.md#loads).
 
 **Defaults.** 4 variants per network, each with every line length scaled by its own factor
 uniform in 0.9–1.1, 20 % of the movable single-phase customers moved to another phase, and PV at a
-share of the customers drawn uniformly in 0–0.8; no wind, no storage, no dispatchable generators and the
-source impedance as compiled. No feeder-wide length factor is drawn and no earth electrode is
+share of the customers drawn uniformly in 0–0.8; no wind, no storage, no dispatchable generators, every
+load at constant power (no ZIP) and the source impedance as compiled. No feeder-wide length factor is drawn and no earth electrode is
 added; earthing resistances and neutral impedances stay as in the source, and so does the
 topology. The source network itself is never a variant; this gives one variant equal to it:
 
@@ -40,6 +40,7 @@ fixes it).
 | Wind | `wind` | every customer | wind units: [below](#wind-turbines) |
 | Storage | `storage` | the customers with PV | storage units: [below](#storage) |
 | Dispatchable generators | `dg` | every 4th customer | not drawn: the same units in every variant, [below](#dispatchable-generators) |
+| ZIP loads | `loads.zip` | every customer | its voltage dependence: OpenDSS `model=8` with drawn ZIP weights, [below](#zip-loads) |
 | Topology | `variants.topology` | open switches with both ends energised (ties), closed switches and lines on a loop | ties closed and switches opened in pairs, lines and switches opened, every node kept fed: [below](#topology) |
 
 Not perturbed: switches' impedance (their state only with `variants.topology`), a grounding reactor that
@@ -240,6 +241,47 @@ places them in every variant of every network. What the paper does not fix is ou
   dataset card lists them, and `variants/variants.perturbation` holds `dg_kw` per load. A network
   with fewer than 4 loads gets no DG, with status `no_site`.
 
+## ZIP loads
+
+A `loads.zip` section (null by default: every load at constant power) makes each customer's power
+depend on its voltage; `loads.zip: {}` takes the defaults below.
+
+- **Model.** OpenDSS's ZIP load (`model=8`, `ZIPV`), per branch of the load (wye: each phase to
+  the last conductor, its neutral or ground; delta: each phase to the next; one branch between
+  two phases):
+
+    `P = (P0/n) (z_p r² + i_p r + p_p)`, `Q = (Q0/n) (z_q r² + i_q r + p_q)`, `r = |V_branch| / V_0`
+
+    with `P0 + jQ0` the scenario's setpoint (`scenarios/loads`), `n` the number of branches and
+    `V_0` OpenDSS's rated voltage of the load: `kV`·1000/√3 for a wye of two or three phases,
+    `kV`·1000 otherwise (delta, and every one-phase load: to neutral, to ground or between two
+    phases). At `r = 1` the load draws its setpoint whatever its weights.
+- **Checked against OpenDSS.** On wye loads on one phase to neutral and to ground, on two and
+  three phases with and without a neutral conductor, delta loads on one and three phases, with
+  pure Z, pure I, pure P and mixed weights at source voltages of 0.93, 1.0 and 1.08 pu, the
+  power OpenDSS delivers equalled the formula to its solution tolerance (largest relative
+  difference 5e-10). `tests/test_zip_loads.py` checks every connection of the catalog's loads,
+  the 120 V and 240 V loads of a split-phase service included, at 1.04 pu to 1e-8.
+- **Weights.** `z_p`, `i_p`, `z_q`, `i_q` are drawn per customer and variant, the active pair
+  from the stream `load_zip_p`, the reactive pair from `load_zip_q` (one child stream per weight,
+  so that fixing one does not shift the other); `p_p = 1 - z_p - i_p`, `p_q = 1 - z_q - i_q`.
+  The config refuses specs whose largest draws sum above 1 (`p` would be negative). **Default:**
+  each of the four uniform on [0, 0.5), so `p` lies in (0, 1]: a range that covers mostly
+  constant-power to mostly voltage-dependent customers for training data. It is not fitted to
+  measured load classes and no source is claimed for it; for a specific class set fixed weights
+  (`z_p: 1, i_p: 0` is a constant impedance).
+- **Voltage window.** Outside [`networks.load_vminpu`, `load_vmaxpu`] (0.6, 1.5 pu) OpenDSS draws
+  a ZIP load as a constant impedance, as any load. The set-point check compares each ZIP load's
+  delivered power with its ZIP power at its own voltages (relative tolerance 1e-6), so a scenario
+  that leaves the window is `off_setpoint` ([Scenarios](scenarios.md#power-flow-and-statuses));
+  a pure-Z load draws the same either way and passes.
+- **Record.** `variants/variants.perturbation` holds `load_zip` (per load: `[z_p, i_p, p_p, z_q,
+  i_q, p_q]`) only when `loads.zip` is set; `variants/elements` stores each load's weights and
+  `V_0` ([Outputs](outputs.md#variantselementspart-parquet)). The edit
+  `Edit Load.<name> model=8 zipv=[…]` follows the phase moves in the edit script; the load
+  normalisation runs before the script, so it does not undo it. The read-back check compares the
+  weights extracted from OpenDSS with the drawn ones, exactly.
+
 ## Source impedance
 
 The catalog's sources are Thevenin equivalents of the upstream grid, some of them almost ideal (the
@@ -306,8 +348,8 @@ leaves a phase fed through the capacitor only).
    OpenDSS edit script. After compiling it, every line's Yprim must match the drawn perturbation
    within 1e-12 (relative), as must the source admittance against the compiled one divided by
    the drawn factor and each added electrode's Yprim against its drawn resistance (from its
-   neutral node to ground), and the earthing resistances, load connections, PV and storage units
-   and dispatchable generators must be exactly as drawn; a switched element must be in its drawn
+   neutral node to ground), and the earthing resistances, load connections, ZIP weights, PV and
+   storage units and dispatchable generators must be exactly as drawn; a switched element must be in its drawn
    state (a line the topology opens is read back instead of its Yprim), and every node the base
    case feeds must still be fed. A mismatch is a bug: the variant's units fail with `VariantError`; it is never
    redrawn.

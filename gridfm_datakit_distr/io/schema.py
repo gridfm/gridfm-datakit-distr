@@ -12,7 +12,7 @@ import pyarrow as pa
 
 from gridfm_datakit_distr.io import datakit_columns as datakit
 
-SCHEMA_VERSION = "2.0.0"
+SCHEMA_VERSION = "2.1.0"
 
 
 def _required(name: str, type_: pa.DataType) -> pa.Field[Any]:
@@ -60,8 +60,20 @@ ELEMENTS = pa.schema(
         _required("is_tap_dependent", pa.bool_()),
         _nullable("rating_a", pa.float32()),
         _nullable("rating_va", pa.float32()),
+        _nullable("load_v_rated_v", pa.float64()),
+        _nullable("zip_zp", pa.float64()),
+        _nullable("zip_ip", pa.float64()),
+        _nullable("zip_pp", pa.float64()),
+        _nullable("zip_zq", pa.float64()),
+        _nullable("zip_iq", pa.float64()),
+        _nullable("zip_pq", pa.float64()),
     ]
 )
+"""``variants/elements``: one row per element. ``load_v_rated_v`` and ``zip_*`` are a ZIP load's
+rated branch voltage (V) and OpenDSS ``ZIPV`` weights (``z + i + p = 1`` for P and for Q), null
+for every other element (constant power); added in 2.1.0."""
+ZIP_COLUMNS = ("load_v_rated_v", "zip_zp", "zip_ip", "zip_pp", "zip_zq", "zip_iq", "zip_pq")
+"""The columns of ``variants/elements`` that schema 2.0.0 did not have (null when absent)."""
 
 ELEMENT_TERMINALS = pa.schema(
     [

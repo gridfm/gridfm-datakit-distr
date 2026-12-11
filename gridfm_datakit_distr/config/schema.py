@@ -248,6 +248,43 @@ class Networks(_Config):
 # ---------------------------------------------------------------------------------- loads
 
 
+class LoadZIP(_Config):
+    """Voltage-dependent customers: each one's `P` and `Q` mix constant impedance (`z`), constant
+    current (`i`) and constant power (`p = 1 - z - i`), `P = P0 (z_p r^2 + i_p r + p_p)`,
+    `Q = Q0 (z_q r^2 + i_q r + p_q)`, `r` the voltage across each of its branches over the rated
+    one and `P0 + j Q0` the scenario's setpoint (OpenDSS `model=8`). The four weights are drawn
+    per customer and variant, each from its own stream; every draw must leave `p_p, p_q >= 0`
+    ([Variants](variants.md#zip-loads)). The defaults spread each `z` and `i` over [0, 0.5): a
+    range for training data, not a fitted load class."""
+
+    z_p: FractionSpec = Field(
+        default=Uniform(0.0, 0.5), description="Constant-impedance share of `P`."
+    )
+    i_p: FractionSpec = Field(
+        default=Uniform(0.0, 0.5), description="Constant-current share of `P`."
+    )
+    z_q: FractionSpec = Field(
+        default=Uniform(0.0, 0.5), description="Constant-impedance share of `Q`."
+    )
+    i_q: FractionSpec = Field(
+        default=Uniform(0.0, 0.5), description="Constant-current share of `Q`."
+    )
+
+    @model_validator(mode="after")
+    def _shares(self) -> LoadZIP:
+        for x, z, i in (("p", self.z_p, self.i_p), ("q", self.z_q, self.i_q)):
+            top = z.support()[1] + i.support()[1]
+            if top > 1.0:
+                raise ValueError(
+                    f"z_{x} + i_{x} reaches {top:g}: their largest draws must sum to at most 1, "
+                    f"so that p_{x} = 1 - z_{x} - i_{x} >= 0"
+                )
+        return self
+
+
+_ZIP = "Voltage-dependent (ZIP) customers; null: constant power, `{}`: the defaults."
+
+
 class SyntheticLoads(_Config):
     """`P = L · g · m · P_nominal`, lagging `Q = P · tan(acos(pf))`
     ([Scenarios](scenarios.md#loads))."""
@@ -271,6 +308,7 @@ class SyntheticLoads(_Config):
         default=Uniform(0.9, 0.99),
         description="Power factor `pf`, drawn per customer and scenario.",
     )
+    zip: LoadZIP | None = Field(default=None, description=_ZIP)
 
 
 class LoadshapeLoads(_Config):
@@ -283,6 +321,7 @@ class LoadshapeLoads(_Config):
         description="`true`: one profile time per scenario, also the PV hour; `false`: one per "
         "customer, the PV hour drawn on its own.",
     )
+    zip: LoadZIP | None = Field(default=None, description=_ZIP)
 
 
 Loads = Annotated[

@@ -19,7 +19,9 @@ unit is fixed at its set-point: a load of minus its power. Constraints:
   weakly held common-mode voltage meets the tolerance too;
 - each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
   wye, delta, one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
-  constant power (a storage unit's: minus its set-point), the control's ``p + jq``;
+  constant power (a storage unit's: minus its set-point), the control's ``p + jq``; a ZIP load's
+  (``Element.zip``) ``(P f_p(u) + jQ f_q(u)) / n_branches`` with ``f(u) = z u^2 + i u + p`` at
+  ``u = |V_i - V_j| / V_0``, its share ``(P + jQ) / n_branches`` a parameter;
 - PV and wind units (inverters): ``0 <= p <= p_avail``, ``p^2 + q^2 <= s_rated^2``,
   ``|q| <= q_max`` (the unit's reactive limit);
 - DG: ``0 <= p <= p_max`` and ``0 <= q <= p_max``, box bounds without a rating circle (Geth,
@@ -38,12 +40,13 @@ Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units, the 
 DG (:class:`Costs`),
 ``p_k`` the active power element ``k`` delivers; the source's is that of its ideal voltages,
 ``Re sum E conj(Y_s (E - V_s))``. The model is built once per network state; the source voltage
-and the costs are CasADi parameters, the loads, PV limits and ratings enter as the bounds of the
-call, so each scenario is one Ipopt solve from a flat start. ``E`` is the scenario's
-(:func:`~gridfm_datakit_distr.model.source.scenario_e`): ``v_pu e + w n``, ``e`` the ideal
-voltages at 1 pu, ``n`` their negative sequence and ``w = v_pu u2 exp(j angle)``, so its
-parameters are ``v_pu`` and the real and imaginary parts of ``w`` (exact zeros for a balanced
-source, which then gives the problem it gave before the negative sequence existed). The NLP is
+and the costs are CasADi parameters, the loads (a ZIP load's: parameters too), PV limits and
+ratings enter as the bounds of the call, so each scenario is one Ipopt solve from a flat start.
+``E`` is the scenario's (:func:`~gridfm_datakit_distr.model.source.scenario_e`):
+``v_pu e + w n``, ``e`` the ideal voltages at 1 pu, ``n`` their negative sequence and
+``w = v_pu u2 exp(j angle)``, so its parameters are ``v_pu`` and the real and imaginary parts of
+``w`` (exact zeros for a balanced source, which then gives the problem it gave before the
+negative sequence existed). The NLP is
 scaled to per unit on each node's base voltage and a power base (:func:`power_base`); inputs and
 results are SI.
 
@@ -53,7 +56,7 @@ Requires the ``opf`` extra (CasADi).
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,7 +65,7 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import capacitive_zones
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, negative_sequence
@@ -250,6 +253,7 @@ class OPFProblem:
         """Storage generators by name, fixed injections: the order of the variant's units."""
         self._n_customers = len(loads)
         loads = loads + bess  # a storage unit is a load of minus its set-point
+        self._vb = model.base_v()
         self._n_pv = len(pvs)
         self._n_inv = len(pvs) + len(winds)
         """Controls with an inverter rating: the PV and wind units, first."""
@@ -262,7 +266,13 @@ class OPFProblem:
         self._load_share = _shares(lb, nl)  # (branches, loads): 1 / n_branches
         # Per unit on each node's own base voltage and s_base: Y_pu = D Y D / s_base, D the
         # diagonal of the bases; a device's current is per unit of its first node's base.
-        self._vb = model.base_v()
+        zips = [(k, loads[j].zip) for k, (_, _, j) in enumerate(lb.tolist()) if loads[j].zip]
+        self._zip = np.array([k for k, _ in zips], dtype=np.int64)
+        """The load branches of ZIP loads (none: the NLP of constant powers alone)."""
+        a = lb[self._zip, 0]
+        self._zip_scale = self._vb[a] / np.array([z.v_rated_v for _, z in zips], dtype=np.float64)
+        """``u`` per unit of the branch's per-unit voltage: its first node's base over ``V_0``."""
+        self._zip_w = np.array([z.weights for _, z in zips], dtype=np.float64).reshape(-1, 6)
         self._grounded = ideal_grounds(model)
         return _shares(gb, ng)
 
@@ -296,8 +306,9 @@ class OPFProblem:
         # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
         # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
         nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng
+        nz = self._zip.size
         x = ca.SX.sym("x", nx)
-        par = ca.SX.sym("p", 3 + 2 * (1 + ng))
+        par = ca.SX.sym("p", 3 + 2 * (1 + ng) + 2 * nz)
         vr, vi = x[:n], x[n : 2 * n]
         o = 2 * n
         lr, li = x[o : o + nlb], x[o + nlb : o + 2 * nlb]
@@ -322,8 +333,17 @@ class OPFProblem:
         c1, c2 = par[3 : 4 + ng], par[4 + ng : 5 + 2 * ng]
         f = ca.dot(c1, p_k) + ca.dot(c2, p_k**2)
         phases = [row for xf in rated for row in _phase_loadings2(xf, vb, vr, vi)]
+        p_l, q_l = ulr * lr + uli * li, uli * lr - ulr * li  # load branch P, Q
+        if nz:  # minus a ZIP branch's f_p(u) P_0, f_q(u) Q_0: rows of 0 (parameters P_0, Q_0)
+            k = self._zip.tolist()
+            u2 = (ulr[k] ** 2 + uli[k] ** 2) * ca.DM(self._zip_scale**2)
+            u = ca.sqrt(u2)
+            w = [ca.DM(col) for col in self._zip_w.T]
+            o = 5 + 2 * ng
+            p_l[k] = p_l[k] - par[o : o + nz] * (w[0] * u2 + w[1] * u + w[2])
+            q_l[k] = q_l[k] - par[o + nz : o + 2 * nz] * (w[3] * u2 + w[4] * u + w[5])
         h = ca.vertcat(
-            ulr * lr + uli * li, uli * lr - ulr * li,  # load branch P, Q
+            p_l, q_l,  # load branch P, Q
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
             dvr**2 + dvi**2,  # |V_p - V_n|^2
@@ -429,18 +449,32 @@ class OPFProblem:
         source_u2_angle_rad: float | None,
         c1: FloatArray,
         c2: FloatArray,
+        zip_pu: ArrayLike = (),
     ) -> FloatArray:
         """The NLP's parameter vector: ``v_pu``, the real and imaginary parts of ``w = v_pu u2
-        exp(j angle)``, then ``c1`` and ``c2`` (``c2`` already scaled by the power base)."""
+        exp(j angle)``, then ``c1`` and ``c2`` (``c2`` already scaled by the power base), then
+        the real and imaginary parts of ``zip_pu``, each ZIP load branch's share of its setpoint
+        (per unit of the power base; one per ZIP branch)."""
         if source_u2 != 0.0 and not self._three_phase:
             raise ValueError("a negative sequence needs a three-phase source")
         w = source_v_pu * source_u2 * np.exp(1j * (source_u2_angle_rad or 0.0))
-        return np.asarray(np.r_[source_v_pu, w.real, w.imag, c1, c2], dtype=np.float64)
+        z = np.asarray(zip_pu, dtype=np.complex128).ravel()
+        if z.size != self._zip.size:
+            raise ValueError(f"zip_pu: expected {self._zip.size} values, got {z.size}")
+        return np.asarray(np.r_[source_v_pu, w.real, w.imag, c1, c2, z.real, z.imag], np.float64)
+
+    def _zip_powers(self, share: NDArray[np.complex128], dv: NDArray[np.complex128]) -> None:
+        """The load branches' shares ``share`` at their per-unit voltages ``dv``, in place: a ZIP
+        branch's at ``u``, as its rows (:meth:`_device_rows`)."""
+        k = self._zip
+        share[k] = zip_power(share[k], np.abs(dv[k]) * self._zip_scale, self._zip_w)
 
     def _start_from(self, start: PowerFlowStart, load_pu: NDArray[np.complex128]) -> FloatArray:
         """The NLP's variables at a power-flow solution, per unit as the problem scales them."""
         v = start.v / self._vb
-        il = _branch_currents(v, self._vb, self._lb, load_pu)
+        il = _branch_currents(
+            v, self._vb, self._lb, load_pu, self._zip_powers if self._zip.size else None
+        )
         p = np.r_[np.asarray(start.pv_p_w), np.asarray(start.wind_p_w), np.asarray(start.dg_p_w)]
         q = np.r_[
             np.asarray(start.pv_q_var), np.asarray(start.wind_q_var), np.asarray(start.dg_q_var)
@@ -504,6 +538,8 @@ class OPFProblem:
         c1, c2 = _vector(costs.c1, 1 + ng, "c1"), _vector(costs.c2, 1 + ng, "c2") * s
         free = np.full(2 * n + 2 * self._nlb + 2 * self._ngb, np.inf)
         plb, qlb = self._load_share @ pl, self._load_share @ ql
+        zip_pu = plb[self._zip] + 1j * qlb[self._zip]
+        plb[self._zip] = qlb[self._zip] = 0.0  # a ZIP branch's row: its power minus f(u) P_0
         lo, hi = self._vpn2
         zeros = np.zeros(2 * n - 2 * self._grounded.size)
         pv_rows = np.zeros(2 * self._ngb)
@@ -521,7 +557,7 @@ class OPFProblem:
             x0 = self._start_from(start, pl + 1j * ql)
         tied = np.r_[self._grounded, n + self._grounded]
         x0[tied] = bounds["lbx"][tied] = bounds["ubx"][tied] = 0.0  # V = 0 at an ideal ground
-        par = self.parameters(source_v_pu, source_u2, source_u2_angle_rad, c1, c2)
+        par = self.parameters(source_v_pu, source_u2, source_u2_angle_rad, c1, c2, zip_pu)
         t0 = time.perf_counter()
         sol = self._solver(x0=x0, p=par, **bounds)
         t_solve = time.perf_counter() - t0
@@ -587,10 +623,15 @@ def power_base(load_va: ArrayLike) -> float:
 
 
 def _branch_currents(
-    v: NDArray[np.complex128], vb: FloatArray, branches: NDArray[np.int64], power: ArrayLike
+    v: NDArray[np.complex128],
+    vb: FloatArray,
+    branches: NDArray[np.int64],
+    power: ArrayLike,
+    at_voltage: Callable[[NDArray[np.complex128], NDArray[np.complex128]], None] | None = None,
 ) -> NDArray[np.complex128]:
     """Per-unit branch currents at per-unit node voltages ``v`` for devices of per-unit powers
-    ``power`` (an equal share per branch), as the NLP defines them."""
+    ``power`` (an equal share per branch), as the NLP defines them; ``at_voltage(share, dv)``
+    turns the shares into the powers at the branch voltages ``dv`` in place (ZIP loads)."""
     s = np.asarray(power, dtype=np.complex128)
     owner = branches[:, 2]
     counts = np.bincount(owner, minlength=s.size)
@@ -598,7 +639,10 @@ def _branch_currents(
     ground = b == GROUND
     vb_b = np.where(ground, 1.0, vb[np.maximum(b, 0)])
     dv = v[a] - np.where(ground, 0.0, vb_b / vb[a] * v[np.maximum(b, 0)])
-    return np.asarray(np.conj(s[owner] / counts[owner] / dv), dtype=np.complex128)
+    share = s[owner] / counts[owner]
+    if at_voltage is not None:
+        at_voltage(share, dv)
+    return np.asarray(np.conj(share / dv), dtype=np.complex128)
 
 
 def _branches(model: ElectricalModel, devices: list[Element]) -> NDArray[np.int64]:

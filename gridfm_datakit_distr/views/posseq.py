@@ -54,6 +54,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.pairs import unit_power
 from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.model.units import ALPHA, PHASES, SQRT3, wrap_deg
 from gridfm_datakit_distr.views.stored import PosSeqSettings, StoredScenario, StoredVariant
@@ -511,8 +512,9 @@ class PosSeqView:
 
         At every bus but the source the demand is minus the power into the realised elements
         (what they deliver into the bus: power balance of the bus). At the source it is the power
-        into the other PD elements plus the setpoints of the customers and DER units there; any
-        other power-conversion element at the source bus is refused.
+        into the other PD elements plus the setpoints of the customers and DER units there (a ZIP
+        load's power at its voltages); any other power-conversion element at the source bus is
+        refused.
         """
         source, bb = self.source, self.backbone
         model, plan = source.model, source.plan
@@ -637,8 +639,11 @@ class PosSeqView:
         full = np.asarray(self._demand @ s_rows, dtype=np.complex128)
         d = np.zeros_like(full)
         d[self._loaded] = full[self._loaded]
-        for j in self._source_customers:
-            d[0] += outcome.load_p_w[j] + 1j * outcome.load_q_var[j]
+        model = self.source.model
+        for j in self._source_customers:  # a ZIP load's at its voltages
+            s0 = complex(outcome.load_p_w[j], outcome.load_q_var[j])
+            load = self._by_name[self.source.customer_elements[j]]
+            d[0] += unit_power(model, load, s0, outcome.v)
         if outcome.der_p_w is not None and outcome.der_q_var is not None:
             for j in self._source_der:
                 d[0] -= outcome.der_p_w[j] + 1j * outcome.der_q_var[j]

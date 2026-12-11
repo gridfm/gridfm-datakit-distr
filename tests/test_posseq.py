@@ -92,7 +92,7 @@ def runner_of(
     result = generate_variant(
         net,
         targets,
-        VariantSpec(cfg.variants, pv=cfg.pv),
+        VariantSpec(cfg.variants, pv=cfg.pv, load_zip=cfg.loads.zip),
         5,
         0,
         options=options,

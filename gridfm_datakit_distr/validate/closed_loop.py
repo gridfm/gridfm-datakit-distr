@@ -2,11 +2,12 @@
 
 The network is ``A V = Y_s E + I(V)`` with ``A = Y_state + Y_s`` (the source admittance embedded at
 its nodes), ``E`` the scenario's ideal source voltages (``ScenarioData.source_e``) and ``I(V)`` the
-currents the constant-power loads and DER inject: each branch ``(a, b)`` of a unit draws
+currents the loads and DER inject: each branch ``(a, b)`` of a unit draws
 ``i = conj(s / (V_a - V_b))`` out of ``a`` and into ``b``, ``s`` an equal share of the unit's
-power. :func:`fixed_point` iterates
-``V ← A⁻¹ (Y_s E + I(V))`` (the Z-bus method) from the no-load voltage. Errors are per unit of
-each node's line-to-neutral base. Engine-free, like the reader.
+power; for a ZIP load (``VariantData.zip``) that share at the branch's voltage ratio
+``r = |V_a - V_b| / V_0`` (:func:`~gridfm_datakit_distr.model.electrical.zip_power`).
+:func:`fixed_point` iterates ``V ← A⁻¹ (Y_s E + I(V))`` (the Z-bus method) from the no-load
+voltage. Errors are per unit of each node's line-to-neutral base. Engine-free, like the reader.
 
 With volt-var or volt-watt (``pv.reactive.mode: volt_var``, ``pv.volt_watt``) the stored PV
 setpoints are those the units' curves give at the stored voltages: :func:`droop_check` measures
@@ -28,7 +29,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, UniformReactive
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, read_table
-from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.electrical import GROUND, zip_power
 from gridfm_datakit_distr.model.ids import network_key, split_scenario_id
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.scenarios.der import (
@@ -82,18 +83,28 @@ class _System:
         )
         self.rhs = np.zeros(n, dtype=np.complex128)
         self.rhs[var.source_nodes] = var.y_s @ e
-        a, b, s, owner = [], [], [], []
+        a: list[int] = []
+        b, s, owner = [], [], []
+        zips: list[tuple[int, float, tuple[float, ...]]] = []  # branch, V_0, weights
         for idx, power in sc.s_drawn.items():
             br = var.branches[idx]
+            z = var.zip.get(idx)
             for x, y in br:
+                if z is not None:
+                    zips.append((len(a), z.v_rated_v, z.weights))
                 a.append(x)
                 b.append(y)
                 s.append(power / len(br))
                 owner.append(idx)
         self.a, self.b = np.array(a, dtype=np.int64), np.array(b, dtype=np.int64)
         self.s = np.array(s, dtype=np.complex128)
+        """Each branch's power share at its rated voltage (a ZIP load's) or its constant one."""
         self.owner = np.array(owner, dtype=np.int64)
         """Element index of each branch."""
+        self.zip = np.array([k for k, _, _ in zips], dtype=np.int64)
+        """The branches of ZIP loads, their rated voltages (V) and weights."""
+        self.zip_v0 = np.array([v0 for _, v0, _ in zips], dtype=np.float64)
+        self.zip_w = np.array([w for _, _, w in zips], dtype=np.float64).reshape(-1, 6)
         self.n = n
         self.scenario_id, self.names = sc.scenario_id, [m.opendss_node for m in var.model.nodes]
 
@@ -108,7 +119,12 @@ class _System:
             raise ValueError(f"scenario {self.scenario_id}: a unit draws power with no voltage "
                              f"across it ({self.names[int(self.a[k])]} to {b})")  # fmt: skip
         idle = self.s == 0  # no current, whatever the voltage across: no 0/0
-        i = np.conj(self.s / np.where(idle, 1.0, dv))
+        s = self.s
+        if self.zip.size:
+            s = s.copy()
+            z = self.zip
+            s[z] = zip_power(s[z], np.abs(dv[z]) / self.zip_v0, self.zip_w)
+        i = np.conj(s / np.where(idle, 1.0, dv))
         out = np.zeros(self.n, dtype=np.complex128)
         np.subtract.at(out, self.a, i)
         np.add.at(out, self.b[~grounded], i[~grounded])

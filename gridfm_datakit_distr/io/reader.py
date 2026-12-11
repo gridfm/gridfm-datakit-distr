@@ -1,7 +1,8 @@
 """Reference loader: a dataset's tables as the arrays of a power flow, without OpenDSS.
 
 Per variant (:class:`VariantData`): the model rebuilt from its tables, the source (ideal voltages
-behind an admittance) and, for every load and DER element, the branches it draws its power through.
+behind an admittance) and, for every load and DER element, the branches it draws its power through
+(and a ZIP load's voltage dependence).
 Per scenario (:class:`ScenarioData`): the network admittance of its state, ``Y_state``, assembled
 from the Yprims of the variant and of the state (:meth:`DatasetReader.state_model`), the source
 voltage, the setpoints and the stored node voltages; and its OPF label (:class:`OPFData`).
@@ -12,7 +13,7 @@ Nothing here imports the engine (a test checks it).
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,7 @@ from gridfm_datakit_distr.io.model_parquet import (
 )
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.cache import BoundedCache
-from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.electrical import ZIP, ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import unit_branches
@@ -83,6 +84,9 @@ class VariantData:
     branches: dict[int, list[tuple[int, int]]]
     """Per load or generator element: the node pairs it draws its power through, an equal share
     each (second node may be ground, -1)."""
+    zip: dict[int, ZIP] = field(default_factory=dict)
+    """Per ZIP load element: its voltage dependence (``variants/elements``); a unit not listed
+    draws constant power."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -101,7 +105,8 @@ class ScenarioData:
     (:meth:`~gridfm_datakit_distr.model.electrical.ElectricalModel.ybus`); None without a
     state."""
     s_drawn: dict[int, complex]
-    """Per load or DER element: the complex power it draws at its setpoint (VA; DER negative)."""
+    """Per load or DER element: the complex power it draws at its setpoint (VA; DER negative); a
+    ZIP load's at its rated voltage (:attr:`VariantData.zip`)."""
     v: NDArray[np.complex128] | None
     """Stored node voltages (V); None if the scenario has no power-flow label."""
 
@@ -363,6 +368,7 @@ class DatasetReader:
             y_s=source.y_s,
             e_v=source.e_v,
             branches=branches,
+            zip={e.idx: e.zip for e in model.elements if e.idx in branches and e.zip is not None},
         )
 
     def _y_state(self, variant: VariantData, state_id: str) -> sp.csr_matrix:

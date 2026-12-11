@@ -22,7 +22,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.electrical import (
+    ZIP,
+    ComplexMatrix,
+    ElectricalModel,
+    Element,
+    Node,
+)
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.ids import split_variant_id
 from gridfm_datakit_distr.model.source import Source, vsource_of
@@ -58,6 +64,7 @@ def _nodes_table(model: ElectricalModel) -> pa.Table:
 
 def _elements_table(model: ElectricalModel) -> pa.Table:
     els = model.elements
+    zips = [(e.zip.v_rated_v, *e.zip.weights) if e.zip else (None,) * 7 for e in els]
     return pa.table(
         {
             "variant_id": [model.variant_id] * len(els),
@@ -71,6 +78,7 @@ def _elements_table(model: ElectricalModel) -> pa.Table:
             "is_tap_dependent": [e.is_tap_dependent for e in els],
             "rating_a": [e.rating_a for e in els],
             "rating_va": [e.rating_va for e in els],
+            **{c: [z[k] for z in zips] for k, c in enumerate(schema.ZIP_COLUMNS)},
         },
         schema=schema.ELEMENTS,
     )
@@ -177,7 +185,9 @@ def from_tables(
     """Rebuild the model of ``variant_id`` (and ``state_id`` for tap-dependent Yprims; a state
     without stored rows is an error unless all its tap-dependent Yprims can be zero). ``tables``
     holds the variant-level tables (:func:`variant_level_tables`) and optionally
-    ``states/yprim_state``; other tables are ignored."""
+    ``states/yprim_state``; other tables are ignored. ``variants/elements`` of schema 2.0.0, without
+    the ZIP columns, reads as constant power (:func:`with_zip_columns`)."""
+    tables = {**tables, ELEMENTS: with_zip_columns(tables[ELEMENTS])}
     for name in (NODES, ELEMENTS, TERMINALS, YPRIM):
         schema.check_schema(tables[name], schema.TABLES[name], name)
     nodes_t = _select(tables[NODES], "variant_id", variant_id).sort_by("node_idx")
@@ -231,6 +241,7 @@ def from_tables(
             is_tap_dependent=r["is_tap_dependent"],
             rating_a=r["rating_a"],
             rating_va=r["rating_va"],
+            zip=None if r["zip_zp"] is None else ZIP(*(r[c] for c in schema.ZIP_COLUMNS)),
         )
         for r in rows
     ]
@@ -244,6 +255,18 @@ def from_tables(
         raise ValueError("state-level Yprims given without a state_id")
     state = _select(_select(tables[YPRIM_STATE], "state_id", state_id), "variant_id", variant_id)
     return with_state_yprims(base, state, state_id)
+
+
+def with_zip_columns(elements: pa.Table) -> pa.Table:
+    """``variants/elements`` with null ZIP columns (constant power) where it has none (schema
+    2.0.0); as given otherwise."""
+    if any(c in elements.column_names for c in schema.ZIP_COLUMNS):
+        return elements
+    for c in schema.ZIP_COLUMNS:
+        elements = elements.append_column(
+            schema.ELEMENTS.field(c), pa.nulls(elements.num_rows, pa.float64())
+        )
+    return elements
 
 
 def with_state_yprims(

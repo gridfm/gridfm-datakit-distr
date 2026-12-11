@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.0.0` · Status: frozen for v2.0. Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.1.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns of `variants/elements`; a reader of 2.1.0 reads 2.0.0 datasets, their loads at constant power. Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 This document is the contract between the generator and its consumers (models, baselines, benchmark users).
 
@@ -123,7 +123,7 @@ or `rating` bounds active). `--plots` adds PNG figures.
 | `network_id` | string | |
 | `variant_idx` | int32 | |
 | `seed` | uint64 | 64-bit fingerprint of the variant's seed sequence (`generate_state(1, uint64)`); draws come from the sequence fixed by `settings.seed`, the network's id (two 32-bit words of its SHA-256) and the variant index, so a network's variants and scenarios do not depend on the other networks of the dataset |
-| `perturbation` | string (JSON) | sampled parameters (line length scales, grounding resistances, phase reallocations, PV units `pv_kwp`, wind units `wind_kw` (kW) and `wind_penetration`, with `wind_power_factor`, `wind_reactive_fraction` and `wind_reactive_threshold` when drawn, [Variants](variants.md#wind-turbines), storage units `storage_kw` (kW) and `storage_share`, dispatchable generators `dg_kw` (kW, the network's capacity, not drawn), `source_impedance_scale`, the factor on the source's impedance, absent when not drawn, [Variants](variants.md#source-impedance); `variant_scale`, the load level `L` that multiplies every nominal load of the variant, absent when not drawn (`L = 1`: `variant_scale: 1`, a loadshape provider, or a network with catalog `load_level: false`, [Networks](networks.md#load-level)), [Scenarios](scenarios.md#loads); with `pv.trip`, `pv_trip`: `{ov_pu, uv_pu}`, the over- and under-voltage trip thresholds of all the variant's PV units, pu of the nominal voltage, [Scenarios](scenarios.md#pv-voltage-trip), …) |
+| `perturbation` | string (JSON) | sampled parameters (line length scales, grounding resistances, phase reallocations, PV units `pv_kwp`, wind units `wind_kw` (kW) and `wind_penetration`, with `wind_power_factor`, `wind_reactive_fraction` and `wind_reactive_threshold` when drawn, [Variants](variants.md#wind-turbines), storage units `storage_kw` (kW) and `storage_share`, with `loads.zip` `load_zip`, per load `[z_p, i_p, p_p, z_q, i_q, p_q]`, [Variants](variants.md#zip-loads), dispatchable generators `dg_kw` (kW, the network's capacity, not drawn), `source_impedance_scale`, the factor on the source's impedance, absent when not drawn, [Variants](variants.md#source-impedance); `variant_scale`, the load level `L` that multiplies every nominal load of the variant, absent when not drawn (`L = 1`: `variant_scale: 1`, a loadshape provider, or a network with catalog `load_level: false`, [Networks](networks.md#load-level)), [Scenarios](scenarios.md#loads); with `pv.trip`, `pv_trip`: `{ov_pu, uv_pu}`, the over- and under-voltage trip thresholds of all the variant's PV units, pu of the nominal voltage, [Scenarios](scenarios.md#pv-voltage-trip), …) |
 | `perturbation_script_sha1` | string | hash of the OpenDSS edit script that realises the variant |
 | `n_nodes`, `n_elements` | int32 | |
 | `source_element_idx` | int32 | the voltage source (Vsource) element |
@@ -188,6 +188,13 @@ and 123, a zone tied to ground only by cable capacitance on IEEE 37).
 | `is_tap_dependent` | bool | Yprim depends on the network state (transformers with tap control, switched capacitors) |
 | `rating_a` | float32, nullable | normal ampacity per conductor (lines, switches), as the source declares it (on the line, its linecode or its wires); null where the source declares none (OpenDSS would assume 400 A) |
 | `rating_va` | float32, nullable | apparent-power rating (transformers) |
+| `load_v_rated_v` | float64, nullable | ZIP load (OpenDSS `model=8`, [Variants](variants.md#zip-loads)): its rated voltage `V_0` (V), at which it draws its setpoint: `kV`·1000/√3 for a wye of two or three phases, `kV`·1000 otherwise. Null for every other element and every constant-power load |
+| `zip_zp`, `zip_ip`, `zip_pp` | float64, nullable | ZIP load: the constant-impedance, constant-current and constant-power shares of its `P` (sum 1); each branch draws `(P0/n)(zip_zp r² + zip_ip r + zip_pp)`, `r = |V_branch| / load_v_rated_v`. Null as `load_v_rated_v` |
+| `zip_zq`, `zip_iq`, `zip_pq` | float64, nullable | the same for its `Q` |
+
+The ZIP columns are float64, unlike the float32 ratings and setpoints: they hold exactly the
+weights and `V_0` OpenDSS used, at a negligible cost (one row per element and variant, not per
+scenario).
 
 ### `variants/element_terminals/part-*.parquet`
 
@@ -297,16 +304,16 @@ voltages (the extraction's own formula; the tutorial shows it). Flows are derive
 |---|---|---|
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | load element |
-| `p_w`, `q_var` | float32 | setpoint at nominal voltage |
+| `p_w`, `q_var` | float32 | setpoint at nominal voltage: `P0`, `Q0` of a ZIP load, whose drawn power depends on its voltages (`variants/elements`) |
 
 Connection (bus, phases, wye/delta) is static: the element's terminals and their nodes'
 conductors. The power divides equally between the branches of the element's terminal (`variants/element_terminals`): wye, when
 the last conductor is a neutral or ground, one branch from each other conductor to it; delta on
 three phases, between the pairs (a, b), (b, c), (c, a); one branch between two phases. The same
 holds for `scenarios/der`.
-Every load is constant power, so a
-converged scenario's loads draw exactly their setpoints (`n_off_setpoint = 0`) and the stored
-tables determine the voltages.
+Every load is constant power, or ZIP with its weights in `variants/elements`, so a
+converged scenario's loads draw exactly their setpoints, a ZIP load's at its voltages
+(`n_off_setpoint = 0`), and the stored tables determine the voltages.
 
 ### `scenarios/der`
 
@@ -359,7 +366,7 @@ A single-phase equivalent of the three-phase backbone, **solved directly** on it
 
 - **Buses.** The backbone: buses reached from the source through series elements that cover phases a, b and c. `bus` numbers them breadth-first from the source: `bus` 0 is the source and the only `REF` bus, all others are `PQ`. Every other bus is aggregated into the backbone bus where its lateral starts (`posseq_mapping.parquet`).
 - **Units (datakit's).** Powers in MW and MVAr (three-phase). `Vm` in pu of the bus's line-to-neutral base, `Va` in degrees in [-180, 180) relative to the source. `r`, `x`, `b`, `Y*`, `GS`, `BS`, `G`, `B` in pu on **100 MVA** (MATPOWER's and graphkit's default `baseMVA`) and the bus line-to-line base `vn_kv`. `rate_a` in MVA. `shift`, `ang_min`, `ang_max` in degrees.
-- **Demand.** `Pd`, `Qd` are the bus's equivalent demand in the full model's solution: the power that the backbone elements deliver into the bus, which covers its loads, its laterals with their losses and shunts, and earthing. It is **net of DER**, since a datakit PQ bus has no generation; the DER output is in `x_der_*`.
+- **Demand.** `Pd`, `Qd` are the bus's equivalent demand in the full model's solution: the power that the backbone elements deliver into the bus, which covers its loads (a ZIP load at its power at the full model's voltages), its laterals with their losses and shunts, and earthing. It is **net of DER**, since a datakit PQ bus has no generation; the DER output is in `x_der_*`.
 - **Source.** Ideal, at |V1| of the full model's source bus. Its generator (`idx` 0, `is_slack_gen` 1) has limits ±`s_base_va` (`catalog/networks`) and zero costs.
 - **Branches.** `rate_a` is the sum of the elements' ratings (0 if none: unlimited); `br_status` 1; `ang_min`, `ang_max` ∓360. Transformers: `tap` is the no-load positive-sequence ratio at the from side, the vector-group shift is not modelled (`shift` = 0; the removed shift is in `x_vector_shift_deg`). Shunts at backbone buses (capacitors, reactors) are `GS`, `BS` at 1 pu. `min_vm_pu`, `max_vm_pu` are `networks.voltage_limits` (per unit of each bus's nominal voltage, `variants/nodes.kv_nominal_ln`) restated on the bus's `vn_kv` base, so that they bound the same voltages: on the CSIRO feeders and the European LV feeder, nominally 230 V on a 416 V base, 0.94 and 1.10 become 0.9002 and 1.0534.
 - **Scenarios.** `scenario` = 0 … n − 1 over the scenarios whose view converged, in the order of `scenario_id`; partition k = `scenario` // 200. The stable key is `load_scenario_idx` = `x_scenario_id` = `scenario_id`: `scenario` changes when a dataset grows. Branch flows come from the voltages and the branch admittances (`S = V conj(Y V)` on 100 MVA).

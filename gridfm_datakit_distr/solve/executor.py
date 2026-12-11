@@ -471,7 +471,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         level = loads.variant_scale
     spec = VariantSpec(
         config.variants, pv=config.pv, wind=config.wind, storage=config.storage, dg_kw=job.dg_kw,
-        load_level=level,
+        load_level=level, load_zip=loads.zip,
     )  # fmt: skip
     variant = generate_variant(
         network, targets, spec, seed, k, options=options, root=root, keep_prepared=True

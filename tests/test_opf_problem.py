@@ -403,10 +403,18 @@ def test_the_derivatives_given_to_ipopt_are_exact(tmp_path: Path, circuit: dict[
     if circuit is EVERY_BLOCK:
         assert all((problem._nl_lim, problem._nt, problem._grounded.size))
         assert all((problem.pv_names, problem.dg_names, problem.bess_names))
-    solver = problem._solver
     rng = np.random.default_rng(0)
     nc = 1 + len(problem.pv_names) + len(problem.dg_names)
     par = problem.parameters(1.02, 0.02, 2.2, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc))
+    assert_exact_derivatives(problem, par, rng)
+
+
+def assert_exact_derivatives(
+    problem: OPFProblem, par: np.ndarray, rng: np.random.Generator
+) -> None:
+    """The NLP's Jacobian and upper-triangle Hessian of the Lagrangian equal CasADi's AD of its
+    constraints and objective at a random point, to round-off of the largest entry."""
+    solver = problem._solver
     x = rng.uniform(-1, 1, solver.size1_in("x0"))
     lam_g = rng.uniform(-1, 1, solver.size1_in("lam_g0"))
     xs = ca.MX.sym("x", x.size)

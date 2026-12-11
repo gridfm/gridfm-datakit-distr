@@ -102,9 +102,10 @@ def physics_failures(prepared: LoadedNetwork) -> list[str]:
 def readback_mismatches(
     p: Perturbation, targets: VariantTargets, prepared: LoadedNetwork
 ) -> list[str]:
-    """Grounding resistances, added earth electrodes, load connections, DER units, the source
-    admittance and the switched elements of ``prepared`` that differ from ``p``, and the nodes the
-    topology edits leave without supply."""
+    """Grounding resistances, added earth electrodes, load connections, ZIP weights (as
+    extracted: constant power where ``p`` draws none), DER units, the source admittance and the
+    switched elements of ``prepared`` that differ from ``p``, and the nodes the topology edits
+    leave without supply."""
     api, model = prepared.ctx.api, prepared.model
     out = []
     for g in targets.groundings:
@@ -138,6 +139,11 @@ def readback_mismatches(
         expected = [f"{bus}.{c}" for c in conductors] + ["0"] * (len(nodes) - len(conductors))
         if nodes != expected:
             out.append(f"{load}: nodes {nodes}, drawn {expected}")
+    for e in model.elements:
+        if e.element_class == "load":
+            weights, drawn = e.zip.weights if e.zip else None, p.load_zip.get(e.name)
+            if weights != drawn:
+                out.append(f"{e.name}: ZIP weights {weights}, drawn {drawn}")
 
     def nodes_of(name: str) -> list[int] | None:
         e = elements.get(name)

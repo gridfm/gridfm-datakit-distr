@@ -55,9 +55,10 @@ scenarios: {n_scenarios_per_variant: 100}
 settings: {seed: 1}
 ```
 
-- **Optional sections** (`wind`, `storage`, `dg`, `opf`, `pv.trip`, `pv.volt_watt`,
-  `variants.neutral_earthing`, `variants.topology`) are off when null, their default, and on when
-  given as a mapping: `dg: {}` turns dispatchable generators on with every default.
+- **Optional sections** (`wind`, `storage`, `dg`, `opf`, `loads.zip`, `pv.trip`,
+  `pv.volt_watt`, `variants.neutral_earthing`, `variants.topology`) are off when null, their
+  default, and on when given as a mapping: `dg: {}` turns dispatchable generators on with every
+  default.
 - **Choices** (`loads`, `pv.reactive`, `scenarios.controls`, `opf.costs`) take the keys of one
   variant, named by a tag (`provider`, `mode`, `preset`) that may be omitted for the default
   variant: `loads: {provider: network_loadshapes}`, `scenarios: {controls: {tap_jitter_steps: 1}}`.
@@ -136,14 +137,16 @@ def _section(
     title: str = "",
     tag: str = "",
     note: str = "",
+    shared: frozenset[str] = frozenset(),
 ) -> None:
     """``model``'s heading, docstring (and ``note``) and table, then its subsections; ``tag``: the
-    key naming the variant of a choice, in ``title`` rather than in the table."""
+    key naming the variant of a choice, in ``title`` rather than in the table; ``shared``: the
+    subsections every variant of the choice has, written once after them."""
     rows: list[str] = []
     children: list[tuple[str, FieldInfo, list[type[BaseModel]]]] = []
     for name, field in model.model_fields.items():
         dotted = f"{path}.{name}" if path else name
-        if name == tag:
+        if name == tag or name in shared:
             continue
         if members := _models(field.annotation):
             listed = get_origin(field.annotation) is list  # its keys: `<dotted>[].<key>`
@@ -163,6 +166,13 @@ def _section(
             optional = " Optional: off when null (the default)."
             _section(members[0], dotted, out, note=optional if _nullable(field.annotation) else "")
             continue
+        common = {  # the same optional section under every variant, written once after them
+            name
+            for name, f in members[0].model_fields.items()
+            if _models(f.annotation)
+            and all(name in m.model_fields and m.model_fields[name].annotation == f.annotation
+                    for m in members[1:])
+        }  # fmt: skip
         out += [
             f"{'#' * (2 + dotted.count('.'))} `{dotted}`",
             "",
@@ -172,7 +182,13 @@ def _section(
         ]
         for member in members:
             (value,) = get_args(member.model_fields[key].annotation)
-            _section(member, dotted, out, title=f"`{dotted}` with `{key}: {value}`", tag=key)
+            title = f"`{dotted}` with `{key}: {value}`"
+            _section(member, dotted, out, title=title, tag=key, shared=frozenset(common))
+        for name in (n for n in members[0].model_fields if n in common):
+            f = members[0].model_fields[name]
+            optional = " Optional: off when null (the default)." if _nullable(f.annotation) else ""
+            note = f" With any `{key}`.{optional}"
+            _section(_models(f.annotation)[0], f"{dotted}.{name}", out, note=note)
 
 
 def _models(annotation: Any) -> list[type[BaseModel]]:

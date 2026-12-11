@@ -19,6 +19,10 @@ Each quantity draws from its own stream of the variant's seed, in name order:
   source's admittance divided by ``s`` exactly, on every network;
 - the load level ``L`` (``loads.variant_scale``): a factor on the
   variant's nominal loads, applied by the synthetic provider; no edit;
+- ZIP loads (``loads.zip``): ``z_p``, ``i_p`` per customer from the two children of stream
+  ``load_zip_p``, ``z_q``, ``i_q`` from those of ``load_zip_q`` (a fixed weight draws nothing and
+  shifts no other), ``p = 1 - z - i``; ``Edit Load.x model=8 zipv=[z_p i_p p_p z_q i_q p_q 0]``
+  (no cut-off), after the phase moves;
 - the PV units' trip thresholds (``pv.trip``): one over- and one under-voltage threshold for
   the variant, each from its own child of the stream; no edit;
 - PV and wind units (:func:`_inverter_units`): the penetration, then one uniform and one size per
@@ -51,6 +55,7 @@ import numpy as np
 
 from gridfm_datakit_distr.config.schema import (
     PV,
+    LoadZIP,
     NeutralEarthing,
     Storage,
     TopologyPerturbation,
@@ -142,6 +147,11 @@ class Perturbation:
     """Open switches the topology edits close, in name order."""
     topology_opened: tuple[str, ...] = ()
     """Closed lines and switches the topology edits open, in name order."""
+    load_zip: dict[str, tuple[float, float, float, float, float, float]] = field(
+        default_factory=dict
+    )
+    """Customer load -> its ZIP weights ``(z_p, i_p, p_p, z_q, i_q, p_q)``; empty: constant
+    power."""
 
     def to_json(self) -> str:
         """The ``perturbation`` column of ``variants.parquet``: the drawn quantities only."""
@@ -162,6 +172,7 @@ class Perturbation:
             ("wind_reactive_threshold", self.wind_reactive_threshold),
             ("storage_kw", self.storage_kw),
             ("dg_kw", self.dg_kw),
+            ("load_zip", {k: list(v) for k, v in self.load_zip.items()}),
         ):
             if values:
                 data[key] = values
@@ -205,6 +216,8 @@ class VariantSpec:
     """A dispatchable generator of that capacity (kW) at each of :func:`dg_sites`."""
     load_level: ValueSpec | None = None
     """The load level ``L``."""
+    load_zip: LoadZIP | None = None
+    """The customers' ZIP weights; None: constant power."""
 
 
 def sample_perturbation(
@@ -276,6 +289,7 @@ def sample_perturbation(
         ov, uv = (float(s.sample(rng)) for s, rng in zip(specs, rngs, strict=True))
         trip = (ov, uv)
     closed, opened = _topology(spec.topology, targets.switching, seed, net, k, attempt)
+    load_zip = _load_zip(variant.load_zip, targets, seed, net, k, attempt)
     return Perturbation(
         attempt=attempt,
         line_length=line_length,
@@ -303,7 +317,25 @@ def sample_perturbation(
         pv_trip=trip,
         topology_closed=closed,
         topology_opened=opened,
+        load_zip=load_zip,
     )
+
+
+def _load_zip(
+    spec: LoadZIP | None, targets: VariantTargets, seed: int, net: int, k: int, attempt: int
+) -> dict[str, tuple[float, float, float, float, float, float]]:
+    """Each customer's ZIP weights: ``z``, ``i`` from the two children of ``load_zip_p`` (then
+    ``load_zip_q``), one draw per customer each, and ``p = 1 - z - i`` (at least 0: the config
+    bounds ``z + i`` by 1, rounding aside)."""
+    if spec is None or not targets.customers:
+        return {}
+    shares = []
+    for x, z, i in (("p", spec.z_p, spec.i_p), ("q", spec.z_q, spec.i_q)):
+        rz, ri = variant_sub_rngs(seed, net, k, f"load_zip_{x}", attempt, 2)
+        zs = [float(z.sample(rz)) for _ in targets.customers]
+        is_ = [float(i.sample(ri)) for _ in targets.customers]
+        shares.append([(a, b, max(0.0, 1.0 - a - b)) for a, b in zip(zs, is_, strict=True)])
+    return {c.element: (*p, *q) for c, p, q in zip(targets.customers, *shares, strict=True)}
 
 
 def placed_units(p: Perturbation) -> tuple[tuple[str, dict[str, float]], ...]:
@@ -491,10 +523,11 @@ def _inverter_units(
 def edit_script(
     p: Perturbation, targets: VariantTargets, window: tuple[float, float] = (0.6, 1.5)
 ) -> list[str]:
-    """OpenDSS commands realising ``p``: lines, grounding points, added earth electrodes, loads,
-    PV units, wind units, storage units, then dispatchable generators (on their customer's nodes,
-    after its phase move; output set per scenario; constant power within the load window
-    ``window``, pu), each in name order; then the source's impedance; then the topology edits."""
+    """OpenDSS commands realising ``p``: lines, grounding points, added earth electrodes, loads
+    (phase moves, then ZIP models), PV units, wind units, storage units, then dispatchable
+    generators (on their customer's nodes, after its phase move; output set per scenario;
+    constant power within the load window ``window``, pu), each in name order; then the source's
+    impedance; then the topology edits."""
     script = []
     for t in targets.lines:
         alpha = p.feeder_length * p.line_length.get(t.element, 1.0)
@@ -521,6 +554,10 @@ def edit_script(
     for load in targets.loads:
         if load.element in p.phases:
             script.append(f"Edit {load.element} bus1={p.phases[load.element][1]}")
+    for c in targets.customers:
+        if c.element in p.load_zip:
+            zipv = " ".join(repr(w) for w in (*p.load_zip[c.element], 0.0))
+            script.append(f"Edit {c.element} model=8 zipv=[{zipv}]")
     for prefix, placed in placed_units(p):
         for c in targets.customers:
             if c.element in placed:

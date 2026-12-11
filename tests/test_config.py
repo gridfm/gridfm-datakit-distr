@@ -472,7 +472,11 @@ def test_a_config_with_a_loadshape_provider_round_trips() -> None:
     """The manifest stores the provider's own keys only."""
     config = validate_config(with_("loads.provider", "network_loadshapes"))
     stored = config.model_dump(mode="json")
-    assert stored["loads"] == {"provider": "network_loadshapes", "same_timestamp": True}
+    assert stored["loads"] == {
+        "provider": "network_loadshapes",
+        "same_timestamp": True,
+        "zip": None,
+    }
     assert GenerationConfig.model_validate(stored) == config
 
 

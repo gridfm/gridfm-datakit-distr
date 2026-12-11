@@ -7,11 +7,32 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-Schema 2.0.0 (unchanged). With every new key at its default the tables are those of 2.1.0, but
-the resolved config gains `networks.custom`, `variants.topology`, `pv.volt_watt` and `wind`, so
-its hash changes and a dataset begun with 2.1.0 does not resume.
+Schema 2.1.0: 2.0.0 plus nullable ZIP columns in `variants/elements` (migration note below). With
+every new key at its default the tables are those of release 2.1.0 but for `schema_version` and
+those columns, all null; the resolved config gains `networks.custom`, `variants.topology`,
+`pv.volt_watt`, `wind` and `loads.zip`, so its hash changes and a dataset begun with 2.1.0 does
+not resume.
 
 ### Added
+
+- Voltage-dependent (ZIP) loads, `loads.zip` (null by default: constant power, as before; `{}`
+  for the defaults), with either load provider. Each customer becomes an OpenDSS `model=8` load
+  whose branches draw `(P0/n)(z_p r² + i_p r + p_p) + j(Q0/n)(z_q r² + i_q r + p_q)`,
+  `r = |V_branch| / V_0`, `V_0` OpenDSS's rated voltage (`kV`·1000/√3 for a wye of two or three
+  phases, else `kV`·1000). `z_p`, `i_p`, `z_q`, `i_q` are drawn per customer and variant from the
+  streams `load_zip_p`, `load_zip_q` (default uniform on [0, 0.5) each, a coverage range, not a
+  fitted load class), `p = 1 - z - i`; the config refuses specs whose largest draws exceed 1.
+  The weights are recorded as `load_zip` in `variants/variants.perturbation` (only with
+  `loads.zip`) and read back from the engine exactly. The set-point check compares each ZIP
+  load's power with its ZIP power at its voltages, so a load outside [`load_vminpu`,
+  `load_vmaxpu`], where OpenDSS makes it a constant impedance, is `off_setpoint`. The closed loop,
+  the Kron view, the positive-sequence view (`export-posseq`), the OPF (one ZIP row per branch,
+  its setpoint share a parameter: without ZIP loads the NLP is unchanged) and
+  `evaluate_opf_scenario` model the loads the same way
+  ([Variants](docs/manual/variants.md#zip-loads), [OPF labels](docs/manual/opf.md)). Measured
+  with the default draws on CSIRO n02_f5, IEEE 13, 34, 37 and 8500 (1177 ZIP loads): closed loop
+  within 3.5e-8 to 6.8e-8 pu of OpenDSS. On IEEE 8500 the set-point check takes 48 ms (1 ms at
+  constant power); the mean `t_solve_s` of 5 scenarios rose from 0.44 s to 0.46 s.
 
 - Inverter volt-var and volt-watt (IEEE 1547-2018): `pv.reactive.mode: volt_var` (Category B
   breakpoints, `q` clipped to the rating circle: active power priority) and `pv.volt_watt` (null
@@ -44,6 +65,32 @@ its hash changes and a dataset begun with 2.1.0 does not resume.
 
 - `inspect` and `validate` accept a `.dss` path and `<catalog_id>@<representation>`
   ([Command-line reference](docs/manual/cli.md)).
+- `load_network` normalises the loads before the variant's edit script, no longer after, so that
+  the script's ZIP edits stand; the script touched no load model before, and default datasets
+  are unchanged.
+- The configuration reference writes a nested section that every variant of a choice shares
+  (`loads.zip`) once, after the variants.
+
+### Migration from schema 2.0.0 to 2.1.0
+
+`SCHEMA_VERSION` is 2.1.0, an additive change: `variants/elements` gains the nullable float64
+columns `load_v_rated_v` (a ZIP load's `V_0`, V) and `zip_zp`, `zip_ip`, `zip_pp`, `zip_zq`,
+`zip_iq`, `zip_pq` (its weights), null for every other element and every constant-power load.
+Float64, unlike the ratings: they are the exact values OpenDSS used, one row per element and
+variant. Every other table is unchanged; `scenarios/loads` keeps the setpoint at the rated
+voltage, `P0`, `Q0` for a ZIP load.
+
+- `DatasetReader` reads 2.0.0 datasets: the missing columns read as null (constant power;
+  `io.model_parquet.with_zip_columns`), and such a dataset passes the closed loop as before.
+  A consumer that checks `variants/elements` against `io.schema.ELEMENTS` exactly must accept
+  the seven columns.
+- The power a ZIP load draws depends on its voltages: `ScenarioData.s_drawn` holds it at the rated
+  voltage, `VariantData.zip` (element index -> `model.electrical.ZIP`) the weights and `V_0`, and
+  `model.electrical.zip_power` / `model.pairs.unit_power` the power at given voltages.
+  `Element` gains `zip`; `OPFProblem.parameters` takes the ZIP branches' setpoint shares
+  (`zip_pu`, empty without ZIP loads).
+- The C7 golden files are under `integrationtests/golden/2.1.0/`, equal to the 2.0.0 files but for
+  `schema_version`.
 
 ## [2.1.0] - 2026-12-11
 

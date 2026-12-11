@@ -28,6 +28,13 @@ WIND_PREFIX = "wind"
 """Name prefix of the wind units the variants place at customers."""
 
 
+def load_v_rated(kv: float, phases: int, delta: bool) -> float:
+    """Rated voltage (V) across each branch of an OpenDSS load of rated ``kv``: OpenDSS's
+    ``VBase``, ``kv`` over √3 for a two- or three-phase wye, ``kv`` otherwise (confirmed by
+    experiment on every connection)."""
+    return kv * 1e3 / SQRT3 if not delta and phases in (2, 3) else kv * 1e3
+
+
 def generator_name(prefix: str, load: str) -> str:
     """``Generator.<prefix>_<name>``: the unit ``prefix`` places at customer ``load``
     (``Load.<name>``)."""

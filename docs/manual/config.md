@@ -32,9 +32,10 @@ scenarios: {n_scenarios_per_variant: 100}
 settings: {seed: 1}
 ```
 
-- **Optional sections** (`wind`, `storage`, `dg`, `opf`, `pv.trip`, `pv.volt_watt`,
-  `variants.neutral_earthing`, `variants.topology`) are off when null, their default, and on when
-  given as a mapping: `dg: {}` turns dispatchable generators on with every default.
+- **Optional sections** (`wind`, `storage`, `dg`, `opf`, `loads.zip`, `pv.trip`,
+  `pv.volt_watt`, `variants.neutral_earthing`, `variants.topology`) are off when null, their
+  default, and on when given as a mapping: `dg: {}` turns dispatchable generators on with every
+  default.
 - **Choices** (`loads`, `pv.reactive`, `scenarios.controls`, `opf.costs`) take the keys of one
   variant, named by a tag (`provider`, `mode`, `preset`) that may be omitted for the default
   variant: `loads: {provider: network_loadshapes}`, `scenarios: {controls: {tap_jitter_steps: 1}}`.
@@ -175,6 +176,23 @@ per scenario ([Scenarios](scenarios.md#loads)); `generate` refuses a network wit
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `loads.same_timestamp` | boolean | `true` | `true`: one profile time per scenario, also the PV hour; `false`: one per customer, the PV hour drawn on its own. |
+
+### `loads.zip`
+
+Voltage-dependent customers: each one's `P` and `Q` mix constant impedance (`z`), constant
+current (`i`) and constant power (`p = 1 - z - i`), `P = P0 (z_p r^2 + i_p r + p_p)`,
+`Q = Q0 (z_q r^2 + i_q r + p_q)`, `r` the voltage across each of its branches over the rated
+one and `P0 + j Q0` the scenario's setpoint (OpenDSS `model=8`). The four weights are drawn
+per customer and variant, each from its own stream; every draw must leave `p_p, p_q >= 0`
+([Variants](variants.md#zip-loads)). The defaults spread each `z` and `i` over [0, 0.5): a
+range for training data, not a fitted load class. With any `provider`. Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `loads.zip.z_p` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 0.5}` | Constant-impedance share of `P`. |
+| `loads.zip.i_p` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 0.5}` | Constant-current share of `P`. |
+| `loads.zip.z_q` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 0.5}` | Constant-impedance share of `Q`. |
+| `loads.zip.i_q` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 0.5}` | Constant-current share of `Q`. |
 
 ## `variants`
 

@@ -8,7 +8,7 @@
 </p>
 
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.12-blue)
-![Data schema](https://img.shields.io/badge/data%20schema-2.0.0-blue)
+![Data schema](https://img.shields.io/badge/data%20schema-2.1.0-blue)
 ![Status](https://img.shields.io/badge/status-2.1.0-brightgreen)
 
 ---
@@ -41,7 +41,8 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   customers, switching topology (tie-switch swaps, N-1 outages), rooftop PV and small wind
   placement and size, battery storage and dispatchable generators (the feeder factor, the
   earthing, the topology, wind, storage and generators off by default).
-* **Operating scenarios**: synthetic or measured load profiles, PV output from time of day and
+* **Operating scenarios**: synthetic or measured load profiles, constant-power or
+  voltage-dependent (ZIP) loads, PV output from time of day and
   cloud cover, wind output from a capacity factor shared by the feeder, PV inverters on IEEE
   1547-2018 volt-var and volt-watt curves (optional), source voltage, regulator taps and capacitor
   states settled per scenario from jittered starting taps.
@@ -73,8 +74,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
     pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.1.0"
     ```
 
-    `@v2.1.0` is the latest release; it writes data schema 2.0.0, which this documentation
-    describes.
+    `@v2.1.0` is the latest release; it writes data schema 2.0.0. The `main` branch, which this
+    documentation describes, writes data schema 2.1.0: 2.0.0 plus ZIP loads, and it reads 2.0.0
+    datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 
@@ -169,6 +171,7 @@ loads:
   variant_scale: {distribution: log_uniform, low: 0.3787878787878788, high: 2.64} # load level of each variant (low = 1/2.64)
   global_scale: {distribution: uniform, low: 0.1, high: 1.2} # factor on every load, per scenario (1: design peak)
   local_sigma: 0.3 # lognormal noise on each customer's load
+  zip: null # {}: voltage-dependent (ZIP) customers, OpenDSS model=8, weights drawn per variant
 
 variants:
   n_variants: 4 # perturbed copies of each network
@@ -236,11 +239,8 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 
 # TODO
 
-- [x] Wind units, in the scenarios and as OPF controls (`wind`).
-- [x] Inverter volt-var and volt-watt (`pv.reactive.mode: volt_var`, `pv.volt_watt`).
 - [ ] Storage as an OPF control, which needs time sequences of scenarios (storage is now fixed at
   a set-point per scenario: `storage`).
-- [ ] More variability: voltage-dependent (ZIP) loads.
 
 # Related Work
 

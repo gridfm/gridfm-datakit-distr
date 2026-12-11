@@ -8,11 +8,14 @@ Pure data and linear algebra, no OpenDSS. Conventions (outputs.md §1, §4):
   terminal 1, ...), the order of OpenDSS ``CktElement.NodeOrder``;
 - ``yprim`` is the primitive admittance matrix in S, in local ordering, so that the currents
   flowing into the element are ``yprim @ v_local`` (ground positions have v = 0);
-- ``kv_base_ln`` is the line-to-neutral base voltage of the node's bus, in kV.
+- ``kv_base_ln`` is the line-to-neutral base voltage of the node's bus, in kV;
+- a load's power is constant unless it has a :class:`ZIP` (OpenDSS ``model=8``): then each branch
+  it draws through takes its share of :func:`zip_power` at that branch's voltage.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields
 
 import numpy as np
@@ -54,6 +57,45 @@ class Node:
         return self.base_v_ln if self.kv_nominal_ln is None else self.kv_nominal_ln * 1e3
 
 
+@dataclass(frozen=True, slots=True)
+class ZIP:
+    """Voltage dependence of a load: OpenDSS ``model=8`` with ``ZIPV=[z_p i_p p_p z_q i_q p_q 0]``
+    (no cut-off). At ``r = |V_a - V_b| / v_rated_v`` each branch ``(a, b)`` of the load takes its
+    share of ``P0 (z_p r^2 + i_p r + p_p) + j Q0 (z_q r^2 + i_q r + p_q)``, ``P0 + j Q0`` the
+    load's setpoint (its power at the rated voltage)."""
+
+    v_rated_v: float
+    """Rated voltage across each branch (V), OpenDSS's ``VBase``: the load's kV over √3 for a
+    two- or three-phase wye, its kV otherwise."""
+    z_p: float
+    i_p: float
+    p_p: float
+    z_q: float
+    i_q: float
+    p_q: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.v_rated_v) and self.v_rated_v > 0):
+            raise ValueError(f"v_rated_v must be finite and positive, got {self.v_rated_v}")
+
+    @property
+    def weights(self) -> tuple[float, float, float, float, float, float]:
+        """``(z_p, i_p, p_p, z_q, i_q, p_q)``, OpenDSS's first six ``ZIPV``."""
+        return self.z_p, self.i_p, self.p_p, self.z_q, self.i_q, self.p_q
+
+
+def zip_power(
+    s0: NDArray[np.complex128], r: NDArray[np.float64], weights: NDArray[np.float64]
+) -> NDArray[np.complex128]:
+    """``P0 (z_p r^2 + i_p r + p_p) + j Q0 (z_q r^2 + i_q r + p_q)`` elementwise: ``s0`` the
+    powers at rated voltage, ``r`` the voltage ratios, ``weights`` ``(..., 6)`` as
+    :attr:`ZIP.weights`."""
+    w = np.asarray(weights, dtype=np.float64)
+    fp = (w[..., 0] * r + w[..., 1]) * r + w[..., 2]
+    fq = (w[..., 3] * r + w[..., 4]) * r + w[..., 5]
+    return np.asarray(s0.real * fp + 1j * (s0.imag * fq), dtype=np.complex128)
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class Element:
     """A circuit element: its terminal map and, for PD elements, its primitive admittance.
@@ -77,10 +119,14 @@ class Element:
     rating_va: float | None = None
     """Apparent-power rating (VA); stored as float32."""
     enabled: bool = True
+    zip: ZIP | None = None
+    """A load's voltage dependence; None: constant power (every other element)."""
 
     def __post_init__(self) -> None:
         if not self.terminals or not self.terminals[0]:
             raise ValueError(f"{self.name}: an element needs at least one terminal and conductor")
+        if self.zip is not None and self.element_class != "load":
+            raise ValueError(f"{self.name}: only a load has a ZIP")
         n_conductors = len(self.terminals[0])
         if any(len(terminal) != n_conductors for terminal in self.terminals):
             raise ValueError(f"{self.name}: terminals with different numbers of conductors")

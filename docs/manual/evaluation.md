@@ -174,9 +174,9 @@ v_opf = labels[test_opf[0]].v  # the OPF's node voltages, as ScenarioData.v hold
 scenario (`DatasetReader.scenarios`; loads and storage as stored), solves the power flow on the
 admittance of the scenario's network state with the stored source, as the closed loop does
 (`validate.closed_loop.fixed_point`), and measures the solution as `evaluate_opf_dispatch` does.
-The fixed point holds every load and generator at constant power, so `setpoints_ok` is true
-whenever it converges: OpenDSS's switch to constant impedance below `vminpu` has no counterpart
-here. On the test networks the two agree within 1e-6 pu on the excesses and 1e-5 of the
+The fixed point holds every generator and constant-power load at its power and a ZIP load at its
+ZIP power at the voltages reached, so `setpoints_ok` is true whenever it converges: OpenDSS's
+switch to constant impedance outside [`vminpu`, `vmaxpu`] has no counterpart here. On the test networks the two agree within 1e-6 pu on the excesses and 1e-5 of the
 objective. As for the power-flow metrics, pass the model at the scenario's network state
 (`model_at_state`) for a variant with regulated transformers.
 

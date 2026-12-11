@@ -312,6 +312,14 @@ class DssContext:
             taken[rows] = block.reshape(rows.size, -1).sum(axis=1)
         return s_set, taken
 
+    def enabled_load_models(self) -> NDArray[np.int32]:
+        """OpenDSS ``model`` of every enabled load, in :meth:`enabled_setpoints`'s order: one
+        batch call."""
+        util = self._dss._api_util
+        with self._enabled_batch("Load") as (batch, n):
+            models = util.get_int32_array(util.lib_unpatched.Batch_GetInt32S, batch, n, b"model")
+        return np.asarray(models, dtype=np.int32)
+
     def enabled_names(self, cls: str, positions: Iterable[int]) -> list[str]:
         """Full names (``Load.<name>``, in the engine's lower case) of the enabled elements of
         class ``cls`` at ``positions`` of :meth:`enabled_setpoints`'s order: one C-API call per

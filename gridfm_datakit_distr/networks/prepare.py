@@ -1,7 +1,7 @@
 """Prepare a catalog network: compile, normalise, solve and extract it, then check it.
 
-:func:`load_network` (what generation needs): compile with the catalog recipe and a variant's
-edits; load normalisation; solve (C1); extraction (unsupported elements raise, C4); voltage
+:func:`load_network` (what generation needs): compile with the catalog recipe; load
+normalisation; a variant's edits; solve (C1); extraction (unsupported elements raise, C4); voltage
 bases (buses on a wrong level are re-based, then the circuit is solved and extracted again,
 since bases enter the stopping test). :func:`diagnose_network` adds what ``inspect`` and the
 conformance suite report: voltage bases after the fix, power base, neutral (C6) and phase (C5)
@@ -106,16 +106,16 @@ def load_network(
 ) -> LoadedNetwork:
     """Compile, normalise, solve and extract ``network`` from the cache under ``root``.
 
-    ``edits`` (a variant's script) run right after the catalog recipe, before the load
-    normalisation; the model is extracted as ``variant_id`` (default: the base variant).
+    ``edits`` (a variant's script) run right after the load normalisation, so that a variant's
+    load model (ZIP) stays; the model is extracted as ``variant_id`` (default: the base variant).
     """
     opts = options or PrepareOptions()
     ctx = DssContext.new()
     compiled = compile_network(ctx, network, root)
     line_amps = declared_line_amps(ctx) if edits else None
+    loads = normalize_loads(ctx, vminpu=opts.vminpu, vmaxpu=opts.vmaxpu)
     for command in edits:
         ctx.command(command)
-    loads = normalize_loads(ctx, vminpu=opts.vminpu, vmaxpu=opts.vmaxpu)
     ctx.set_options(tolerance=opts.tolerance, max_iterations=opts.max_iterations)
     status = ctx.solve()
     variant = variant_id or base_variant_id(network.id)
