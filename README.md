@@ -9,7 +9,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.12-blue)
 ![Data schema](https://img.shields.io/badge/data%20schema-2.0.0-blue)
-![Status](https://img.shields.io/badge/status-2.0.0-brightgreen)
+![Status](https://img.shields.io/badge/status-2.1.0-brightgreen)
 
 ---
 
@@ -68,16 +68,16 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 2. Install gridfm-datakit-distr
 
     ```bash
-    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.0.0"
+    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.1.0"
     ```
 
-    `@v2.0.0` is the latest release; it writes data schema 2.0.0, which this documentation
+    `@v2.1.0` is the latest release; it writes data schema 2.0.0, which this documentation
     describes.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 
     ```bash
-    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.0.0"
+    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.1.0"
     ```
 
 ### For Developers

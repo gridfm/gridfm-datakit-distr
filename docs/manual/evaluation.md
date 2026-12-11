@@ -165,6 +165,7 @@ the OPF's node voltages `v` (complex, V, in node order). Without a label the arr
 `v` is None. Like the rest of `io.reader`, it imports neither OpenDSS nor CasADi.
 
 ```python
+test_opf = opf_splits.filter(pc.equal(opf_splits["split"], "test"))["scenario_id"].to_pylist()
 labels = {o.scenario_id: o for o in reader.opf_scenarios(test_opf)}
 v_opf = labels[test_opf[0]].v  # the OPF's node voltages, as ScenarioData.v holds the power flow's
 ```
@@ -182,7 +183,6 @@ objective. As for the power-flow metrics, pass the model at the scenario's netwo
 ```python
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, aggregate_opf, evaluate_opf_scenario
 
-test_opf = opf_splits.filter(pc.equal(opf_splits["split"], "test"))["scenario_id"].to_pylist()
 specs = OPFScenarioSpec.from_dataset(reader, test_opf)
 evaluations = []
 for sc in reader.scenarios(test_opf):

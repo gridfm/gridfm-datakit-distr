@@ -7,6 +7,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-11
+
+Schema 2.0.0 (unchanged). Datasets begun with 2.0.0 do not resume under 2.1.0 because the
+generator version and the resolved config (two new variants keys) differ.
+
 ### Added
 
 - OPF on zones tied to ground only by line capacitance (`ieee37`, behind its delta-delta
@@ -411,7 +416,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v0.2.0...v1.0.0
