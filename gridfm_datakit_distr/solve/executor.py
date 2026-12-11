@@ -28,7 +28,6 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from collections import Counter
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
@@ -46,9 +45,9 @@ from gridfm_datakit_distr.config.schema import GenerationConfig, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.card import dataset_card, networks_table
+from gridfm_datakit_distr.io.card import networks_table, write_card
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
+from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.networks import cache
 from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, Catalog, Network, load_catalog
@@ -365,18 +364,8 @@ def _record(manifest: Manifest, r: UnitResult) -> None:
 
 def finalise(out: Path, manifest: Manifest) -> None:
     """State tables merged, dataset card."""
-    writer = DatasetWriter(out)
-    writer.consolidate_states()
-    meta = read_table_or_none(out / "scenarios" / "scenario_meta", columns=["pf_status"])
-    statuses: Counter[str] = Counter()
-    if meta is not None:
-        statuses.update(str(s) for s in meta.column("pf_status").to_pylist())
-    opf = read_table_or_none(out / "opf" / "opf_meta", columns=["opf_status"])
-    opf_statuses = (
-        None if opf is None else Counter(str(s) for s in opf.column("opf_status").to_pylist())
-    )
-    networks = read_table(out / "catalog" / "networks").to_pylist()
-    writer.write_text("README.md", dataset_card(manifest, networks, statuses, opf_statuses))
+    DatasetWriter(out).consolidate_states()
+    write_card(out, manifest)
 
 
 # -------------------------------------------------------------------------------------- worker

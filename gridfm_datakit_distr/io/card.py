@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 
 from gridfm_datakit_distr.config.value_spec import parse_spec
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.manifest import Manifest
+from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
+from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
 
 
 def networks_table(
@@ -163,6 +165,21 @@ def known_limitations(manifest: Manifest, networks: Sequence[Mapping[str, Any]])
 def can_be_positive(spec: object) -> bool:
     """Whether the value spec ``spec`` (its config form) can draw a positive value."""
     return parse_spec(spec).support()[1] > 0
+
+
+def write_card(root: Path, manifest: Manifest) -> None:
+    """Write ``README.md`` (:func:`dataset_card`) of the dataset in ``root``: its scenarios and OPF
+    labels counted by status."""
+    meta = read_table_or_none(root / "scenarios" / "scenario_meta", columns=["pf_status"])
+    statuses: Counter[str] = Counter()
+    if meta is not None:
+        statuses.update(str(s) for s in meta.column("pf_status").to_pylist())
+    opf = read_table_or_none(root / "opf" / "opf_meta", columns=["opf_status"])
+    opf_statuses = (
+        None if opf is None else Counter(str(s) for s in opf.column("opf_status").to_pylist())
+    )
+    networks = read_table(root / "catalog" / "networks").to_pylist()
+    atomic_write_text(root / "README.md", dataset_card(manifest, networks, statuses, opf_statuses))
 
 
 def _dg(network: Mapping[str, Any]) -> str:
