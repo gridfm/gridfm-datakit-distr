@@ -532,6 +532,7 @@ def test_neither_sun_nor_wind_leaves_nothing_free(tmp_path: Path) -> None:
 
 
 def test_verify_bounds_a_wind_unit_by_its_inverter_rating(tmp_path: Path) -> None:
+    pytest.importorskip("casadi")
     from gridfm_datakit_distr.model.ids import split_scenario_id
     from gridfm_datakit_distr.opf.labels import OPFLabeller
     from gridfm_datakit_distr.opf.support import SOLVED
