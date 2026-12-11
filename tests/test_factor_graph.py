@@ -609,20 +609,30 @@ def test_without_torch_the_conversion_names_the_install(
         TorchFactorGraphDataset(pf)
 
 
-def test_pyg_batches_offset_every_index(pf_graphs: list[FactorGraph]) -> None:
-    """With PyG installed: a batch of two graphs offsets every edge type's indices."""
+def test_pyg_batches_offset_every_index(
+    pf: FactorGraphDataset, pf_graphs: list[FactorGraph]
+) -> None:
+    """With PyG installed: each graph validates, a batch of two offsets every edge type's indices,
+    and PyG's loader batches the dataset."""
     pytest.importorskip("torch_geometric")
     from torch_geometric.data import Batch
+    from torch_geometric.loader import DataLoader
 
-    from gridfm_datakit_distr.views.torch_graph import to_hetero_data
+    from gridfm_datakit_distr.views.torch_graph import TorchFactorGraphDataset, to_hetero_data
 
     a, b = pf_graphs[0], pf_graphs[-1]
-    batch = Batch.from_data_list([to_hetero_data(a), to_hetero_data(b)])
+    data_a, data_b = to_hetero_data(a), to_hetero_data(b)
+    assert data_a.validate()
+    batch = Batch.from_data_list([data_a, data_b])
     n_a = {kind: m.shape[0] for kind, m in fg.node_features(a).items()}
     for key, (index, _) in fg.edges(b).items():
         src, _, dst = key
         tail = batch[key].edge_index[:, -index.shape[1] :].numpy() if index.size else index
         assert np.array_equal(tail, index + np.array([[n_a[src]], [n_a[dst]]]))
+    loader = DataLoader(TorchFactorGraphDataset(pf), batch_size=8)
+    first = next(iter(loader))
+    assert first.scenario_id.tolist() == pf.scenario_ids[:8].tolist()
+    assert first["conductor"].y.shape == (sum(g.static.n_nodes for g in pf_graphs[:8]), 2)
 
 
 def test_the_adapter_imports_no_engine_casadi_or_torch() -> None:
