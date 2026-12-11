@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-11
+
 Schema 2.1.0: 2.0.0 plus nullable ZIP columns in `variants/elements` (migration note below). With
 every new key at its default the tables are those of release 2.1.0 but for `schema_version` and
 those columns, all null; the resolved config gains `networks.custom`, `variants.topology`,
@@ -33,7 +35,6 @@ not resume.
   with the default draws on CSIRO n02_f5, IEEE 13, 34, 37 and 8500 (1177 ZIP loads): closed loop
   within 3.5e-8 to 6.8e-8 pu of OpenDSS. On IEEE 8500 the set-point check takes 48 ms (1 ms at
   constant power); the mean `t_solve_s` of 5 scenarios rose from 0.44 s to 0.46 s.
-
 - Inverter volt-var and volt-watt (IEEE 1547-2018): `pv.reactive.mode: volt_var` (Category B
   breakpoints, `q` clipped to the rating circle: active power priority) and `pv.volt_watt` (null
   by default, `{}` for `v1_pu` 1.06, `v2_pu` 1.10, `p_min_pu` 0). The runner settles the units on
@@ -501,7 +502,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.1...v2.0.0
 [1.0.1]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.0...v1.0.1
