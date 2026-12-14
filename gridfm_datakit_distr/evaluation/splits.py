@@ -3,9 +3,12 @@
 A scenario goes to ``train``, ``val`` or ``test`` by a hash of its key, or of the part of the key
 the regime keeps together, never by its row or by the other scenarios of the dataset: a scenario
 keeps its split when networks, variants or scenarios are added, and the splits of two datasets
-generated with the same configuration agree after merging them. The hash is SHA-256 of the JSON
-array ``[regime, *key]`` (UTF-8); its first 53 bits over ``2^53`` give a number in ``[0, 1)``
-that the fractions cut.
+generated with the same configuration agree after merging them. A table also holds the
+``scenario_id`` of its dataset, and a merged dataset can have others than its inputs:
+:func:`select_scenarios` refuses a table with a row whose key and ``scenario_id`` do not name one
+scenario of the dataset, but cannot tell where a table without any was made. The hash is SHA-256
+of the JSON array ``[regime, *key]`` (UTF-8); its first 53 bits over ``2^53`` give a number in
+``[0, 1)`` that the fractions cut.
 
 Regimes:
 
@@ -38,11 +41,17 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io.reader import read_table
+from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.io.writer import write_parquet
-from gridfm_datakit_distr.model.ids import split_scenario_id
+from gridfm_datakit_distr.model.ids import (
+    MAX_SCENARIO_INDEX,
+    SCENARIO_BITS,
+    VARIANT_BITS,
+    split_scenario_id,
+)
 from gridfm_datakit_distr.opf.support import LABEL_STATUSES
 
 SplitRegime = Literal[
@@ -70,8 +79,10 @@ _FIELDS: list[pa.Field[Any]] = [
     pa.field("split", pa.string(), nullable=False),
 ]
 SPLIT_SCHEMA = pa.schema(_FIELDS)
-"""A split table: one row per scenario; ``scenario_id`` is the dataset's (it changes when
+"""A split table: one row per scenario; ``scenario_id`` is the dataset's (it can change when
 datasets are merged, the key does not)."""
+_KEY = ["network_id", "variant_idx", "s"]
+"""The columns that identify a scenario in every dataset that holds its network."""
 
 
 def bucket(regime: str, *key: str | int) -> float:
@@ -200,10 +211,23 @@ def _check(
 
 
 def _check_table(table: pa.Table, name: str) -> None:
+    """``ValueError`` unless ``table`` has the schema, known split names and no scenario in two
+    splits (a row given twice with one split is harmless)."""
     check_schema(table, SPLIT_SCHEMA, name)
-    unknown = {str(x) for x in table.column("split").to_pylist()} - set(SPLITS)
+    unknown = {str(x) for x in pc.unique(table.column("split")).to_pylist()} - set(SPLITS)
     if unknown:
         raise ValueError(f"{name}: unknown split names {sorted(unknown)}")
+    per = table.group_by(_KEY).aggregate([("split", "count_distinct")])
+    twice = per.filter(pc.greater(per["split_count_distinct"], pa.scalar(1)))
+    if twice.num_rows:
+        raise ValueError(
+            f"{name}: {twice.num_rows} scenario(s) in more than one split, e.g. "
+            f"{_key_text(twice.slice(0, 1))}"
+        )
+
+
+def _key_text(row: pa.Table) -> str:
+    return "({})".format(", ".join(str(row[c][0].as_py()) for c in _KEY))
 
 
 def write_splits(table: pa.Table, path: Path) -> Path:
@@ -219,6 +243,55 @@ def read_splits(path: Path) -> pa.Table:
     table = pq.read_table(path)
     _check_table(table, str(path))
     return table
+
+
+def select_scenarios(
+    reader: DatasetReader,
+    task: Literal["pf", "opf"],
+    splits: pa.Table | Path | None,
+    split: str | None,
+) -> NDArray[np.int64]:
+    """The ``scenario_id`` (sorted) of the rows of ``splits``, a :data:`SPLIT_SCHEMA` table, the
+    path of one or None (``make_splits`` of the reader's dataset for ``task``); those of ``split``
+    if given. ``ValueError`` unless every row, whatever ``split``, names one scenario of the dataset
+    by its key and by its ``scenario_id``, and no scenario is in two splits. The table may hold
+    fewer scenarios than the dataset, and may have been made on another whose rows match, such as a
+    merge's input whose networks kept their index: it selects that input's scenarios alone."""
+    if splits is None:
+        table = make_splits(reader.root, task=task)
+    elif isinstance(splits, pa.Table):
+        table = splits
+        _check_table(table, "splits")
+        _check_dataset(table, reader, "splits")
+    else:
+        table = read_splits(Path(splits))
+        _check_dataset(table, reader, str(splits))
+    if split is not None:
+        table = table.filter(pc.equal(table["split"], pa.scalar(split)))
+    return np.unique(np.asarray(table["scenario_id"].to_numpy(), dtype=np.int64))
+
+
+def _check_dataset(table: pa.Table, reader: DatasetReader, name: str) -> None:
+    """``ValueError`` unless every row of ``table`` is a scenario of the reader's dataset, the
+    same one by its key and by its ``scenario_id``: a table made before a merge renumbered the
+    networks would select another network's scenarios."""
+    index = {str(n["network_id"]): int(n["network_idx"]) for n in reader.manifest.networks}
+    i = np.array([index.get(str(n), -1) for n in table["network_id"].to_pylist()], dtype=np.int64)
+    sid = np.asarray(table["scenario_id"].to_numpy(), dtype=np.int64)
+    ours = (
+        (sid >> (VARIANT_BITS + SCENARIO_BITS) == i)
+        & ((sid >> SCENARIO_BITS) & ((1 << VARIANT_BITS) - 1) == table["variant_idx"].to_numpy())
+        & (sid & MAX_SCENARIO_INDEX == table["s"].to_numpy())
+        & np.isin(sid, reader.meta["scenario_id"].to_numpy())
+    )
+    if not ours.all():
+        row = table.slice(int(np.argmin(ours)), 1)
+        raise ValueError(
+            f"{name}: {np.count_nonzero(~ours)} of {table.num_rows} row(s) without a match in "
+            f"{reader.root}, e.g. {_key_text(row)} with scenario_id {row['scenario_id'][0]}. "
+            "Make the splits again on this dataset (a merged dataset can have other scenario_id "
+            "than its inputs; the split and prediction files saved for them are not updated)"
+        )
 
 
 def split_counts(table: pa.Table) -> dict[str, int]:

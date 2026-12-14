@@ -64,13 +64,7 @@ from gridfm_datakit_distr.evaluation.opf import (
     OPFScenarioSpec,
     evaluate_opf_scenario,
 )
-from gridfm_datakit_distr.evaluation.splits import (
-    PF_LABEL_STATUS,
-    SPLIT_SCHEMA,
-    SPLITS,
-    make_splits,
-    read_splits,
-)
+from gridfm_datakit_distr.evaluation.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
 from gridfm_datakit_distr.io.model_parquet import NODES
 from gridfm_datakit_distr.io.reader import (
     NODE_COLUMNS,
@@ -80,7 +74,6 @@ from gridfm_datakit_distr.io.reader import (
     VariantData,
     read_table,
 )
-from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
@@ -828,7 +821,9 @@ class FactorGraphDataset:
     ``splits`` (a :data:`~gridfm_datakit_distr.evaluation.splits.SPLIT_SCHEMA` table or the path of
     one, :func:`~gridfm_datakit_distr.evaluation.write_splits`), those of ``split`` if given; else,
     with ``split`` alone, that split of ``make_splits(root, task=task)`` (``in_distribution``);
-    else every labelled scenario. ``ValueError`` if a selected scenario has no label of ``task``.
+    else every labelled scenario. ``ValueError`` if a selected scenario has no label of ``task``,
+    or ``splits`` has a row that names no scenario of the dataset or a scenario in two splits
+    (:func:`~gridfm_datakit_distr.evaluation.splits.select_scenarios`).
     Scenarios are held in ``scenario_id`` order, which groups them by network, variant and chunk.
 
     ``s_base_va`` overrides the power base of every network. The arrays of the
@@ -891,16 +886,7 @@ class FactorGraphDataset:
         elif splits is None and split is None:
             chosen = labelled
         else:
-            if isinstance(splits, pa.Table):
-                check_schema(splits, SPLIT_SCHEMA, "splits")
-                table = splits
-            elif splits is not None:
-                table = read_splits(Path(splits))
-            else:
-                table = make_splits(self.root, task=self.task)
-            if split is not None:
-                table = table.filter(pc.equal(table["split"], pa.scalar(split)))
-            chosen = np.asarray(table.column("scenario_id").to_numpy(), dtype=np.int64)
+            chosen = select_scenarios(self.reader, self.task, splits, split)
         missing = np.setdiff1d(chosen, labelled)
         if missing.size:
             raise ValueError(f"{self.root}: scenarios without a {self.task} label: "

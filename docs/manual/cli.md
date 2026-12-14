@@ -126,10 +126,17 @@ config, but for the timings and the residual sample (below).
 variants (`variants.n_variants`) and of scenarios (`scenarios.n_scenarios_per_variant`), the name
 and `settings.data_dir`, `num_processes` and `overwrite`. Everything else must be equal: the
 schema version, the versions (generator, OpenDSS, CasADi), OPF labels or none, and every other
-config key, the seed and `chunk_size` included. Every input must be complete (every unit
-`done`), and a network in several inputs must have the same `catalog/networks` row and
-`manifest.json` entry (but for `network_idx`), a custom network the same definition (its
-`master` path included: the same circuit generated from two folders is refused).
+config key, the seed and `chunk_size` included. Every input must be complete: every unit `done`,
+with its files. Each variant needs its part of every `variants` table; each chunk its part of every
+`scenarios` table and, with OPF labels, of every `opf` table (a table without rows has its part
+too). The states its scenarios name must be in `states/states`, and the states of a variant with
+tap-dependent elements have their Yprims in `states/yprim_state`; either table can be merged per
+variant or still in chunk parts. Only non-zero entries are stored, so a state that depends on
+capacitors alone can have no rows (they are open, or of 0 kvar): a closed capacitor without rows is
+accepted if the part that would hold them is there, even if it lost them. Other rows missing inside
+a part are not noticed either. A network in several inputs must have the same
+`catalog/networks` row and `manifest.json` entry (but for `network_idx`), a custom network the same
+definition (its `master` path included: the same circuit generated from two folders is refused).
 
 **One generation.** The merged dataset must have, as one run of `generate`, the same variants on
 every network and the same scenarios in every variant: merging `ieee13` with 2 variants and
@@ -144,20 +151,31 @@ they share (`states/states`: `taps`, `capacitor_states`).
 **Renumbering.** Networks are numbered by id in the merged dataset ([Outputs
 §1](outputs.md#1-conventions)), so a network's `network_idx` can change: its parts are renamed and
 the network bits of `scenario_id` rewritten in every scenario and OPF table. The key
-`(network_id, variant_idx, s)` does not change, nor the [splits](evaluation.md#splits). The
-merged config has the networks sorted by id in `networks.include` (`<id>@<representation>` for a
-network loaded in a named representation), the inputs' custom networks, the merged counts,
-`dataset_name` the name of `DIR` and `settings.data_dir` its parent; its `config_hash` is computed
-again. `scenario_meta.residual_rel` is kept as generated: its sample
-(`settings.residual_sample_rate`) is drawn from the scenario id, so a fresh run can check other
-scenarios.
+`(network_id, variant_idx, s)` does not change, nor the split a regime assigns it. The split tables
+and predictions saved for an input hold the input's `scenario_id` and are not updated: make them
+again on the merged dataset ([Evaluation](evaluation.md#splits)). The merged config has the networks
+sorted by id in `networks.include` (`<id>@<representation>` for a network loaded in a named
+representation), the inputs' custom networks, the merged counts, `dataset_name` the name of `DIR`
+and `settings.data_dir` its parent; its `config_hash` is computed again.
+`scenario_meta.residual_rel` is kept as generated: its sample (`settings.residual_sample_rate`) is
+drawn from the scenario id, so a fresh run can check other scenarios.
 
 **Output directory.** Its name is the dataset's (`dataset_name`: letters, digits, `.`, `_`, `-`).
-`DIR` must be new or empty, or hold a dataset with `--overwrite` (replaced);
-a non-empty directory without `manifest.json` is refused and left untouched, as is a `DIR` that is
-an input, lies inside one or holds one. The dataset is written next to `DIR` and renamed into
-place when complete: a failure leaves `DIR` as it was. `croissant.json` and `stats/` are not
-copied: run [`croissant`](#croissant) and [`stats`](#stats) on the result.
+`DIR` must be new or empty, or hold a dataset with `--overwrite` (replaced whole, with any other
+file in it). A non-empty directory that is not a dataset is refused and left untouched: one without
+`manifest.json` or with another program's, whose `catalog/networks.parquet` is missing, cannot be
+read or does not list the networks of the manifest, or without any data (no `variants/variants` part
+of a variant of the manifest, as after a run stopped before its first one: delete it yourself). A
+`DIR` that is an input, lies inside one or holds one is refused too.
+
+The dataset is written next to `DIR`, in `.NAME.merge-*`, and renamed into place when complete. A
+dataset it replaces is renamed aside just before, to `.NAME.replaced-*`, and deleted just after. If
+the new one cannot be renamed into place, the old one is renamed back; if that fails too, the error
+says where it is. A process that is killed cleans up nothing: both names can be left next to `DIR`,
+and between the two renames `DIR` itself is missing and `.NAME.replaced-*` is the old dataset.
+
+`croissant.json`, `stats/` and any other file added to an input are not copied: run
+[`croissant`](#croissant) and [`stats`](#stats) on the result.
 
 **Output.** `merged N datasets: networks x variants x scenarios`, the summary of `generate`, the
 dataset's path. Exit 2 when the inputs do not merge, with the reason, or `DIR` may not be written.
@@ -286,12 +304,17 @@ self-check.
 | `--json` | print the JSON report, nothing else |
 
 Without `--splits` and `--split`, every scenario predicted is scored. With them, the predictions of
-other scenarios are ignored and every selected scenario must be predicted. A scored scenario must
-have a label of the task (a converged power flow; an OPF label, `Solve_Succeeded` or
-`fixed_feasible`), and its rows must name each of its nodes (each of its units) once. A scenario
-without PV, wind or dispatchable units has no `opf/opf_der` rows: it is scored, at its stored
-set-points, only when a split selects it. Every scenario is scored at the model of its network
-state, against the dataset's `networks.voltage_limits`; an OPF dispatch is feasible within 1e-6 pu.
+other scenarios are ignored and every selected scenario must be predicted. Whatever the `--split`,
+every row of the split table must name one scenario of the dataset by its key and by its
+`scenario_id`, and no scenario may be in two splits: a table saved before a [`merge`](#merge) that
+renumbered its networks is refused. The predictions name scenarios by `scenario_id` alone, so those
+made on another dataset, such as an input of a merge, are not recognised: predict on the dataset
+that is scored. A scored scenario must have a label of the task (a converged power flow; an OPF
+label, `Solve_Succeeded` or `fixed_feasible`), and its rows must name each of its nodes (each of its
+units) once. A scenario without PV, wind or dispatchable units has no `opf/opf_der` rows: it is
+scored, at its stored set-points, only when a split selects it. Every scenario is scored at the
+model of its network state, against the dataset's `networks.voltage_limits`; an OPF dispatch is
+feasible within 1e-6 pu.
 
 ```bash
 gridfm_datakit_distr splits data/ieee13_small --out data/ieee13_small/splits/in_distribution.parquet
@@ -305,6 +328,7 @@ per metric, then `metrics: FILE` when it wrote one. The JSON report holds `datas
 `predictions`, `task`, `split` (null without `--split`), `n_scenarios`, `voltage_limits_pu` and
 `metrics` (`PFMetrics.to_dict()` or `OPFMetrics.to_dict()`); an undefined metric is `NaN` and an
 unbounded excess `Infinity`, as Python's `json` writes them. Exit 2 on an invalid option, a
-missing dataset, predictions file or split table, a column missing or of another type, a null or
-a duplicate row in the predictions, a selected scenario without predictions or without a label,
-and on `--task opf` for a dataset without OPF labels.
+missing dataset, predictions file or split table, a split table with a row that names no scenario of
+the dataset or a scenario in two splits, a column missing or of another type, a null or a duplicate
+row in the predictions, a selected scenario without predictions or without a label, and on
+`--task opf` for a dataset without OPF labels.

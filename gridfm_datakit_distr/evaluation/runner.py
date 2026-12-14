@@ -44,15 +44,8 @@ from gridfm_datakit_distr.evaluation.opf import (
     aggregate_opf,
     evaluate_opf_scenario,
 )
-from gridfm_datakit_distr.evaluation.splits import (
-    PF_LABEL_STATUS,
-    SPLIT_SCHEMA,
-    SPLITS,
-    make_splits,
-    read_splits,
-)
+from gridfm_datakit_distr.evaluation.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
-from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.opf.support import LABEL_STATUSES, TOLERANCE_PU
 
 Task = Literal["pf", "opf"]
@@ -112,9 +105,13 @@ def evaluate_predictions(
     model of its network state (``DatasetReader.state_model``), against the voltage limits of
     the dataset's manifest; ``tol_pu`` is the OPF's feasibility tolerance.
 
-    ``ValueError`` on an invalid argument or schema, a selected scenario without a label of
-    ``task``, an empty selection, a duplicate row, and a selected scenario whose rows miss a node
-    or unit of its label or name one it does not have."""
+    ``ValueError`` on an invalid argument or schema, ``splits`` with a row that names no scenario
+    of the dataset or a scenario in two splits
+    (:func:`~gridfm_datakit_distr.evaluation.splits.select_scenarios`), a selected scenario without
+    a label of ``task``, an empty selection, a duplicate row, and a selected scenario whose rows
+    miss a node or unit of its label or name one it does not have. Predictions name scenarios by
+    ``scenario_id`` alone, so those made on another dataset, such as an input ``dataset`` was merged
+    from, are not recognised: make them on ``dataset`` itself."""
     if task not in PREDICTION_COLUMNS:
         raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
     if split is not None and split not in SPLITS:
@@ -129,16 +126,7 @@ def evaluate_predictions(
     if splits is None and split is None:
         chosen = predicted
     else:
-        if isinstance(splits, pa.Table):
-            check_schema(splits, SPLIT_SCHEMA, "splits")
-            table = splits
-        elif splits is not None:
-            table = read_splits(Path(splits))
-        else:
-            table = make_splits(dataset, task=task)
-        if split is not None:
-            table = table.filter(pc.equal(table["split"], pa.scalar(split)))
-        chosen = np.unique(_column(table, "scenario_id"))
+        chosen = select_scenarios(reader, task, splits, split)
     unlabelled = np.setdiff1d(chosen, labelled)
     if unlabelled.size:
         raise ValueError(f"{dataset}: no {task} label for scenarios {unlabelled[:5].tolist()}"

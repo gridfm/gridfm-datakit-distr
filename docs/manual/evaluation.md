@@ -11,7 +11,7 @@ for this repository: it provides the protocol, not the models.
 A split assigns each scenario to `train`, `val` or `test`. Scenarios are identified by the stable
 key `(network_id, variant_idx, s)`: the network's catalog id, the variant's index and the
 scenario's index within the variant. `scenario_id` is not used as a key, because it encodes the
-network's position in the dataset and changes when datasets are merged.
+network's position in the dataset and can change when datasets are merged.
 
 The split of a scenario is decided by a hash of its key, or of the part of the key the regime
 keeps together, salted with the regime's name: SHA-256 of the compact JSON array
@@ -67,7 +67,19 @@ A split table has one row per scenario, sorted by key:
 | `scenario_id` | int64 | the scenario's id in this dataset, for `DatasetReader.scenarios` |
 | `split` | string | `train`, `val` or `test` |
 
-`write_splits` and `read_splits` check this schema.
+`write_splits` and `read_splits` check this schema, and that no scenario is in two splits.
+
+A table holds the `scenario_id` of the dataset it was made on. `FactorGraphDataset` and
+`evaluate_predictions` refuse it (`ValueError`) unless every row, of the split asked for or not,
+names one scenario of their dataset by its key and by its `scenario_id`; a table with fewer
+scenarios than the dataset is fine. They compare the rows and cannot tell where a table was made:
+that of a [`merge`](cli.md#merge) input whose networks kept their index is accepted on the merged
+dataset, and selects that input's scenarios alone.
+
+`merge` writes the merged dataset only: the split tables and the predictions saved for its inputs
+keep the old `scenario_id`. Make the splits again on the merged dataset (with the same regime and
+options, each scenario gets the split it had), and the predictions too: they have no key to check,
+only `scenario_id`.
 
 The command line makes the same tables: `gridfm_datakit_distr splits DATASET --regime REGIME`
 prints the counts, and `--out FILE` also writes the table ([Command-line reference](cli.md#splits)).
@@ -233,12 +245,12 @@ prediction cheaper than its label, feasible or not.
 `evaluate_predictions(dataset, predictions, task, splits=..., split=...)` runs the loops above on a
 Parquet file of predictions (or a directory of parts) in the layout of the label tables:
 `scenarios/node_results` for `pf`, `opf/opf_der` for `opf`. It selects the scenarios of a split
-as `FactorGraphDataset` does (else every scenario predicted), reads them in batches, scores each at
-the model of its network state against the manifest's voltage limits, and returns an
-`EvaluationResult` (`to_dict()` for JSON). Like the metrics, it imports neither
-OpenDSS nor CasADi. The command line runs it: `gridfm_datakit_distr evaluate DATASET PREDICTIONS
---splits FILE --split test` ([Command-line reference](cli.md#evaluate): the columns, the checks
-and the report).
+as `FactorGraphDataset` does, with the same checks of the table ([Splits](#splits)), else every
+scenario predicted, reads them in batches, scores each at the model of its network state against
+the manifest's voltage limits, and returns an `EvaluationResult` (`to_dict()` for JSON). Like the
+metrics, it imports neither OpenDSS nor CasADi. The command line runs it:
+`gridfm_datakit_distr evaluate DATASET PREDICTIONS --splits FILE --split test` ([Command-line
+reference](cli.md#evaluate): the columns, the checks and the report).
 
 ```python
 from gridfm_datakit_distr.evaluation import evaluate_predictions

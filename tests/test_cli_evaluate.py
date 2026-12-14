@@ -208,6 +208,15 @@ def test_a_split_selects_the_scenarios(pf_root: Path, tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "split must be one of" in result.output
 
+    # a test scenario also in train: refused, the split asked for holding it or not
+    row = table.filter(pc.equal(table["scenario_id"], test[0]))
+    train = row.set_column(4, table.schema.field("split"), pa.array(["train"]))
+    twice = write(pa.concat_tables([table, train]), tmp_path / "twice.parquet")
+    for split in ("train", "val", "test"):
+        result = cli(pf_root, nodes_dir, "--splits", twice, "--split", split)
+        assert result.exit_code == 2
+        assert "more than one split" in result.output
+
 
 def test_json_and_out(pf_root: Path, tmp_path: Path) -> None:
     """``--json`` prints the report alone; ``--out`` writes it (the same JSON) and the text

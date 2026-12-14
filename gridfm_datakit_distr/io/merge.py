@@ -17,15 +17,18 @@ Nothing here imports the engine (a test checks it).
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import shutil
 import uuid
-from collections.abc import Sequence
+import warnings
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
@@ -33,7 +36,15 @@ from gridfm_datakit_distr.config.schema import DATASET_NAME
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, config_hash
-from gridfm_datakit_distr.io.reader import check_version, read_table
+from gridfm_datakit_distr.io.model_parquet import ELEMENTS, YPRIM_STATE
+from gridfm_datakit_distr.io.reader import (
+    OPF_TABLES,
+    VARIANT_TABLES,
+    VARIANTS,
+    check_version,
+    read_table,
+    read_table_or_none,
+)
 from gridfm_datakit_distr.io.writer import DatasetWriter, part_key, read_states
 from gridfm_datakit_distr.model.ids import SCENARIO_BITS, VARIANT_BITS
 
@@ -57,14 +68,17 @@ _MISSING = object()
 
 def merge(inputs: Sequence[Path], out: Path, *, overwrite: bool = False) -> Manifest:
     """Merge the datasets ``inputs`` into a new dataset ``out``; returns its manifest. The inputs
-    are only read. ``ValueError``, with nothing written, unless the inputs merge (module
-    docstring) and ``out`` is new or empty, or a dataset and ``overwrite``, and overlaps no
-    input. The dataset is written next to ``out`` and renamed into place when complete."""
+    are only read. ``ValueError`` unless the inputs merge (module docstring) and ``out`` is new or
+    empty, or a dataset and ``overwrite``, and overlaps no input. The dataset is written next to
+    ``out``, which is not touched until it is complete, and then renamed into place:
+    :func:`_publish`, also for what a failure there leaves."""
     roots = [Path(p) for p in inputs]
     out = Path(out).resolve()  # its name is the dataset's: not "." or ".."
     _check_out(roots, out, overwrite)
     manifests = [_complete(root) for root in roots]
     _check_compatible(roots, manifests)
+    for root, m in zip(roots, manifests, strict=True):
+        _check_parts(root, m)
     catalogs = [
         {str(r["network_id"]): r for r in read_table(root / "catalog" / "networks").to_pylist()}
         for root in roots
@@ -130,18 +144,52 @@ def merge(inputs: Sequence[Path], out: Path, *, overwrite: bool = False) -> Mani
         )
         write_card(tmp, manifest)
         manifest.save()  # last: a directory without it is not a dataset
-        if out.is_dir():
-            shutil.rmtree(out)  # empty, or a dataset with overwrite (_check_out)
-        os.replace(tmp, out)
+        _check_parts(tmp, manifest)
+        _check_out(roots, out, overwrite)  # again: something may have been written there since
+        _publish(tmp, out, roots)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return Manifest.load(out)
 
 
+def _publish(tmp: Path, out: Path, roots: Sequence[Path]) -> None:
+    """Rename the complete dataset ``tmp`` to ``out``. What ``out`` held is renamed aside, to
+    ``.NAME.replaced-*`` next to it, and deleted once the new dataset is in place. If that fails it
+    is renamed back; it stays aside if this fails too (the ``OSError`` says where) or if the process
+    is killed between the two renames."""
+    if not out.exists():
+        os.replace(tmp, out)
+        return
+    old = out.parent / f".{out.name}.replaced-{uuid.uuid4().hex[:12]}"
+    try:
+        os.replace(out, old)
+        for root in roots:
+            # an input gone with out is out by another name, as on a file system that ignores
+            # case; read, not only looked up: names can be cached
+            try:
+                (root / MANIFEST).read_bytes()
+            except OSError as gone:
+                raise ValueError(f"the output {out} overlaps the input {root}") from gone
+        os.replace(tmp, out)
+    except BaseException as exc:
+        if old.exists():
+            try:
+                os.replace(old, out)
+            except OSError as failed:
+                raise OSError(
+                    f"{exc}; what {out} held could not be put back ({failed}) and is kept in {old}"
+                ) from exc
+        raise
+    try:
+        shutil.rmtree(old)
+    except OSError as exc:  # the merge is done
+        warnings.warn(f"the dataset that {out} replaced is still in {old}: {exc}", stacklevel=3)
+
+
 def _check_out(roots: Sequence[Path], out: Path, overwrite: bool) -> None:
     """``ValueError`` unless there are two inputs or more, each given once, ``out`` (resolved)
-    overlaps none of them and is new, empty, or (``overwrite``) a dataset."""
+    overlaps none of them and is new, empty, or (``overwrite``) a dataset with some data."""
     if len(roots) < 2:
         raise ValueError(f"merge needs two datasets or more, got {len(roots)}")
     resolved = [r.resolve() for r in roots]
@@ -154,27 +202,88 @@ def _check_out(roots: Sequence[Path], out: Path, overwrite: bool) -> None:
             raise ValueError(f"the output {out} overlaps the input {root}")
     if not out.exists() or (out.is_dir() and not any(out.iterdir())):
         return
-    if not (out / MANIFEST).is_file():
-        raise ValueError(f"{out} exists and is not a dataset (no {MANIFEST}): not touched")
+    try:
+        _check_data(out, _manifest(out))
+    except ValueError as exc:
+        raise ValueError(f"{exc}: not touched") from exc
     if not overwrite:
         raise ValueError(f"{out} holds a dataset: choose another output or overwrite it")
+
+
+def _manifest(root: Path) -> Manifest:
+    """The manifest of the dataset in ``root``, of any schema; ``ValueError`` unless ``root`` is
+    one: a manifest with the keys of ``generate``'s, and a ``catalog/networks`` with its networks,
+    one or more, under the same ids and indices, as every release writes them."""
+    if not (root / MANIFEST).is_file():
+        raise ValueError(f"{root} is not a dataset (no {MANIFEST})")
+    try:
+        manifest = Manifest.load(root)
+        manifest.versions["generator"]  # KeyError or TypeError: not ours
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(
+            f"{root} is not a dataset (its {MANIFEST} is not one of gridfm-datakit-distr)"
+        ) from exc
+    path = root / "catalog" / "networks.parquet"
+    if not path.is_file():
+        raise ValueError(f"{root} is not a dataset (no catalog/networks.parquet)")
+    try:
+        rows = pq.read_table(path, columns=["network_id", "network_idx"]).to_pylist()
+        listed, ours = (
+            sorted((n["network_id"], n["network_idx"]) for n in networks)
+            for networks in (rows, manifest.networks)
+        )
+    except (OSError, pa.ArrowException, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"{root} is not a dataset (its catalog/networks.parquet is not the table of its "
+            f"networks: {type(exc).__name__})"
+        ) from exc
+    if not ours or listed != ours:
+        raise ValueError(
+            f"{root} is not a dataset (its catalog/networks.parquet and {MANIFEST} do not list the "
+            "same networks)"
+        )
+    return manifest
+
+
+def _check_data(root: Path, manifest: Manifest) -> None:
+    """``ValueError`` unless ``root`` holds the ``variants/variants`` part of a variant of
+    ``manifest``'s units, as every release writes it: the manifest and the catalog alone can be
+    copies, next to files of another kind."""
+    planned = {
+        part_key(u.network_idx, u.variant_idx): f"{u.network_id}/v{u.variant_idx:04d}"
+        for u in manifest.units.values()
+    }
+    for path in sorted((root / VARIANTS).glob("part-*.parquet")):
+        key = path.stem.removeprefix("part-")
+        if key not in planned:
+            continue
+        try:
+            ids = pq.read_table(path, columns=["variant_id"])["variant_id"].to_pylist()
+        except (OSError, pa.ArrowException, KeyError):
+            continue
+        if ids == [planned[key]]:
+            return
+    raise ValueError(f"{root} is not a dataset (no {VARIANTS} part of a variant of its {MANIFEST})")
+
+
+def _part_keys(manifest: Manifest) -> dict[str, list[str]]:
+    """The part key of each variant of the dataset and those of its chunks: the units of
+    ``solve.executor.plan_units``."""
+    n_variants, n_scenarios = _counts(manifest)
+    chunks = range(-(-n_scenarios // int(manifest.config["settings"]["chunk_size"])))
+    return {
+        part_key(int(n["network_idx"]), k): [part_key(int(n["network_idx"]), k, c) for c in chunks]
+        for n in manifest.networks
+        for k in range(n_variants)
+    }
 
 
 def _complete(root: Path) -> Manifest:
     """The manifest of the dataset in ``root``; ``ValueError`` unless it is a dataset of a
     readable schema whose every unit is done."""
-    if not (root / MANIFEST).is_file():
-        raise ValueError(f"{root} is not a dataset (no {MANIFEST})")
-    manifest = Manifest.load(root)
+    manifest = _manifest(root)
     check_version(manifest, root)
-    n_variants, n_scenarios = _counts(manifest)
-    size = int(manifest.config["settings"]["chunk_size"])
-    planned = [
-        part_key(int(n["network_idx"]), k, c)
-        for n in manifest.networks
-        for k in range(n_variants)
-        for c in range(-(-n_scenarios // size))
-    ]  # the units of solve.executor.plan_units
+    planned = [key for chunks in _part_keys(manifest).values() for key in chunks]
     unfinished = [k for k in planned if (u := manifest.units.get(k)) is None or u.status != "done"]
     if unfinished:
         raise ValueError(
@@ -182,6 +291,95 @@ def _complete(root: Path) -> Manifest:
             f"{unfinished[0]} (resume generate first)"
         )
     return manifest
+
+
+def _check_parts(root: Path, manifest: Manifest) -> None:
+    """``ValueError`` unless ``root`` holds the parts ``generate`` writes for the units of
+    ``manifest``, all done: one, if without rows, of each variant table and, per chunk, of each
+    scenario table (the OPF ones only with ``opf``); and the states of its scenarios
+    (:func:`_missing_states`). The rows of the parts are not checked otherwise."""
+    parts = _part_keys(manifest)
+    chunks = [key for of_variant in parts.values() for key in of_variant]
+    expected = {t: list(parts) for t in VARIANT_TABLES} | {
+        t: chunks
+        for t in schema.SCENARIO_TABLES
+        if t not in OPF_TABLES or manifest.config.get("opf") is not None
+    }
+    held = {table: {p.name for p in (root / table).glob("part-*.parquet")} for table in expected}
+    missing = [
+        f"{table}/{name}"
+        for table, keys in expected.items()
+        for key in keys
+        if (name := f"part-{key}.parquet") not in held[table]
+    ]
+    missing = missing or _missing_states(root, parts)  # which reads those parts
+    if missing:
+        raise ValueError(
+            f"{root} is incomplete: {len(missing)} part(s) or state(s) of its done units missing, "
+            f"e.g. {missing[0]} (restore them or generate the dataset again)"
+        )
+
+
+def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
+    """The states named in ``scenarios/scenario_meta`` that ``states/states`` does not hold;
+    without any, the states of ``states/states`` whose tap-dependent Yprims ``states/yprim_state``
+    does not hold. The states are compared, not the parts: a run can stop with one table merged per
+    variant and the other not. ``parts``: :func:`_part_keys`."""
+    meta = read_table(root / "scenarios" / "scenario_meta", columns=["state_id"])
+    stored = read_table_or_none(root / "states" / "states", columns=["state_id"])
+    named = {str(s) for s in pc.unique(meta["state_id"]).drop_null().to_pylist()}
+    lost = named if stored is None else named.difference(stored["state_id"].to_pylist())
+    if lost:
+        return [f"states/states of state {s}" for s in sorted(lost)]
+    missing: list[str] = []
+    for key, chunks in parts.items():
+        dependent = pq.read_table(
+            root / ELEMENTS / f"part-{key}.parquet",
+            columns=["name", "element_class", "enabled"],
+            filters=[("is_pd", "=", True), ("is_tap_dependent", "=", True)],
+        ).to_pylist()
+        columns = ["state_id", "capacitor_states"]
+        states = read_states(root, "states/states", columns=columns, key=key) if dependent else None
+        if states is None:
+            continue
+        yprims = read_states(root, YPRIM_STATE, columns=["state_id"], key=key)
+        held = set() if yprims is None else set(pc.unique(yprims["state_id"]).to_pylist())
+        enabled = {e["name"].lower(): e["element_class"] for e in dependent if e["enabled"]}
+        # a transformer always has entries, as with_state_yprims assumes
+        if yprims is not None and "transformer" not in enabled.values():
+            held |= _zero_states(root, key, chunks, states, enabled.keys())
+        missing += [
+            f"{YPRIM_STATE} of state {s}" for s in states["state_id"].to_pylist() if s not in held
+        ]
+    return missing
+
+
+def _zero_states(
+    root: Path, key: str, chunks: list[str], states: pa.Table, enabled: Collection[str]
+) -> set[str]:
+    """The ``states`` of variant ``key`` that can have no rows in ``states/yprim_state``, which
+    stores non-zero entries only, when its ``enabled`` tap-dependent elements are capacitors alone:
+
+    - those with every capacitor open;
+    - those whose part is there: a closed capacitor can be of 0 kvar, which no table tells. It is
+      the part of a chunk with a scenario in the state, or the one merged per variant if that of
+      ``states/states`` has the state. Rows lost from such a part go unnoticed."""
+    zero = {
+        r["state_id"]
+        for r in states.to_pylist()
+        if not any(
+            f"capacitor.{name}" in enabled and any(steps)
+            for name, steps in json.loads(r["capacitor_states"]).items()
+        )
+    }
+    sources = [("states/states", key), *(("scenarios/scenario_meta", c) for c in chunks)]
+    for table, part in sources:
+        name = f"part-{part}.parquet"
+        if (root / YPRIM_STATE / name).is_file():
+            zero.update(
+                pq.read_table(root / table / name, columns=["state_id"])["state_id"].to_pylist()
+            )
+    return zero
 
 
 def _check_compatible(roots: Sequence[Path], manifests: Sequence[Manifest]) -> None:

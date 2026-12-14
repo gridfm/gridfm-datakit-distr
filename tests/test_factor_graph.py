@@ -14,7 +14,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 import scipy.sparse as sp
 
@@ -493,6 +495,41 @@ def test_splits_select_the_scenarios(pf_root: Path, tmp_path: Path) -> None:
         FactorGraphDataset(pf_root, task="opf")
     with pytest.raises(ValueError, match="task must be"):
         FactorGraphDataset(pf_root, task="se")  # type: ignore[arg-type]
+
+
+def test_a_split_table_is_checked_whole(pf_root: Path, tmp_path: Path) -> None:
+    """A test scenario also in train, a row whose key is not that of its ``scenario_id`` and an
+    unknown split name are refused whatever the split asked for, in a table as in a file; fewer
+    rows are not."""
+    table = make_splits(pf_root, task="pf")
+    i = table["split"].to_pylist().index("test")
+    row = table.slice(i, 1)
+
+    def changed(column: str, value: object) -> pa.Table:
+        field = table.schema.field(column)
+        other = row.set_column(
+            table.schema.get_field_index(column), field, pa.array([value], field.type)
+        )
+        return pa.concat_tables([table.slice(0, i), other, table.slice(i + 1)])
+
+    again = "[Mm]ake the splits again"
+    cases = [
+        ("more than one split", pa.concat_tables([changed("split", "train"), row])),
+        ("unknown split names", changed("split", "dev")),
+        (again, changed("network_id", "t/none")),
+        (again, changed("variant_idx", 99)),  # keys no other row has
+        (again, changed("s", 99)),
+    ]
+    for match, wrong in cases:
+        pq.write_table(wrong, tmp_path / "wrong.parquet")
+        for splits in (wrong, tmp_path / "wrong.parquet"):
+            for split in (None, "train", "val", "test"):
+                with pytest.raises(ValueError, match=match):
+                    FactorGraphDataset(pf_root, splits=splits, split=split)
+    assert (
+        FactorGraphDataset(pf_root, splits=row).scenario_ids.tolist()
+        == row["scenario_id"].to_pylist()
+    )
 
 
 def test_loading_a_scenario_without_a_power_flow_says_so(

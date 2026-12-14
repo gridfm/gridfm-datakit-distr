@@ -84,10 +84,12 @@ Scenarios are selected by the first argument given:
 
 `task="pf"` needs a converged power flow. `task="opf"` needs an OPF label (`opf_status`
 `Solve_Succeeded` or `fixed_feasible`), and the graphs then carry `FactorGraph.opf`. A selected
-scenario without a label of the task is a `ValueError`. `load(ids)` reads any scenarios of the
-dataset at once, selected or not, and names the `pf_status` of one without a converged power flow
-in its `ValueError`. Scenarios are held in `scenario_id` order. The arrays of the `cache_size`
-(default 64) most recent network states are kept.
+scenario without a label of the task is a `ValueError`, as is a split table with a row that names no
+scenario of the dataset, such as one saved before a merge that renumbered its networks
+([Evaluation](evaluation.md#splits)). `load(ids)` reads any scenarios of the dataset at once,
+selected or not, and names the `pf_status` of one without a converged power flow in its
+`ValueError`. Scenarios are held in `scenario_id` order. The arrays of the `cache_size` (default 64)
+most recent network states are kept.
 
 ## 4. Features and labels
 

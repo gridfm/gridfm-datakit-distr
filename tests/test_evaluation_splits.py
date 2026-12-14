@@ -271,6 +271,23 @@ def test_a_table_off_the_schema_is_refused(dataset: Path, tmp_path: Path) -> Non
         read_splits(tmp_path / "z.parquet")
 
 
+def test_a_scenario_in_two_splits_is_refused(dataset: Path, tmp_path: Path) -> None:
+    """Written or read; a row given twice with the same split contradicts nothing."""
+    table = make_splits(dataset)
+    i = table["split"].to_pylist().index("test")
+    row = table.slice(i, 1)
+    path = tmp_path / "twice.parquet"
+    write_splits(pa.concat_tables([table, row]), path)
+    assert read_splits(path).num_rows == table.num_rows + 1
+    train = row.set_column(4, SPLIT_SCHEMA.field("split"), pa.array(["train"]))
+    both = pa.concat_tables([table, train])
+    with pytest.raises(ValueError, match="more than one split"):
+        write_splits(both, tmp_path / "x.parquet")
+    pq.write_table(both, path)
+    with pytest.raises(ValueError, match="more than one split"):
+        read_splits(path)
+
+
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
