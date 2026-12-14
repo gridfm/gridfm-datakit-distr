@@ -15,6 +15,14 @@ from pathlib import Path
 
 import pytest
 
+# Disable Typer/Rich ANSI styling in CLI tests before opendssdirect / libdss_capi.so loads:
+# Free Pascal's RTL caches the C `environ` pointer at shared-library load time, so later
+# os.environ mutations (e.g. CliRunner(env=...)) cause glibc to realloc/free `environ` and
+# segfault inside ctx_New() in worker threads.
+os.environ["NO_COLOR"] = "1"
+os.environ["TERM"] = "dumb"
+os.environ.pop("FORCE_COLOR", None)
+
 
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}

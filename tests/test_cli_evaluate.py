@@ -66,9 +66,7 @@ def cli(*args: str | Path) -> Any:
 
     from gridfm_datakit_distr.cli import app
 
-    return CliRunner(env={"NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": ""}).invoke(
-        app, ["evaluate", *map(str, args)]
-    )
+    return CliRunner().invoke(app, ["evaluate", *map(str, args)])
 
 
 def scored(*args: str | Path) -> dict[str, Any]:
