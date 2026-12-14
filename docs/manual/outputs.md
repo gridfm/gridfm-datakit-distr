@@ -98,7 +98,7 @@ or `rating` bounds active). `--plots` adds PNG figures.
 | `network_id` | string | catalog key |
 | `network_idx` | int32 | index of the network in the dataset (networks ordered by id; bits 47–62 of `scenario_id`) |
 | `representation` | string, nullable | named representation loaded (e.g. `kron`), null for the default model |
-| `source` | string | catalog source id: `epri_ieee`, `csiro_enwl`, `edp` |
+| `source` | string | catalog source id (`epri_ieee`, `csiro_enwl`, `edp`) or `local` (custom network) |
 | `original_format` | string | `opendss` (others converted upstream) |
 | `converter` | string, nullable | tool and version if converted (e.g. DiTTo) |
 | `license` | string | SPDX id or free text |
@@ -109,7 +109,7 @@ or `rating` bounds active). `--plots` adds PNG figures.
 | `s_base_va` | float64 | per-feeder power base (VA), `networks.s_base_va` (by default `auto`, set per network): scale of the positive-sequence export's source limits and balance tolerance |
 | `frequency_hz` | float64 | base frequency |
 | `engine_version` | string | DSS C-API / AltDSS version string |
-| `source_sha256` | string | checksum of the fetched archive |
+| `source_sha256` | string | checksum of the fetched source manifest, or of a local network's master and redirected files |
 
 ---
 

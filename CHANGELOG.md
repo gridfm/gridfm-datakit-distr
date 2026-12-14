@@ -25,6 +25,37 @@ All notable changes to this project are documented in this file. The format is b
   network's own files is `generator` whatever its name.
   `DatasetReader.model_at(variant_id, state_id)` gives the model at a network state by ids.
   Manual page `docs/manual/factor_graph.md`.
+- `gridfm_datakit_distr evaluate DATASET PREDICTIONS [--task pf|opf] [--splits FILE] [--split NAME] [--out FILE] [--json]`
+  and `evaluation.evaluate_predictions` / `EvaluationResult`: engine-free evaluation of Parquet
+  prediction files (matching `scenarios/node_results` for PF or `opf/opf_der` for OPF) against a
+  dataset's labels ([Command-line reference](docs/manual/cli.md#evaluate),
+  [Evaluation](docs/manual/evaluation.md)).
+- `gridfm_datakit_distr merge DATASETS... --out DIR [--overwrite]` and `io.merge.merge`: merges
+  two or more complete datasets of compatible configuration (other networks, more variants or more
+  scenarios per variant) into a new dataset without touching the inputs, remapping `network_idx`
+  and `scenario_id` network bits, consolidating states, and writing fresh `catalog/networks`,
+  `manifest.json` and `README.md` ([Command-line reference](docs/manual/cli.md#merge)).
+- `gridfm_datakit_distr croissant DATASET [--rai FILE] [--validate]` and `croissant(root, rai=...)`
+  / `write_croissant(root, rai=...)`: publisher overrides for Croissant RAI 1.0 fields (`rai:*`,
+  YAML or JSON, validated by `io.croissant.check_rai`). `rai:dataCollection` and
+  `rai:dataLimitations` are now generated dynamically from the dataset's resolved config and
+  networks ([Command-line reference](docs/manual/cli.md#croissant)).
+- Python 3.13 support (`requires-python = ">=3.11,<3.14"`, tested in CI alongside 3.11 and 3.12).
+- PyPI & GitHub Release workflow (`.github/workflows/release.yml`): builds and smoke-tests wheel
+  and sdist, verifies `CHANGELOG.md` and tracked sdist contents, checks metadata with `twine`, and
+  publishes via OIDC Trusted Publishing on `v*` tags (with optional TestPyPI dry-run dispatch).
+
+### Changed
+
+- Dataset card `Known limitations` (`io/card.py`, `known_limitations`) is derived dynamically from
+  the resolved config and networks (covering snapshots, loadshapes, PV clear-sky, inverter
+  controls/trips, wind, storage, OPF and local custom networks) and shared with Croissant's
+  `rai:dataLimitations`.
+- Custom local OpenDSS networks (`networks.custom`): `source_sha256` (`networks.catalog.circuit_sha256`)
+  now fingerprints the master together with its `Redirect` and `Compile` include tree (single-file
+  circuits keep their plain SHA-256), and `master_stop_before` cuts local masters in a temporary
+  directory using `Set DataPath` instead of writing `.prefix.dss` into the user's folder
+  ([Networks](docs/manual/networks.md#custom-networks)).
 
 ## [2.2.0] - 2026-12-11
 
