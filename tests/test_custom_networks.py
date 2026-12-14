@@ -36,7 +36,7 @@ from gridfm_datakit_distr.networks.catalog import (
 )
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.solve.executor import GenerationError, generate
-from tests.circuits import FOUR_WIRE, LATERAL, TWO_BUS, write_circuit
+from tests.circuits import FOUR_WIRE, LATERAL, PROFILED, TWO_BUS, write_circuit
 from tests.test_config import issues
 
 # TWO_BUS redirects its line from a sub-folder: the redirect resolves next to the master.
@@ -250,6 +250,145 @@ def test_generate_records_the_local_provenance(tmp_path: Path) -> None:
         f.write("! edited\n")
     with pytest.raises(GenerationError, match=r"own/a: master .* changed since"):
         generate(config, out, root=tmp_path / "cache")
+
+
+def test_two_phase_delta_is_rejected_before_writing_scenarios(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["pv"] = {"penetration": 0.0}
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    before = listing(out)
+    master.write_text(
+        master.read_text()
+        .replace("load.1.2.3 phases=3", "load.1.2.3 phases=2")
+        .replace("conn=wye", "conn=delta")
+    )
+    raw["settings"]["overwrite"] = True
+    config = validate_config(raw)
+    message = r"own/a: Load\.ld.*two-phase delta"
+    with pytest.raises(GenerationError, match=message):
+        generate(config, tmp_path / "new")
+    assert not (tmp_path / "new" / "scenarios").exists()
+    with pytest.raises(GenerationError, match=message):
+        generate(config, out)
+    assert listing(out) == before
+    path = tmp_path / "config.yaml"
+    path.write_text(json.dumps(raw))
+    result = CliRunner().invoke(app, ["generate", str(path), "--dry-run"])
+    assert result.exit_code == 1, result.output
+    assert "two-phase delta" in result.output
+
+
+@pytest.mark.parametrize(
+    ("bus", "phases", "conn"), [("1.2", 1, "delta"), ("1.2.0", 2, "wye"), ("1.2.3", 3, "delta")]
+)
+def test_supported_load_connections_round_trip(
+    tmp_path: Path, bus: str, phases: int, conn: str
+) -> None:
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    master.write_text(
+        master.read_text()
+        .replace("load.1.2.3 phases=3", f"load.{bus} phases={phases}")
+        .replace("conn=wye", f"conn={conn}")
+        + "New Load.off bus1=load.1.2.3 phases=2 conn=delta kV=0.4 enabled=no\n"
+    )
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["pv"] = {"penetration": 0.0}
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    sc = next(DatasetReader(out).scenarios([0]))
+    assert sc.pf_status == "converged"
+    (branches,) = sc.variant.branches.values()
+    assert len(branches) == phases
+    assert closed_loop(sc).max_dv_pu < 1e-6
+
+
+def test_changed_local_profiles_are_read_again(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "circuit", PROFILED)
+    raw = data({"id": "own/a", "master": str(master)})
+    raw.update(loads={"provider": "network_loadshapes"}, pv={"penetration": 0.0})
+    config = validate_config(raw)
+
+    def series(out: Path) -> list[float]:
+        reader = DatasetReader(out)
+        return [
+            sc.s_drawn[e.idx].real
+            for sc in reader.scenarios([0, 1, 2])
+            for e in sc.variant.model.elements
+            if e.name.lower() == "load.a"
+        ]
+
+    first, fresh = tmp_path / "first", tmp_path / "fresh"
+    generate(config, first)
+    original = series(first)
+    assert len(original) == 3
+    assert min(original) > 0
+    master.write_text(master.read_text().replace("mult=(1 2 3 4 5 6)", "mult=(2 4 6 8 10 12)"))
+    generate(config, fresh)
+    assert series(fresh) == [2 * p for p in original]
+
+
+def test_overwrite_restarts_only_when_the_circuit_changes(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    raw = data({"id": "own/a", "master": str(master)})
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    marker = out / "keep-on-resume"
+    marker.touch()
+    raw["settings"]["overwrite"] = True
+    config = validate_config(raw)
+    generate(config, out)
+    assert marker.exists()
+    line = master.parent / "lines" / "line.dss"
+    line.write_text(line.read_text() + "\n! circuit changed\n")
+    generate(config, out)
+    assert not marker.exists()
+    (row,) = read_table(out / "catalog/networks").to_pylist()
+    assert row["source_sha256"] == two_bus_sha256(master.parent)
+
+
+def test_source_draws_are_stored_even_without_loads(tmp_path: Path) -> None:
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    master.write_text(
+        "".join(
+            line for line in master.read_text().splitlines(True) if not line.startswith("New Load.")
+        )
+    )
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["scenarios"]["source_voltage_pu"] = 1.02
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    reader = DatasetReader(out)
+    assert read_table(out / "scenarios/loads").num_rows == 0
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    assert reader.meta["source_v_pu"].to_pylist() == pytest.approx([1.02] * reader.meta.num_rows)
+    assert set(reader.meta["source_u2"].to_pylist()) == {0.0}
+
+
+@pytest.mark.parametrize("availability", [0.0, 1.0])
+def test_volt_var_replays_with_custom_nominal_voltages(tmp_path: Path, availability: float) -> None:
+    from gridfm_datakit_distr.validate.closed_loop import droop_check
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    raw = data({"id": "own/a", "master": str(master), "nominal_kv_ln": {0.4: 0.23}})
+    raw["pv"] = {
+        "penetration": 1.0,
+        "reactive": {"mode": "volt_var"},
+        "availability": availability,
+        "reactive_threshold": 0.0,
+    }
+    raw["scenarios"]["source_voltage_pu"] = 1.05
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    reader = DatasetReader(out)
+    sc = next(reader.scenarios([0]))
+    assert sc.pf_status == "converged"
+    q = read_table(out / "scenarios/der")["q_var"].to_pylist()
+    assert any(q) == bool(availability)
+    assert droop_check(reader, sc).max_dv_pu < 1e-6
 
 
 def listing(folder: Path) -> dict[str, tuple[int, bytes]]:

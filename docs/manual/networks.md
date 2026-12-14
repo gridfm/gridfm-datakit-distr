@@ -113,6 +113,11 @@ networks:
   folder, so that the cut's relative paths (`Redirect`, `Compile`, `File=`, `PQCSVFile=`,
   `Buscoords`) resolve as from the master; a `master_stop_before` that is not exactly one line of
   the master is a config error.
+- **Two-phase delta loads.** `generate` and `generate --dry-run` reject enabled loads with
+  `phases=2 conn=delta`. Schema 2.1 stores the three conductors but loses the phase count.
+  Replaying branches A–B and B–C would add C–A and redistribute the load across all three.
+  For datasets produced by earlier versions, check the original circuit for these loads.
+  Single-phase and three-phase delta loads and two-phase wye loads are supported.
 - **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
   `opendss`, its `license` (default `custom`, kept as given; give an SPDX identifier: the
   Croissant metadata turns any other licence without spaces into an spdx.org URL) and `citation`,

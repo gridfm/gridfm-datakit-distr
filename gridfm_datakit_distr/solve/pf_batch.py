@@ -272,6 +272,11 @@ class ScenarioOutcome:
     wind_q_var: NDArray[np.float64] | None = None
     wind_p_avail_w: NDArray[np.float64] | None = None
     """Wind available powers (W), the OPF's bound of their ``p``."""
+    inputs_drawn: bool = True
+    """False on failure before the draws. A network without loads still draws its source."""
+    pv_q_max_var: NDArray[np.float64] | None = None
+    wind_q_max_var: NDArray[np.float64] | None = None
+    """Reactive bounds (var) at the drawn availability, before any control or curtailment."""
 
 
 class VariantRunner:
@@ -622,6 +627,7 @@ class VariantRunner:
         if status != "converged" and tripped is not None and tripped.any():
             after = f"after tripping {int(tripped.sum())} PV unit(s)"
             message = after if message is None else f"{message}; {after}"
+        inputs_drawn = draws is not None
         if draws is None:  # failed before its draws: none recorded
             draws = _NO_DRAWS
         pv, wind = draws.pv, draws.wind
@@ -637,11 +643,13 @@ class VariantRunner:
             profile_time_s=draws.time_s,
             der_penetration=self.der_penetration,
             source_v_pu=draws.v_src,
+            inputs_drawn=inputs_drawn,
             load_p_w=draws.p_w,
             load_q_var=draws.q_var,
             pv_p_w=None if pv is None else pv.p_w,
             pv_q_var=None if pv is None else pv.q_var,
             pv_p_avail_w=None if pv is None else pv.p_avail_w,
+            pv_q_max_var=None if pv is None else pv.q_max_var,
             bess_p_w=draws.bess,
             dg_p_w=draws.dg,
             dg_p_avail_w=draws.dg_avail,
@@ -659,6 +667,7 @@ class VariantRunner:
             wind_p_w=None if wind is None else wind.p_w,
             wind_q_var=None if wind is None else wind.q_var,
             wind_p_avail_w=None if wind is None else wind.p_avail_w,
+            wind_q_max_var=None if wind is None else wind.q_max_var,
         )
 
 

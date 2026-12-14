@@ -150,6 +150,10 @@ Every mode keeps `|q| ≤ q_lim = min(q_max, √(s_rated² − p²))`. `q_max` i
 by default, IEEE 1547-2018 Category B; [OPF labels](opf.md#the-problem)), so the power flow and
 the OPF share one reactive range and the power flow's operating point is one the OPF can take.
 
+An inverter with zero availability is out of service and always has `p = q = q_max = 0`.
+When `reactive_threshold` is zero, an inverter in service can supply reactive power even at
+night or in still air. This rule applies to PV and wind units in both the power flow and the OPF.
+
 - `power_factor` (default): `q = −min(p · tan(acos(pf)), q_lim)`, `pf` from `pv.reactive.power_factor`. At the default power factor 1,
   `q = 0`; below about 0.915 (`tan(acos(pf)) > 0.44`) the OPF's limit, not the power factor,
   sets `q` at high output, and just after sunrise or before sunset (below the threshold) `q = 0`.

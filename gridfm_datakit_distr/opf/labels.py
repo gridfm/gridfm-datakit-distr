@@ -119,7 +119,7 @@ class OPFLabeller:
         self.costs = opf.costs
         self.time_limit_s = opf.time_limit_s
         model = runner.model
-        self.reason = unsupported_reason(model)
+        self.reason = unsupported_reason(model, placed_generators=runner.der_generators)
         """Why the network is outside the OPF's scope; None inside."""
         units = runner.pv.units if runner.pv is not None else ()
         self.units = units
@@ -157,11 +157,9 @@ class OPFLabeller:
         bess = o.bess_p_w if o.bess_p_w is not None else np.zeros(0)
         # each DG's available capacity a · P^max (W): the bound of its p and q
         dg_max = o.dg_p_avail_w if o.dg_p_avail_w is not None else np.zeros(0)
-        q_max = np.array([u.q_max_var(float(p)) for u, p in zip(self.units, p_avail, strict=True)])
+        q_max = o.pv_q_max_var if o.pv_q_max_var is not None else np.zeros(0)
         w_avail = o.wind_p_avail_w if o.wind_p_avail_w is not None else np.zeros(0)
-        w_q_max = np.array(
-            [u.q_max_var(float(p)) for u, p in zip(self.wind_units, w_avail, strict=True)]
-        )
+        w_q_max = o.wind_q_max_var if o.wind_q_max_var is not None else np.zeros(0)
         free = (
             np.any((p_avail > 0) | (q_max > 0))
             or np.any((w_avail > 0) | (w_q_max > 0))

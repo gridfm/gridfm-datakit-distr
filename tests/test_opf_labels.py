@@ -33,7 +33,7 @@ from gridfm_datakit_distr.opf.problem import SOLVED
 from gridfm_datakit_distr.opf.verify import Verification
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
-from tests.circuits import dg_catalog
+from tests.circuits import TWO_BUS, dg_catalog, write_circuit
 from tests.circuits import opf_catalog as catalog
 from tests.test_executor import same_dataset
 
@@ -170,6 +170,59 @@ def test_a_network_outside_the_scope_keeps_its_power_flow_labels(dataset: Path) 
     assert networks["t/lv"]["opf_not_supported"] is None
     assert networks["t/mvlv"]["opf_not_supported"] is None
     assert "PVSystem.pv" in networks["t/other"]["opf_not_supported"]
+
+
+def local_config(root: Path, master: str, **changes: Any) -> GenerationConfig:
+    path = write_circuit(root / "network", {**TWO_BUS, "master.dss": master})
+    return config(
+        **{
+            "networks": {
+                "include": ["local/test"],
+                "custom": [{"id": "local/test", "master": str(path)}],
+            },
+            "scenarios.n_scenarios_per_variant": 2,
+            "pv.penetration": 0.0,
+            **changes,
+        }
+    )
+
+
+@pytest.mark.parametrize("name", ["inverter", "pv_native", "wind_x", "bess_x", "dg_x"])
+def test_native_generators_do_not_become_placed_units(tmp_path: Path, name: str) -> None:
+    native = f"New Generator.{name} bus1=load.1.2.3 phases=3 kV=0.4 kW=6 kvar=0 model=1\n"
+    master = TWO_BUS["master.dss"].replace("Set VoltageBases", native + "Set VoltageBases")
+    out = tmp_path / "out"
+    manifest = generate(local_config(tmp_path, master), out)
+    assert set(read(out, "scenarios/scenario_meta")["pf_status"].to_pylist()) == {"converged"}
+    assert name in manifest.networks[0]["opf_not_supported"]
+    opf = read(out, "opf/opf_meta")
+    assert opf["opf_status"].to_pylist() == ["not_supported"] * 2
+    assert opf["verified"].null_count == 2
+
+
+@pytest.mark.parametrize("kind", ["pv", "wind"])
+@pytest.mark.parametrize("online", [False, True])
+def test_an_outage_differs_from_zero_resource_at_zero_threshold(
+    tmp_path: Path, kind: str, online: bool
+) -> None:
+    unit = {"penetration": 1.0, "availability": float(online), "reactive_threshold": 0.0}
+    if kind == "pv":
+        unit.update(kwp=2.0, reactive={"mode": "uniform"})
+    else:
+        unit.update(kw=2.0, capacity_factor=0.0)
+    cfg = local_config(tmp_path, TWO_BUS["master.dss"], **{kind: unit})
+    out = tmp_path / "out"
+    generate(cfg, out)
+    pf = read(out, "scenarios/der")
+    opf = read(out, "opf/opf_der")
+    assert pf.num_rows == opf.num_rows == 2
+    if online:
+        assert np.all(opf["q_max_var"].to_numpy() > 0)
+    else:
+        assert pf["q_var"].to_pylist() == [0.0, 0.0]
+        assert opf["q_max_var"].to_pylist() == [0.0, 0.0]
+        assert opf["q_var"].to_pylist() == [0.0, 0.0]
+        assert read(out, "opf/opf_meta")["opf_status"].to_pylist() == [FIXED_FEASIBLE] * 2
 
 
 def test_a_variant_without_pv_is_labelled_without_a_solve(

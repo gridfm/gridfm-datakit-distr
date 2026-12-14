@@ -377,6 +377,26 @@ def test_kirchhoff_holds_on_the_labels_per_unit(
         assert kcl_residual(g, g.v_pf_pu * 1.01, g.p0_pu, g.q0_pu).backward() > 1e-4
 
 
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_kirchhoff_does_not_hide_nonfinite_values(pf_graphs: list[FactorGraph], bad: float) -> None:
+    g = pf_graphs[0]
+    for column in range(3):
+        inputs = [a.copy() for a in (g.v_pf_pu, g.p0_pu, g.q0_pu)]
+        inputs[column].flat[0] = bad
+        with np.errstate(all="ignore"), pytest.raises(ValueError, match="finite"):
+            kcl_residual(g, *inputs).backward()
+    # Even a residual below the gross-current cutoff must be finite.
+    with pytest.raises(ValueError, match="finite"):
+        fg.KCLResidual(np.array([0j, bad]), np.array([1.0, 1e-15])).backward()
+
+
+def test_kirchhoff_on_idle_nodes() -> None:
+    idle = fg.KCLResidual(np.zeros(2, dtype=complex), np.zeros(2))
+    assert idle.backward() == 0.0
+    with pytest.raises(ValueError, match="floor"):
+        idle.backward(floor=np.nan)
+
+
 def test_kirchhoff_from_the_edges_alone(pf_graphs: list[FactorGraph]) -> None:
     """The node features and edge lists (no index outside an ``edge_index``, ground a flag) carry
     everything ``kcl_residual`` reads: the current balance rebuilt from them alone agrees."""

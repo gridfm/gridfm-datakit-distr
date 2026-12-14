@@ -143,8 +143,10 @@ i = conj(s(|v_p - v_q|) / (v_p - v_q)),
 where `s` is a branch's share of its device's power (its ZIP power at `|v_p - v_q| / v_rated_pu`).
 `KCLResidual.backward()` is the largest `|r_i| / gross_i`, where `gross_i` is the sum of the
 magnitudes of the currents that cancel at node `i`. Nodes whose gross current is below 1e-9 of the
-largest are left out, because a relative error there is round-off. The stored labels satisfy it
-to the precision of the stored set-points: backward error at most 2.5e-8 on IEEE 13, a CSIRO
+largest are left out, because a relative error there is round-off. The check raises `ValueError`
+for a non-finite residual or gross current at any node, including those below the cutoff.
+The stored labels satisfy it to the precision of the stored set-points, with a backward error
+at most 2.5e-8 on IEEE 13, a CSIRO
 feeder, IEEE 123 and IEEE 8500. A generator of the network's own files (kind `generator`) has no
 row in `scenarios/der` and is read at zero power, so a scenario with one in service does not
 satisfy it. The residual can serve as a physics loss, or as a check of a

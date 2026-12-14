@@ -268,6 +268,7 @@ def test_errors_are_recorded_and_the_loop_goes_on(
     o = r.run(0)
     assert o.pf_status == "error"
     assert o.message == "RuntimeError: provider down"
+    assert not o.inputs_drawn
     assert o.v is None
     monkeypatch.undo()
     assert r.run(1).pf_status == "converged"

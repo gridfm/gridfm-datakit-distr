@@ -5,7 +5,7 @@ elements (lines, switches, transformers, capacitors, reactors) enter through the
 the network state, with one voltage source grounded at its second terminal, loads, PV units
 (``Generator.pv_<load>``), wind units (``Generator.wind_<load>``, inverters as PV) and storage
 units (``Generator.bess_<load>``, fixed at their set-point) connected wye (phases to a neutral node
-or to ground) or delta, on any number of phases
+or to ground) or delta (one or three phases)
 (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages
@@ -18,6 +18,7 @@ statuses of an OPF row (:data:`LABEL_STATUSES`). No CasADi here: the check runs 
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import numpy as np
@@ -66,12 +67,16 @@ LABEL_STATUSES = frozenset({SOLVED, FIXED_FEASIBLE})
 """``opf_status`` values that carry an OPF label (rows in ``opf_der`` and ``opf_node_results``)."""
 
 
-def unsupported_reason(model: ElectricalModel) -> str | None:
-    """``None`` if the OPF problem covers ``model``, else why not (elements grouped by reason)."""
+def unsupported_reason(
+    model: ElectricalModel, *, placed_generators: Collection[str] | None = None
+) -> str | None:
+    """Why the OPF cannot cover ``model``, or None. Generation supplies the variant's exact
+    generator names (empty for the base network). Standalone models use the naming convention."""
+    placed = None if placed_generators is None else set(placed_generators)
     reasons: dict[str, list[str]] = {}
     for element in model.elements:
         if element.enabled:
-            why = _reason(model, element)
+            why = _reason(model, element, placed)
             if why is not None:
                 reasons.setdefault(why, []).append(element.name)
     sources = sum(e.enabled and e.element_class == "vsource" for e in model.elements)
@@ -93,16 +98,19 @@ def _listed(why: str, names: list[str]) -> str:
     return f"{why}: {', '.join(names[:MAX_NAMES])}{more}"
 
 
-def _reason(model: ElectricalModel, element: Element) -> str | None:
+def _reason(model: ElectricalModel, element: Element, placed: set[str] | None) -> str | None:
     cls = element.element_class
     if cls in MODEL_PD_CLASSES:  # they enter through their admittances at the network state
         return None
     if cls == "vsource":
         grounded = all(n == GROUND for terminal in element.terminals[1:] for n in terminal)
         return None if grounded else "voltage source not grounded at its second terminal"
-    placed = (PV_UNIT, WIND_UNIT, BESS_UNIT, DG_UNIT)
-    if cls == "generator" and not element.name.lower().startswith(placed):
-        return "generator that is not a PV, wind, storage or DG unit"
+    if cls == "generator":
+        if placed is not None:
+            if element.name not in placed:
+                return "generator not placed by the variant"
+        elif not element.name.lower().startswith((PV_UNIT, WIND_UNIT, BESS_UNIT, DG_UNIT)):
+            return "generator that is not a PV, wind, storage or DG unit"
     if cls in ("load", "generator"):
         covered = unit_branches(model, element) is not None
         return None if covered else f"{cls} with a connection not covered by the OPF"

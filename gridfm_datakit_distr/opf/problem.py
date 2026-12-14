@@ -18,7 +18,8 @@ unit is fixed at its set-point: a load of minus its power. Constraints:
   delta-delta substation) one row is the zone's net current (:func:`_zone_rows`), so that its
   weakly held common-mode voltage meets the tolerance too;
 - each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
-  wye, delta, one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
+  wye on one to three phases or delta on one or three phases):
+  ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
   constant power (a storage unit's: minus its set-point), the control's ``p + jq``; a ZIP load's
   (``Element.zip``) ``(P f_p(u) + jQ f_q(u)) / n_branches`` with ``f(u) = z u^2 + i u + p`` at
   ``u = |V_i - V_j| / V_0``, its share ``(P + jQ) / n_branches`` a parameter;
@@ -794,6 +795,10 @@ def _flat_start(
     by_conductor = {
         model.nodes[int(i)].conductor: ek for i, ek in zip(source.nodes, e, strict=True)
     }
+    # A centre-tap secondary has two opposite legs. Starting both at zero makes the
+    # derivative of a ZIP load's voltage magnitude undefined at the first iteration.
+    by_conductor.setdefault("s1", e[0])
+    by_conductor.setdefault("s2", -by_conductor["s1"])
     return np.array([by_conductor.get(node.conductor, 0.0) for node in model.nodes], dtype=complex)
 
 

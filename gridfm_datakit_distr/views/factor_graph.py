@@ -434,10 +434,16 @@ class KCLResidual:
 
     def backward(self, floor: float = 1e-9) -> float:
         """``max |r_i| / gross_i`` over the nodes whose gross current reaches ``floor`` times the
-        largest (below that a relative error is round-off)."""
-        keep = self.gross_pu >= floor * float(np.max(self.gross_pu, initial=0.0))
-        if not keep.any():
+        largest (below that a relative error is round-off). Non-finite currents or residuals
+        raise ``ValueError`` even at nodes below the cutoff."""
+        if not np.isfinite(self.r_pu).all() or not np.isfinite(self.gross_pu).all():
+            raise ValueError("KCL residuals and gross currents must be finite")
+        if not 0 <= floor <= 1:
+            raise ValueError("the relative current floor must be in [0, 1]")
+        peak = float(np.max(self.gross_pu, initial=0.0))
+        if peak == 0:
             return 0.0
+        keep = (self.gross_pu > 0) & (self.gross_pu >= floor * peak)
         return float(np.max(np.abs(self.r_pu[keep]) / self.gross_pu[keep]))
 
 

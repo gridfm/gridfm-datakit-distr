@@ -257,22 +257,18 @@ def generate(
     overwrite: Annotated[
         bool,
         typer.Option(
-            "--overwrite", help="Replace a dataset of another config (settings.overwrite)."
+            "--overwrite",
+            help="Replace a dataset if its config, versions or custom circuits changed.",
         ),
     ] = False,
     cache: CacheOpt = None,
 ) -> None:
     """Generate a dataset from a config, or resume it (same config); --dry-run counts it."""
-    from gridfm_datakit_distr.config.load import (
-        ConfigError,
-        load_config,
-        network_catalog,
-        select_networks,
-    )
+    from gridfm_datakit_distr.config.load import ConfigError, load_config
     from gridfm_datakit_distr.io.manifest import EXECUTION_ONLY
     from gridfm_datakit_distr.networks.catalog import load_catalog
     from gridfm_datakit_distr.networks.fetch import FetchError
-    from gridfm_datakit_distr.solve.executor import GenerationError, preflight
+    from gridfm_datakit_distr.solve.executor import GenerationError, jobs_of, preflight
     from gridfm_datakit_distr.solve.executor import generate as run_generation
 
     catalog = load_catalog()
@@ -286,20 +282,22 @@ def generate(
     assert set(updates) <= set(EXECUTION_ONLY)  # not part of the config hash
     try:
         config = load_config(config_path, catalog)
-        catalog = network_catalog(config.networks, catalog)  # and its custom networks
         settings = config.settings.model_copy(update=updates)
         config = config.model_copy(update={"settings": settings})
+        jobs = jobs_of(config, catalog)
         if config.networks.neutral_representation == "explicit":
             kron = [
-                s.network_id
-                for s in select_networks(config.networks, catalog)
-                if s.representation is None and catalog.network(s.network_id).neutral == "kron"
+                job.network.id
+                for job in jobs
+                if job.representation is None and job.network.neutral == "kron"
             ]
             if kron:  # `explicit` loads each network's own model: say when that has no neutral
                 typer.echo(
                     f"note: no explicit neutral in {', '.join(kron)} (Kron-reduced source model)"
                 )
-        checked = preflight(config, catalog, cache, require_fetched=True, source=str(config_path))
+        checked = preflight(
+            config, catalog, cache, jobs=jobs, require_fetched=True, source=str(config_path)
+        )
         out = Path(config.settings.data_dir) / config.dataset_name
         if dry_run:
             typer.echo(_dry_run(config, checked.jobs, cache, out), nl=False)
@@ -325,8 +323,8 @@ def generate(
 
 def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out: Path) -> str:
     """Counts of a generation: scenarios, work units, and each network's nodes and customers."""
-    from gridfm_datakit_distr.networks.prepare import customers_of, load_network
-    from gridfm_datakit_distr.solve.executor import plan_units
+    from gridfm_datakit_distr.networks.prepare import load_network
+    from gridfm_datakit_distr.solve.executor import generation_targets, plan_units
     from gridfm_datakit_distr.solve.pf_batch import prepare_options
 
     options = prepare_options(config)
@@ -342,9 +340,10 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
     ]
     for job in jobs:
         prepared = load_network(job.network, options, cache)
+        targets = generation_targets(prepared)
         lines.append(
             f"  {job.network.id}: {len(prepared.model.nodes)} nodes, "
-            f"{len(customers_of(prepared))} customers"
+            f"{len(targets.customers)} customers"
         )
     return "\n".join(lines) + "\n"
 

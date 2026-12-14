@@ -201,6 +201,8 @@ class PVDraw:
     """Injected reactive power (negative: absorbed)."""
     u: NDArray[np.float64] | None = None
     """``pv.reactive.mode: uniform``: each unit's draw on [-1, 1), ``q = u · q_lim``."""
+    q_max_var: NDArray[np.float64] | None = None
+    """Reactive bounds before the rating circle, zero for out-of-service units."""
 
 
 class PVOutputs:
@@ -223,17 +225,25 @@ class PVOutputs:
             hour = (int(time_s) % DAY_S) / 3600.0
         rng = scenario_rng(seed, net, k, s, "pv_output")
         cloudiness = float(self.spec.cloudiness.sample(rng))
-        availability = self._availability(seed, net, k, s)
+        availability = self.availability(seed, net, k, s)
         p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
         p = np.minimum(p_avail, self.rated)  # inverter clipping when kVA < kWp
         u = None
         if isinstance(self.spec.reactive, UniformReactive):
             u = scenario_rng(seed, net, k, s, "pv_q").uniform(-1.0, 1.0, len(self.units))
-        return PVDraw(p_avail, p, self.reactive(p, p_avail, u), u)
+        q_max = self.q_max_var(p_avail, availability)
+        return PVDraw(p_avail, p, self.reactive(p, p_avail, u, q_max_var=q_max), u, q_max)
 
-    def _availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
+    def availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
+        """Per-unit availability, drawn again from the same stream for stored scenarios."""
         spec, n = self.spec.availability, len(self.units)
         return _draw_factor(spec, n, seed, net, k, s, "pv_availability")
+
+    def q_max_var(
+        self, p_avail: NDArray[np.float64], availability: float | NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """The inverter's reactive bound (var) shared by the controls and the OPF."""
+        return _reactive_limit(p_avail, availability, self.rated, self._q_frac, self._q_thresh)
 
     def reactive(
         self,
@@ -241,11 +251,12 @@ class PVOutputs:
         p_avail: NDArray[np.float64],
         u: NDArray[np.float64] | None = None,
         v_pu: NDArray[np.float64] | None = None,
+        *,
+        q_max_var: NDArray[np.float64] | None = None,
     ) -> NDArray[np.float64]:
         """Reactive power (var) of each unit at active power ``p`` under ``pv.reactive``: ``u``
         the uniform draw; ``v_pu`` the measured voltages of volt-var (None: 0, its start)."""
-        # PVUnit.q_max_var, unit by unit
-        q_opf = np.where(p_avail < self._q_thresh * self.rated, 0.0, self._q_frac * self.rated)
+        q_opf = self.q_max_var(p_avail, 1.0) if q_max_var is None else q_max_var
         room = np.sqrt(np.maximum(self.rated**2 - p**2, 0.0))  # the rating circle at p
         mode = self.spec.reactive
         if isinstance(mode, VoltVarReactive):
@@ -260,18 +271,16 @@ class PVOutputs:
         return -np.minimum(p * self._tan, q_limit)
 
 
-def _inverter(
+def _reactive_limit(
     p_avail: NDArray[np.float64],
+    availability: float | NDArray[np.float64],
     rated: NDArray[np.float64],
     q_frac: NDArray[np.float64],
     q_thresh: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """An inverter's active power, clipped at its rating, and its reactive range ``|q| <=
-    q_limit``: the OPF's limit (:meth:`PVUnit.q_max_var`, unit by unit) within the rating's
-    circle."""
-    p = np.minimum(p_avail, rated)  # inverter clipping when kVA < kW
-    q_opf = np.where(p_avail < q_thresh * rated, 0.0, q_frac * rated)
-    return p, np.minimum(q_opf, np.sqrt(np.maximum(rated**2 - p**2, 0.0)))
+) -> NDArray[np.float64]:
+    """At threshold zero an inverter can supply vars at night, but never during an outage."""
+    online = (availability > 0) & (p_avail >= q_thresh * rated)
+    return np.where(online, q_frac * rated, 0.0)
 
 
 WindDraw = PVDraw
@@ -298,8 +307,10 @@ class WindOutputs:
         spec, n = self.spec.availability, len(self.units)
         availability = _draw_factor(spec, n, seed, net, k, s, "wind_availability")
         p_avail = 1e3 * self._kw * capacity_factor * availability
-        p, q_limit = _inverter(p_avail, self._rated, self._q_frac, self._q_thresh)
-        return WindDraw(p_avail, p, -np.minimum(p * self._tan, q_limit))
+        p = np.minimum(p_avail, self._rated)
+        q_max = _reactive_limit(p_avail, availability, self._rated, self._q_frac, self._q_thresh)
+        q_limit = np.minimum(q_max, np.sqrt(np.maximum(self._rated**2 - p**2, 0.0)))
+        return WindDraw(p_avail, p, -np.minimum(p * self._tan, q_limit), q_max_var=q_max)
 
 
 def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int, int]]:
@@ -395,7 +406,7 @@ class InverterControl:
         if vw is not None:
             ceiling = np.interp(v_pu, (vw.v1_pu, vw.v2_pu), (1.0, vw.p_min_pu))
             p = np.minimum(p, ceiling * o.rated)
-        q = o.reactive(p, drawn.p_avail_w, drawn.u, v_pu)
+        q = o.reactive(p, drawn.p_avail_w, drawn.u, v_pu, q_max_var=drawn.q_max_var)
         if tripped is not None:
             p, q = np.where(tripped, 0.0, p), np.where(tripped, 0.0, q)
         return p, q

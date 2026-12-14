@@ -39,7 +39,7 @@ from gridfm_datakit_distr.config.schema import LoadshapeLoads, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.seeds import scenario_rng
-from gridfm_datakit_distr.networks.catalog import Network
+from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, Network
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import Customer
 from gridfm_datakit_distr.normalize.loads import (
@@ -126,7 +126,9 @@ _READ_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 """One lock per key, held while that network is read (a few per process: never pruned)."""
 
 
-def read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
+def read_series(
+    network: Network, root: Path | None = None, *, refresh: bool = False
+) -> LoadshapeSeries:
     """The loads' loadshapes of ``network`` (:func:`_read_series`), read once per process:
     threads asking for one network wait for its one read, other networks are read meanwhile."""
     key = (network.model_dump_json(), str(root))
@@ -134,7 +136,7 @@ def read_series(network: Network, root: Path | None = None) -> LoadshapeSeries:
         read_lock = _READ_LOCKS.setdefault(key, threading.Lock())
     with read_lock:
         with _SERIES_LOCK:
-            cached = _SERIES.get(key)
+            cached = None if refresh else _SERIES.get(key)
         if cached is None:
             cached = _read_series(network, root)
             with _SERIES_LOCK:
@@ -250,7 +252,9 @@ def profile_issues(
     issues = []
     for network in networks:
         try:
-            read_series(network, root)
+            # A local master or its profiles can change in place between runs. Read them
+            # once here, then let all variants of this run share the freshly compiled series.
+            read_series(network, root, refresh=network.source == LOCAL_SOURCE)
         except ProfileError as exc:
             issues.append(str(exc))
     return issues

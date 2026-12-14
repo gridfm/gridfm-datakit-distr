@@ -250,6 +250,24 @@ def test_a_unit_out_of_service_injects_nothing(
         assert not d.q_var[out].any()
 
 
+def test_only_in_service_units_can_supply_vars_at_night(
+    base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
+) -> None:
+    fleet, _ = outputs(
+        base,
+        targets,
+        reactive_threshold=0.0,
+        reactive={"mode": "uniform"},
+        availability={"distribution": "choice", "values": [0.0, 1.0], "weights": [0.5, 0.5]},
+    )
+    draws = [fleet.draw(SEED, 0, 0, s, time_s=0) for s in range(5)]
+    for s, d in enumerate(draws):
+        on = np.asarray(fleet.availability(SEED, 0, 0, s)) > 0
+        assert not d.p_avail_w.any()
+        assert np.array_equal(d.q_var != 0, on)
+    assert any(d.q_var.any() and not d.q_var.all() for d in draws)
+
+
 def test_an_undersized_inverter_clips_the_output(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:

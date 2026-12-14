@@ -186,7 +186,8 @@ def stored_pv(reader: DatasetReader, sc: ScenarioData) -> StoredPV:
     """The PV units of a stored scenario with volt-var or volt-watt: their curves from the
     dataset's config and the variant's perturbation, their setpoints from ``scenarios/der``.
     ``ValueError`` if the dataset has neither control or the scenario no PV unit."""
-    config = GenerationConfig.model_validate(reader.manifest.config)
+    # JSON object keys are strings, including the voltage levels of nominal_kv_ln.
+    config = GenerationConfig.model_validate_json(json.dumps(reader.manifest.config))
     spec = config.pv
     if not spec.voltage_control:
         raise ValueError("the dataset has neither volt-var nor volt-watt")
@@ -210,17 +211,19 @@ def stored_pv(reader: DatasetReader, sc: ScenarioData) -> StoredPV:
         return np.array([der[name][n] for n in rows], dtype=np.float64)
 
     p_avail = column("p_avail_w")
+    _, k, s = split_scenario_id(sc.scenario_id)
+    seed, net = config.settings.seed, network_key(row["network_id"])
+    q_max = outputs.q_max_var(p_avail, outputs.availability(seed, net, k, s))
     u = None
     if isinstance(spec.reactive, UniformReactive):
-        _, k, s = split_scenario_id(sc.scenario_id)
-        rng = scenario_rng(config.settings.seed, network_key(row["network_id"]), k, s, "pv_q")
+        rng = scenario_rng(seed, net, k, s, "pv_q")
         u = rng.uniform(-1.0, 1.0, len(outputs.units))
     p = np.minimum(p_avail, outputs.rated)
     flags = [der["tripped"][n] for n in rows]
     return StoredPV(
         control=control,
-        drawn=PVDraw(p_avail, p, outputs.reactive(p, p_avail, u), u),
-        stored=PVDraw(p_avail, column("p_w"), column("q_var"), u),
+        drawn=PVDraw(p_avail, p, outputs.reactive(p, p_avail, u, q_max_var=q_max), u, q_max),
+        stored=PVDraw(p_avail, column("p_w"), column("q_var"), u, q_max),
         tripped=None if flags[0] is None else np.array(flags, dtype=bool),
     )
 

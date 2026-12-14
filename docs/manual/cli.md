@@ -91,16 +91,16 @@ as given (`csiro_enwl/n01_f1@kron`), a file's `<folder>/<file stem>`. Exit 1 if 
 master must exist (a config error). A loadshape provider
 (`network_loadshapes`) must find loadshapes in every network: the networks
 without them are listed as `loads.provider: <network_id>: <reason>`, exit 2, also
-with `--dry-run`. Every network is prepared once before any work: one that does not load stops
-the run.
+with `--dry-run`. Both modes reject [two-phase delta loads](networks.md#custom-networks).
+The generator loads and checks the networks before it replaces an existing dataset.
 
 **New, resumed or refused.** The output directory is
 
 - created when it does not exist;
 - **resumed** when it holds a dataset with the same `config_hash`, the same versions (generator,
-  OpenDSS, and CasADi with OPF labels) and the same schema version: units marked `done` in
-  `manifest.json` are kept, all others run (failed ones again);
-- **refused** when it holds a dataset of another config or version, unless `settings.overwrite`
+  OpenDSS, and CasADi with OPF labels), the same schema version and matching fingerprints
+  for custom networks. Units marked `done` in `manifest.json` are kept. All others run again.
+- **refused** when the config, versions or a custom circuit changed, unless `settings.overwrite`
   (`--overwrite`), which **deletes the directory** and starts again;
 - refused, and left untouched, when it is not empty and has no `manifest.json`.
 

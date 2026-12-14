@@ -76,9 +76,9 @@ def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> 
             "profile_time_s": o.profile_time_s,
             "profile_source": o.profile_source,
             "der_penetration": o.der_penetration,
-            "source_v_pu": o.source_v_pu if o.load_p_w.size else None,
-            "source_u2": o.source_u2 if o.load_p_w.size else None,
-            "source_u2_angle_rad": o.source_u2_angle_rad if o.load_p_w.size else None,
+            "source_v_pu": o.source_v_pu if o.inputs_drawn else None,
+            "source_u2": o.source_u2 if o.inputs_drawn else None,
+            "source_u2_angle_rad": o.source_u2_angle_rad if o.inputs_drawn else None,
             "pf_status": o.pf_status,
             "pf_message": o.message,
             "n_off_setpoint": o.n_off_setpoint,
@@ -94,7 +94,7 @@ def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> 
 
     # one table per output, of the scenarios' arrays concatenated: a table per scenario cost a
     # quarter of the scenario's power flow on CSIRO n21_f3
-    drawn = [o for o in outcomes if o.load_p_w.size]
+    drawn = [o for o in outcomes if o.inputs_drawn]
     tables["scenarios/loads"] = pa.table(
         {
             "scenario_id": np.repeat(_ids(o.scenario_id for o in drawn), load_idx.size),

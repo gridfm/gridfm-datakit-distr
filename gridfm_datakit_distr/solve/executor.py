@@ -11,7 +11,7 @@ starts; a process keeps the runner and the OPF labeller of its last variant, so 
 of a variant do not rebuild them. Only the main process writes the manifest: after each unit, its
 status.
 
-**Resume.** A dataset directory with a manifest of the same ``config_hash`` and versions resumes:
+**Resume.** A matching ``config_hash``, versions and custom circuit fingerprints allow a resume:
 ``done`` units are skipped, the others (re)run; a unit's files are written atomically under fixed
 names, so a rerun overwrites rather than duplicates. A failed unit's files are removed. A network
 whose units are all done is not loaded again: its row of ``catalog/networks`` is read back. Another
@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from multiprocessing import get_context
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 
@@ -50,9 +50,20 @@ from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatu
 from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
 from gridfm_datakit_distr.networks import cache
-from gridfm_datakit_distr.networks.catalog import LOCAL_SOURCE, Catalog, Network, load_catalog
+from gridfm_datakit_distr.networks.catalog import (
+    LOCAL_SOURCE,
+    Catalog,
+    LocalSource,
+    Network,
+    load_catalog,
+)
 from gridfm_datakit_distr.networks.fetch import verify_cached
-from gridfm_datakit_distr.networks.prepare import customers_of, load_network, network_record
+from gridfm_datakit_distr.networks.prepare import (
+    LoadedNetwork,
+    customers_of,
+    load_network,
+    network_record,
+)
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
@@ -82,6 +93,8 @@ class Job:
     targets: VariantTargets | None = field(default=None, repr=False)
     """The network's perturbation targets, collected once by :func:`generate`; None: collected
     by the worker."""
+    local_source: LocalSource | None = None
+    """Provenance read at preflight, shared by resume and the network table."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +159,9 @@ def jobs_of(config: GenerationConfig, catalog: Catalog) -> list[Job]:
         network = catalog.network(selected.network_id)
         if selected.representation is not None:
             network = network.with_representation(selected.representation)
-        jobs.append(Job(i, network, selected.representation))
+        jobs.append(
+            Job(i, network, selected.representation, local_source=catalog.local.get(network.id))
+        )
     return jobs
 
 
@@ -162,6 +177,7 @@ def preflight(
     catalog: Catalog,
     root: Path | None = None,
     *,
+    jobs: list[Job] | None = None,
     require_fetched: bool = False,
     source: str = "<config>",
 ) -> Preflight:
@@ -169,8 +185,10 @@ def preflight(
     masters present); with ``require_fetched`` the sources fetched (:class:`GenerationError`
     naming the fetch); their files unchanged
     (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the load profile provider serving
-    every network (:class:`ConfigError` of ``source``)."""
-    jobs = jobs_of(config, catalog)
+    every network (:class:`ConfigError` of ``source``). Pass ``jobs`` if already selected with
+    :func:`jobs_of` to reuse their local circuit fingerprints."""
+    if jobs is None:
+        jobs = jobs_of(config, catalog)
     sources = sorted({job.network.source for job in jobs} - {LOCAL_SOURCE})  # nothing cached
     if require_fetched:
         missing = [s for s in sources if not cache.is_fetched(catalog.source(s), root)]
@@ -217,11 +235,14 @@ def generate(
 ) -> Manifest:
     """Generate (or resume) the dataset of ``config`` in ``out``; returns its manifest.
     ``preflight_data``: the config's :func:`preflight`, run here when None."""
-    catalog = network_catalog(config.networks, catalog or load_catalog())
+    catalog = catalog or load_catalog()
     checked = preflight_data or preflight(config, catalog, root)
-    manifest = _open(config, out, checked.jobs)
-    writer = DatasetWriter(out)
-    jobs = _network_tables(config, checked, catalog, root, writer, manifest)
+    manifest, known, replacing = _open(config, out, checked.jobs)
+    jobs, networks = _network_tables(config, checked, catalog, root, manifest, known)
+    if replacing:  # every network has loaded and can be represented in the dataset
+        shutil.rmtree(out)
+    manifest.save()
+    DatasetWriter(out).write_table("catalog/networks", networks, schema.CATALOG_NETWORKS)
     manifest.add_units(plan_units(config, jobs))
     todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
     processes = config.settings.num_processes or os.cpu_count() or 1
@@ -266,22 +287,43 @@ def _run_pool(manifest: Manifest, worker: _Worker, todo: Sequence[Unit], process
             raise
 
 
-def _open(config: GenerationConfig, out: Path, jobs: Sequence[Job]) -> Manifest:
-    """The manifest of a new dataset or of the one to resume in ``out``."""
+def _open(
+    config: GenerationConfig, out: Path, jobs: Sequence[Job]
+) -> tuple[Manifest, dict[str, dict[str, Any]], bool]:
+    """The manifest, reusable network rows and whether to replace an existing dataset.
+    A local circuit can change without a change to the config, so check its fingerprint
+    before deciding to resume. Keep a replacement in memory until its networks load."""
     resolved = config.model_dump(mode="json")
     current = versions(config)
-    if (out / MANIFEST).exists():
+    existing = (out / MANIFEST).exists()
+    if existing:
         manifest = Manifest.load(out)
         same = manifest.config_hash == config_hash(resolved) and manifest.versions == current
+        reason = (
+            f"{out} holds a dataset of another config or version (config_hash "
+            f"{manifest.config_hash[:12]}, versions {manifest.versions})"
+        )
         if same and manifest.schema_version == schema.SCHEMA_VERSION:
-            return manifest
+            written = read_table_or_none(out / "catalog" / "networks")
+            known = {} if written is None else {r["network_id"]: r for r in written.to_pylist()}
+            for job in jobs:
+                if job.local_source is None:
+                    continue
+                row = known.get(job.network.id)
+                if row is None and not manifest.units:  # stopped before writing the catalog
+                    continue
+                if row is None or row["source_sha256"] != job.local_source.manifest_sha256:
+                    reason = (
+                        f"{job.network.id}: master {job.network.master} or a file it includes "
+                        "changed since the dataset was started or its fingerprint is missing"
+                    )
+                    break
+            else:
+                return manifest, known, False
         if not config.settings.overwrite:
             raise GenerationError(
-                f"{out} holds a dataset of another config or version (config_hash "
-                f"{manifest.config_hash[:12]}, versions {manifest.versions}); set "
-                "settings.overwrite or choose another dataset_name"
+                f"{reason}; set settings.overwrite or choose another dataset_name"
             )
-        shutil.rmtree(out)
     elif out.exists() and any(out.iterdir()):
         raise GenerationError(f"{out} exists and is not a dataset (no {MANIFEST}): not touched")
     networks = [
@@ -292,7 +334,22 @@ def _open(config: GenerationConfig, out: Path, jobs: Sequence[Job]) -> Manifest:
         }
         for job in jobs
     ]
-    return Manifest.create(out, resolved, current, networks)
+    if existing:
+        return Manifest(out, resolved, config_hash(resolved), current, networks), {}, True
+    return Manifest.create(out, resolved, current, networks), {}, False
+
+
+def generation_targets(loaded: LoadedNetwork) -> VariantTargets:
+    """Collect enabled loads while OpenDSS still distinguishes open and closed deltas."""
+    targets = collect_targets(loaded)
+    for customer in targets.customers:
+        if customer.phases == 2 and customer.conn == "delta":
+            raise GenerationError(
+                f"{loaded.network.id}: {customer.element} is a two-phase delta load "
+                f"(phases=2 conn=delta). Schema {schema.SCHEMA_VERSION} stores the same three "
+                "conductors as a three-phase delta and would replay an extra branch."
+            )
+    return targets
 
 
 def _network_tables(
@@ -300,52 +357,38 @@ def _network_tables(
     checked: Preflight,
     catalog: Catalog,
     root: Path | None,
-    writer: DatasetWriter,
     manifest: Manifest,
-) -> list[Job]:
+    known: dict[str, dict[str, Any]],
+) -> tuple[list[Job], pa.Table]:
     """``catalog/networks`` (the networks are loaded once here: a network that does not load
     stops the run before any unit); with ``dg``, the capacity of each network's dispatchable
     generators, recorded in the manifest and carried by its job. A network whose units are all
-    done (a resumed dataset) is not loaded: its row is read back, the rest is in the manifest. A
-    custom network whose circuit (its master or a file it includes) changed since its row was
-    written stops the run."""
+    done (a resumed dataset) is not loaded: its row is in ``known``, the rest in the manifest."""
     options = prepare_options(config)
     records, ready = [], []
     done = _done_networks(config, checked.jobs, manifest)
-    written = read_table_or_none(writer.root / "catalog" / "networks")
-    known = {} if written is None else {r["network_id"]: r for r in written.to_pylist()}
     for j, job in enumerate(checked.jobs):
-        source = catalog.source_of(job.network)
-        row = known.get(job.network.id)
-        local = job.network.source == LOCAL_SOURCE  # catalog sources: verify_cached, before
-        if local and row is not None and row["source_sha256"] != source.manifest_sha256:
-            raise GenerationError(
-                f"{job.network.id}: master {job.network.master} or a file it includes changed "
-                "since the dataset was started; set settings.overwrite or choose another "
-                "dataset_name"
-            )
+        source = job.local_source or catalog.source_of(job.network)
         if job.network_idx in done and job.network.id in known:
             records.append(known[job.network.id])
             ready.append(job)
             continue
         loaded = load_network(job.network, options, root)
         records.append(network_record(loaded, source))
-        targets = collect_targets(loaded)
+        targets = generation_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
         if config.opf is not None:  # the reason a network has no OPF labels, once
             from gridfm_datakit_distr.opf.support import unsupported_reason
 
-            manifest.networks[j]["opf_not_supported"] = unsupported_reason(loaded.model)
+            manifest.networks[j]["opf_not_supported"] = unsupported_reason(
+                loaded.model, placed_generators=()
+            )
         if config.dg is not None:
             dg = dg_capacity(targets, customers_of(loaded), config.dg.capacity_scale)
             manifest.networks[j]["dg"] = dg.record()
             job = replace(job, dg_kw=dg.kw)
         ready.append(job)
-    manifest.save()
-    writer.write_table(
-        "catalog/networks", networks_table(records, manifest.networks), schema.CATALOG_NETWORKS
-    )
-    return ready
+    return ready, networks_table(records, manifest.networks)
 
 
 def _done_networks(config: GenerationConfig, jobs: Sequence[Job], manifest: Manifest) -> set[int]:
@@ -455,7 +498,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     _SLOT = None  # the previous variant's context goes before the next one compiles
     slot = _Slot(key)
     network, options = job.network, prepare_options(config)
-    targets = job.targets or collect_targets(load_network(network, options, root))
+    targets = job.targets or generation_targets(load_network(network, options, root))
     i, seed = job.network_idx, config.settings.seed
     loads, level = config.loads, None
     if isinstance(loads, SyntheticLoads) and network.load_level:
