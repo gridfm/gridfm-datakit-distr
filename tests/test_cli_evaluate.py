@@ -4,9 +4,14 @@ against a dataset; the label tables themselves score without error."""
 from __future__ import annotations
 
 import copy
+import errno
+import inspect
 import json
+import os
 import subprocess
 import sys
+import tempfile
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +33,7 @@ from gridfm_datakit_distr.evaluation import (
     make_splits,
     write_splits,
 )
+from gridfm_datakit_distr.evaluation import metrics as metrics_module
 from gridfm_datakit_distr.evaluation import runner as runner_module
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.solve.executor import generate
@@ -218,6 +224,175 @@ def test_a_split_selects_the_scenarios(pf_root: Path, tmp_path: Path) -> None:
         assert "more than one split" in result.output
 
 
+def noisy_parts(root: Path, out: Path) -> Path:
+    """The PF labels with a noise of about 1 V, one voltage of them NaN: the rows of every scenario
+    scattered over three parts."""
+    nodes = node_results(root)
+    rng = np.random.default_rng(4)
+    noise = rng.standard_normal((2, nodes.num_rows))
+    v_re = nodes["v_re"].to_numpy() + noise[0]
+    v_re[nodes.num_rows // 2] = np.nan
+    table = nodes.select(["scenario_id", "node_idx"])
+    table = table.append_column("v_re", pa.array(v_re))
+    table = table.append_column("v_im", pa.array(nodes["v_im"].to_numpy() + noise[1]))
+    for i, part in enumerate(np.array_split(rng.permutation(nodes.num_rows), 3)):
+        write(table.take(part), out / f"part-{i}.parquet")
+    return out
+
+
+def test_the_batches_and_the_memory_kept_do_not_change_the_metrics(
+    pf_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scattered rows, scored over every scenario and over a split: the same numbers for any
+    ``BATCH_SIZE``, and those of the API, the errors in memory or in temporary files (by their
+    definition in ``test_evaluation_pf.py``)."""
+    pred = noisy_parts(pf_root, tmp_path / "pred")
+    rows = pq.read_table(pred).sort_by([("scenario_id", "ascending"), ("node_idx", "ascending")])
+    table = make_splits(pf_root)
+    reader = DatasetReader(pf_root)
+    files = []
+    temporary_file = tempfile.TemporaryFile
+    monkeypatch.setattr(
+        tempfile, "TemporaryFile", lambda **kw: files.append(temporary_file(**kw)) or files[-1]
+    )
+    for split in (None, "train", "test"):
+        ids = labelled_ids(pf_root, "pf")
+        if split is not None:
+            ids = sorted(table.filter(pc.equal(table["split"], split))["scenario_id"].to_pylist())
+        evaluations = []
+        for sc in reader.scenarios(ids):
+            mine = rows.filter(pc.equal(rows["scenario_id"], sc.scenario_id))
+            v = mine["v_re"].to_numpy() + 1j * mine["v_im"].to_numpy()
+            model = reader.state_model(sc)
+            evaluations.append(evaluate_pf_scenario(sc, v, 0.94, 1.10, model_at_state=model))
+        in_memory = aggregate_pf(evaluations).to_dict()
+        assert not files
+        assert in_memory["customer_v_complex_pu"]["count"] > 16
+        for block in (16, metrics_module.BLOCK):
+            with monkeypatch.context() as m:
+                m.setattr(metrics_module, "BLOCK", block)
+                expected = aggregate_pf(evaluations).to_dict()
+                for batch_size in (1, 3, 256):
+                    m.setattr(runner_module, "BATCH_SIZE", batch_size)
+                    found = evaluate_predictions(pf_root, pred, split=split)
+                    assert found.n_scenarios == len(ids)
+                    assert same(found.metrics.to_dict(), expected)
+            assert bool(files) == (block == 16)
+            assert all(f.closed for f in files)
+            files.clear()
+            for name in (*ERRORS, "a", "b", "c"):
+                s, t = (d["phase_vm_pu"][name] if name in "abc" else d[name]
+                        for d in (expected, in_memory))  # fmt: skip
+                assert [repr(s[k]) for k in ("count", "p99", "max")] == [
+                    repr(t[k]) for k in ("count", "p99", "max")
+                ]
+                assert [s["mae"], s["rmse"]] == pytest.approx(
+                    [t["mae"], t["rmse"]], rel=1e-13, nan_ok=True
+                )
+
+
+def test_the_errors_are_released_once_pooled(
+    pf_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At most two scenarios' errors exist at any time: the one pooled and the next one."""
+    errors: list[weakref.ref[np.ndarray]] = []
+    alive = []
+
+    def evaluate(*args: Any, **kwargs: Any) -> Any:
+        e = evaluate_pf_scenario(*args, **kwargs)
+        errors.append(weakref.ref(e.all_vm))
+        alive.append(sum(ref() is not None for ref in errors))
+        return e
+
+    monkeypatch.setattr(runner_module, "evaluate_pf_scenario", evaluate)
+    result = evaluate_predictions(pf_root, pf_root / "scenarios" / "node_results")
+    assert result.n_scenarios == len(errors) > 10
+    assert max(alive) <= 2
+
+
+def test_the_rows_are_read_a_batch_at_a_time(
+    pf_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No table holds the rows of more than ``BATCH_SIZE`` scenarios, the ids included; the ids are
+    not read through the dataset, whose scanner queues the batches it reads ahead."""
+    labels = pf_root / "scenarios" / "node_results"
+    nodes = node_results(pf_root)
+    rows = runner_module._predictions(labels, runner_module.PREDICTION_COLUMNS["pf"])
+    read = []
+
+    class Recorded:
+        files = rows.files
+
+        def to_table(self, **kwargs: Any) -> pa.Table:
+            table = rows.to_table(**kwargs)
+            read.append(table.num_rows)
+            return table
+
+    monkeypatch.setattr(runner_module, "_predictions", lambda *args: Recorded())
+    monkeypatch.setattr(runner_module, "BATCH_SIZE", 3)
+    evaluate_predictions(pf_root, labels)
+    per_scenario = nodes.group_by("scenario_id").aggregate([("node_idx", "count")])
+    assert sum(read) == nodes.num_rows
+    assert max(read) <= 3 * pc.max(per_scenario["node_idx_count"]).as_py()
+
+
+def test_a_batch_reads_the_row_groups_of_its_scenarios_alone(tmp_path: Path) -> None:
+    """Predictions sorted by scenario, 100 scenarios per part: a batch of the second part's skips
+    the others by their statistics."""
+    columns = runner_module.PREDICTION_COLUMNS["pf"]
+    for i in range(3):
+        part = {"scenario_id": np.arange(100 * i, 100 * (i + 1)), "node_idx": np.zeros(100, int),
+                "v_re": np.ones(100), "v_im": np.ones(100)}  # fmt: skip
+        write(pa.table(part), tmp_path / f"part-{i}.parquet")
+    rows = runner_module._predictions(tmp_path, columns)
+    filters = []
+
+    class Recorded:
+        def to_table(self, filter: Any) -> pa.Table:
+            filters.append(filter)
+            return rows.to_table(filter=filter)
+
+    batch = runner_module._batch(Recorded(), list(range(100, 200)), columns, tmp_path)
+    assert sorted(batch.spans) == list(range(100, 200))
+    assert [len(f.split_by_row_group(filters[0])) for f in rows.get_fragments()] == [0, 1, 0]
+
+
+def test_the_ids_of_every_part_are_checked(pf_root: Path, tmp_path: Path) -> None:
+    """A null ``scenario_id`` in the last part is refused, a split selecting other rows or not; a
+    null voltage only if its scenario is scored; a row given again in another part, and scenarios
+    without rows, are named."""
+    nodes = node_results(pf_root).select(["scenario_id", "node_idx", "v_re", "v_im"])
+    table = make_splits(pf_root)
+    test = sorted(table.filter(pc.equal(table["split"], "test"))["scenario_id"].to_pylist())
+    train = sorted(table.filter(pc.equal(table["split"], "train"))["scenario_id"].to_pylist())
+    schema = pa.schema([f.with_nullable(True) for f in nodes.schema])
+    nodes = nodes.cast(schema)
+
+    def parts(name: str, extra: dict[str, Any]) -> Path:
+        write(nodes, tmp_path / name / "part-0.parquet")
+        write(pa.Table.from_pylist([extra], schema), tmp_path / name / "part-1.parquet")
+        return tmp_path / name
+
+    row = nodes.filter(pc.equal(nodes["scenario_id"], train[0])).slice(0, 1).to_pylist()[0]
+    null_id = parts("null_id", {**row, "scenario_id": None})
+    for split in (None, "test"):
+        with pytest.raises(ValueError, match=r"null values in scenario_id$"):
+            evaluate_predictions(pf_root, null_id, split=split)
+    for name, extra, message in (
+        ("null_v", {**row, "v_re": None}, "null values in v_re$"),
+        ("twice", row, rf"duplicate rows for \(scenario_id, node_idx\) \[\({train[0]}, 0\)\]"),
+    ):
+        path = parts(name, extra)
+        assert evaluate_predictions(pf_root, path, split="test").n_scenarios == len(test)
+        with pytest.raises(ValueError, match=message):
+            evaluate_predictions(pf_root, path, split="train")
+    short = nodes.filter(pc.invert(pc.is_in(nodes["scenario_id"], pa.array(train[:2], pa.int64()))))
+    path = write(short, tmp_path / "short.parquet")
+    message = rf"no predictions for scenarios \[{train[0]}, {train[1]}\] \(2 of {len(train)}\)"
+    with pytest.raises(ValueError, match=message):
+        evaluate_predictions(pf_root, path, split="train")
+
+
 def test_json_and_out(pf_root: Path, tmp_path: Path) -> None:
     """``--json`` prints the report alone; ``--out`` writes it (the same JSON) and the text
     summary names the file."""
@@ -317,6 +492,77 @@ def test_invalid_inputs_exit_2(pf_root: Path, tmp_path: Path) -> None:
         assert "Traceback" not in result.output, case
 
 
+@pytest.mark.parametrize("code", ["ENOSPC", "EDQUOT", "EFBIG"])
+def test_no_space_for_the_temporary_files_exits_1(
+    code: str, pf_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk that fills up during the run: a short message that names the cause, the folder and
+    ``TMPDIR``, no report, the file of ``--out`` as it was and no temporary file left."""
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    number = getattr(errno, code, None)
+    if number is None:
+        pytest.skip(f"this platform has no errno.{code}")
+    # before Click 8.2 the runner puts stderr in stdout unless told not to; later it has no option
+    mixes = "mix_stderr" in inspect.signature(CliRunner).parameters
+    runner = CliRunner(mix_stderr=False) if mixes else CliRunner()
+    files = []
+    temporary_file = tempfile.TemporaryFile
+
+    class Filling:
+        """A temporary file that takes 200 bytes."""
+
+        def __init__(self, **kwargs: Any) -> None:
+            self.file = temporary_file(**kwargs)
+            files.append(self)
+
+        def write(self, data: bytes) -> int:
+            if self.file.tell() + len(data) > 200:
+                raise OSError(number, os.strerror(number))
+            return self.file.write(data)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.file, name)
+
+    folder = tmp_path / "temporary"
+    folder.mkdir()
+    out = tmp_path / "metrics.json"
+    out.write_text("an earlier report")
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    monkeypatch.setattr(tempfile, "TemporaryFile", Filling)
+    monkeypatch.setattr(metrics_module, "BLOCK", 16)
+    labels = pf_root / "scenarios" / "node_results"
+    result = runner.invoke(
+        app, ["evaluate", str(pf_root), str(labels), "--json", "--out", str(out)]
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # handled: no traceback
+    assert result.stdout == ""
+    assert result.stderr.startswith("error: ")
+    assert len(result.stderr.splitlines()) <= 2
+    for part in (os.strerror(number), str(folder), "TMPDIR"):
+        assert part in result.stderr
+    assert out.read_text() == "an earlier report"
+    assert files
+    assert all(f.file.closed for f in files)
+    assert list(folder.iterdir()) == []
+
+
+def test_another_error_is_not_put_down_to_the_temporary_files(
+    pf_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(errno.EIO, os.strerror(errno.EIO), "part-0.parquet")
+
+    monkeypatch.setattr(runner_module, "_batch", unreadable)
+    result = cli(pf_root, pf_root / "scenarios" / "node_results")
+    assert isinstance(result.exception, OSError)
+    assert result.exception.errno == errno.EIO
+    assert "TMPDIR" not in result.output
+
+
 def test_the_runner_imports_no_engine_or_casadi(pf_root: Path) -> None:
     """The evaluation runs on the stored tables: importing OpenDSS or CasADi would fail."""
     code = (
@@ -382,6 +628,38 @@ def test_scenarios_without_units_are_scored_when_selected(opf_root: Path, tmp_pa
     result = cli(opf_root, empty, "--task", "opf")  # nothing predicted, nothing selected
     assert result.exit_code == 2
     assert "no scenario to evaluate" in result.output
+
+
+def test_the_opf_units_are_looked_up_a_batch_at_a_time(
+    opf_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scenarios that need rows (those with units) are found ``BATCH_SIZE`` scenarios at a time:
+    the same metrics, and the same refusal of a selected one without rows."""
+    der = opf_der(opf_root)
+    with_units = sorted(set(der["scenario_id"].to_pylist()))
+    splits = make_splits(opf_root, task="opf")
+    assert len(with_units) < splits.num_rows
+    labels = opf_root / "opf" / "opf_der"
+    expected = evaluate_predictions(opf_root, labels, "opf", splits=splits)
+    last = with_units[-1]
+    short = write(der.filter(pc.not_equal(der["scenario_id"], last)), tmp_path / "short.parquet")
+    asked = []
+    rows = DatasetReader.rows
+
+    def recorded(self: DatasetReader, table: str, ids: Any, *args: Any) -> pa.Table:
+        asked.append(len(ids))
+        return rows(self, table, ids, *args)
+
+    monkeypatch.setattr(DatasetReader, "rows", recorded)
+    for batch_size in (1, 2, 3):
+        monkeypatch.setattr(runner_module, "BATCH_SIZE", batch_size)
+        asked.clear()
+        found = evaluate_predictions(opf_root, labels, "opf", splits=splits)
+        assert max(asked) == batch_size
+        assert same(found.to_dict(), expected.to_dict())
+        message = rf"no predictions for scenarios \[{last}\] \(1 of {len(with_units)}\)"
+        with pytest.raises(ValueError, match=message):
+            evaluate_predictions(opf_root, short, "opf", splits=splits)
 
 
 def dispatch(

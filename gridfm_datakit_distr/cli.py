@@ -629,7 +629,9 @@ def evaluate(
     """Score predictions against the labels of a dataset, power flow (node voltages) or OPF
     (dispatch), and print the metrics (docs/manual/evaluation.md); without --splits and --split,
     every scenario predicted."""
+    import errno
     import json
+    import tempfile
 
     from gridfm_datakit_distr.evaluation.runner import evaluate_predictions
     from gridfm_datakit_distr.io.manifest import atomic_write_text
@@ -647,6 +649,14 @@ def evaluate(
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
+    except OSError as exc:
+        # it writes nothing but the temporary files of the PF errors; EDQUOT: not on every platform
+        if exc.errno not in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)):
+            raise
+        typer.echo(f"error: cannot write the temporary files in {tempfile.gettempdir()}: "
+                   f"{exc.strerror}. Set TMPDIR to a folder on a disk with enough space (check "
+                   "also its quota and the file size limit, ulimit -f).", err=True)  # fmt: skip
+        raise typer.Exit(1) from exc
     text = json.dumps(result.to_dict(), indent=1)
     if out is not None:
         atomic_write_text(out, text + "\n")

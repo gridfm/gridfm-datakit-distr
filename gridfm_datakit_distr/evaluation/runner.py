@@ -18,7 +18,9 @@ Imports neither the engine nor CasADi.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -111,7 +113,11 @@ def evaluate_predictions(
     a label of ``task``, an empty selection, a duplicate row, and a selected scenario whose rows
     miss a node or unit of its label or name one it does not have. Predictions name scenarios by
     ``scenario_id`` alone, so those made on another dataset, such as an input ``dataset`` was merged
-    from, are not recognised: make them on ``dataset`` itself."""
+    from, are not recognised: make them on ``dataset`` itself.
+
+    The memory holds the rows of :data:`BATCH_SIZE` scenarios and, for every scenario, its ids and
+    its OPF scores; the PF errors are pooled through temporary files
+    (:func:`~gridfm_datakit_distr.evaluation.metrics.aggregate_pf`)."""
     if task not in PREDICTION_COLUMNS:
         raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
     if split is not None and split not in SPLITS:
@@ -119,10 +125,7 @@ def evaluate_predictions(
     rows = _predictions(predictions, PREDICTION_COLUMNS[task])
     reader = DatasetReader(dataset)
     labelled = _labelled(reader, task)
-    ids = rows.to_table(columns=["scenario_id"])
-    if ids.column("scenario_id").null_count:
-        raise ValueError(f"{predictions}: null values in scenario_id")
-    predicted = np.unique(_column(ids, "scenario_id"))
+    predicted = _predicted(rows, predictions)
     if splits is None and split is None:
         chosen = predicted
     else:
@@ -136,8 +139,8 @@ def evaluate_predictions(
         raise ValueError(f"{predictions}: no scenario to evaluate")
     needed = chosen  # opf: the scenarios with units; one without has no rows
     if task == "opf":
-        needed = np.unique(_column(reader.rows("opf/opf_der", chosen.tolist(), ["scenario_id"]),
-                                   "scenario_id"))  # fmt: skip
+        units = (reader.rows("opf/opf_der", b, ["scenario_id"]) for b in _batches(chosen))
+        needed = np.concatenate([np.unique(_column(t, "scenario_id")) for t in units])
     missing = np.setdiff1d(needed, predicted)
     if missing.size:
         raise ValueError(f"{predictions}: no predictions for scenarios {missing[:5].tolist()}"
@@ -145,22 +148,22 @@ def evaluate_predictions(
                          f"{needed.size})")  # fmt: skip
     limits = reader.manifest.config["networks"]["voltage_limits"]
     vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
-    pf: list[PFScenarioEvaluation] = []
-    opf: list[OPFScenarioEvaluation] = []
-    for a in range(0, chosen.size, BATCH_SIZE):
-        batch = chosen[a : a + BATCH_SIZE].tolist()
-        found = _batch(rows, batch, PREDICTION_COLUMNS[task], predictions)
-        if task == "pf":
-            pf.extend(_pf(reader, batch, found, vmin, vmax))
-        else:
-            opf.extend(_opf(reader, batch, found, tol_pu))
-    metrics = aggregate_pf(pf) if task == "pf" else aggregate_opf(opf)
+    read = partial(_batch, rows, columns=PREDICTION_COLUMNS[task], where=predictions)
+    metrics: PFMetrics | OPFMetrics
+    if task == "pf":
+        metrics = aggregate_pf(
+            e for b in _batches(chosen) for e in _pf(reader, b, read(b), vmin, vmax)
+        )
+    else:
+        metrics = aggregate_opf(
+            [e for b in _batches(chosen) for e in _opf(reader, b, read(b), tol_pu)]
+        )
     return EvaluationResult(
         str(dataset), str(predictions), task, split, metrics.n_scenarios, (vmin, vmax), metrics
     )
 
 
-def _predictions(path: Path, columns: tuple[str, ...]) -> ds.Dataset:
+def _predictions(path: Path, columns: tuple[str, ...]) -> ds.FileSystemDataset:
     """The prediction rows at ``path``, ``columns`` alone at their widest type, each file's
     schema checked (``ValueError``)."""
     files = sorted(path.glob("*.parquet")) if path.is_dir() else [path]
@@ -180,6 +183,26 @@ def _predictions(path: Path, columns: tuple[str, ...]) -> ds.Dataset:
 
 def _column(table: pa.Table, name: str) -> IntArray:
     return np.asarray(table.column(name).to_numpy(), dtype=np.int64)
+
+
+def _batches(ids: IntArray) -> Iterator[list[int]]:
+    """``ids``, :data:`BATCH_SIZE` at a time."""
+    for a in range(0, ids.size, BATCH_SIZE):
+        yield ids[a : a + BATCH_SIZE].tolist()
+
+
+def _predicted(rows: ds.FileSystemDataset, where: Path) -> IntArray:
+    """The scenarios (sorted) of the prediction rows: ``ValueError`` on a null. Read a file and a
+    record batch at a time: ``Dataset.to_batches`` queues up to 1 GiB of batches read ahead."""
+    found: set[int] = set()
+    for path in rows.files:
+        with pq.ParquetFile(path) as file:
+            for batch in file.iter_batches(columns=["scenario_id"]):
+                ids = batch.column(0)
+                if ids.null_count:
+                    raise ValueError(f"{where}: null values in scenario_id")
+                found.update(pc.unique(ids).to_numpy().tolist())
+    return np.array(sorted(found), dtype=np.int64)
 
 
 def _labelled(reader: DatasetReader, task: str) -> IntArray:
@@ -210,9 +233,11 @@ class _Rows:
 
 
 def _batch(rows: ds.Dataset, batch: list[int], columns: tuple[str, ...], where: Path) -> _Rows:
-    """The rows of the scenarios ``batch``: ``ValueError`` on a null or a duplicate."""
+    """The rows of the scenarios ``batch`` (sorted): ``ValueError`` on a null or a duplicate."""
     sid_name, key_name, x_name, y_name = columns
-    table = rows.to_table(filter=pc.field(sid_name).isin(batch))
+    sid = pc.field(sid_name)
+    # Arrow skips row groups by their statistics for the range, but for isin on short lists only
+    table = rows.to_table(filter=(sid >= batch[0]) & (sid <= batch[-1]) & sid.isin(batch))
     nulls = [name for name in columns if table.column(name).null_count]
     if nulls:
         raise ValueError(f"{where}: null values in {', '.join(nulls)}")
@@ -244,16 +269,14 @@ def _check_keys(sid: int, found: IntArray, expected: IntArray, name: str) -> Non
 
 def _pf(
     reader: DatasetReader, batch: list[int], rows: _Rows, vmin: float, vmax: float
-) -> list[PFScenarioEvaluation]:
-    out = []
+) -> Iterator[PFScenarioEvaluation]:
     for sc in reader.scenarios(batch):
         assert sc.v is not None  # labelled
         span = rows.of(sc.scenario_id)
         _check_keys(sc.scenario_id, rows.key[span], np.arange(sc.v.size), "node_idx")
         v = rows.x[span] + 1j * rows.y[span]  # sorted, complete: node order
         model = reader.state_model(sc)
-        out.append(evaluate_pf_scenario(sc, v, vmin, vmax, model_at_state=model))
-    return out
+        yield evaluate_pf_scenario(sc, v, vmin, vmax, model_at_state=model)
 
 
 def _opf(

@@ -28,8 +28,11 @@ from __future__ import annotations
 import math
 import threading
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, fields, is_dataclass
+from functools import partial
+from tempfile import SpooledTemporaryFile
 from typing import Any
 
 import numpy as np
@@ -46,6 +49,9 @@ from gridfm_datakit_distr.stats.physics import vuf
 
 FloatArray = NDArray[np.float64]
 VIOLATIONS = ("voltage", "thermal", "neutral", "any")
+BLOCK = 1 << 17
+"""Errors summarised at a time (1 MiB). :func:`aggregate_pf` keeps up to as many of each metric in
+memory, and more in a temporary file."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,15 +109,46 @@ class ErrorSummary:
     @classmethod
     def of(cls, errors: ArrayLike) -> ErrorSummary:
         e = np.abs(np.asarray(errors, dtype=np.float64).ravel())
-        if e.size == 0:
+        return cls._of_blocks(lambda: [e])
+
+    @classmethod
+    def _of_blocks(cls, blocks: Callable[[], Iterable[FloatArray]]) -> ErrorSummary:
+        """The summary of the absolute errors that each call of ``blocks`` gives, an array at a
+        time."""
+        count, total, squares, largest = 0, 0.0, 0.0, 0.0
+        for e in blocks():
+            count += e.size
+            total += float(e.sum())
+            squares += float(np.sum(e**2))
+            largest = float(e.max(initial=largest))  # NaN once one is
+        if count == 0:
             return cls(0, math.nan, math.nan, math.nan, math.nan)
-        return cls(
-            count=int(e.size),
-            mae=float(e.mean()),
-            rmse=float(np.sqrt(np.mean(e**2))),
-            p99=float(np.quantile(e, 0.99, method="inverted_cdf")),
-            max=float(e.max()),
-        )
+        k = (99 * count - 1) // 100  # ceil(0.99 count) - 1
+        if math.isnan(largest):
+            p99 = math.nan
+        elif e.size == count:  # a single block, in memory
+            p99 = float(np.partition(e, k)[k])
+        else:
+            p99 = _order_statistic(blocks, k)
+        return cls(count, total / count, math.sqrt(squares / count), p99, largest)
+
+
+def _order_statistic(blocks: Callable[[], Iterable[FloatArray]], k: int) -> float:
+    """The ``k``-th smallest (from 0) of the values of ``blocks``, none negative or NaN: exact, one
+    block in memory at a time. The bits of such floats, read as integers, sort as the floats do:
+    each pass finds 16 bits of the answer, the highest first, by counting them in the values that
+    share those already found."""
+    found = 0
+    for shift in (48, 32, 16, 0):
+        counts = np.zeros(1 << 16, dtype=np.int64)
+        for block in blocks():
+            bits = block.view(np.int64) >> shift
+            counts += np.bincount(bits[bits >> 16 == found] & 0xFFFF, minlength=1 << 16)
+        up_to = np.cumsum(counts)
+        digit = int(np.searchsorted(up_to, k, side="right"))
+        k -= int(up_to[digit] - counts[digit])
+        found = found << 16 | digit
+    return float(np.int64(found).view(np.float64))
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,28 +397,53 @@ def to_plain(x: Any) -> Any:
     return x
 
 
-def _pooled(arrays: Sequence[FloatArray]) -> ErrorSummary:
-    return ErrorSummary.of(np.concatenate(arrays) if arrays else np.zeros(0))
+_ERRORS = (
+    "customer_vm", "customer_v_complex", "all_vm", "all_v_complex", "neutral_vm",
+    "neutral_v_complex", "vuf",
+)  # fmt: skip
+"""The error arrays of :class:`PFScenarioEvaluation`, but for those per phase."""
 
 
-def aggregate_pf(evaluations: Sequence[PFScenarioEvaluation]) -> PFMetrics:
-    """The metrics of ``evaluations`` (:class:`PFMetrics`)."""
+def _read(file: SpooledTemporaryFile[bytes]) -> Iterator[FloatArray]:
+    """The errors written to ``file``, :data:`BLOCK` at a time."""
+    file.seek(0)
+    while data := file.read(8 * BLOCK):
+        yield np.frombuffer(data, dtype=np.float64)
 
-    def counts(category: str) -> ConfusionCounts:
-        return sum((e.confusion(category) for e in evaluations), ConfusionCounts())
 
+def aggregate_pf(evaluations: Iterable[PFScenarioEvaluation]) -> PFMetrics:
+    """The metrics of ``evaluations`` (:class:`PFMetrics`), each used once and not kept: given a
+    generator, the memory does not grow with the scenarios. Beyond :data:`BLOCK` errors, those of
+    a metric are in an unnamed temporary file (8 bytes each, in the folder of :mod:`tempfile`:
+    ``TMPDIR``), deleted on return and on an error."""
+    n, counts = 0, dict.fromkeys(VIOLATIONS, ConfusionCounts())
+    with ExitStack() as stack:
+        files = {
+            name: stack.enter_context(SpooledTemporaryFile(max_size=8 * BLOCK))
+            for name in (*_ERRORS, *PHASES)
+        }
+        for e in evaluations:
+            n += 1
+            for category in VIOLATIONS:
+                counts[category] += e.confusion(category)
+            for name, file in files.items():
+                errors = e.phase_vm[name] if name in PHASES else getattr(e, name)
+                file.write(np.abs(np.asarray(errors, dtype=np.float64)).tobytes())
+        pooled = {
+            name: ErrorSummary._of_blocks(partial(_read, file)) for name, file in files.items()
+        }
     return PFMetrics(
-        n_scenarios=len(evaluations),
-        customer_vm_pu=_pooled([e.customer_vm for e in evaluations]),
-        customer_v_complex_pu=_pooled([e.customer_v_complex for e in evaluations]),
-        all_vm_pu=_pooled([e.all_vm for e in evaluations]),
-        all_v_complex_pu=_pooled([e.all_v_complex for e in evaluations]),
-        phase_vm_pu={c: _pooled([e.phase_vm[c] for e in evaluations]) for c in PHASES},
-        neutral_vm_pu=_pooled([e.neutral_vm for e in evaluations]),
-        neutral_v_complex_pu=_pooled([e.neutral_v_complex for e in evaluations]),
-        vuf=_pooled([e.vuf for e in evaluations]),
-        voltage_violations=counts("voltage"),
-        thermal_violations=counts("thermal"),
-        neutral_violations=counts("neutral"),
-        any_violations=counts("any"),
+        n_scenarios=n,
+        customer_vm_pu=pooled["customer_vm"],
+        customer_v_complex_pu=pooled["customer_v_complex"],
+        all_vm_pu=pooled["all_vm"],
+        all_v_complex_pu=pooled["all_v_complex"],
+        phase_vm_pu={c: pooled[c] for c in PHASES},
+        neutral_vm_pu=pooled["neutral_vm"],
+        neutral_v_complex_pu=pooled["neutral_v_complex"],
+        vuf=pooled["vuf"],
+        voltage_violations=counts["voltage"],
+        thermal_violations=counts["thermal"],
+        neutral_violations=counts["neutral"],
+        any_violations=counts["any"],
     )

@@ -258,3 +258,36 @@ from gridfm_datakit_distr.evaluation import evaluate_predictions
 result = evaluate_predictions(root, Path("predictions.parquet"), "opf", splits=path, split="test")
 print(json.dumps(result.to_dict(), indent=1))
 ```
+
+**Memory.** `evaluate_predictions` reads the rows of 256 scenarios at a time. The error arrays of a
+scenario leave memory as soon as they are pooled. The ids and metadata of the scenarios and files
+stay in memory, with a few numbers per scenario for `opf`. The peak therefore depends mostly on the
+number of nodes. On a feeder of 3,628 nodes (`csiro_enwl/n01_f1`) it was about 430 MiB for 1,024,
+4,096 and 16,384 scenarios, and about 500 MiB for their `test` split alone. If you run the loop
+yourself, pass `aggregate_pf` a generator instead of a list to release the arrays in the same way.
+
+**Temporary files.** The 99th percentile is exact, so every power-flow error is needed until the
+end. Each of the ten error summaries keeps up to 1 MiB in memory and moves to a temporary file when
+it needs more. An error takes 8 bytes on disk. On the feeder above this is 88 kB per scenario, or
+1.3 GiB for 16,384 scenarios and about 82 GiB for a million. The files are deleted at the end of the
+evaluation, even when it fails.
+
+They go to the system's temporary folder, usually `/tmp`. If it is too small, set the environment
+variable `TMPDIR` to an existing folder on a disk with enough free space. Do the same if `/tmp` is a
+tmpfs, because its files are held in RAM and the errors would fill the memory after all.
+
+```bash
+TMPDIR=/path/on/a/large/disk gridfm_datakit_distr evaluate DATASET PREDICTIONS
+```
+
+**Order of the rows.** The order of the prediction rows does not change the metrics, but it can
+change the time a lot. Sort them by `scenario_id` when you can. A batch can then skip the row groups
+that lie outside its range of ids, if the Parquet files store the statistics of that column. A split
+with few, scattered scenarios has wider ranges and reads more row groups than it needs. With rows in
+random order every batch reads all the files, and the time grows with the square of the number of
+scenarios. The peak for 16,384 scenarios of the feeder above was then about 610 MiB.
+
+**Rounding.** Counts, percentiles and maxima do not depend on how the errors are read. The sums
+behind `mae` and `rmse` are taken over blocks of 131,072 errors. With more errors than that, the two
+means can differ in the last digits from a sum over the whole array. The difference is rounding
+alone, and was below 1e-15 in relative terms on the feeder above.

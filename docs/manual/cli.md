@@ -23,7 +23,9 @@ extra is installed, or uv removes it).
 
 **Cache.** Network sources live in `$GRIDFM_DISTR_CACHE`, by default
 `~/.cache/gridfm_datakit_distr`, one directory per source; `fetch`,
-`inspect`, `validate` and `generate` take `--cache DIR` instead. It is the only environment variable the package reads.
+`inspect`, `validate` and `generate` take `--cache DIR` instead. The package itself reads no other
+environment variable. Python also reads `TMPDIR` to choose the folder of temporary files, which can
+be large for [`evaluate`](#evaluate).
 
 ## `version`
 
@@ -332,3 +334,10 @@ missing dataset, predictions file or split table, a split table with a row that 
 the dataset or a scenario in two splits, a column missing or of another type, a null or a duplicate
 row in the predictions, a selected scenario without predictions or without a label, and on
 `--task opf` for a dataset without OPF labels.
+
+On large datasets `--task pf` keeps the errors in temporary files until the end. If they do not fit
+because of the disk, a quota or a file size limit, the command exits with 1. It prints the cause and
+the folder on standard error, writes no report and leaves an existing `--out` file as it was. Set
+`TMPDIR` to an existing folder on a disk with enough space and run it again. Avoid a tmpfs, which
+holds its files in RAM. [Evaluation](evaluation.md#scoring-a-prediction-file) says how much space to
+expect.

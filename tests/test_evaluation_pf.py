@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import tempfile
+import tracemalloc
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -17,6 +21,7 @@ from gridfm_datakit_distr.evaluation import (
     aggregate_pf,
     evaluate_pf_scenario,
 )
+from gridfm_datakit_distr.evaluation import metrics as metrics_module
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, VariantTables
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, phase_neutral_pairs
@@ -359,6 +364,159 @@ def test_error_summary() -> None:
     assert ErrorSummary.of(np.arange(1, 101)).p99 == 99.0
     unbounded = ErrorSummary.of(np.array([1.0, np.inf, np.inf]))  # no warning
     assert unbounded.p99 == unbounded.max == np.inf
+
+
+# ------------------------------------------------------------------------------- pooling in blocks
+
+FACTOR = {
+    "customer_vm": 1.0, "customer_v_complex": 2.0, "all_vm": 3.0, "all_v_complex": 4.0, "a": 5.0,
+    "b": 6.0, "c": 7.0, "neutral_vm": 8.0, "neutral_v_complex": 9.0, "vuf": 10.0,
+}  # fmt: skip
+"""Each metric's errors as a multiple of the same numbers: a swap of two metrics shows."""
+
+
+def with_errors(x: np.ndarray) -> PFScenarioEvaluation:
+    """A scenario whose errors are ``x`` times each metric's :data:`FACTOR`."""
+    e = {name: f * x for name, f in FACTOR.items()}
+    phase = {c: e.pop(c) for c in "abc"}
+    flags = dict.fromkeys(("voltage", "thermal", "neutral", "any"), True)
+    return PFScenarioEvaluation(0, phase_vm=phase, predicted=flags, actual=flags, **e)
+
+
+def pooled(scenarios: list[np.ndarray]) -> dict[str, ErrorSummary]:
+    """:func:`aggregate_pf` of one scenario per array, by the names of :data:`FACTOR`."""
+    m = aggregate_pf(with_errors(x) for x in scenarios)
+    assert m.n_scenarios == m.any_violations.tp == len(scenarios)
+    return {n: m.phase_vm_pu[n] if n in "abc" else getattr(m, f"{n}_pu", m.vuf) for n in FACTOR}
+
+
+def check_summary(s: ErrorSummary, errors: np.ndarray) -> None:
+    """``s`` is the summary of ``errors``, from its definition on the whole array in memory and
+    NumPy's quantile: count, p99 and maximum exactly, the means to round-off."""
+    assert s.count == errors.size
+    if errors.size == 0:
+        assert all(math.isnan(x) for x in (s.mae, s.rmse, s.p99, s.max))
+        return
+    p99 = np.quantile(errors, 0.99, method="inverted_cdf")
+    np.testing.assert_array_equal([s.p99, s.max], [p99, errors.max()])
+    means = [errors.mean(), np.sqrt(np.mean(errors**2))]
+    np.testing.assert_allclose([s.mae, s.rmse], means, rtol=1e-13, atol=0)
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The temporary files opened during the test."""
+    files: list[Any] = []
+    temporary_file = tempfile.TemporaryFile
+
+    def record(*args: Any, **kwargs: Any) -> Any:
+        files.append(temporary_file(*args, **kwargs))
+        return files[-1]
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", record)
+    return files
+
+
+def test_p99_is_the_exact_order_statistic() -> None:
+    """The smallest value with at least 99 % of the values at or below it, as NumPy's
+    ``inverted_cdf``, at every count around a change of rank."""
+    rng = np.random.default_rng(3)
+    for n in [*range(1, 403), 9_999, 10_000, 10_001]:
+        x = rng.lognormal(-6.0, 2.0, n)
+        s = ErrorSummary.of(x)
+        assert s.p99 == np.quantile(x, 0.99, method="inverted_cdf") == np.sort(x)[-(n // 100) - 1]
+        assert (s.mae, s.rmse) == (x.mean(), np.sqrt(np.mean(x**2)))  # in one block: to the bit
+
+
+SAMPLES = {
+    "lognormal": lambda rng, n: rng.lognormal(-6.0, 2.0, n),
+    "zeros": lambda rng, n: np.zeros(n),
+    "ties": lambda rng, n: rng.integers(0, 3, n) / 8.0,
+    "neighbours": lambda rng, n: 1.0 + rng.integers(0, 50, n) * 2.0**-52,  # differ in the last bits
+    "subnormal to huge": lambda rng, n: 10.0 ** rng.uniform(-320, 150, n),
+}
+
+
+@pytest.mark.parametrize("block", [1, 7, 64, 1 << 17])
+@pytest.mark.parametrize("sample", SAMPLES)
+def test_pooled_errors_are_those_of_the_concatenation(
+    sample: str, block: int, opened: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scenarios of any size, empty ones included, on both sides of the memory kept per metric."""
+    monkeypatch.setattr(metrics_module, "BLOCK", block, raising=False)
+    rng = np.random.default_rng(5)
+    for n in (0, 1, 63, 64, 65, 99, 100, 101, 200, 201):
+        x = SAMPLES[sample](rng, n)
+        cuts = np.sort(rng.integers(0, n + 1, 5))
+        found = pooled(np.split(x, cuts))
+        for name, factor in FACTOR.items():
+            check_summary(found[name], factor * x)
+    assert bool(opened) == (block < 201)
+    assert all(f.closed for f in opened)
+
+
+@pytest.mark.parametrize("block", [16, 1 << 17])
+def test_non_finite_errors_are_pooled(block: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A NaN makes every statistic but the count NaN, wherever it is; an infinite error is the
+    maximum, and the p99 once more than 1 % are infinite. No warning."""
+    monkeypatch.setattr(metrics_module, "BLOCK", block, raising=False)
+    x = np.random.default_rng(1).random(200)
+    for at in (0, 100, 199):
+        bad = x.copy()
+        bad[at] = np.nan
+        s = pooled(np.split(bad, [50, 120]))["all_vm"]
+        assert s.count == 200
+        assert all(math.isnan(v) for v in (s.mae, s.rmse, s.p99, s.max))
+    for n_inf in (1, 2, 3, 200):
+        unbounded = x.copy()
+        unbounded[:n_inf] = np.inf
+        for name, s in pooled(np.split(unbounded, [1, 50, 120])).items():
+            check_summary(s, FACTOR[name] * unbounded)
+            assert s.max == s.mae == s.rmse == np.inf
+            assert math.isinf(s.p99) == (n_inf > 2)
+
+
+def test_nothing_to_pool_is_nan() -> None:
+    for scenarios in ([], [np.zeros(0)], [np.zeros(0)] * 3):
+        for s in pooled(scenarios).values():
+            check_summary(s, np.zeros(0))
+
+
+def test_pooling_keeps_a_bounded_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The peak of the memory allocated while the scenarios are generated and pooled is that of the
+    blocks: below a tenth of the errors, and the same for eight times the scenarios."""
+    monkeypatch.setattr(metrics_module, "BLOCK", 1 << 10, raising=False)
+    size = 1000  # errors per scenario and metric
+
+    def peak(n: int) -> int:
+        rng = np.random.default_rng(0)
+        tracemalloc.start()
+        try:
+            m = aggregate_pf(with_errors(rng.random(size)) for _ in range(n))
+            assert m.all_vm_pu.count == n * size
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    few, many = peak(60), peak(480)
+    assert many < 480 * size * len(FACTOR) * 8 / 10
+    assert many < 1.1 * few
+
+
+def test_temporary_files_are_closed_on_an_error(
+    opened: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(metrics_module, "BLOCK", 8, raising=False)
+
+    def failing() -> Iterator[PFScenarioEvaluation]:
+        yield with_errors(np.ones(100))
+        assert len(opened) == len(FACTOR)
+        assert not any(f.closed for f in opened)
+        raise ValueError("a bad scenario")
+
+    with pytest.raises(ValueError, match="a bad scenario"):
+        aggregate_pf(failing())
+    assert all(f.closed for f in opened)
 
 
 def test_metrics_serialise_to_json(dataset: Path) -> None:
