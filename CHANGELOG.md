@@ -7,6 +7,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-16
+
+Schema 2.3.0: 2.1.0 plus the phases and connection of loads and generators (2.2.0) and the
+ratings of each transformer winding (2.3.0) in `variants/elements`, and the source's export price
+and the OPF's network state in `opf/opf_meta` (2.3.0); `DatasetReader` reads 2.0.0 to 2.2.0
+datasets (migration notes below). Datasets begun with 2.2.0 do not resume under 2.3.0: the
+generator version, the schema version and the resolved config differ.
+
 ### Added
 
 - Factor-graph view for machine learning, `views/factor_graph.py` (no schema change, nothing
@@ -810,7 +818,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v1.0.1...v2.0.0

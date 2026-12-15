@@ -9,7 +9,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.13-blue)
 ![Data schema](https://img.shields.io/badge/data%20schema-2.3.0-blue)
-![Status](https://img.shields.io/badge/status-2.2.0-brightgreen)
+![Status](https://img.shields.io/badge/status-2.3.0-brightgreen)
 
 ---
 
@@ -50,8 +50,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   delivers its setpoint; a sample gets the full Kirchhoff residual check; failures are recorded,
   never dropped.
 * **OPF labels**: optionally, the minimum-cost unbalanced AC OPF of every scenario, with the PV
-  and wind units and the dispatchable generators as controls, solved with Ipopt (through CasADi) on the stored admittances; each dispatch
-  is verified in OpenDSS.
+  and wind units, the dispatchable generators and the storage units' reactive power as controls,
+  solved with Ipopt (through CasADi) on the stored admittances; each dispatch is verified in
+  OpenDSS.
 * **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
   penetration) and power-flow and OPF metrics ([Evaluation](docs/manual/evaluation.md)).
@@ -70,25 +71,23 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 
 # Installation
 
-1. Make sure you have Python 3.11, 3.12 or 3.13 (v2.2.0 needs 3.11 or 3.12; 3.13 from the next
-   release).
+1. Make sure you have Python 3.11, 3.12 or 3.13.
 
 2. Install gridfm-datakit-distr
 
     ```bash
-    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.2.0"
+    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.3.0"
     ```
 
-    `@v2.2.0` is the latest release; it writes data schema 2.1.0 (2.0.0 plus ZIP loads). The `main`
-    branch, which this documentation describes, writes data schema 2.3.0: 2.1.0 plus the phases
-    and connection of loads and generators (2.2.0), the ratings of each transformer winding, the
-    source's export price and the OPF's network state (2.3.0), and it reads 2.0.0 to 2.2.0
-    datasets.
+    `@v2.3.0` is the latest release, which this documentation describes; it writes data schema
+    2.3.0: 2.1.0 plus the phases and connection of loads and generators (2.2.0), the ratings of
+    each transformer winding, the source's export price and the OPF's network state (2.3.0), and it
+    reads 2.0.0 to 2.2.0 datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 
     ```bash
-    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.2.0"
+    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.3.0"
     ```
 
 ### For Developers
