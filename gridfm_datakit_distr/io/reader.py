@@ -191,10 +191,11 @@ def _voltages(nodes: pa.Table) -> dict[int, NDArray[np.complex128]]:
 class VariantTables:
     """A variant's model rebuilt from its stored tables, at any of its network states."""
 
-    def __init__(self, root: Path, key: str) -> None:
+    def __init__(self, root: Path, key: str, schema_version: str | None = None) -> None:
         """``key``: the variant's part key (:func:`part_key`); its ``states/yprim_state`` rows
-        are read when a state is first asked for."""
-        self.root, self.key = root, key
+        are read when a state is first asked for. ``schema_version``: the dataset's, read from
+        its manifest when needed (a unit without its phases and connection) and not given."""
+        self.root, self.key, self.schema_version = root, key, schema_version
         self.tables = {name: _part(root, name, key) for name in VARIANT_TABLES}
         self.variant_id = str(self.tables[VARIANTS].column("variant_id")[0].as_py())
         self._base: ElectricalModel | None = None
@@ -216,7 +217,20 @@ class VariantTables:
         (or without a stored ``states/yprim_state``) the tap-dependent elements have none.
         Rebuilt from the tables once; a state only replaces the tap-dependent Yprims."""
         if self._base is None:
-            self._base = from_tables(self.tables, self.variant_id)
+            base = from_tables(self.tables, self.variant_id)
+            lost = [
+                e.name
+                for e in base.elements
+                if e.enabled and e.element_class in UNIT_CLASSES and e.n_phases is None
+            ]
+            if lost:  # from its nodes only before 2.2.0, where an open delta reads closed
+                version = self.schema_version or Manifest.load(self.root).schema_version
+                if tuple(map(int, version.split("."))) >= (2, 2):
+                    raise ValueError(
+                        f"{self.variant_id}: {lost[0]} has no phases and connection in a dataset "
+                        f"of schema {version} (variants/elements is incomplete)"
+                    )
+            self._base = base
         if state_id is None:
             return self._base
         if not self._states_read:
@@ -343,7 +357,8 @@ class DatasetReader:
         if state_id is None:
             return variant.model
         stored = self._tables.get_or_set(  # variant()'s, unless dropped since
-            variant.variant_id, lambda: VariantTables(self.root, variant.part_key)
+            variant.variant_id,
+            lambda: VariantTables(self.root, variant.part_key, self.manifest.schema_version),
         )
         return self._models.get_or_set(
             (variant.variant_id, state_id), lambda: stored.model(state_id)
@@ -354,7 +369,9 @@ class DatasetReader:
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
         # shared with state_model, which reads the states on first use
-        stored = self._tables.get_or_set(variant_id, lambda: VariantTables(self.root, key))
+        stored = self._tables.get_or_set(
+            variant_id, lambda: VariantTables(self.root, key, self.manifest.schema_version)
+        )
         model = stored.model()
         source = stored.source()
         branches = {}

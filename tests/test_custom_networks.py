@@ -252,40 +252,107 @@ def test_generate_records_the_local_provenance(tmp_path: Path) -> None:
         generate(config, out, root=tmp_path / "cache")
 
 
-def test_two_phase_delta_is_rejected_before_writing_scenarios(tmp_path: Path) -> None:
-    master = write_circuit(tmp_path / "circuit", TWO_BUS)
-    raw = data({"id": "own/a", "master": str(master)})
-    raw["pv"] = {"penetration": 0.0}
-    out = tmp_path / "out"
-    generate(validate_config(raw), out)
-    before = listing(out)
+OPEN_DELTA = {
+    "1.2.3": [("a", "b"), ("b", "c")],
+    "3.1.2": [("c", "a"), ("a", "b")],
+    "1.3.2": [("a", "c"), ("c", "b")],
+}
+"""OpenDSS's branches of ``phases=2 conn=delta`` on ``load.<nodes>``: consecutive conductors."""
+
+
+def two_phase(master: Path, bus: str, conn: str) -> None:
+    """``TWO_BUS``'s load on two phases (``bus1=load.<bus>``, ``conn``), and a disabled one."""
     master.write_text(
         master.read_text()
-        .replace("load.1.2.3 phases=3", "load.1.2.3 phases=2")
-        .replace("conn=wye", "conn=delta")
+        .replace("load.1.2.3 phases=3", f"load.{bus} phases=2")
+        .replace("conn=wye", f"conn={conn}")
+        + "New Load.off bus1=load.1.2.3 phases=2 conn=delta kV=0.4 kW=1 enabled=no\n"
     )
-    raw["settings"]["overwrite"] = True
-    config = validate_config(raw)
-    message = r"own/a: Load\.ld.*two-phase delta"
-    with pytest.raises(GenerationError, match=message):
-        generate(config, tmp_path / "new")
-    assert not (tmp_path / "new" / "scenarios").exists()
-    with pytest.raises(GenerationError, match=message):
-        generate(config, out)
-    assert listing(out) == before
-    path = tmp_path / "config.yaml"
-    path.write_text(json.dumps(raw))
-    result = CliRunner().invoke(app, ["generate", str(path), "--dry-run"])
-    assert result.exit_code == 1, result.output
-    assert "two-phase delta" in result.output
+
+
+def conductors(sc: Any, branches: list[tuple[int, int]]) -> list[tuple[str, str]]:
+    nodes = sc.variant.model.nodes
+    return [(nodes[p].conductor, "0" if q < 0 else nodes[q].conductor) for p, q in branches]
+
+
+def graph_devices(out: Path) -> list[list[tuple[str, int]]]:
+    """Per labelled scenario, the connection and number of branches of each unit of its factor
+    graph (the source left out), every graph meeting KCL at its stored voltages within 1e-6,
+    loaded in batches and the last one alone."""
+    from gridfm_datakit_distr.views.factor_graph import (
+        CONNECTIONS,
+        FactorGraphDataset,
+        kcl_residual,
+    )
+
+    dataset, found = FactorGraphDataset(out), []
+    for g in [*dataset, dataset[len(dataset) - 1]]:
+        assert kcl_residual(g, g.v_pf_pu, g.p0_pu, g.q0_pu).backward() <= 1e-6
+        dev = g.static.devices
+        pairs = zip(dev.connection[:-1], dev.n_branches[:-1], strict=True)
+        found.append([(CONNECTIONS[c], int(n)) for c, n in pairs])
+    assert found[-1] == found[-2]
+    return found[:-1]
 
 
 @pytest.mark.parametrize(
-    ("bus", "phases", "conn"), [("1.2", 1, "delta"), ("1.2.0", 2, "wye"), ("1.2.3", 3, "delta")]
+    ("bus", "zip_loads"), [("1.2.3", False), ("3.1.2", True), ("1.3.2", False)]
+)
+def test_two_phase_delta_loads_generate_with_their_two_branches(
+    tmp_path: Path, bus: str, zip_loads: bool
+) -> None:
+    """``generate`` and ``--dry-run`` take an open delta (``phases=2 conn=delta`` on three
+    conductors). The dataset keeps its phases and connection, reads its two branches between
+    consecutive conductors in OpenDSS's order, and replays the stored voltages within 1e-6 pu."""
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    two_phase(master, bus, "delta")
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["pv"] = {"penetration": 0.0}
+    if zip_loads:
+        raw["loads"] = {"zip": {}}
+    path = tmp_path / "config.yaml"
+    path.write_text(json.dumps(raw))
+    args = ["generate", str(path), "--data-dir", str(tmp_path / "data"), "--cache", str(tmp_path)]
+    dry = CliRunner().invoke(app, [*args, "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "own/a: 6 nodes, 1 customers" in dry.output
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "data" / "own"
+    elements = read_table(out / "variants" / "elements").to_pylist()
+    assert {(r["n_phases"], r["is_delta"]) for r in elements if r["name"] == "Load.ld"} == {
+        (2, True)
+    }
+    assert {r["n_phases"] for r in elements if r["element_class"] != "load"} == {None}
+    reader = DatasetReader(out)
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    for sc in reader.scenarios(reader.meta["scenario_id"].to_pylist()):
+        (branches,) = sc.variant.branches.values()
+        assert conductors(sc, branches) == OPEN_DELTA[bus]
+        assert bool(sc.variant.zip) == zip_loads
+        assert closed_loop(sc).max_dv_pu < 1e-6
+    assert graph_devices(out) == [[("delta", 2)]] * reader.meta.num_rows  # no DER rows
+
+
+@pytest.mark.parametrize(
+    ("bus", "phases", "conn", "pairs", "code"),
+    [
+        ("1.2", 1, "delta", [("a", "b")], "p2p"),
+        ("1.2.0", 2, "wye", [("a", "0"), ("b", "0")], "wye_g"),
+        ("2.1.3", 2, "wye", [("b", "c"), ("a", "c")], "p2p"),  # star on phase c
+        ("1.2.3", 3, "delta", [("a", "b"), ("b", "c"), ("c", "a")], "delta"),
+        ("1.2.0", 3, "delta", [("a", "b"), ("b", "0"), ("a", "0")], "delta"),  # closed by ground
+        ("1.0.2", 2, "delta", [("a", "0"), ("b", "0")], "delta"),  # open, ground between
+    ],
 )
 def test_supported_load_connections_round_trip(
-    tmp_path: Path, bus: str, phases: int, conn: str
+    tmp_path: Path, bus: str, phases: int, conn: str, pairs: list[tuple[str, str]], code: str
 ) -> None:
+    """Each connection keeps OpenDSS's branches in their order, a branch from ground turned to
+    end on it; the dataset replays, and the factor graph gives the unit its connection (a delta
+    stays one whatever closes it) and meets KCL."""
     from gridfm_datakit_distr.validate.closed_loop import closed_loop
 
     master = write_circuit(tmp_path / "circuit", TWO_BUS)
@@ -295,15 +362,157 @@ def test_supported_load_connections_round_trip(
         .replace("conn=wye", f"conn={conn}")
         + "New Load.off bus1=load.1.2.3 phases=2 conn=delta kV=0.4 enabled=no\n"
     )
+    if (phases, conn) == (2, "wye") and bus.endswith(".3"):  # its star on phase c: rated kV / √3
+        master.write_text(master.read_text().replace("phases=2 kV=0.4", "phases=2 kV=0.69282"))
     raw = data({"id": "own/a", "master": str(master)})
     raw["pv"] = {"penetration": 0.0}
+    if conn == "delta" and "0" in bus.split("."):  # a branch to ground at 0.58 of the rated
+        raw["networks"]["load_vminpu"] = 0.5
     out = tmp_path / "out"
     generate(validate_config(raw), out)
-    sc = next(DatasetReader(out).scenarios([0]))
-    assert sc.pf_status == "converged"
-    (branches,) = sc.variant.branches.values()
-    assert len(branches) == phases
-    assert closed_loop(sc).max_dv_pu < 1e-6
+    reader = DatasetReader(out)
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    for sc in reader.scenarios(reader.meta["scenario_id"].to_pylist()):
+        (branches,) = sc.variant.branches.values()
+        assert conductors(sc, branches) == pairs
+        assert closed_loop(sc).max_dv_pu < 1e-6
+    assert graph_devices(out) == [[(code, len(pairs))]] * reader.meta.num_rows
+
+
+@pytest.mark.parametrize(
+    ("bus", "phases", "pairs"),
+    [
+        ("1.2", 2, [("a", "b"), ("b", "0")]),
+        ("1.2.0", 3, [("a", "b"), ("b", "0"), ("a", "0")]),
+    ],
+)
+def test_a_delta_with_a_conductor_to_ground_meets_its_window(
+    tmp_path: Path, bus: str, phases: int, pairs: list[tuple[str, str]]
+) -> None:
+    """``bus1=load.1.2 phases=2 conn=delta`` puts the third conductor on ground: OpenDSS's
+    branches A-B and B-ground (``load.1.2.0 phases=3``: and ground-A, turned round). At a source
+    of 1 pu a branch to ground has the phase voltage, 0.58 of the delta's rated one, below the
+    default voltage window (0.6): OpenDSS turns the load into an impedance and every scenario is
+    ``off_setpoint``. With the window widened to 0.5 they converge and replay, the PV unit placed
+    on the load a delta on the same conductors."""
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    master.write_text(
+        master.read_text()
+        .replace("load.1.2.3 phases=3", f"load.{bus} phases={phases}")
+        .replace("conn=wye", "conn=delta")
+    )
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["pv"] = {"penetration": 1.0, "kwp": 3.0}
+    raw["scenarios"]["source_voltage_pu"] = 1.0
+    generate(validate_config(raw), tmp_path / "narrow")
+    assert set(DatasetReader(tmp_path / "narrow").meta["pf_status"].to_pylist()) == {"off_setpoint"}
+    raw["networks"]["load_vminpu"] = 0.5
+    generate(validate_config(raw), tmp_path / "wide")
+    reader = DatasetReader(tmp_path / "wide")
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    for sc in reader.scenarios(reader.meta["scenario_id"].to_pylist()):
+        assert len(sc.variant.branches) == 2  # the load and its PV unit
+        for branches in sc.variant.branches.values():
+            assert conductors(sc, branches) == pairs
+        assert closed_loop(sc).max_dv_pu < 1e-6
+
+
+@pytest.mark.parametrize(
+    ("bus", "phases", "pairs", "zip_loads"),
+    [
+        ("3.1.2", 2, OPEN_DELTA["3.1.2"], False),
+        ("1.2.0", 3, [("a", "b"), ("b", "0"), ("a", "0")], True),  # closed by ground
+        ("1.0.2", 2, [("a", "0"), ("b", "0")], True),  # open, ground between its phases
+    ],
+)
+def test_units_on_a_delta_customer_replay_and_dispatch(
+    tmp_path: Path, bus: str, phases: int, pairs: list[tuple[str, str]], zip_loads: bool
+) -> None:
+    """PV units and a dispatchable generator placed on delta customers are deltas on the same
+    conductors: their branches replay with the loads' (closed loop and factor graph within the
+    stored precision, each unit a delta), and the OPF dispatches them and passes OpenDSS's
+    verification. A branch to ground has 0.58 of the delta's rated voltage: the window is 0.5."""
+    pytest.importorskip("casadi")
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    master.write_text(
+        master.read_text()
+        .replace("load.1.2.3 phases=3", f"load.{bus} phases={phases}")
+        .replace("conn=wye", "conn=delta")
+    )
+    with master.open("a") as f:  # Load.ld, the 4th customer by name, gets the generator
+        for name, nodes in (("la", "2.3.1"), ("lb", "1.3.2"), ("lc", "1.2.3")):
+            f.write(f"New Load.{name} bus1=load.{nodes} phases=2 conn=delta kV=0.4 kW=2 kvar=1\n")
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["pv"] = {"penetration": 1.0, "kwp": 3.0}
+    raw["dg"] = {}
+    raw["opf"] = {}
+    raw["networks"]["load_vminpu"] = 0.5
+    if zip_loads:
+        raw["loads"] = {"zip": {}}
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    units = {
+        r["name"]: (r["n_phases"], r["is_delta"])
+        for r in read_table(out / "variants" / "elements").to_pylist()
+        if r["element_class"] in ("load", "generator")
+    }
+    mine = {"Load.ld", "Generator.pv_ld", "Generator.dg_ld"}
+    assert {units[n] for n in mine} == {(phases, True)}
+    assert {v for n, v in units.items() if n not in mine} == {(2, True)}
+    reader = DatasetReader(out)
+    ids = reader.meta["scenario_id"].to_pylist()
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    for sc in reader.scenarios(ids):
+        model = sc.variant.model
+        assert len(sc.variant.branches) == len(units)
+        assert bool(sc.variant.zip) == zip_loads
+        for idx, branches in sc.variant.branches.items():
+            if model.elements[idx].name in mine:
+                assert conductors(sc, branches) == pairs
+            else:
+                x = model.elements[idx].terminals[0]
+                assert branches == [(x[0], x[1]), (x[1], x[2])]
+        assert closed_loop(sc).max_dv_pu < 1e-6
+    opf = read_table(out / "opf" / "opf_meta").to_pylist()
+    assert {r["opf_status"] for r in opf} & {"Solve_Succeeded"}
+    assert all(r["verified"] for r in opf)
+    graphs = graph_devices(out)
+    assert len(graphs) == len(ids)
+    for devices in graphs:  # in element order: ld, la, lb, lc, then the placed units
+        assert {code for code, _ in devices} == {"delta"}
+        assert sorted(n for _, n in devices) == sorted(p for p, _ in units.values())
+
+
+def test_volt_var_on_an_open_delta_pv_unit_replays(tmp_path: Path) -> None:
+    """Volt-var and volt-watt read the mean of the unit's two branch voltages: the stored
+    set-points are on their curves and solving the controls again lands on them."""
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop, droop_check
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    two_phase(master, "1.2.3", "delta")
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["pv"] = {
+        "penetration": 1.0,
+        "kwp": 6.0,
+        "reactive": {"mode": "volt_var"},
+        "volt_watt": {},
+        "reactive_threshold": 0.0,
+    }
+    raw["scenarios"]["source_voltage_pu"] = 1.06
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    reader = DatasetReader(out)
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    for sc in reader.scenarios(reader.meta["scenario_id"].to_pylist()):
+        assert closed_loop(sc).max_dv_pu < 1e-6
+        d = droop_check(reader, sc)
+        assert d.residual < 1e-5
+        assert d.max_dv_pu < 1e-6
+        assert d.max_dpq < 1e-5
 
 
 def test_changed_local_profiles_are_read_again(tmp_path: Path) -> None:

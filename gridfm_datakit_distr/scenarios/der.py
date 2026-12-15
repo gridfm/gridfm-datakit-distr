@@ -316,13 +316,16 @@ class WindOutputs:
 def protection_pairs(model: ElectricalModel, element: Element) -> list[tuple[int, int]]:
     """The node pairs whose voltages a unit's protection reads (:data:`GROUND` allowed second):
     its own terminal branches (``unit_branches``: wye, each phase to its neutral node or to
-    ground; delta, phase to phase) and, for a wye unit on several phases, phase to phase too
-    (EN 50549-1 4.9.3). ``ValueError`` for a connection ``unit_branches`` does not cover."""
+    ground; delta, between consecutive conductors, even when they all end on its neutral) and,
+    for a wye unit on several phases to a neutral or ground, phase to phase too (EN 50549-1
+    4.9.3). ``ValueError`` for a connection ``unit_branches`` does not cover."""
     branches = unit_branches(model, element)
     if branches is None:
         raise ValueError(f"{element.name}: connection not covered by the voltage trip")
-    if len(branches) >= 2 and all(
-        q == GROUND or model.nodes[q].conductor == "n" for _, q in branches
+    if (
+        not element.is_delta
+        and len(branches) >= 2
+        and all(q == GROUND or model.nodes[q].conductor == "n" for _, q in branches)
     ):
         phases = [p for p, _ in branches]
         ring = list(zip(phases, phases[1:] + phases[:1], strict=True))

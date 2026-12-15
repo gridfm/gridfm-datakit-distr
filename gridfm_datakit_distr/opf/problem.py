@@ -18,7 +18,7 @@ unit is fixed at its set-point: a load of minus its power. Constraints:
   delta-delta substation) one row is the zone's net current (:func:`_zone_rows`), so that its
   weakly held common-mode voltage meets the tolerance too;
 - each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
-  wye on one to three phases or delta on one or three phases):
+  wye or delta on one to three phases):
   ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
   constant power (a storage unit's: minus its set-point), the control's ``p + jq``; a ZIP load's
   (``Element.zip``) ``(P f_p(u) + jQ f_q(u)) / n_branches`` with ``f(u) = z u^2 + i u + p`` at

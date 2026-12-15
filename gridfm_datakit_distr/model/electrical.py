@@ -121,6 +121,12 @@ class Element:
     enabled: bool = True
     zip: ZIP | None = None
     """A load's voltage dependence; None: constant power (every other element)."""
+    n_phases: int | None = None
+    """A load's or generator's OpenDSS ``Phases``; None for every other element, and where it is
+    not known (files before schema 2.2.0): its branches then follow its nodes
+    (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`)."""
+    is_delta: bool | None = None
+    """A load's or generator's OpenDSS ``Conn``, delta or wye; None where ``n_phases`` is."""
 
     def __post_init__(self) -> None:
         if not self.terminals or not self.terminals[0]:
@@ -130,6 +136,17 @@ class Element:
         n_conductors = len(self.terminals[0])
         if any(len(terminal) != n_conductors for terminal in self.terminals):
             raise ValueError(f"{self.name}: terminals with different numbers of conductors")
+        if (self.n_phases is None) != (self.is_delta is None):
+            raise ValueError(f"{self.name}: n_phases and is_delta go together")
+        if self.n_phases is not None:
+            if self.element_class not in ("load", "generator") or len(self.terminals) != 1:
+                raise ValueError(
+                    f"{self.name}: only a load or generator of one terminal has n_phases, is_delta"
+                )
+            n, conn = self.n_phases, "delta" if self.is_delta else "wye"
+            # OpenDSS: a phase more for the star point, or to close a delta of one or two phases
+            if n < 1 or n_conductors != (n if self.is_delta and n >= 3 else n + 1):
+                raise ValueError(f"{self.name}: {n} phases {conn} on {n_conductors} conductors")
         if self.yprim is not None:
             n = self.n_positions
             if self.yprim.shape != (n, n) or self.yprim.dtype != np.complex128:

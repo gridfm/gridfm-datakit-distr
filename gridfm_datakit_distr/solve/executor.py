@@ -58,12 +58,7 @@ from gridfm_datakit_distr.networks.catalog import (
     load_catalog,
 )
 from gridfm_datakit_distr.networks.fetch import verify_cached
-from gridfm_datakit_distr.networks.prepare import (
-    LoadedNetwork,
-    customers_of,
-    load_network,
-    network_record,
-)
+from gridfm_datakit_distr.networks.prepare import customers_of, load_network, network_record
 from gridfm_datakit_distr.scenarios.profiles import profile_issues
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
@@ -339,19 +334,6 @@ def _open(
     return Manifest.create(out, resolved, current, networks), {}, False
 
 
-def generation_targets(loaded: LoadedNetwork) -> VariantTargets:
-    """Collect enabled loads while OpenDSS still distinguishes open and closed deltas."""
-    targets = collect_targets(loaded)
-    for customer in targets.customers:
-        if customer.phases == 2 and customer.conn == "delta":
-            raise GenerationError(
-                f"{loaded.network.id}: {customer.element} is a two-phase delta load "
-                f"(phases=2 conn=delta). Schema {schema.SCHEMA_VERSION} stores the same three "
-                "conductors as a three-phase delta and would replay an extra branch."
-            )
-    return targets
-
-
 def _network_tables(
     config: GenerationConfig,
     checked: Preflight,
@@ -375,7 +357,7 @@ def _network_tables(
             continue
         loaded = load_network(job.network, options, root)
         records.append(network_record(loaded, source))
-        targets = generation_targets(loaded)
+        targets = collect_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
         if config.opf is not None:  # the reason a network has no OPF labels, once
             from gridfm_datakit_distr.opf.support import unsupported_reason
@@ -498,7 +480,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     _SLOT = None  # the previous variant's context goes before the next one compiles
     slot = _Slot(key)
     network, options = job.network, prepare_options(config)
-    targets = job.targets or generation_targets(load_network(network, options, root))
+    targets = job.targets or collect_targets(load_network(network, options, root))
     i, seed = job.network_idx, config.settings.seed
     loads, level = config.loads, None
     if isinstance(loads, SyntheticLoads) and network.load_level:

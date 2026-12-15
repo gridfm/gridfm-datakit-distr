@@ -1,0 +1,233 @@
+"""The branches of loads and generators against OpenDSS: each connection, phase count and node
+order of a compiled circuit gives the engine's branches, so that the currents they draw at the
+solved voltages, an equal share of the unit's power each, are the engine's terminal currents."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from gridfm_datakit_distr.engine.context import complex_from_interleaved
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.pairs import unit_branches
+from gridfm_datakit_distr.networks.catalog import Network
+from gridfm_datakit_distr.networks.prepare import PreparedNetwork, PrepareOptions, prepare_network
+from tests.circuits import write_circuit
+
+# 0.4 kV four-wire bus b1 (conductors a, b, c and an ungrounded neutral n) with loads and
+# generators of every connection. vminpu 0.5: a delta branch to the neutral or to ground has 0.58
+# of the delta's rated voltage. kV 0.69282 for the wye whose star is phase c: its branches have
+# the line-to-line voltage, its rated voltage is kV / sqrt(3).
+UNITS = """\
+New Load.d2_abc bus1=b1.1.2.3 phases=2 conn=delta kV=0.4 kW=8 kvar=3 model=1
+New Load.d2_cab bus1=b1.3.1.2 phases=2 conn=delta kV=0.4 kW=7 kvar=2 model=1
+New Load.d2_acb bus1=b1.1.3.2 phases=2 conn=delta kV=0.4 kW=6 kvar=1 model=1
+New Load.d2_abn bus1=b1.1.2.4 phases=2 conn=delta kV=0.4 kW=5 kvar=2 model=1
+New Load.d2_ab0 bus1=b1.2.1 phases=2 conn=delta kV=0.4 kW=4 kvar=1 model=1
+New Load.w2_abn bus1=b1.1.2.4 phases=2 conn=wye kV=0.4 kW=6 kvar=2 model=1
+New Load.w2_ba0 bus1=b1.2.1 phases=2 conn=wye kV=0.4 kW=5 kvar=1 model=1
+New Load.w2_abc bus1=b1.1.2.3 phases=2 conn=wye kV=0.69282 kW=3 kvar=1 model=1
+New Load.d1_ca bus1=b1.3.1 phases=1 conn=delta kV=0.4 kW=4 kvar=1 model=1
+New Load.d1_bn bus1=b1.2.4 phases=1 conn=delta kV=0.23094 kW=3 kvar=1 model=1
+New Load.w1_cn bus1=b1.3.4 phases=1 conn=wye kV=0.23094 kW=2 kvar=1 model=1
+New Load.d3 bus1=b1.2.3.1 phases=3 conn=delta kV=0.4 kW=9 kvar=3 model=1
+New Load.w3 bus1=b1.1.2.3.4 phases=3 conn=wye kV=0.4 kW=9 kvar=3 model=1
+New Generator.g_d2 bus1=b1.2.3.1 phases=2 conn=delta kV=0.4 kW=4 kvar=1 model=1
+New Generator.g_w2 bus1=b1.1.3.4 phases=2 conn=wye kV=0.4 kW=3 kvar=1 model=1
+New Generator.g_d3 bus1=b1.1.2.3 phases=3 conn=delta kV=0.4 kW=5 kvar=2 model=1
+New Load.d3_abn bus1=b1.1.2.4 phases=3 conn=delta kV=0.4 kW=5 kvar=2 model=1
+New Load.d3_ca0 bus1=b1.3.1.0 phases=3 conn=delta kV=0.4 kW=4 kvar=1 model=1
+New Load.d2_anb bus1=b1.1.4.2 phases=2 conn=delta kV=0.4 kW=3 kvar=1 model=1
+New Load.d2_nab bus1=b1.4.1.2 phases=2 conn=delta kV=0.4 kW=3 kvar=1 model=1
+New Load.d1_na bus1=b1.4.1 phases=1 conn=delta kV=0.23094 kW=2 kvar=1 model=1
+New Generator.g_d3_nbc bus1=b1.4.2.3 phases=3 conn=delta kV=0.4 kW=3 kvar=1 model=1 vminpu=0.5
+New Load.off bus1=b1.1.2.3 phases=2 conn=delta kV=0.4 kW=5 kvar=2 model=1 enabled=no
+"""
+CIRCUIT = {
+    "master.dss": """\
+Clear
+New Circuit.units basekv=0.4 pu=1.0 phases=3 bus1=src.1.2.3 angle=0 MVAsc3=200 MVAsc1=200
+New Reactor.ground phases=1 bus1=src.4 bus2=src.0 R=0.5 X=0.2
+New Linecode.lc4 nphases=4 units=km
+~ rmatrix=(0.2 | 0.05 0.2 | 0.05 0.05 0.2 | 0.05 0.05 0.05 0.3)
+~ xmatrix=(0.1 | 0.03 0.1 | 0.03 0.03 0.1 | 0.03 0.03 0.03 0.15)
+~ cmatrix=(0 | 0 0 | 0 0 0 | 0 0 0 0)
+New Line.l1 bus1=src.1.2.3.4 bus2=b1.1.2.3.4 phases=4 linecode=lc4 length=0.05 units=km
+"""
+    + UNITS
+    + "Set VoltageBases=[0.4]\nCalcVoltageBases\n"
+}
+
+EXPECTED = {
+    # element: (OpenDSS Phases, delta, branches as bus.conductor pairs, "0" for ground)
+    "load.d2_abc": (2, True, [("a", "b"), ("b", "c")]),
+    "load.d2_cab": (2, True, [("c", "a"), ("a", "b")]),
+    "load.d2_acb": (2, True, [("a", "c"), ("c", "b")]),
+    "load.d2_abn": (2, True, [("a", "b"), ("b", "n")]),
+    "load.d2_ab0": (2, True, [("b", "a"), ("a", "0")]),
+    "load.w2_abn": (2, False, [("a", "n"), ("b", "n")]),
+    "load.w2_ba0": (2, False, [("b", "0"), ("a", "0")]),
+    "load.w2_abc": (2, False, [("a", "c"), ("b", "c")]),
+    "load.d1_ca": (1, True, [("c", "a")]),
+    "load.d1_bn": (1, True, [("b", "n")]),
+    "load.w1_cn": (1, False, [("c", "n")]),
+    "load.d3": (3, True, [("b", "c"), ("c", "a"), ("a", "b")]),
+    "load.w3": (3, False, [("a", "n"), ("b", "n"), ("c", "n")]),
+    "generator.g_d2": (2, True, [("b", "c"), ("c", "a")]),
+    "generator.g_w2": (2, False, [("a", "n"), ("c", "n")]),
+    "generator.g_d3": (3, True, [("a", "b"), ("b", "c"), ("c", "a")]),
+    # a delta through the neutral or ground: its branch from it turned round, in its place
+    "load.d3_abn": (3, True, [("a", "b"), ("b", "n"), ("a", "n")]),
+    "load.d3_ca0": (3, True, [("c", "a"), ("a", "0"), ("c", "0")]),
+    "load.d2_anb": (2, True, [("a", "n"), ("b", "n")]),
+    "load.d2_nab": (2, True, [("a", "n"), ("a", "b")]),
+    "load.d1_na": (1, True, [("a", "n")]),
+    "generator.g_d3_nbc": (3, True, [("b", "n"), ("b", "c"), ("c", "n")]),
+}
+MISREAD = {d for d in EXPECTED if d.split(".")[1].startswith(("d2_", "g_d2", "d3_a", "d3_c"))} | {
+    "load.w2_abc",
+    "load.d1_na",
+    "generator.g_d3_nbc",
+}
+"""Read from their nodes alone (files before schema 2.2.0), these get other branches or none: a
+two-phase delta becomes a closed delta or a wye, a two-phase wye with its star point on a phase a
+closed delta, a three-phase delta closed through a neutral or ground a wye of two branches, and a
+delta with the neutral first has no reading."""
+
+
+@pytest.fixture(scope="module")
+def solved(tmp_path_factory: pytest.TempPathFactory) -> PreparedNetwork:
+    root = tmp_path_factory.mktemp("units")
+    write_circuit(root / "src", CIRCUIT)
+    network = Network(id="t/units", source="src", master="master.dss")
+    return prepare_network(network, PrepareOptions(vminpu=0.5), root)
+
+
+def label(model: ElectricalModel, node: int) -> str:
+    return "0" if node == GROUND else model.nodes[node].conductor
+
+
+def units(model: ElectricalModel) -> dict[str, Element]:
+    return {e.name.lower(): e for e in model.elements if e.element_class in ("load", "generator")}
+
+
+def test_the_engine_holds_every_unit_at_its_setpoint(solved: PreparedNetwork) -> None:
+    assert solved.setpoints.off == ()
+    assert set(units(solved.model)) == set(EXPECTED)  # the disabled load is left out
+
+
+def test_each_unit_keeps_its_phases_and_connection(solved: PreparedNetwork) -> None:
+    model = solved.model
+    for name, e in units(model).items():
+        phases, delta, pairs = EXPECTED[name]
+        assert (e.n_phases, e.is_delta) == (phases, delta), name
+        found = unit_branches(model, e)
+        assert found is not None, name
+        assert [(label(model, p), label(model, q)) for p, q in found] == pairs, name
+    others = [e for e in model.elements if e.element_class not in ("load", "generator")]
+    assert others
+    assert all(e.n_phases is None and e.is_delta is None for e in others)
+
+
+def test_equal_shares_of_the_branches_draw_the_engine_currents(solved: PreparedNetwork) -> None:
+    """Per unit: the branch currents ``conj(S / n / (V_p - V_q))`` at the solved voltages, S the
+    power the engine reports, summed into the unit's conductors, are its terminal currents."""
+    model, ctx = solved.model, solved.ctx
+    by_name = dict(zip(ctx.ynode_order(), ctx.ynode_voltages(), strict=True))
+    v = np.array([by_name[n.opendss_node] for n in model.nodes])
+    for name, e in units(model).items():
+        ctx.activate_element(e.name)
+        engine = complex_from_interleaved(ctx.api.CktElement.Currents())
+        s = complex_from_interleaved(ctx.api.CktElement.Powers()).sum() * 1e3  # VA consumed
+        branches = unit_branches(model, e)
+        assert branches is not None
+        terminal = e.terminals[0]
+        mine = np.zeros(len(terminal), dtype=np.complex128)
+        for p, q in branches:
+            dv = v[p] - (0.0 if q == GROUND else v[q])
+            i = np.conj(s / len(branches) / dv)
+            mine[terminal.index(p)] += i
+            mine[terminal.index(q)] -= i
+        assert np.abs(mine - engine).max() <= 1e-9 * np.abs(engine).max(), name
+
+
+def test_the_connection_only_changes_misread_units(solved: PreparedNetwork) -> None:
+    """Without the connection (files before schema 2.2.0) the nodes decide: the same branches,
+    in the same order, for every unit but those :data:`MISREAD`."""
+    model = solved.model
+    for name, e in units(model).items():
+        legacy = unit_branches(model, replace(e, n_phases=None, is_delta=None))
+        if name in MISREAD:
+            assert legacy != unit_branches(model, e), name
+        else:
+            assert legacy == unit_branches(model, e), name
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        ({"n_phases": 2}, "together"),
+        ({"is_delta": True}, "together"),
+        ({"n_phases": 1, "is_delta": True}, "conductors"),
+        ({"n_phases": 3, "is_delta": False}, "conductors"),
+        ({"n_phases": 0, "is_delta": False}, "conductors"),
+    ],
+)
+def test_an_inconsistent_connection_is_refused(fields: dict[str, object], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        Element(0, "Load.x", "load", False, [[0, 1, 2]], **fields)  # type: ignore[arg-type]
+
+
+def test_only_loads_and_generators_have_a_connection() -> None:
+    with pytest.raises(ValueError, match="load or generator"):
+        Element(0, "Line.x", "line", True, [[0], [1]], n_phases=1, is_delta=True)
+    with pytest.raises(ValueError, match="one terminal"):
+        Element(0, "Generator.x", "generator", False, [[0], [1]], n_phases=1, is_delta=True)
+    unit = Element(0, "Load.x", "load", False, [[0, 1, 2]], n_phases=2, is_delta=True)
+    assert (unit.n_phases, unit.is_delta) == (2, True)
+    assert Element(0, "Load.x", "load", False, [[0, 1, 2]]).n_phases is None  # as before
+
+
+def test_a_degenerate_branch_is_not_covered() -> None:
+    nodes = [Node(i, "b", c, f"b.{i + 1}", 0.23) for i, c in enumerate("abc")]
+    model = ElectricalModel("t", "t/v0000", nodes, [])
+    twice = Element(0, "Load.x", "load", False, [[0, 0, 1]], n_phases=2, is_delta=True)
+    grounded_first = Element(1, "Load.y", "load", False, [[GROUND, 1]], n_phases=1, is_delta=False)
+    assert unit_branches(model, twice) is None
+    assert unit_branches(model, grounded_first) is None
+
+
+def test_a_delta_ends_its_branch_from_a_reference_on_it() -> None:
+    """A delta's branch from a neutral or ground (OpenDSS's ``(x_k, x_k+1)``) draws the same
+    current turned round: kept in its place with the reference second, the order of the branches
+    unchanged. A wye from its reference, or a branch between two references, has no reading."""
+    nodes = [Node(i, "b", c, f"b.{i + 1}", 0.23) for i, c in enumerate("abcn")]
+    model = ElectricalModel("t", "t/v0000", nodes, [])
+
+    def branches(terminal: list[int], n: int, delta: bool) -> list[tuple[int, int]] | None:
+        unit = Element(0, "Load.x", "load", False, [terminal], n_phases=n, is_delta=delta)
+        return unit_branches(model, unit)
+
+    assert branches([0, 1, 3], 3, True) == [(0, 1), (1, 3), (0, 3)]
+    assert branches([3, 0, 1], 2, True) == [(0, 3), (0, 1)]
+    assert branches([0, GROUND, 1], 2, True) == [(0, GROUND), (1, GROUND)]
+    assert branches([3, 0], 1, True) == [(0, 3)]
+    assert branches([3, 0], 1, False) is None  # a wye from its neutral
+    assert branches([3, GROUND], 1, True) is None  # between two references
+    assert branches([3, 0, GROUND], 3, True) is None
+
+
+def test_protection_reads_a_delta_on_its_branches_alone() -> None:
+    """Phase to phase is added for a wye on several phases (EN 50549-1 4.9.3), not for a delta
+    whose branches end on its reference after turning round."""
+    from gridfm_datakit_distr.scenarios.der import protection_pairs
+
+    nodes = [Node(i, "b", c, f"b.{i + 1}", 0.23) for i, c in enumerate("abcn")]
+    model = ElectricalModel("t", "t/v0000", nodes, [])
+    delta = Element(0, "Generator.x", "generator", False, [[0, 3, 1]], n_phases=2, is_delta=True)
+    wye = Element(0, "Generator.x", "generator", False, [[0, 1, 3]], n_phases=2, is_delta=False)
+    assert unit_branches(model, delta) == unit_branches(model, wye) == [(0, 3), (1, 3)]
+    assert protection_pairs(model, delta) == [(0, 3), (1, 3)]
+    assert protection_pairs(model, wye) == [(0, 3), (1, 3), (0, 1)]

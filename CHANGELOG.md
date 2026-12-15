@@ -57,6 +57,59 @@ All notable changes to this project are documented in this file. The format is b
   directory using `Set DataPath` instead of writing `.prefix.dss` into the user's folder
   ([Networks](docs/manual/networks.md#custom-networks)).
 
+### Fixed
+
+- Two-phase delta loads and generators (OpenDSS `phases=2 conn=delta`, three conductors) are
+  open deltas, as OpenDSS connects them: two branches between consecutive conductors, A–B and
+  B–C on `bus.1.2.3`. Earlier schemas stored the conductors without the phase count, and the
+  reader replayed a closed delta (a third branch C–A) or, with the third conductor on a neutral
+  or ground, a wye. The closed loop, the factor graph and the OPF labels of such a unit now
+  follow OpenDSS (schema 2.2.0, migration note below). The PV, wind, storage and dispatchable
+  units placed on such a customer inherit its connection.
+- A delta with a neutral or ground among its conductors (closing it, or between its phases) and
+  a two-phase wye whose star point is a phase conductor replay, get OPF labels and have a factor
+  graph.
+- The factor graph loads a dataset without DER units.
+
+### Migration from schema 2.1.0 to 2.2.0
+
+`SCHEMA_VERSION` is 2.2.0, an additive change: `variants/elements` gains the nullable columns
+`n_phases` (int8) and `is_delta` (bool), a load's or generator's OpenDSS `Phases` and `Conn`, null
+for every other element. A unit's branches follow from them and its terminal's nodes `x_0 …`
+in OpenDSS's `NodeOrder`: wye `(x_k, x_n)`, delta `(x_k, x_(k+1) mod c)` for `k < n_phases`, `c`
+the number of conductors, a delta's branch from a neutral or ground turned round to end on it
+([Outputs](docs/manual/outputs.md#scenariosloads)). Every other table is unchanged.
+
+- `DatasetReader` reads 2.0.0 and 2.1.0 datasets as before. The missing columns read as null, and
+  a unit's branches follow its nodes (`io.model_parquet.with_earlier_columns`;
+  `with_zip_columns` stays, for the ZIP columns alone). The `ieee13_small` datasets written by
+  releases 2.1.0 (schema 2.0.0) and 2.2.0 (schema 2.1.0, ZIP loads) read with the same branches
+  and the same closed-loop residual as with their own release.
+- That node-based reading differs from OpenDSS for a two-phase delta (read as a closed delta, or
+  as a wye when its third conductor is a neutral or ground), a two-phase wye whose star point is
+  a phase conductor (a closed delta), a three-phase delta whose last conductor is a neutral or
+  ground (a wye of two branches) and a delta with a neutral or ground before its last conductor
+  (not read). A dataset of schema 2.0.0 or 2.1.0 with such a load or generator, or a unit placed
+  on such a customer, has a closed loop, factor graph and OPF labels that disagree with OpenDSS:
+  generate it again. None of the 137 catalog networks has one. IEEE 8500's 1177 two-phase wye
+  loads have their star point on ground or a neutral and read the same either way.
+- In a dataset of schema 2.2.0, an enabled load or generator without `n_phases` and `is_delta`,
+  or whose `n_conductors` contradicts them or its terminal rows, is an error (`ValueError`, in
+  `io.reader.VariantTables.model` and `io.model_parquet.from_tables`, used by the reader,
+  `export-posseq` and `stats`) instead of being read from its nodes.
+- `model.electrical.Element` gains `n_phases` and `is_delta`, keyword fields that default to
+  None, so existing constructors are unchanged. With them `model.pairs.unit_branches` follows
+  OpenDSS, without them the nodes as before. `extract.extract_electrical.unit_data` also returns
+  each load's and generator's phases and connection; `load_zips` stays, its ZIP part.
+- The factor graph keeps its connection codes and feature widths. A delta is `delta`, open or
+  closed, whatever closes it. A two-phase wye whose star point is a phase conductor is `p2p` with
+  `n_branches = 2`.
+- A dataset begun with schema 2.1.0 does not resume (another schema version). Only datasets of the
+  same schema and versions merge. A merge of 2.1.0 datasets keeps their tables and schema
+  version, and reads with the same branches as before.
+- The C7 golden files are under `integrationtests/golden/2.2.0/`, equal to the 2.1.0 files but for
+  `schema_version`.
+
 ## [2.2.0] - 2026-12-11
 
 Schema 2.1.0: 2.0.0 plus nullable ZIP columns in `variants/elements` (migration note below). With

@@ -12,7 +12,7 @@ import pyarrow as pa
 
 from gridfm_datakit_distr.io import datakit_columns as datakit
 
-SCHEMA_VERSION = "2.1.0"
+SCHEMA_VERSION = "2.2.0"
 
 
 def _required(name: str, type_: pa.DataType) -> pa.Field[Any]:
@@ -67,13 +67,20 @@ ELEMENTS = pa.schema(
         _nullable("zip_zq", pa.float64()),
         _nullable("zip_iq", pa.float64()),
         _nullable("zip_pq", pa.float64()),
+        _nullable("n_phases", pa.int8()),
+        _nullable("is_delta", pa.bool_()),
     ]
 )
 """``variants/elements``: one row per element. ``load_v_rated_v`` and ``zip_*`` are a ZIP load's
 rated branch voltage (V) and OpenDSS ``ZIPV`` weights (``z + i + p = 1`` for P and for Q), null
-for every other element (constant power); added in 2.1.0."""
+for every other element (constant power); added in 2.1.0. ``n_phases`` and ``is_delta`` are a
+load's or generator's OpenDSS ``Phases`` and ``Conn``, null for every other element; added in
+2.2.0."""
 ZIP_COLUMNS = ("load_v_rated_v", "zip_zp", "zip_ip", "zip_pp", "zip_zq", "zip_iq", "zip_pq")
 """The columns of ``variants/elements`` that schema 2.0.0 did not have (null when absent)."""
+CONNECTION_COLUMNS = ("n_phases", "is_delta")
+"""The columns of ``variants/elements`` that schemas before 2.2.0 did not have (null when
+absent: the branches follow the nodes)."""
 
 ELEMENT_TERMINALS = pa.schema(
     [

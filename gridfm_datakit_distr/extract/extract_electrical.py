@@ -124,25 +124,38 @@ ZIP_MODEL = 8
 """OpenDSS load model ``ZIPV``."""
 
 
-def load_zips(ctx: DssContext) -> dict[str, ZIP]:
-    """The :class:`ZIP` of every enabled load of model ``ZIPV`` (8), by lower-case full name:
-    its first six ``ZIPV`` and OpenDSS's ``VBase`` (:func:`load_v_rated`). A cut-off
-    (``ZIPV[7] > 0``) raises: the model has no counterpart for it."""
+def unit_data(ctx: DssContext) -> tuple[dict[str, ZIP], dict[str, tuple[int, bool]]]:
+    """By lower-case full name: the :class:`ZIP` of every enabled load of model ``ZIPV`` (8), its
+    first six ``ZIPV`` and OpenDSS's ``VBase`` (:func:`load_v_rated`); and the ``Phases`` and
+    ``IsDelta`` of every enabled load and generator, which with the node order give its branches
+    (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`). A cut-off (``ZIPV[7] > 0``)
+    raises: the model has no counterpart for it."""
     api = ctx.api
-    out = {}
-    with ctx.engine_call("Loads ZIPV"):
+    zips: dict[str, ZIP] = {}
+    connections: dict[str, tuple[int, bool]] = {}
+    with ctx.engine_call("Loads and Generators"):
         i = api.Loads.First()
         while i > 0:
+            name = f"load.{str(api.Loads.Name()).lower()}"
+            phases, delta = int(api.Loads.Phases()), bool(api.Loads.IsDelta())
+            connections[name] = (phases, delta)
             if int(api.Loads.Model()) == ZIP_MODEL:
-                name = f"load.{str(api.Loads.Name()).lower()}"
                 zipv = [float(x) for x in api.Loads.ZipV()]
                 if len(zipv) != 7 or zipv[6] != 0.0:
                     raise ExtractionError(f"{name}: ZIPV {zipv} needs 7 values, cut-off 0")
-                kv, phases = float(api.Loads.kV()), int(api.Loads.Phases())
-                v_rated = load_v_rated(kv, phases, bool(api.Loads.IsDelta()))
-                out[name] = ZIP(v_rated, *zipv[:6])
+                zips[name] = ZIP(load_v_rated(float(api.Loads.kV()), phases, delta), *zipv[:6])
             i = api.Loads.Next()
-    return out
+        i = api.Generators.First()
+        while i > 0:
+            name = f"generator.{str(api.Generators.Name()).lower()}"
+            connections[name] = (int(api.Generators.Phases()), bool(api.Generators.IsDelta()))
+            i = api.Generators.Next()
+    return zips, connections
+
+
+def load_zips(ctx: DssContext) -> dict[str, ZIP]:
+    """Release 2.2.0's helper: the ZIP of :func:`unit_data` alone."""
+    return unit_data(ctx)[0]
 
 
 def _terminals(raw: _Raw, index: dict[str, int]) -> list[list[int]]:
@@ -286,7 +299,8 @@ def extract_circuit(
     split-phase zones, :func:`conductor_labels`; LN base from
     ``Bus.kVBase``), elements from ``AllElementNames`` with terminal maps from ``NodeOrder``,
     Yprims of enabled PD elements, tap dependence (RegControl transformers, CapControl
-    capacitors), the ZIP of the loads of model 8 (:func:`load_zips`), grounded neutrals
+    capacitors), the ZIP of the loads of model 8 and the phases and connection of the loads and
+    generators (:func:`unit_data`), grounded neutrals
     (admittance to ground >= ``GROUNDING_MIN_S``, from the row sums of the network admittance),
     source nodes (Vsource terminal 1). Controllers and
     meters are skipped; disabled elements are left out (their terminal maps are not readable,
@@ -315,7 +329,7 @@ def extract_circuit(
         raise ExtractionError(f"PD classification differs from the engine's PD lists: {diff[:10]}")
 
     controlled = _controlled(ctx)
-    zips = load_zips(ctx)
+    zips, connections = unit_data(ctx)
     lines = [r.name.lower() for r in kept if r.element_class in LINE_CLASSES]
     rated_codes = (
         _rated_linecodes(ctx)
@@ -336,6 +350,7 @@ def extract_circuit(
         rating_a, rating_va = (
             _ratings(ctx, raw, element_class, rated_codes, line_amps) if is_pd else (None, None)
         )
+        n_phases, is_delta = connections.get(raw.name.lower(), (None, None))
         elements.append(
             Element(
                 idx=idx,
@@ -349,6 +364,8 @@ def extract_circuit(
                 rating_a=rating_a,
                 rating_va=rating_va,
                 zip=zips.get(raw.name.lower()),
+                n_phases=n_phases,
+                is_delta=is_delta,
             )
         )
         if element_class == "vsource":

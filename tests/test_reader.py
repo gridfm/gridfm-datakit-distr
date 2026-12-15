@@ -14,11 +14,13 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.model_parquet import with_zip_columns
 from gridfm_datakit_distr.io.reader import (
     META_COLUMNS,
     OPF_DER_COLUMNS,
@@ -196,9 +198,9 @@ def test_a_variant_is_read_once_for_its_states(
     nodes: Counter[str] = Counter()
     real_init, real_part = reader_module.VariantTables.__init__, reader_module._part
 
-    def init(self: VariantTables, root: Path, key: str) -> None:
+    def init(self: VariantTables, root: Path, key: str, version: str | None = None) -> None:
         built[key] += 1
-        real_init(self, root, key)
+        real_init(self, root, key, version)
 
     def part(root: Path, table: str, key: str) -> Any:
         nodes[key] += table == "variants/nodes"
@@ -240,26 +242,126 @@ def test_a_dataset_of_another_major_schema_is_refused(dataset: Path, tmp_path: P
     assert "dataset of schema 1.0.0" in result.output
 
 
-def test_a_dataset_of_schema_2_0_0_reads(dataset: Path, tmp_path: Path) -> None:
-    """Schema 2.1.0 only adds nullable ZIP columns to ``variants/elements``: a 2.0.0 dataset,
-    without them, opens with every load at constant power and passes the closed loop."""
-    copy = tmp_path / "d"
-    shutil.copytree(dataset, copy)
-    parts = sorted((copy / "variants" / "elements").rglob("*.parquet"))
+def with_manifest_version(root: Path, version: str) -> None:
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    manifest["schema_version"] = version
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def rewrite_elements(root: Path, change: Any) -> None:
+    parts = sorted((root / "variants" / "elements").rglob("*.parquet"))
     assert parts
     for part in parts:
-        pq.write_table(pq.read_table(part).drop_columns(list(schema.ZIP_COLUMNS)), part)
-    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
-    manifest["schema_version"] = "2.0.0"
-    (copy / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    reader = DatasetReader(copy)
+        pq.write_table(change(pq.read_table(part)), part)
+
+
+@pytest.mark.parametrize(
+    ("version", "dropped"),
+    [
+        ("2.0.0", (*schema.ZIP_COLUMNS, *schema.CONNECTION_COLUMNS)),
+        ("2.1.0", schema.CONNECTION_COLUMNS),
+    ],
+)
+def test_a_dataset_of_an_earlier_minor_schema_reads(
+    dataset: Path, tmp_path: Path, version: str, dropped: tuple[str, ...]
+) -> None:
+    """Schema 2.1.0 added nullable ZIP columns to ``variants/elements``, 2.2.0 the phases and
+    connection of loads and generators. An earlier dataset, without them, opens with every load
+    at constant power (2.0.0) and its units' branches read from their nodes, as before, and passes
+    the closed loop."""
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    rewrite_elements(copy, lambda t: t.drop_columns(list(dropped)))
+    with_manifest_version(copy, version)
+    reader, current = DatasetReader(copy), DatasetReader(dataset)
     meta = reader.meta.to_pylist()
     ids = [r["scenario_id"] for r in meta if r["pf_status"] == "converged"]
     assert len(ids) >= len(meta) // 2
-    for sc in reader.scenarios(ids):
-        assert sc.variant.zip == {}
-        assert all(e.zip is None for e in sc.variant.model.elements)
+    for sc, now in zip(reader.scenarios(ids), current.scenarios(ids), strict=True):
+        assert all(e.n_phases is None and e.is_delta is None for e in sc.variant.model.elements)
+        assert sc.variant.branches == now.variant.branches  # no two phases on three conductors
+        if version == "2.0.0":
+            assert sc.variant.zip == {}
+            assert all(e.zip is None for e in sc.variant.model.elements)
         assert closed_loop(sc).max_dv_pu <= 1e-6
+
+
+def _null_connection(t: pa.Table) -> pa.Table:
+    unit = pc.equal(t["element_class"], "load")
+    for name in schema.CONNECTION_COLUMNS:
+        field = schema.ELEMENTS.field(name)
+        column = pc.if_else(unit, pa.scalar(None, field.type), t[name])
+        t = t.set_column(t.schema.get_field_index(name), field, column)
+    return t
+
+
+def _wrong_phases(t: pa.Table) -> pa.Table:
+    unit = pc.equal(t["element_class"], "load")
+    wrong = pc.cast(pc.add(t["n_conductors"], 1), pa.int8())  # no connection has that many
+    column = pc.if_else(unit, wrong, t["n_phases"])
+    return t.set_column(t.schema.get_field_index("n_phases"), schema.ELEMENTS.field("n_phases"),
+                        column)  # fmt: skip
+
+
+def _wrong_conductors(t: pa.Table) -> pa.Table:
+    field = t.schema.field("n_conductors")  # its type and nullability kept: the schema check passes
+    unit = pc.equal(t["element_class"], "load")
+    more = pc.cast(pc.add(t["n_conductors"], 1), field.type)
+    column = pc.if_else(unit, more, t["n_conductors"])
+    return t.set_column(t.schema.get_field_index("n_conductors"), field, column)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (lambda t: t.drop_columns(list(schema.CONNECTION_COLUMNS)), "no phases and connection"),
+        (_null_connection, "no phases and connection"),
+        (lambda t: t.drop_columns(["is_delta"]), "does not match its schema"),
+        (_wrong_phases, "conductors"),
+        (_wrong_conductors, r"of n_conductors \d+, its terminal rows have \[\d+\]"),
+    ],
+)
+def test_a_dataset_with_a_damaged_connection_is_refused(
+    dataset: Path, tmp_path: Path, change: Any, match: str
+) -> None:
+    """A dataset of schema 2.2.0 whose loads lost their phases and connection, or whose phases
+    contradict their conductors, is refused by the reader and by the stored views (export,
+    statistics): not read from the nodes, where an open delta would become a closed one."""
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    rewrite_elements(copy, change)
+    reader = DatasetReader(copy)
+    ids = reader.meta.column("scenario_id").to_pylist()[:1]
+    with pytest.raises(ValueError, match=match):
+        list(reader.scenarios(ids))
+    settings = PosSeqSettings.from_manifest(reader.manifest.config)
+    with pytest.raises(ValueError, match=match):
+        VariantStore(copy, 0, 0, settings).variant()
+    with pytest.raises(ValueError, match=match):
+        physics(copy, 0.95, 1.05)
+
+
+def test_a_complete_variant_needs_no_manifest(dataset: Path, tmp_path: Path) -> None:
+    """The schema version is read only for a unit without its connection: a variant of 2.2.0
+    rebuilds without the manifest, one that lost the connection needs it."""
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    (copy / "manifest.json").unlink()
+    assert VariantTables(copy, part_key(0, 0)).model().elements
+    rewrite_elements(copy, lambda t: t.drop_columns(list(schema.CONNECTION_COLUMNS)))
+    with pytest.raises(FileNotFoundError):
+        VariantTables(copy, part_key(0, 0)).model()
+
+
+def test_with_zip_columns_adds_the_zip_columns_alone(dataset: Path) -> None:
+    """Release 2.2.0's ``with_zip_columns``: null ZIP columns for a table without them, nothing
+    else; a table with them as it is."""
+    t = pq.read_table(next((dataset / "variants" / "elements").glob("*.parquet")))
+    bare = t.drop_columns([*schema.ZIP_COLUMNS, *schema.CONNECTION_COLUMNS])
+    added = with_zip_columns(bare)
+    assert added.column_names == [*bare.column_names, *schema.ZIP_COLUMNS]
+    assert added.column("zip_zp").null_count == t.num_rows
+    assert with_zip_columns(t) is t
 
 
 def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:

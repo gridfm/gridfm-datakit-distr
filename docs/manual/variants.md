@@ -247,8 +247,8 @@ A `loads.zip` section (null by default: every load at constant power) makes each
 depend on its voltage; `loads.zip: {}` takes the defaults below.
 
 - **Model.** OpenDSS's ZIP load (`model=8`, `ZIPV`), per branch of the load (wye: each phase to
-  the last conductor, its neutral or ground; delta: each phase to the next; one branch between
-  two phases):
+  the last conductor, its neutral or ground; delta: each phase to the next, two branches for a
+  two-phase delta; [Outputs](outputs.md#scenariosloads)):
 
     `P = (P0/n) (z_p r² + i_p r + p_p)`, `Q = (Q0/n) (z_q r² + i_q r + p_q)`, `r = |V_branch| / V_0`
 
@@ -261,7 +261,9 @@ depend on its voltage; `loads.zip: {}` takes the defaults below.
   pure Z, pure I, pure P and mixed weights at source voltages of 0.93, 1.0 and 1.08 pu, the
   power OpenDSS delivers equalled the formula to its solution tolerance (largest relative
   difference 5e-10). `tests/test_zip_loads.py` checks every connection of the catalog's loads,
-  the 120 V and 240 V loads of a split-phase service included, at 1.04 pu to 1e-8.
+  the 120 V and 240 V loads of a split-phase service included, at 1.04 pu to 1e-8. A two-phase
+  delta load with mixed weights at 0.93 pu matched the formula on its two branches to 1.5e-12 kVA
+  in three node orders and with its third conductor on ground.
 - **Weights.** `z_p`, `i_p`, `z_q`, `i_q` are drawn per customer and variant, the active pair
   from the stream `load_zip_p`, the reactive pair from `load_zip_q` (one child stream per weight,
   so that fixing one does not shift the other); `p_p = 1 - z_p - i_p`, `p_q = 1 - z_q - i_q`.

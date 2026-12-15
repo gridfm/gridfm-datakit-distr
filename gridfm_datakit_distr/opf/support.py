@@ -5,7 +5,7 @@ elements (lines, switches, transformers, capacitors, reactors) enter through the
 the network state, with one voltage source grounded at its second terminal, loads, PV units
 (``Generator.pv_<load>``), wind units (``Generator.wind_<load>``, inverters as PV) and storage
 units (``Generator.bess_<load>``, fixed at their set-point) connected wye (phases to a neutral node
-or to ground) or delta (one or three phases)
+or to ground) or delta (one to three phases)
 (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages

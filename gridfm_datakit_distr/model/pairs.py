@@ -15,12 +15,25 @@ from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
 
 
 def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, int]] | None:
-    """The branches (node pairs, :data:`GROUND` allowed in second place) a load or PV unit draws
-    its power through, each an equal share of it; None for a connection not covered.
+    """The branches (node pairs, :data:`GROUND` allowed in second place) a load or generator
+    draws its power through, each an equal share of it; None for a connection not covered.
 
-    One terminal of ``c`` conductors (OpenDSS ``NodeOrder``): wye when the last conductor is a
-    neutral node or ground, one branch from each other conductor to it (P/n per phase, checked in
-    OpenDSS); delta on three phases, ``(a, b), (b, c), (c, a)``; one branch between two phases.
+    One terminal of conductors ``x_0 .. x_c-1`` (OpenDSS ``NodeOrder``) and ``n`` phases
+    (``element.n_phases``), as OpenDSS connects them (checked in OpenDSS for loads and generators
+    of one to three phases in any node order): wye, ``(x_k, x_n)``; delta, ``(x_k, x_k+1 mod c)``,
+    for ``k < n``. So a three-phase delta is ``(a, b), (b, c), (c, a)``, a two-phase delta on
+    ``a, b, c`` the open delta ``(a, b), (b, c)``. A delta's branch from a neutral or ground draws
+    the same current turned round, so it ends on it, in its place: a three-phase delta on
+    ``a, b, n`` is ``(a, b), (b, n), (a, n)``. Not covered: a wye's branch from a neutral or
+    ground, a branch between two of them or between a node and itself.
+
+    Without ``n_phases`` (files before schema 2.2.0) the nodes decide: wye when the last conductor
+    is a neutral node or ground, one branch from each other conductor to it; three phases, the
+    closed delta; two phases, one branch. The same branches but for a two-phase delta, read as a
+    closed delta or, with its third conductor on a neutral or ground, as a wye; a two-phase wye
+    whose star point is a phase conductor, read as a closed delta; a three-phase delta whose last
+    conductor is a neutral or ground, read as a wye of two branches; and a delta with a neutral
+    or ground before its last conductor, not read.
     """
     if element.n_terminals != 1:
         return None
@@ -29,6 +42,12 @@ def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, i
     def ref(node: int) -> bool:
         return node == GROUND or model.nodes[node].conductor == "n"
 
+    if element.n_phases is not None:
+        c, n = len(nodes), element.n_phases
+        pairs = [(nodes[k], nodes[(k + 1) % c] if element.is_delta else nodes[n]) for k in range(n)]
+        if element.is_delta:  # the same current turned round: the reference second
+            pairs = [(q, p) if ref(p) else (p, q) for p, q in pairs]
+        return None if any(ref(p) or p == q for p, q in pairs) else pairs
     if len(nodes) >= 2 and ref(nodes[-1]) and not any(ref(n) for n in nodes[:-1]):
         return [(n, nodes[-1]) for n in nodes[:-1]]
     if any(ref(n) for n in nodes):

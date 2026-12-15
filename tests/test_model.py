@@ -37,7 +37,7 @@ def small_model(variant: str = "net/v0000") -> ElectricalModel:
         Element(1, "Capacitor.c1", "capacitor", True, [[1], [GROUND]], Y_CAP.copy()),
         Element(2, "Transformer.t1", "transformer", True, [[1], [2]], Y_TR.copy(),
                 is_tap_dependent=True, rating_va=250e3),
-        Element(3, "Load.ld", "load", False, [[2, GROUND]]),
+        Element(3, "Load.ld", "load", False, [[2, GROUND]], n_phases=1, is_delta=False),
         Element(4, "Line.spare", "line", True, [[1], [2]], enabled=False),
     ]  # fmt: skip
     return ElectricalModel("net", variant, nodes, elements)
@@ -157,6 +157,9 @@ def test_parquet_round_trip(tmp_path: Path) -> None:
     read = {name: pq.read_table(tmp_path / f"{name}.parquet") for name in tables}
     back = model_parquet.from_tables(read, model.variant_id, state_id="s1")
     assert back == model
+    elements = read[model_parquet.ELEMENTS]
+    assert elements["n_phases"].to_pylist() == [None, None, None, 1, None]
+    assert elements["is_delta"].to_pylist() == [None, None, None, False, None]
     np.testing.assert_array_equal(back.ybus().toarray(), model.ybus().toarray())
 
 

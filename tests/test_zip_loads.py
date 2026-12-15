@@ -21,6 +21,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig, LoadZIP
 from gridfm_datakit_distr.config.value_spec import Uniform
 from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
+from gridfm_datakit_distr.extract.extract_electrical import load_zips
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
@@ -121,6 +122,7 @@ def test_model_8_draws_the_zip_polynomial_on_every_connection(
     )
     zips = {e.name: e.zip for e in prepared.model.elements if e.zip is not None}
     assert sorted(zips) == sorted(names)
+    assert load_zips(prepared.ctx) == {n.lower(): z for n, z in zips.items()}  # release 2.2.0's
     for name, z in zips.items():
         assert z.weights == w
         assert z.v_rated_v == pytest.approx(V_RATED[name], rel=1e-12)

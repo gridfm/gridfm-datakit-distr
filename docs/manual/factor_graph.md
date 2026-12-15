@@ -29,8 +29,10 @@ A scenario is a graph of three node types and seven edge types.
 
 A device draws its power through its branches (`model.pairs.unit_branches`): `wye_g` (each phase
 to ground), `wye_n` (each phase to a neutral node, the `is_reference` node), `delta` (`ab`, `bc`,
-`ca`) or `p2p` (one pair of phases, the 240 V half of a split-phase service included). The
-`branch_p` and `branch_q` edges come in the same order. Ground (`node_idx = -1` in the stored
+`ca`, or the two branches of an open delta, `n_branches = 2`; also when a neutral or ground closes
+or joins it, its branches then ending on it) or `p2p` (branches between phases: one pair, the
+240 V half of a split-phase service included, or the two of a two-phase wye whose star point is
+a phase conductor, `n_branches = 2`). The `branch_p` and `branch_q` edges come in the same order. Ground (`node_idx = -1` in the stored
 tables) is never an index: a branch or a pair to ground repeats its first node, with
 `is_ground = 1`. A terminal position on ground has no `pd_terminal` edge; its entries stay in the
 element's Yprim. Every node index of the graph is therefore in some edge index, and batching

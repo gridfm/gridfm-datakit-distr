@@ -88,6 +88,16 @@ def test_the_docs_state_the_schema_version() -> None:
     assert f"badge/data%20schema-{version}-blue" in readme
 
 
+def test_units_store_their_phases_and_connection() -> None:
+    """``variants/elements`` ends with OpenDSS's ``Phases`` and ``Conn`` of a load or generator,
+    nullable (other elements, earlier schemas)."""
+    elements = schema.ELEMENTS
+    assert elements.names[-2:] == list(schema.CONNECTION_COLUMNS) == ["n_phases", "is_delta"]
+    for name, kind in zip(schema.CONNECTION_COLUMNS, (pa.int8(), pa.bool_()), strict=True):
+        assert elements.field(name).type == kind
+        assert elements.field(name).nullable
+
+
 def test_precision() -> None:
     """Voltages are float64; powers and setpoints float32."""
     assert schema.NODE_RESULTS.field("v_re").type == pa.float64()

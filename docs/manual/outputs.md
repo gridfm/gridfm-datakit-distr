@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.1.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns of `variants/elements`; a reader of 2.1.0 reads 2.0.0 datasets, their loads at constant power. Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.2.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0) and the phases and connection of loads and generators (2.2.0) in `variants/elements`. A reader of 2.2.0 reads 2.0.0 and 2.1.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 This document is the contract between the generator and its consumers (models, baselines, benchmark users).
 
@@ -151,7 +151,11 @@ grounded there, or with more than one, fails generation). With these and `Y_stat
 setpoints of `scenarios/loads` and `scenarios/der` determine the voltages of
 `scenarios/node_results`: the reference loader `gridfm_datakit_distr.io.reader` and the power flow
 of `gridfm_datakit_distr.validate.closed_loop` reproduce them without OpenDSS. The tests require
-agreement within 1e-6 pu. Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
+agreement within 1e-6 pu. Not so with a custom network's own OpenDSS generators (not placed by
+the variant) at non-zero power: no table stores their output, so the closed loop and the factor
+graph's KCL leave it out (3 kW on a two-bus circuit: 2.3e-3 pu and a KCL residual of 9.5e-4 pu),
+and such a network has no OPF labels (`opf_not_supported`). Their output is not part of this
+contract. No catalog network has one. Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
 float32 setpoints. Float64 setpoints (an earlier option) gave below 4e-10 pu on six of them and
 3.6e-9 to 1.7e-8 pu on IEEE 13, 37, 123 and EDP industrial, where the limit is the stored OpenDSS
 solution, which
@@ -191,6 +195,8 @@ and 123, a zone tied to ground only by cable capacitance on IEEE 37).
 | `load_v_rated_v` | float64, nullable | ZIP load (OpenDSS `model=8`, [Variants](variants.md#zip-loads)): its rated voltage `V_0` (V), at which it draws its setpoint: `kV`·1000/√3 for a wye of two or three phases, `kV`·1000 otherwise. Null for every other element and every constant-power load |
 | `zip_zp`, `zip_ip`, `zip_pp` | float64, nullable | ZIP load: the constant-impedance, constant-current and constant-power shares of its `P` (sum 1); each branch draws `(P0/n)(zip_zp r² + zip_ip r + zip_pp)`, `r = |V_branch| / load_v_rated_v`. Null as `load_v_rated_v` |
 | `zip_zq`, `zip_iq`, `zip_pq` | float64, nullable | the same for its `Q` |
+| `n_phases` | int8, nullable | load or generator: its OpenDSS `Phases`. Null for every other element |
+| `is_delta` | bool, nullable | load or generator: its OpenDSS `Conn`, true for delta, false for wye. Null as `n_phases` |
 
 The ZIP columns are float64, unlike the float32 ratings and setpoints: they hold exactly the
 weights and `V_0` OpenDSS used, at a negligible cost (one row per element and variant, not per
@@ -306,14 +312,40 @@ voltages (the extraction's own formula; the tutorial shows it). Flows are derive
 | `element_idx` | int32 | load element |
 | `p_w`, `q_var` | float32 | setpoint at nominal voltage: `P0`, `Q0` of a ZIP load, whose drawn power depends on its voltages (`variants/elements`) |
 
-Connection (bus, phases, wye/delta) is static: the element's terminals and their nodes'
-conductors. The power divides equally between the branches of the element's terminal (`variants/element_terminals`): wye, when
-the last conductor is a neutral or ground, one branch from each other conductor to it; delta on
-three phases, between the pairs (a, b), (b, c), (c, a); one branch between two phases. The same
-holds for `scenarios/der`.
+Connection (bus, phases, wye/delta) is static: the element's terminal (`variants/element_terminals`)
+and its `n_phases` and `is_delta` (`variants/elements`). The power divides equally between the
+branches OpenDSS connects. With the terminal's nodes `x_0 … x_c−1` in position order and
+`n = n_phases`, a wye has the branches `(x_k, x_n)` for `k < n`, from each phase to the star point
+(a neutral, ground, or the conductor the circuit gives it). A delta has the branches
+`(x_k, x_(k+1) mod c)` for `k < n`. So a three-phase delta on a, b, c has (a, b), (b, c), (c, a).
+A two-phase delta (OpenDSS `phases=2 conn=delta`, three conductors) is an open delta with two
+branches, (a, b), (b, c) on `bus.1.2.3`, (a, b), (b, ground) on `bus.1.2`. No third branch
+closes it. A single-phase delta has one branch between its two conductors. A delta's branch from
+a neutral or ground draws the same current turned round, so its first node is always a phase: a
+three-phase delta on a, b, n has (a, b), (b, n), (a, n), an open delta on a, ground, b has
+(a, ground), (b, ground). The same holds for `scenarios/der`. Not covered: a wye's branch from a
+neutral or ground, a branch between two of them (a neutral and ground) and a branch from a
+node to itself. `generate` writes such a unit, whose scenarios the reader then refuses.
+
+Datasets before 2.2.0 have no `n_phases` and `is_delta`, and the reader takes the branches from
+the nodes. A unit whose last conductor is a neutral or ground is a wye, with one branch from each
+other conductor to it. Otherwise three conductors are a closed delta and two are one branch.
+This reads otherwise:
+- a two-phase delta, read as a closed delta, or as a wye when its third conductor is a neutral
+  or ground;
+- a two-phase wye whose star point is a phase conductor, read as a closed delta;
+- a three-phase delta whose last conductor is a neutral or ground, read as a wye of two branches;
+- a delta with a neutral or ground before its last conductor, not read.
+
+A dataset with such a unit has to be generated again (migration note in the CHANGELOG). A dataset
+of schema 2.2.0 whose enabled load or generator has no `n_phases` and `is_delta`, or a number of
+conductors that contradicts them or its terminal rows, is an error for the reader, `stats` and
+`export-posseq`.
+
 Every load is constant power, or ZIP with its weights in `variants/elements`, so a
 converged scenario's loads draw exactly their setpoints, a ZIP load's at its voltages
-(`n_off_setpoint = 0`), and the stored tables determine the voltages.
+(`n_off_setpoint = 0`), and the stored tables determine the voltages, but for a custom network's
+own generators ([`variants/variants`](#variantsvariantspart-parquet)).
 
 ### `scenarios/der`
 

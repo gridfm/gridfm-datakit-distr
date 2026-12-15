@@ -79,6 +79,8 @@ def _elements_table(model: ElectricalModel) -> pa.Table:
             "rating_a": [e.rating_a for e in els],
             "rating_va": [e.rating_va for e in els],
             **{c: [z[k] for z in zips] for k, c in enumerate(schema.ZIP_COLUMNS)},
+            "n_phases": [e.n_phases for e in els],
+            "is_delta": [e.is_delta for e in els],
         },
         schema=schema.ELEMENTS,
     )
@@ -185,9 +187,10 @@ def from_tables(
     """Rebuild the model of ``variant_id`` (and ``state_id`` for tap-dependent Yprims; a state
     without stored rows is an error unless all its tap-dependent Yprims can be zero). ``tables``
     holds the variant-level tables (:func:`variant_level_tables`) and optionally
-    ``states/yprim_state``; other tables are ignored. ``variants/elements`` of schema 2.0.0, without
-    the ZIP columns, reads as constant power (:func:`with_zip_columns`)."""
-    tables = {**tables, ELEMENTS: with_zip_columns(tables[ELEMENTS])}
+    ``states/yprim_state``; other tables are ignored. ``variants/elements`` of an earlier schema
+    reads without what it lacks (:func:`with_earlier_columns`): 2.0.0 at constant power, before
+    2.2.0 without the units' phases and connection."""
+    tables = {**tables, ELEMENTS: with_earlier_columns(tables[ELEMENTS])}
     for name in (NODES, ELEMENTS, TERMINALS, YPRIM):
         schema.check_schema(tables[name], schema.TABLES[name], name)
     nodes_t = _select(tables[NODES], "variant_id", variant_id).sort_by("node_idx")
@@ -217,6 +220,13 @@ def from_tables(
             per_element.append([])
         per_element[row["terminal"]].append(row["node_idx"])
     rows = elements_t.to_pylist()
+    for r in rows:  # a unit's phases and connection are checked against its declared size
+        found = [len(t) for t in terminals.get(r["element_idx"], [])]
+        if r["n_phases"] is not None and found != [r["n_conductors"]] * r["n_terminals"]:
+            raise ValueError(
+                f"{variant_id}: {r['name']} declares {r['n_terminals']} terminal(s) of "
+                f"n_conductors {r['n_conductors']}, its terminal rows have {found}"
+            )
     sizes = {r["element_idx"]: r["n_terminals"] * r["n_conductors"] for r in rows}
     yprims = _yprims(_select(tables[YPRIM], "variant_id", variant_id), sizes)
 
@@ -242,6 +252,8 @@ def from_tables(
             rating_a=r["rating_a"],
             rating_va=r["rating_va"],
             zip=None if r["zip_zp"] is None else ZIP(*(r[c] for c in schema.ZIP_COLUMNS)),
+            n_phases=r["n_phases"],
+            is_delta=r["is_delta"],
         )
         for r in rows
     ]
@@ -257,16 +269,24 @@ def from_tables(
     return with_state_yprims(base, state, state_id)
 
 
-def with_zip_columns(elements: pa.Table) -> pa.Table:
-    """``variants/elements`` with null ZIP columns (constant power) where it has none (schema
-    2.0.0); as given otherwise."""
-    if any(c in elements.column_names for c in schema.ZIP_COLUMNS):
-        return elements
-    for c in schema.ZIP_COLUMNS:
-        elements = elements.append_column(
-            schema.ELEMENTS.field(c), pa.nulls(elements.num_rows, pa.float64())
-        )
+def with_earlier_columns(
+    elements: pa.Table,
+    groups: tuple[tuple[str, ...], ...] = (schema.ZIP_COLUMNS, schema.CONNECTION_COLUMNS),
+) -> pa.Table:
+    """``variants/elements`` with each group of columns a schema added, null, where it has none
+    of the group: the ZIP columns (schema 2.0.0: constant power), the connection columns (before
+    2.2.0: the branches follow the nodes). A group in part stays so, for the schema check."""
+    for group in groups:
+        if not any(c in elements.column_names for c in group):
+            for c in group:
+                field = schema.ELEMENTS.field(c)
+                elements = elements.append_column(field, pa.nulls(elements.num_rows, field.type))
     return elements
+
+
+def with_zip_columns(elements: pa.Table) -> pa.Table:
+    """Release 2.2.0's helper: :func:`with_earlier_columns` for the ZIP columns alone."""
+    return with_earlier_columns(elements, (schema.ZIP_COLUMNS,))
 
 
 def with_state_yprims(

@@ -8,7 +8,7 @@
 </p>
 
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.13-blue)
-![Data schema](https://img.shields.io/badge/data%20schema-2.1.0-blue)
+![Data schema](https://img.shields.io/badge/data%20schema-2.2.0-blue)
 ![Status](https://img.shields.io/badge/status-2.2.0-brightgreen)
 
 ---
@@ -79,8 +79,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
     pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.2.0"
     ```
 
-    `@v2.2.0` is the latest release; it writes data schema 2.1.0 (2.0.0 plus ZIP loads, and it reads
-    2.0.0 datasets), which this documentation describes.
+    `@v2.2.0` is the latest release; it writes data schema 2.1.0 (2.0.0 plus ZIP loads). The `main`
+    branch, which this documentation describes, writes data schema 2.2.0: 2.1.0 plus the phases
+    and connection of loads and generators, and it reads 2.0.0 and 2.1.0 datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 

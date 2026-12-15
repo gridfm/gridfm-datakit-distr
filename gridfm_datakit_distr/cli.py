@@ -323,8 +323,8 @@ def generate(
 
 def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out: Path) -> str:
     """Counts of a generation: scenarios, work units, and each network's nodes and customers."""
-    from gridfm_datakit_distr.networks.prepare import load_network
-    from gridfm_datakit_distr.solve.executor import generation_targets, plan_units
+    from gridfm_datakit_distr.networks.prepare import customers_of, load_network
+    from gridfm_datakit_distr.solve.executor import plan_units
     from gridfm_datakit_distr.solve.pf_batch import prepare_options
 
     options = prepare_options(config)
@@ -340,10 +340,9 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
     ]
     for job in jobs:
         prepared = load_network(job.network, options, cache)
-        targets = generation_targets(prepared)
         lines.append(
             f"  {job.network.id}: {len(prepared.model.nodes)} nodes, "
-            f"{len(targets.customers)} customers"
+            f"{len(customers_of(prepared))} customers"
         )
     return "\n".join(lines) + "\n"
 

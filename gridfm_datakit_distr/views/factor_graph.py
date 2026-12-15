@@ -14,8 +14,11 @@ A scenario is a graph of three kinds of nodes, read from the stored tables alone
   :attr:`~gridfm_datakit_distr.io.reader.VariantData.branches`) and the voltage source, one
   ``(conductor, device)`` edge per node of its terminal. A unit draws its power through its
   branches (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`): ``wye_g`` (each phase to
-  ground), ``wye_n`` (each phase to a neutral node), ``delta`` (``ab``, ``bc``, ``ca``), ``p2p``
-  (one pair of phases, the 240 V half of a split-phase service included).
+  ground), ``wye_n`` (each phase to a neutral node), ``delta`` (``ab``, ``bc``, ``ca``, or the two
+  branches of an open delta, OpenDSS ``phases=2 conn=delta``, whatever conductor, a neutral or
+  ground included, closes or joins it), ``p2p`` (branches between phases: one pair, the 240 V
+  half of a split-phase service included, or the two of a two-phase wye whose star point is a
+  phase conductor).
 
 **Per unit.** Each node has the line-to-neutral base ``V_b = kv_base_ln·1e3`` (V) of its bus; a
 network has one power base ``S_b`` (VA): ``s_base_va`` if given, else the configured
@@ -75,7 +78,7 @@ from gridfm_datakit_distr.io.reader import (
     read_table,
 )
 from gridfm_datakit_distr.model.cache import BoundedCache
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, zip_power
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
 from gridfm_datakit_distr.model.source import scenario_e, vsource_of
 from gridfm_datakit_distr.model.units import (
@@ -623,17 +626,19 @@ def _kind(element_class: str, name: str, placed: dict[str, str]) -> str:
     return placed.get(name.lower(), "generator")
 
 
-def _connection(model: ElectricalModel, branches: list[tuple[int, int]]) -> str:
+def _connection(model: ElectricalModel, unit: Element, branches: list[tuple[int, int]]) -> str:
     """The connection of a unit's branches (:func:`~gridfm_datakit_distr.model.pairs.
     unit_branches` gives one of these)."""
     second = {q for _, q in branches}
+    if unit.is_delta and len(branches) > 1:  # open or closed, whatever conductor closes it
+        return "delta"
     if second == {GROUND}:
         return "wye_g"
     if len(second) == 1 and model.nodes[next(iter(second))].conductor == "n":
         return "wye_n"
-    if len(branches) == 3:
+    if len(branches) in (2, 3) and unit.is_delta is None:  # before 2.2.0: the closed delta
         return "delta"
-    if len(branches) == 1:
+    if len(second) == 1 and len(branches) <= 2:  # one or two phases to another phase
         return "p2p"
     raise ValueError(f"{model.variant_id}: branches {branches} of no known connection")
 
@@ -651,7 +656,7 @@ def _devices(variant: VariantData, placed: dict[str, str]) -> Devices:
         on = [n for n in terminal if n != GROUND]
         if len({float(base[n]) for n in on}) != 1:
             raise ValueError(f"{variant.variant_id}: {e.name} spans nodes of different bases")
-        connection = _connection(model, br)
+        connection = _connection(model, e, br)
         names.append(e.name)
         kinds.append(DEVICE_KINDS.index(_kind(e.element_class, e.name, placed)))
         connections.append(CONNECTIONS.index(connection))
@@ -805,7 +810,7 @@ class _Rows:
             if name != "scenario_id"
         }
         found, starts = np.unique(sids[order], return_index=True)
-        stops = np.append(starts[1:], sids.size)
+        stops = np.append(starts, sids.size)[1:]  # no rows: no stop
         self.spans = {
             int(s): slice(int(a), int(b))
             for s, a, b in zip(found.tolist(), starts.tolist(), stops.tolist(), strict=True)

@@ -91,7 +91,7 @@ as given (`csiro_enwl/n01_f1@kron`), a file's `<folder>/<file stem>`. Exit 1 if 
 master must exist (a config error). A loadshape provider
 (`network_loadshapes`) must find loadshapes in every network: the networks
 without them are listed as `loads.provider: <network_id>: <reason>`, exit 2, also
-with `--dry-run`. Both modes reject [two-phase delta loads](networks.md#custom-networks).
+with `--dry-run`.
 The generator loads and checks the networks before it replaces an existing dataset.
 
 **New, resumed or refused.** The output directory is
