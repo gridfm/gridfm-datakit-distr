@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.2.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0) and the phases and connection of loads and generators (2.2.0) in `variants/elements`. A reader of 2.2.0 reads 2.0.0 and 2.1.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.3.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, and the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0). A reader of 2.3.0 reads 2.0.0, 2.1.0 and 2.2.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 This document is the contract between the generator and its consumers (models, baselines, benchmark users).
 
@@ -201,10 +201,20 @@ and 123, a zone tied to ground only by cable capacitance on IEEE 37).
 | `zip_zq`, `zip_iq`, `zip_pq` | float64, nullable | the same for its `Q` |
 | `n_phases` | int8, nullable | load or generator: its OpenDSS `Phases`. Null for every other element |
 | `is_delta` | bool, nullable | load or generator: its OpenDSS `Conn`, true for delta, false for wye. Null as `n_phases` |
+| `winding_rating_va` | list of float32, nullable | transformer: each winding's OpenDSS `kVA` (VA), in terminal order; `rating_va` is the first's. Null for every other element |
+| `winding_rating_a` | list of float32, nullable | transformer: each winding's rated coil current (A), `kVA / (phases · V_coil)`, `V_coil` its `kV` / √3 for a wye of two or more phases, its `kV` otherwise (a delta's coils are phase to phase, a single-phase winding's across it); 0 where `kVA` is 0. Null as `winding_rating_va` |
 
 The ZIP columns are float64, unlike the float32 ratings and setpoints: they hold exactly the
 weights and `V_0` OpenDSS used, at a negligible cost (one row per element and variant, not per
 scenario).
+
+Datasets before 2.3.0 have no `winding_rating_va` and `winding_rating_a`: the reader gives every
+winding of a rated transformer its `rating_va` and the rated coil current that makes at the
+nominal voltage across its first coil, the difference of the nodes' nominal phasors (a delta's,
+read from its Yprim, phase to phase). A three-phase transformer whose Yprim is a network state's
+(tap-dependent) gets no rated current, the connection of its windings unknown without it: such a
+dataset's `networks.trafo_thermal_mode` is `power` ([OPF labels](opf.md#transformer-ratings)),
+which needs none.
 
 ### `variants/element_terminals/part-*.parquet`
 
@@ -438,7 +448,7 @@ A scenario as per-unit arrays for machine learning: conductor, power-delivery-el
 
 ## 8. OPF
 
-Written with an `opf` config section (the problem, its scope and its statuses: [OPF labels](opf.md)). Each scenario's OPF is solved at the scenario's network state, loads and source voltage; the PV units, wind units and dispatchable generators are dispatched, and the storage units' reactive power. Parts and keys as the scenario tables (§1, §6). The bounded voltages are phase to neutral (to ground at a bus without neutral), phase to phase instead of to ground at a bus without neutral in a zone without a ground reference (fed through a delta or ungrounded winding: a `ground_by_convention` zone, §4, or one that line capacitance alone ties to ground), the phase-to-phase voltage of each delta or split-phase unit, and, with `networks.voltage_limits.v_nev_max_v`, each capped neutral's voltage to ground ([OPF labels](opf.md#the-problem)).
+Written with an `opf` config section (the problem, its scope and its statuses: [OPF labels](opf.md)). Each scenario's OPF is solved at its network state (`opf_meta.opf_state_id`), loads and source voltage; the PV units, wind units and dispatchable generators are dispatched, and the storage units' reactive power. Parts and keys as the scenario tables (§1, §6). The bounded voltages are phase to neutral (to ground at a bus without neutral), phase to phase instead of to ground at a bus without neutral in a zone without a ground reference (fed through a delta or ungrounded winding: a `ground_by_convention` zone, §4, or one that line capacitance alone ties to ground), the phase-to-phase voltage of each delta or split-phase unit, and, with `networks.voltage_limits.v_nev_max_v`, each capped neutral's voltage to ground ([OPF labels](opf.md#the-problem)).
 
 ### `opf/opf_meta`
 
@@ -447,12 +457,12 @@ One row per scenario of the dataset.
 | Column | Type | Description |
 |---|---|---|
 | `scenario_id` | int64 | |
-| `opf_status` | string | Ipopt's return status of the solve (`Solve_Succeeded` is a label; e.g. `Infeasible_Problem_Detected`, `Maximum_WallTime_Exceeded`, `Maximum_Iterations_Exceeded`); `fixed_feasible` (class A with every PV and wind unit fixed, no storage unit with a reactive range and no dispatchable generator in service: the power flow is the label, verified, without a solve); `not_supported` (network outside the OPF's scope); `no_pf_label` (no power-flow label, not solved); `no_free_variable` (class B with every PV and wind unit fixed, no storage unit with a reactive range and no dispatchable generator in service: nothing can move; not solved); `error` |
+| `opf_status` | string | Ipopt's return status of the solve (`Solve_Succeeded` is a label; e.g. `Infeasible_Problem_Detected`, `Maximum_WallTime_Exceeded`, `Maximum_Iterations_Exceeded`); `fixed_feasible` (class A with every PV and wind unit fixed, no storage unit with a reactive range and no dispatchable generator in service: the power flow is the label, verified, without a solve); `not_supported` (network outside the OPF's scope); `no_pf_label` (the power flow raised, `pf_status` `error`, or failed before its draws: not solved); `no_free_variable` (class B or C with every PV and wind unit fixed, no storage unit with a reactive range and no dispatchable generator in service: nothing can move; not solved); `error`. A class-C scenario with its draws (`off_setpoint`, `not_converged`) is solved from a flat start alone, without the power-flow start, and verified as any other |
 | `opf_message` | string, nullable | the reason with `not_supported`, the exception with `error`; when the solve from the power-flow start did not succeed either, `flat start: <status>`, Ipopt's status from the flat start (`opf_status` is the second solve's) |
-| `opf_class` | string | `A`: the uncontrolled power flow keeps every bounded voltage (those of the introduction above) within the OPF's bounds, every coil of a rated transformer within its share of the rating (`n |V_coil| |I_coil| ≤ rating_va`) and every conductor of a line or switch with a declared `rating_a` within it at both ends (`|I| ≤ rating_a`, [OPF](opf.md#the-problem)); `B`: it does not; `C`: no power-flow label |
+| `opf_class` | string | `A`: the uncontrolled power flow keeps every bounded voltage (those of the introduction above) within the OPF's bounds, every rated transformer within its ratings (`networks.trafo_thermal_mode`, [OPF](opf.md#transformer-ratings)) and every conductor of a line or switch with a declared `rating_a` within it at both ends (`|I| ≤ rating_a`, [OPF](opf.md#the-problem)); `B`: it does not; `C`: no power-flow label (`pf_status` other than `converged`) |
 | `cost_preset` | string | `economic` (source 1 per W, PV and wind units 0, dispatchable generators 0.1, storage 0, with the tie-break `c2` of `opf_der`) or `sampled` (drawn per scenario, `opf.costs`) |
-| `source_c1`, `source_c2` | float64 | the source's cost coefficients, `c2 p² + c1 p` with `p` the power the source delivers (W): per W, per W² |
-| `objective` | float64, nullable | `Σ c2 p² + c1 p` over the source, the PV units, the wind units, the storage units and the dispatchable generators at the returned point, plus the reactive tie-break `Σ cq q²` and minus the `loss_aware` ZIP term ([OPF labels](opf.md#the-problem)) (W with `economic`); null without a solve, but with `fixed_feasible` (at the power flow) |
+| `source_c1`, `source_c2` | float64 | the source's cost coefficients of import, `c2 p² + c1 p` with `p ≥ 0` the power the source delivers (W): per W, per W² |
+| `objective` | float64, nullable | `Σ c2 p² + c1 p` over the source (its export at `source_c1_export`, `source_c2_export`), the PV units, the wind units, the storage units and the dispatchable generators at the returned point, plus the reactive tie-break `Σ cq q²` and minus the `loss_aware` ZIP term ([OPF labels](opf.md#the-problem)) (W with `economic`); null without a solve, but with `fixed_feasible` (at the power flow) |
 | `source_p_w` | float64, nullable | the active power the source delivers at the returned point (W), the `p` of its cost, at its terminal (`opf.source_power_at`, [OPF labels](opf.md#the-problem)): with `opf_der` it reproduces `objective`; null without a solve, but with `fixed_feasible` (at the power flow) |
 | `iterations` | int32, nullable | Ipopt iterations; 0 with `fixed_feasible` |
 | `t_solve_s` | float32, nullable | wall time of the Ipopt solve (s); with `fixed_feasible`, of the evaluation at the power flow |
@@ -463,8 +473,10 @@ One row per scenario of the dataset.
 | `verify_max_bound_excess_pu` | float64, nullable | largest excess of a bounded voltage over its bounds in the OpenDSS solution, per unit of its nominal voltage (phase to phase: √3 times the line-to-neutral one, twice it between s1 and s2; a capped neutral: its nominal line-to-neutral voltage); at most 1e-6 when verified |
 | `controls_hold` | bool, nullable | on a network with regulators or switched capacitors: whether a solve with the controls on (`ControlMode=STATIC`) at the solved dispatch keeps the scenario's taps and steps; null without controls or without a verification. Not part of `verified`: the label is the optimum at the frozen state |
 | `n_vmin_active`, `n_vmax_active` | int32, nullable | bounded voltages (those of the introduction above; a capped neutral at the cap counts in `n_vmax_active`) at their lower and upper bounds at the solution (within 1e-6 relative); null unless a label (`Solve_Succeeded` or `fixed_feasible`, and `verified`) |
-| `n_rating_active` | int32, nullable | transformers with a coil at its share of the rating, and lines and switches with a conductor at their declared ampacity, at the solution (within 1e-6 relative); null unless a label (`Solve_Succeeded` or `fixed_feasible`, and `verified`) |
+| `n_rating_active` | int32, nullable | transformers with a coil or delta terminal at its rating (`networks.trafo_thermal_mode`), and lines and switches with a conductor at their declared ampacity, at the solution (within 1e-6 relative); null unless a label (`Solve_Succeeded` or `fixed_feasible`, and `verified`) |
 | `opf_start` | string, nullable | `flat`, or `power_flow` when the flat start did not end `Solve_Succeeded` (nor `Maximum_WallTime_Exceeded`, never retried) and the row comes from a second solve started at the scenario's power-flow solution (`t_solve_s` then counts both, `iterations` the second); null without a solve (`fixed_feasible` included) |
+| `source_c1_export`, `source_c2_export` | float64, nullable | the source's cost coefficients of export, `c2_export p² + c1_export p` with `p < 0` ([OPF labels](opf.md#the-problem)): `opf.costs.export_price_ratio` times `source_c1`, and 0. Null in a dataset before 2.3.0, where the reader takes `source_c1` and `source_c2`: one quadratic for import and export, as its labels had |
+| `opf_state_id` | string, nullable | the network state (`states/states`) of the scenario's OPF: the scenario's `state_id` when it has one; else, for a class-C scenario that goes on to a solve (its controls did not settle), the state its controls reach with every PV, wind and DG unit at zero, loads, storage and source as drawn (the initial state where they do not settle either), stored in `states/` with the others; null otherwise (no draws, or nothing to move). Null in a dataset before 2.3.0, where the reader takes the scenario's `state_id`, the rule there |
 
 ### `opf/opf_der`
 

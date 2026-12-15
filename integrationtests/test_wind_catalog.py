@@ -79,19 +79,21 @@ def opf_labels_verify_and_evaluate(out: Path, network_id: str) -> None:
     assert labelled
     assert all(r["verified"] for r in opf if r["opf_status"] in LABEL_STATUSES)
     # without a power-flow label (40 kWp and up to 50 kW of wind at an LV customer take units
-    # outside their voltage window: off_setpoint), class C; otherwise a scenario the OPF cannot
-    # clear (IEEE 13's XFM1 overloaded already) is class B
+    # outside their voltage window: off_setpoint), class C, solved at a network state of its own;
+    # otherwise a scenario the OPF cannot clear (IEEE 13's XFM1 overloaded already) is class B
     meta = read_table(out / "scenarios" / "scenario_meta").to_pylist()
     pf = {r["scenario_id"]: r["pf_status"] for r in meta}
     for r in opf:
         if pf[r["scenario_id"]] != "converged":
-            assert (r["opf_class"], r["opf_status"]) == ("C", "no_pf_label")
+            assert r["opf_class"] == "C"
+            assert r["opf_status"] != "no_pf_label"  # its draws made
+            assert r["opf_status"] not in LABEL_STATUSES or r["opf_state_id"] is not None
         elif r["opf_status"] not in LABEL_STATUSES:
             assert r["opf_class"] == "B"
     reader = DatasetReader(out)
     specs = OPFScenarioSpec.from_dataset(reader, labelled)
     assert all(spec.wind_names for spec in specs.values())
-    for sc in reader.scenarios(labelled):
+    for sc in reader.scenarios(labelled, opf_state=True):  # class C: at its OPF's state
         spec = specs[sc.scenario_id]
         d = spec.label_dispatch
         tol = 1e-6 * spec.wind_s_rated_va

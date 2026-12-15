@@ -263,6 +263,14 @@ class Networks(_Config):
         "network's default model. An `@representation` in `include` wins.",
     )
     voltage_limits: VoltageLimits = VoltageLimits()
+    trafo_thermal_mode: Literal["current", "power", "both"] = Field(
+        default="current",
+        description="What holds a rated transformer to its ratings in the OPF, its verification, "
+        "the classes and the statistics: `current`, every coil of every winding within its rated "
+        "current (`kVA / (phases · coil kV)`) and every terminal of a delta winding within √3 "
+        "times it; `power`, every coil's `phases · |V| |I|` within the winding's kVA; `both` "
+        "([OPF labels](opf.md#the-problem)). A dataset made without it reads as `power`.",
+    )
     s_base_va: SBase = Field(
         default="auto",
         description="Power base (VA) of every network (`catalog/networks.s_base_va`, "
@@ -797,6 +805,17 @@ class Scenarios(_Config):
 # ------------------------------------------------------------------------------------- OPF
 
 
+EXPORT_PRICE_RATIO = Field(
+    default=1.0,
+    ge=0.0,
+    le=1.0,
+    description="The source's price of export over its price of import: power the source takes "
+    "back from the network costs `-export_price_ratio · source_c1` per W, and the source's `c2` "
+    "applies to import alone; 1 with `c2 = 0`: export counts as negative import "
+    "([OPF labels](opf.md#the-problem)).",
+)
+
+
 class EconomicCosts(_Config):
     """Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1, with a
     small quadratic tie-break on each unit's output per unit of its rating
@@ -816,6 +835,7 @@ class EconomicCosts(_Config):
         description="`q_tiebreak_pu / s_rated` per var² on the reactive power of each PV unit, "
         "wind unit, storage unit and dispatchable generator; 0: none.",
     )
+    export_price_ratio: float = EXPORT_PRICE_RATIO
 
 
 class SampledCosts(_Config):
@@ -834,6 +854,7 @@ class SampledCosts(_Config):
         default=Uniform(0.0, 1.0), description="Wind unit, per W (as `pv_c1`)."
     )
     wind_c2: NonNegativeSpec = Field(default=Fixed(0.0), description="Wind unit, per W².")
+    export_price_ratio: float = EXPORT_PRICE_RATIO
 
 
 Costs = Annotated[

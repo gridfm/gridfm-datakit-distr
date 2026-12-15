@@ -10,11 +10,13 @@ factor_graph.node_features`) and the edge types of :func:`~gridfm_datakit_distr.
 factor_graph.edges` (``edge_index``, ``edge_attr``). Every node index is in an ``edge_index``, so
 PyG's batching offsets all of them. Labels:
 
-- ``conductor``: ``y`` (``v_pf_pu``), ``v_label_mask``, ``base_v``; ``y_opf`` with OPF targets;
+- ``conductor``: ``y`` (``v_pf_pu``; NaN without a power-flow label, a class-C scenario of task
+  ``opf``), ``v_label_mask``, ``base_v``; ``y_opf`` with OPF targets;
 - ``device``, with OPF targets, 0 off the controls: ``opf_mask``, ``p_opf_pu``, ``q_opf_pu``,
   ``p_avail_pu``, ``s_rated_pu``, ``q_max_pu``, ``c1_pu``, ``c2_pu``;
-- the graph (tensors of one value): ``scenario_id``, ``s_base_va``; with OPF targets
-  ``objective``, ``source_p_pu``, ``source_c1_pu``, ``source_c2_pu``.
+- the graph (tensors of one value): ``scenario_id``, ``s_base_va``, ``has_pf_label``; with OPF
+  targets ``objective``, ``source_p_pu``, ``source_c1_pu``, ``source_c2_pu``,
+  ``source_c1_export_pu``, ``source_c2_export_pu``.
 
 :class:`TorchFactorGraphDataset` is a map-style dataset of them (``torch.utils.data.DataLoader``
 and ``torch_geometric.loader.DataLoader`` take it); its ``__getitems__`` reads a batch's
@@ -75,7 +77,9 @@ def to_hetero_data(graph: FactorGraph, *, dtype: str = "float32") -> Any:
         data[key].edge_index = torch.as_tensor(np.ascontiguousarray(index), dtype=torch.long)
         data[key].edge_attr = tensor(attr)
     st = graph.static
-    data["conductor"].y = tensor(graph.v_pf_pu)
+    v_pf = graph.v_pf_pu
+    data["conductor"].y = tensor(v_pf if v_pf is not None else np.full((st.n_nodes, 2), np.nan))
+    data.has_pf_label = torch.as_tensor([v_pf is not None])
     data["conductor"].v_label_mask = flag(st.conductors.v_label_mask)
     data["conductor"].base_v = tensor(st.base_v)
     data.scenario_id = torch.as_tensor([graph.scenario_id], dtype=torch.long)
@@ -100,6 +104,10 @@ def to_hetero_data(graph: FactorGraph, *, dtype: str = "float32") -> Any:
             setattr(data["device"], name, per_device(values))
         for name in ("objective", "source_p_pu", "source_c1_pu", "source_c2_pu"):
             setattr(data, name, tensor(np.array([getattr(o, name)])))
+        c1e = o.source_c1_pu if o.source_c1_export_pu is None else o.source_c1_export_pu
+        c2e = o.source_c2_pu if o.source_c2_export_pu is None else o.source_c2_export_pu
+        data.source_c1_export_pu = tensor(np.array([c1e]))
+        data.source_c2_export_pu = tensor(np.array([c2e]))
     return data
 
 

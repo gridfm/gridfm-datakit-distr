@@ -95,6 +95,8 @@ from gridfm_datakit_distr.opf.support import (
     ZIPObjective,
     is_opf_label,
     opf_label_mask,
+    source_cost,
+    thermal_mode_of,
     tiebreak,
     vpn_bounds,
 )
@@ -320,6 +322,7 @@ class OPFTargets:
     ``source_v_pu`` through the source admittance: ~1e-4 relative on a stiff source)."""
     source_c1_pu: float
     source_c2_pu: float
+    """The source's costs of import (:func:`~gridfm_datakit_distr.opf.support.source_cost`)."""
     unit_device: IntArray
     """The device of each control."""
     p_avail_pu: FloatArray
@@ -347,6 +350,14 @@ class OPFTargets:
     deviation (:func:`zip_deviation_pu`)."""
     source_power_at: SourcePowerAt = "terminal"
     """``opf.source_power_at``: where the source's power is read (:func:`source_power_pu`)."""
+    source_c1_export_pu: float | None = None
+    """The source's ``c1`` of export, per unit (``opf_meta.source_c1_export``); None:
+    :attr:`source_c1_pu`."""
+    source_c2_export_pu: float | None = None
+    """Its ``c2`` of export, per unit; None: :attr:`source_c2_pu`."""
+    state_id: str | None = None
+    """The network state of the OPF (``opf_meta.opf_state_id``, else the scenario's), the
+    state of :attr:`FactorGraph.static` with task ``opf``."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -364,8 +375,9 @@ class FactorGraph:
     """Per device: the power it draws at its set-point (a load's ``P0``, a ZIP load's at its rated
     voltage; a generator's negative; the source's 0), as ``ScenarioData.s_drawn``."""
     q0_pu: FloatArray
-    v_pf_pu: FloatArray
-    """``(N, 2)``: the power flow's node voltages (re, im)."""
+    v_pf_pu: FloatArray | None
+    """``(N, 2)``: the power flow's node voltages (re, im); None without a power-flow label (a
+    class-C scenario of task ``opf``)."""
     opf: OPFTargets | None = None
 
     def opf_device_power(self) -> tuple[FloatArray, FloatArray]:
@@ -460,7 +472,8 @@ def opf_objective(
     graph: FactorGraph, v_pu: FloatArray, p_pu: FloatArray, q_pu: FloatArray
 ) -> float:
     """The OPF's objective from per-unit values and costs: ``Σ c2 p² + c1 p`` over the source (at
-    ``v_pu``, :func:`source_power_pu`) and the controls (``p_pu``, ``q_pu``,
+    ``v_pu``, :func:`source_power_pu`; its export at its own price,
+    :func:`~gridfm_datakit_distr.opf.support.source_cost`) and the controls (``p_pu``, ``q_pu``,
     :attr:`OPFTargets.unit_device` order), plus ``Σ cq q²``, minus the source's ``c1`` times
     :func:`zip_deviation_pu` with ``zip_objective`` ``loss_aware``."""
     if graph.opf is None:
@@ -468,7 +481,9 @@ def opf_objective(
     o, p = graph.opf, np.asarray(p_pu, dtype=np.float64)
     q = np.asarray(q_pu, dtype=np.float64)
     ps = source_power_pu(graph, v_pu)
-    f = o.source_c1_pu * ps + o.source_c2_pu * ps**2 + o.c1_pu @ p + o.c2_pu @ p**2
+    c1e = o.source_c1_pu if o.source_c1_export_pu is None else o.source_c1_export_pu
+    c2e = o.source_c2_pu if o.source_c2_export_pu is None else o.source_c2_export_pu
+    f = source_cost(ps, o.source_c1_pu, o.source_c2_pu, c1e, c2e) + o.c1_pu @ p + o.c2_pu @ p**2
     if o.cq_pu is not None:
         f += o.cq_pu @ q**2
     if o.zip_objective == "loss_aware":
@@ -885,7 +900,9 @@ class _Rows:
 class FactorGraphDataset:
     """The scenarios of a dataset as :class:`FactorGraph`, those with a label of ``task``
     (``pf``: a converged power flow; ``opf``: a verified OPF label,
-    :func:`~gridfm_datakit_distr.opf.support.is_opf_label`, with the PF label too).
+    :func:`~gridfm_datakit_distr.opf.support.is_opf_label`, with the PF label too where there is
+    one: a class-C scenario has none, :attr:`FactorGraph.v_pf_pu` None, and its graph is at the
+    state of its OPF, :attr:`OPFTargets.state_id`).
 
     Selection: ``scenario_ids`` (``ValueError`` with ``split`` or ``splits``); else the rows of
     ``splits`` (a :data:`~gridfm_datakit_distr.evaluation.splits.SPLIT_SCHEMA` table or the path of
@@ -1094,7 +1111,7 @@ class FactorGraphDataset:
         m = reader.meta.select(list(META_COLUMNS)).take(self._meta_order[at]).to_pydict()
         not_converged = [(sid, s) for sid, s in zip(ids, m["pf_status"], strict=True)
                          if s != PF_LABEL_STATUS]  # fmt: skip
-        if not_converged:
+        if not_converged and not opf:
             raise ValueError(f"{self.root}: scenarios without a power-flow label (scenario_id, "
                              f"pf_status): {not_converged[:5]}")  # fmt: skip
         unit = ["scenario_id", "element_idx", "p_w", "q_var"]
@@ -1103,7 +1120,8 @@ class FactorGraphDataset:
         nodes = _Rows(reader.rows("scenarios/node_results", ids, NODE_COLUMNS))
         if opf:
             columns = ["scenario_id", "opf_status", "verified", "controls_hold", "objective",
-                       "source_p_w", "source_c1", "source_c2"]  # fmt: skip
+                       "source_p_w", "source_c1", "source_c2", "source_c1_export",
+                       "source_c2_export", "opf_state_id"]  # fmt: skip
             opf_meta = reader.rows("opf/opf_meta", ids, columns).to_pydict()
             opf_row = {sid: n for n, sid in enumerate(opf_meta["scenario_id"])}
             opf_der = _Rows(reader.rows("opf/opf_der", ids))
@@ -1111,6 +1129,8 @@ class FactorGraphDataset:
         out = []
         for n, sid in enumerate(ids):
             state = m["state_id"][n]
+            if opf and sid in opf_row:  # the state of the OPF (a class-C scenario's apart)
+                state = opf_meta["opf_state_id"][opf_row[sid]] or state
             if state is None or m["source_v_pu"][n] is None:
                 raise ValueError(f"scenario {sid} has no network state or source voltage")
             st = self.static(m["variant_id"][n], state)
@@ -1122,7 +1142,9 @@ class FactorGraphDataset:
                 q0[at] = sign * rows.of(sid, "q_var").astype(np.float64) / s_base
             u2, angle = float(m["source_u2"][n] or 0.0), m["source_u2_angle_rad"][n]
             v_pu = float(m["source_v_pu"][n])
-            targets = None
+            targets, v_pf = None, None
+            if m["pf_status"][n] == PF_LABEL_STATUS:
+                v_pf = _pairs(_voltages(nodes, sid, st) / st.base_v)
             if opf:
                 targets = self._opf_targets(sid, st, opf_meta, opf_row, opf_der, der, opf_nodes)
             out.append(
@@ -1135,7 +1157,7 @@ class FactorGraphDataset:
                     e_s_pu=scenario_e(st.e_pu, v_pu, u2, angle),  # linear: e_pu = e_v / V_b
                     p0_pu=p0,
                     q0_pu=q0,
-                    v_pf_pu=_pairs(_voltages(nodes, sid, st) / st.base_v),
+                    v_pf_pu=v_pf,
                     opf=targets,
                 )
             )
@@ -1174,12 +1196,14 @@ class FactorGraphDataset:
         if objective is None or p_source is None:
             raise ValueError(f"scenario {sid}: an OPF label without objective or source power")
         settings = self.objective_settings
+        c1, c2 = float(meta["source_c1"][n]), float(meta["source_c2"][n])
+        c1e, c2e = meta["source_c1_export"][n], meta["source_c2_export"][n]
         return OPFTargets(
             status=str(status),
             objective=float(objective),
             source_p_pu=float(p_source) / s_base,
-            source_c1_pu=float(meta["source_c1"][n]) * s_base,
-            source_c2_pu=float(meta["source_c2"][n]) * s_base**2,
+            source_c1_pu=c1 * s_base,
+            source_c2_pu=c2 * s_base**2,
             unit_device=unit,
             p_avail_pu=p_avail[unit] / s_base,
             s_rated_pu=s_rated[unit] / s_base,
@@ -1193,21 +1217,30 @@ class FactorGraphDataset:
             cq_pu=tiebreak(settings.q_tiebreak_pu, s_rated[unit]) * s_base**2,
             zip_objective=settings.zip_objective,
             source_power_at=settings.source_power_at,
+            # null before schema 2.3.0: one quadratic for import and export
+            source_c1_export_pu=(c1 if c1e is None else float(c1e)) * s_base,
+            source_c2_export_pu=(c2 if c2e is None else float(c2e)) * s_base**2,
+            state_id=st.state_id,
         )
 
     # --------------------------------------------------------------- evaluation
 
     def scenario(self, graph: FactorGraph) -> ScenarioData:
-        """The reader's :class:`~gridfm_datakit_distr.io.reader.ScenarioData` of ``graph``."""
-        return next(iter(self.reader.scenarios([graph.scenario_id])))
+        """The reader's :class:`~gridfm_datakit_distr.io.reader.ScenarioData` of ``graph``, at
+        the network state of its OPF with task ``opf``."""
+        opf_state = self.task == "opf"
+        return next(iter(self.reader.scenarios([graph.scenario_id], opf_state=opf_state)))
 
     def evaluate_pf(self, graph: FactorGraph, v_pu: FloatArray) -> PFScenarioEvaluation:
         """:func:`~gridfm_datakit_distr.evaluation.evaluate_pf_scenario` of predicted per-unit
-        voltages ``(N, 2)``, at the dataset's voltage limits and the scenario's network state."""
-        sc = self.scenario(graph)
+        voltages ``(N, 2)``, at the dataset's voltage limits and transformer thermal mode and the
+        scenario's network state."""
+        sc = next(iter(self.reader.scenarios([graph.scenario_id])))
         v = denormalize_v(graph, v_pu)
         model = self.reader.state_model(sc)
-        return evaluate_pf_scenario(sc, v, self.vmin_pu, self.vmax_pu, model_at_state=model)
+        mode = thermal_mode_of(self.reader.manifest.config)
+        return evaluate_pf_scenario(sc, v, self.vmin_pu, self.vmax_pu, model_at_state=model,
+                                    trafo_thermal_mode=mode)  # fmt: skip
 
     def evaluate_opf(
         self, graph: FactorGraph, p_pu: FloatArray, q_pu: FloatArray

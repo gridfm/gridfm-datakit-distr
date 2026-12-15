@@ -17,7 +17,8 @@ The quantities are those of :mod:`gridfm_datakit_distr.stats.physics`:
   bounds, :func:`~gridfm_datakit_distr.model.pairs.voltage_bound_pairs`, outside
   ``[vmin_pu, vmax_pu]`` of its nominal voltage: phase to phase also in a zone without a ground
   reference and across a delta or phase-to-phase unit), ``thermal`` (a rated transformer above 1,
-  :func:`~gridfm_datakit_distr.opf.support.transformer_loading`, or a phase conductor of a rated
+  :func:`~gridfm_datakit_distr.opf.support.transformer_loading` in the dataset's
+  ``networks.trafo_thermal_mode``, or a phase conductor of a rated
   line or switch above its ampacity), ``neutral`` (a neutral conductor of a rated line or switch
   above its ampacity) and ``any``. Currents are ``Yprim · V``. ``thermal`` and ``neutral`` are
   None where nothing is rated.
@@ -51,7 +52,12 @@ from gridfm_datakit_distr.model.pairs import (
     voltage_bound_pairs,
 )
 from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES
-from gridfm_datakit_distr.opf.support import rated_lines, rated_transformers, transformer_loading
+from gridfm_datakit_distr.opf.support import (
+    TrafoThermalMode,
+    rated_lines,
+    rated_transformers,
+    transformer_loading,
+)
 from gridfm_datakit_distr.stats.physics import vuf
 
 FloatArray = NDArray[np.float64]
@@ -288,12 +294,16 @@ def _cached_layout(model: ElectricalModel) -> _Layout:
 
 
 def _violations(
-    layout: _Layout, v: NDArray[np.complex128], vmin_pu: float, vmax_pu: float
+    layout: _Layout,
+    v: NDArray[np.complex128],
+    vmin_pu: float,
+    vmax_pu: float,
+    mode: TrafoThermalMode,
 ) -> dict[str, bool | None]:
     # within: a NaN (a non-finite prediction) is within no limit and no rating
     vm = np.abs(pair_voltages(v, layout.bound_pairs)) / layout.bound_nominal
     found: dict[str, bool | None] = {"voltage": bool(np.any(~((vm >= vmin_pu) & (vm <= vmax_pu))))}
-    thermal = any(not transformer_loading(e, v) <= 1.0 for e in layout.transformers)
+    thermal = any(not transformer_loading(e, v, mode) <= 1.0 for e in layout.transformers)
     neutral = False
     for e, phase, nn in layout.lines:
         assert e.yprim is not None
@@ -316,10 +326,13 @@ def evaluate_pf_scenario(
     vmax_pu: float,
     *,
     model_at_state: ElectricalModel | None = None,
+    trafo_thermal_mode: TrafoThermalMode = "current",
 ) -> PFScenarioEvaluation:
     """The errors of the predicted node voltages ``v_pred`` (V, the order of the variant's
     nodes) against the scenario's label, and the violations detected at each (bounds
-    ``vmin_pu``, ``vmax_pu`` of the nominal voltage, as ``networks.voltage_limits``).
+    ``vmin_pu``, ``vmax_pu`` of the nominal voltage, as ``networks.voltage_limits``;
+    transformers in ``trafo_thermal_mode``, as ``networks.trafo_thermal_mode``,
+    :func:`~gridfm_datakit_distr.opf.support.thermal_mode_of`).
 
     The model is ``model_at_state``, else the variant's
     (:attr:`~gridfm_datakit_distr.io.reader.VariantData.model`). The variant's has no Yprim
@@ -365,8 +378,8 @@ def evaluate_pf_scenario(
         neutral_vm=np.abs(np.abs(v_pred[n]) - np.abs(v_true[n])) / layout.neutral_nominal,
         neutral_v_complex=np.abs(v_pred[n] - v_true[n]) / layout.neutral_nominal,
         vuf=np.abs(vuf(v_pred[layout.abc])[alive] - vuf_true[alive]),
-        predicted=_violations(layout, v_pred, vmin_pu, vmax_pu),
-        actual=_violations(layout, v_true, vmin_pu, vmax_pu),
+        predicted=_violations(layout, v_pred, vmin_pu, vmax_pu, trafo_thermal_mode),
+        actual=_violations(layout, v_true, vmin_pu, vmax_pu, trafo_thermal_mode),
     )
 
 

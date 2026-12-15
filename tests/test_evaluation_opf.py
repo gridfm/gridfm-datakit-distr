@@ -29,7 +29,7 @@ from gridfm_datakit_distr.evaluation import (
 )
 from gridfm_datakit_distr.evaluation.opf import control_bound_excess, inverter_excess
 from gridfm_datakit_distr.extract.source import read_source
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import pair_nominal_v
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.networks.catalog import Network
@@ -342,7 +342,19 @@ def lv_spec(**overrides: Any) -> OPFScenarioSpec:
 
 
 def rated(model: ElectricalModel, name: str, **rating: float) -> ElectricalModel:
-    elements = [replace(e, **rating) if e.name == name else e for e in model.elements]
+    """``model`` with these ratings of element ``name``; a transformer's ``rating_va`` scales
+    its windings' ratings with it."""
+
+    def scaled(e: Element, x: tuple[float, ...] | None) -> tuple[float, ...] | None:
+        if x is None or "rating_va" not in rating or not e.rating_va:
+            return x
+        return tuple(r * rating["rating_va"] / e.rating_va for r in x)
+
+    elements = [
+        replace(e, **rating, winding_rating_va=scaled(e, e.winding_rating_va),
+                winding_rating_a=scaled(e, e.winding_rating_a)) if e.name == name else e
+        for e in model.elements
+    ]  # fmt: skip
     return ElectricalModel(model.network_id, model.variant_id, model.nodes, elements)
 
 

@@ -15,9 +15,10 @@ Per network, over the converged scenarios:
 - ``line_loading``: the largest |I| of a line's phase conductors (either end) over its normal
   ampacity; ``neutral_loading``: the same for its neutral conductors (currents are Yprim · V,
   recomputed from the stored primitive admittances at each scenario's network state);
-- ``transformer_loading``: the largest coil over its share of the rating,
-  ``n |V_coil| |I_coil| / rating`` (the OPF's bound,
-  :func:`~gridfm_datakit_distr.opf.support.transformer_loading`);
+- ``transformer_loading``: the largest loading of a rated transformer's coils and delta terminals
+  in the dataset's ``networks.trafo_thermal_mode`` (the OPF's bound,
+  :func:`~gridfm_datakit_distr.opf.support.transformer_loading`), at each scenario's network
+  state;
 - violation counts per scenario: a pair the OPF bounds outside ``networks.voltage_limits`` of its
   nominal voltage (``model.pairs.voltage_bound_pairs``: also phase to phase in a zone without a
   ground reference and across a delta or phase-to-phase unit), a line or transformer above 1, a
@@ -42,7 +43,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io.manifest import atomic_write_text
+from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 from gridfm_datakit_distr.io.model_parquet import NODES
 from gridfm_datakit_distr.io.reader import StatePlanCache, VariantTables, node_voltages, read_table
 from gridfm_datakit_distr.io.writer import parse_part_key, part_key
@@ -56,7 +57,12 @@ from gridfm_datakit_distr.model.pairs import (
     voltage_bound_pairs,
 )
 from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
-from gridfm_datakit_distr.opf.support import coils, rated_transformers
+from gridfm_datakit_distr.opf.support import (
+    TrafoThermalMode,
+    rated_transformers,
+    thermal_mode_of,
+    thermal_rows,
+)
 from gridfm_datakit_distr.stats.compute import OPFSummary
 
 RANGES = {
@@ -209,10 +215,6 @@ class _Rows:
     line_phase: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
     """(rows of line phase conductors, group of their line, the line's ampacity per row)."""
     line_neutral: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]
-    xf: tuple[NDArray[np.intp], NDArray[np.float64], NDArray[np.intp], NDArray[np.float64]]
-    """Per transformer coil (:func:`~gridfm_datakit_distr.opf.support.coils`): (k, 4) the plan
-    rows of its two currents (-1: none) and the nodes of its two ends (-1: ground), the current's
-    weight, the group of its transformer, its phases over its rating."""
 
 
 def _variant(root: Path, i: int, k: int) -> _Variant:
@@ -250,8 +252,7 @@ def _plan(m: _Variant, state_id: str) -> tuple[ExtractionPlan, _Rows]:
 
 
 def _rows(m: _Variant, plan: ExtractionPlan, model: ElectricalModel) -> _Rows:
-    """Row layout of the element currents of the extraction plan, and the coils of its rated
-    transformers."""
+    """Row layout of the line currents of the extraction plan."""
     select = plan.select.tocsr()
     node = np.full(plan.element_idx.size, -1, dtype=np.intp)  # each row's node, -1 at ground
     node[np.diff(select.indptr) > 0] = select.indices
@@ -261,35 +262,27 @@ def _rows(m: _Variant, plan: ExtractionPlan, model: ElectricalModel) -> _Rows:
     line = np.isin(cls, list(LINE_CLASSES)) & np.isfinite(amps) & (amps > 0)
     ph = line & np.isin(conductor, PHASE_LABELS)
     nn = line & (conductor == "n")
-    coil_rows, weights, groups, scales = [], [], [], []
-    for g, e in enumerate(rated_transformers(model)):
-        assert e.rating_va
-        idx, weight = coils(e)
-        local = np.array(e.local_nodes(), dtype=np.intp)
-        at = plan.offsets[e.idx] + idx[:, 2:]
-        at[:, 1] = np.where(idx[:, 3] >= 0, at[:, 1], -1)
-        coil_rows.append(np.c_[at, local[idx[:, :2]]])
-        weights.append(weight)
-        groups.append(np.full(len(idx), g, dtype=np.intp))
-        scales.append(np.full(len(idx), (e.n_conductors - 1) / e.rating_va))
 
     def grouped(mask: NDArray[np.bool_]) -> NDArray[np.intp]:
         return np.unique(element[mask], return_inverse=True)[1].astype(np.intp)
 
-    def cat(parts: list[Any], width: int = 0) -> NDArray[Any]:
-        shape = (0, width) if width else (0,)
-        return np.concatenate(parts) if parts else np.zeros(shape)
-
     return _Rows(
         line_phase=(np.flatnonzero(ph), grouped(ph), amps[ph]),
         line_neutral=(np.flatnonzero(nn), grouped(nn), amps[nn]),
-        xf=(
-            cat(coil_rows, 4).astype(np.intp),
-            cat(weights),
-            cat(groups).astype(np.intp),
-            cat(scales),
-        ),
     )
+
+
+def _transformer_loadings(
+    model: ElectricalModel, v: NDArray[np.complex128], mode: TrafoThermalMode
+) -> NDArray[np.float64]:
+    """(scenarios, rated transformers): each one's largest loading at node voltages ``v``
+    (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`), ``model`` at their state."""
+    out = []
+    for e in rated_transformers(model):
+        local = np.array(e.local_nodes(), dtype=np.intp)
+        vl = np.where(local >= 0, v[:, np.maximum(local, 0)], 0.0)  # (scenarios, positions)
+        out.append(np.max(thermal_rows(e).loading(vl.T, mode), axis=0))
+    return np.array(out, dtype=np.float64).reshape(-1, v.shape[0]).T
 
 
 def _reduce(values: NDArray[Any], groups: NDArray[np.intp], op: np.ufunc) -> NDArray[Any]:
@@ -300,9 +293,15 @@ def _reduce(values: NDArray[Any], groups: NDArray[np.intp], op: np.ufunc) -> NDA
     return np.asarray(op.reduceat(values[:, order], starts, axis=1))
 
 
-def physics(root: Path, vmin: float, vmax: float) -> dict[str, NetworkStats]:
+def physics(
+    root: Path, vmin: float, vmax: float, mode: TrafoThermalMode | None = None
+) -> dict[str, NetworkStats]:
     """Statistics of every network of the dataset in ``root`` (converged scenarios). Element
-    currents are recomputed as Yprim · V from the stored tables (they need not be stored)."""
+    currents are recomputed as Yprim · V from the stored tables (they need not be stored).
+    ``mode``: the transformers' thermal limits; None: the dataset's
+    (:func:`~gridfm_datakit_distr.opf.support.thermal_mode_of` of its manifest)."""
+    if mode is None:
+        mode = thermal_mode_of(Manifest.load(root).config)
     networks = {
         int(r["network_idx"]): str(r["network_id"])
         for r in read_table(
@@ -330,7 +329,7 @@ def physics(root: Path, vmin: float, vmax: float) -> dict[str, NetworkStats]:
         )
         if current is None or current.key != (i, k):  # one variant at a time
             current = _variant(root, i, k)
-        _add_chunk(s, current, part, state_of, vmin, vmax)
+        _add_chunk(s, current, part, state_of, vmin, vmax, mode)
     return stats
 
 
@@ -341,6 +340,7 @@ def _add_chunk(
     state_of: dict[Any, Any],
     vmin: float,
     vmax: float,
+    mode: TrafoThermalMode,
 ) -> None:
     nodes = pq.read_table(nodes_part)
     if nodes.num_rows == 0:
@@ -370,7 +370,8 @@ def _add_chunk(
         mine = np.flatnonzero(states == state)
         plan, layout = _plan(m, state)
         i_local = np.asarray((plan.yblk @ (plan.select @ v[mine].T)).T)  # Yprim · V, (scen, rows)
-        found = _loadings(s, layout, v[mine], i_local)
+        xf = _transformer_loadings(m.states.at_state(state)[0], v[mine], mode)
+        found = _loadings(s, layout, i_local, xf)
         if found is not None:
             thermal[mine] |= found
             rated = True
@@ -379,13 +380,16 @@ def _add_chunk(
 
 
 def _loadings(
-    s: NetworkStats, layout: _Rows, v: NDArray[np.complex128], i_local: NDArray[np.complex128]
+    s: NetworkStats,
+    layout: _Rows,
+    i_local: NDArray[np.complex128],
+    xf: NDArray[np.float64],
 ) -> NDArray[np.bool_] | None:
-    """Add the line, neutral and transformer loadings; returns the thermal violation per row,
-    None when no line or transformer is rated."""
-    if not (layout.line_phase[0].size or layout.xf[0].size):
+    """Add the line, neutral and transformer (``xf``: (scenarios, transformers)) loadings;
+    returns the thermal violation per row, None when no line or transformer is rated."""
+    if not (layout.line_phase[0].size or xf.size):
         return None
-    thermal = np.zeros(v.shape[0], dtype=bool)
+    thermal = np.zeros(i_local.shape[0], dtype=bool)
     i_abs = np.abs(i_local)
     rows, line, amps = layout.line_phase
     if rows.size:
@@ -399,17 +403,9 @@ def _loadings(
         s.violations["neutral"] = s.violations.get("neutral", 0) + int(
             (loading > 1).any(axis=1).sum()
         )
-    ends, weight, xf, scale = layout.xf
-    if ends.size:
-
-        def at(x: NDArray[np.complex128], k: NDArray[np.intp]) -> NDArray[np.complex128]:
-            return np.where(k >= 0, x[:, np.maximum(k, 0)], 0)
-
-        current = weight * (at(i_local, ends[:, 0]) - at(i_local, ends[:, 1]))
-        voltage = at(v, ends[:, 2]) - at(v, ends[:, 3])
-        loading = _reduce(np.abs(voltage) * np.abs(current) * scale, xf, np.maximum)
-        s.histogram("transformer_loading").add(loading)
-        thermal |= (loading > 1).any(axis=1)
+    if xf.size:
+        s.histogram("transformer_loading").add(xf)
+        thermal |= (xf > 1).any(axis=1)
     return thermal
 
 

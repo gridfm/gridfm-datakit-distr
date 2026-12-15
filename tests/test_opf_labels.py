@@ -31,7 +31,7 @@ from gridfm_datakit_distr.opf.labels import (
     OPFRow,
 )
 from gridfm_datakit_distr.opf.problem import SOLVED
-from gridfm_datakit_distr.opf.support import is_opf_label
+from gridfm_datakit_distr.opf.support import is_opf_label, source_cost
 from gridfm_datakit_distr.opf.verify import Verification
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
@@ -235,7 +235,7 @@ def test_a_variant_without_pv_is_labelled_without_a_solve(
     """Class A with nothing free: the power flow is the label, verified in OpenDSS, and no NLP is
     built."""
 
-    def no_problem(self: OPFLabeller, state_id: str) -> Any:
+    def no_problem(self: OPFLabeller, state_id: str, split: bool) -> Any:
         pytest.fail("no OPF problem is built for a class-A scenario with nothing free")
 
     monkeypatch.setattr(OPFLabeller, "_problem", no_problem)
@@ -371,14 +371,15 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
         row = real(self, o)
         if row.status != FIXED_FEASIBLE or row.result is None or row.costs is None or o.v is None:
             return row
-        problem = self._problem(str(o.state_id))
+        problem = self._problem(str(o.state_id), row.costs.export_split)
         s = problem.s_base_va
         x = np.zeros(problem._p_source.size1_in(0))
         v = o.v / problem._vb
         v[problem._grounded] = 0.0  # an ideal ground, as the NLP has it
         x[: v.size], x[v.size : 2 * v.size] = v.real, v.imag
+        export = (row.costs.c1_export, row.costs.source_c2_export * s)
         par = problem.parameters(o.source_v_pu, o.source_u2, o.source_u2_angle_rad,
-                                 row.costs.c1, row.costs.c2 * s)  # fmt: skip
+                                 row.costs.c1, row.costs.c2 * s, export=export)  # fmt: skip
         result = problem.solve(
             source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
             pv_p_avail_w=np.zeros(len(self.units)), pv_s_rated_va=self.s_rated_va,
@@ -741,7 +742,8 @@ def test_stored_costs_reproduce_the_objective(sampled: Path) -> None:
         p = DISPATCH[sid]
         assert [r["p_w"] for r in mine] == np.float32(p).tolist()
         p0 = m["source_p_w"]
-        cost = m["source_c1"] * p0 + m["source_c2"] * p0**2
+        cost = source_cost(p0, m["source_c1"], m["source_c2"], m["source_c1_export"],
+                           m["source_c2_export"])  # fmt: skip
         cost += sum(r["c1"] * pk + r["c2"] * pk**2 for r, pk in zip(mine, p, strict=True))
         assert cost == pytest.approx(m["objective"], rel=1e-9, abs=1e-6)
 
@@ -869,8 +871,8 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
     sizes: list[int] = []
     real = labels.OPFLabeller._problem
 
-    def recording(self: Any, state_id: str) -> Any:
-        problem = real(self, state_id)
+    def recording(self: Any, state_id: str, split: bool) -> Any:
+        problem = real(self, state_id, split)
         sizes.append(len(self._problems))
         return problem
 

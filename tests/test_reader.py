@@ -258,17 +258,19 @@ def rewrite_elements(root: Path, change: Any) -> None:
 @pytest.mark.parametrize(
     ("version", "dropped"),
     [
-        ("2.0.0", (*schema.ZIP_COLUMNS, *schema.CONNECTION_COLUMNS)),
-        ("2.1.0", schema.CONNECTION_COLUMNS),
+        ("2.0.0", (*schema.ZIP_COLUMNS, *schema.CONNECTION_COLUMNS, *schema.WINDING_COLUMNS)),
+        ("2.1.0", (*schema.CONNECTION_COLUMNS, *schema.WINDING_COLUMNS)),
+        ("2.2.0", schema.WINDING_COLUMNS),
     ],
 )
 def test_a_dataset_of_an_earlier_minor_schema_reads(
     dataset: Path, tmp_path: Path, version: str, dropped: tuple[str, ...]
 ) -> None:
     """Schema 2.1.0 added nullable ZIP columns to ``variants/elements``, 2.2.0 the phases and
-    connection of loads and generators. An earlier dataset, without them, opens with every load
-    at constant power (2.0.0) and its units' branches read from their nodes, as before, and passes
-    the closed loop."""
+    connection of loads and generators, 2.3.0 the ratings of each transformer winding. An earlier
+    dataset, without them, opens with every load at constant power (2.0.0), its units' branches
+    read from their nodes, as before, every winding of a transformer at its ``rating_va`` with
+    the rated current that gives at the nominal voltage, and passes the closed loop."""
     copy = tmp_path / "d"
     shutil.copytree(dataset, copy)
     rewrite_elements(copy, lambda t: t.drop_columns(list(dropped)))
@@ -278,7 +280,17 @@ def test_a_dataset_of_an_earlier_minor_schema_reads(
     ids = [r["scenario_id"] for r in meta if r["pf_status"] == "converged"]
     assert len(ids) >= len(meta) // 2
     for sc, now in zip(reader.scenarios(ids), current.scenarios(ids), strict=True):
-        assert all(e.n_phases is None and e.is_delta is None for e in sc.variant.model.elements)
+        if version != "2.2.0":
+            assert all(e.n_phases is None and e.is_delta is None for e in sc.variant.model.elements)
+        rated = [(e, n) for e, n in zip(sc.variant.model.elements, now.variant.model.elements,
+                                        strict=True) if e.element_class == "transformer"
+                 and e.rating_va]  # fmt: skip
+        assert rated
+        for e, n in rated:
+            assert e.winding_rating_va == (e.rating_va,) * e.n_terminals
+            assert n.winding_rating_va == e.winding_rating_va  # the network's windings are equal
+            # the nominal coil voltage from the buses' nominal voltages, not the winding's kV
+            assert e.winding_rating_a == pytest.approx(n.winding_rating_a, rel=1e-4)
         assert sc.variant.branches == now.variant.branches  # no two phases on three conductors
         if version == "2.0.0":
             assert sc.variant.zip == {}
@@ -416,7 +428,8 @@ OPF_STATUSES = (*LABELS, "Infeasible_Problem_Detected")
 def opf_dataset(dataset: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The dataset with OPF tables written by hand, one part per chunk, as the generator does:
     statuses cycling over the two labels and an infeasible scenario; a label's units out of
-    element order, its node rows in reverse node order."""
+    element order, its node rows in reverse node order; every other row without the columns of
+    schema 2.3.0 (null), the others with an export price and a state of their own."""
     root = tmp_path_factory.mktemp("opf") / "d"
     shutil.copytree(dataset, root)
     reader = DatasetReader(root)
@@ -432,6 +445,8 @@ def opf_dataset(dataset: Path, tmp_path_factory: pytest.TempPathFactory) -> Path
             "objective": 10.0 * n if label else None, "source_p_w": -2.0 * n if label else None,
             "curtailment_w": 0.25 * n if label else None, "verified": True if label else None,
             "controls_hold": n % 2 == 0 if label else None,
+            **({"source_c1_export": 0.5, "source_c2_export": 0.0, "opf_state_id": f"s{n}"}
+               if n % 2 else {}),
         })  # fmt: skip
         if label:
             for j, idx in enumerate((n + 7, n + 2, n + 5)):
@@ -464,10 +479,17 @@ def test_the_opf_labels_of_each_scenario(opf_dataset: Path) -> None:
     got = list(reader.opf_scenarios(ids))
     assert [o.scenario_id for o in got] == ids
     assert {o.opf_status for o in got} == set(OPF_STATUSES)
+    state = dict(zip(reader.meta["scenario_id"].to_pylist(), reader.meta["state_id"].to_pylist(),
+                     strict=True))  # fmt: skip
+    own = [c for c in OPF_META_COLUMNS if c not in schema.OPF_META_COLUMNS_2_3]
+    assert {o.opf_state_id is not None for o in got} == {True}
     for o in got:
-        assert [getattr(o, c) for c in OPF_META_COLUMNS] == [
-            meta[o.scenario_id][c] for c in OPF_META_COLUMNS
-        ]
+        m = meta[o.scenario_id]
+        assert [getattr(o, c) for c in own] == [m[c] for c in own]
+        # without the columns of schema 2.3.0: the source's import price, the scenario's state
+        assert o.source_c1_export == (m["source_c1_export"] or m["source_c1"])
+        assert o.source_c2_export == (0.0 if m["source_c1_export"] else m["source_c2"])
+        assert o.opf_state_id == (m["opf_state_id"] or state[o.scenario_id])
         units = [r for r in der if r["scenario_id"] == o.scenario_id]
         assert o.der_element_idx.dtype == np.int64
         assert o.der_element_idx.tolist() == [r["element_idx"] for r in units]

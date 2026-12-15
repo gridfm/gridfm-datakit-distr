@@ -3,21 +3,27 @@
 An :class:`OPFLabeller` serves one :class:`VariantRunner`. For a scenario whose power flow gave a
 label it builds the :class:`OPFProblem` of the scenario's network state (kept for the last few
 states), solves it from a flat start and, if solved, verifies the dispatch in OpenDSS in the
-runner's context, which still holds the scenario. Every scenario gets a row (outputs.md §8):
+runner's context, which still holds the scenario. A scenario whose power flow ran with its inputs
+drawn but gave no label (``off_setpoint``, ``not_converged``) is solved too, from a flat start
+alone (no power flow to start from), at the state its power flow reached, or, when its controls
+did not settle, at the state they reach with every PV, wind and DG unit at zero
+(:meth:`~gridfm_datakit_distr.solve.pf_batch.VariantRunner.settle_no_der`): its OPF's network
+state, ``opf_meta.opf_state_id``. Every scenario gets a row (outputs.md §8):
 
 - the Ipopt status of the solve (``Solve_Succeeded`` is a label once verified);
 - ``fixed_feasible`` for a class-A scenario with nothing free: its power flow is the label, already
   solved and checked in OpenDSS, with no NLP built or solved and no second solve (storage units at
   their set-points, no reactive power);
 - ``not_supported`` with the reason, for a network outside the OPF's scope (opf.md);
-- ``no_pf_label`` for a scenario without a power-flow label (not solved);
+- ``no_free_variable`` for a class-B or class-C scenario with nothing free (not solved);
+- ``no_pf_label`` for a scenario whose power flow raised or failed before its draws (not solved);
 - ``error`` with the exception, if building, solving or verifying raised.
 
 ``opf_class``: ``A`` if the uncontrolled power flow keeps every bounded voltage within the OPF's
-bounds, every rated transformer within its rating and every conductor of every rated line
-or switch within its ampacity, ``B`` if not, ``C`` without a power-flow label. The bounds are
-``networks.voltage_limits`` in per unit of each pair's nominal voltage
-(:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`), and its ``v_nev_max_v`` on each
+bounds, every rated transformer within its ratings (``networks.trafo_thermal_mode``) and every
+conductor of every rated line or switch within its ampacity, ``B`` if not, ``C`` without a
+power-flow label. The bounds are ``networks.voltage_limits`` in per unit of each pair's nominal
+voltage (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`), and its ``v_nev_max_v`` on each
 neutral's voltage to earth.
 """
 
@@ -41,6 +47,7 @@ from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.source import Source, source_active_power
+from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.opf.problem import (
     Costs,
     FloatArray,
@@ -60,6 +67,7 @@ from gridfm_datakit_distr.opf.support import (
     live_source,
     rated_lines,
     rated_transformers,
+    source_cost,
     tiebreak,
     transformer_loading,
     unsupported_reason,
@@ -112,6 +120,10 @@ class OPFRow:
     start: str | None = None
     """``flat``, or ``power_flow`` when the flat start did not solve and the label comes from a
     second solve started at the scenario's power flow."""
+    state_id: str | None = None
+    """The network state of the OPF (``opf_meta.opf_state_id``): the scenario's, or for a class-C
+    scenario without one the state :meth:`~gridfm_datakit_distr.solve.pf_batch.VariantRunner.
+    settle_no_der` reached; None without either."""
 
 
 class OPFLabeller:
@@ -127,6 +139,7 @@ class OPFLabeller:
         self.time_limit_s = opf.time_limit_s
         self.zip_objective = opf.zip_objective
         self.source_power_at = opf.source_power_at
+        self.trafo_thermal_mode = config.networks.trafo_thermal_mode
         model = runner.model
         self.reason = unsupported_reason(model, placed_generators=runner.der_generators)
         """Why the network is outside the OPF's scope; None inside."""
@@ -159,14 +172,22 @@ class OPFLabeller:
         self.source = None if self.reason is not None else read_source(runner.ctx, model)
         self.s_base_va = power_base([abs(complex(c.p_w, c.q_var)) for c in runner.customers])
         """Power base of the NLP's scaling, from the customers' nominal loads."""
-        self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va, self.v_nev_max_v)
+        self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va, self.v_nev_max_v,
+                                   self.trafo_thermal_mode)  # fmt: skip
         """The OPF's bounds on the variant: each scenario's class, the check of a fixed one."""
-        self._problems: BoundedCache[str, OPFProblem] = BoundedCache(MAX_CACHED_PROBLEMS)
+        self._problems: BoundedCache[tuple[str, bool], OPFProblem] = BoundedCache(
+            MAX_CACHED_PROBLEMS
+        )
+        """By state and whether the source's power splits into import and export."""
         self._live_source: Source | None = None
         """The source without its nodes tied to ideal ground, as the NLP's (:func:`live_source`)."""
 
     def label(self, o: ScenarioOutcome) -> OPFRow:
         """The OPF row of scenario ``o``, run right after ``runner.run`` returned it."""
+        row = self._label(o)
+        return row if row.state_id is not None else replace(row, state_id=o.state_id)
+
+    def _label(self, o: ScenarioOutcome) -> OPFRow:
         labelled = o.pf_status == "converged" and o.v is not None and o.state_id is not None
         # the model at the scenario's state (Yprims at its taps), looked up once
         model = self.runner.state_model(str(o.state_id)) if labelled else None
@@ -174,7 +195,7 @@ class OPFLabeller:
         costs = self.costs_of(o.scenario_id)
         if self.reason is not None:
             return OPFRow(o.scenario_id, "not_supported", opf_class, self.reason, costs=costs)
-        if model is None:
+        if model is None and (o.pf_status == "error" or not o.inputs_drawn):
             return OPFRow(o.scenario_id, "no_pf_label", opf_class, costs=costs)
         p_avail = o.pv_p_avail_w if o.pv_p_avail_w is not None else np.zeros(0)
         bess = o.bess_p_w if o.bess_p_w is not None else np.zeros(0)
@@ -192,7 +213,7 @@ class OPFLabeller:
             or np.any(bess_q > 0)
         )
         limits = np.r_[q_max, w_q_max, bess_q, dg_q]
-        if opf_class == "B" and not free:
+        if opf_class != "A" and not free:
             # No free variable: the NLP is the power flow's square system, which Ipopt solves while
             # ignoring the bounds (`Feasible_Point_Found`); the violation stands by construction.
             message = NO_FREE_DG_MESSAGE if self.dg_units else NO_FREE_MESSAGE
@@ -202,10 +223,18 @@ class OPFLabeller:
         # the power flow injects nothing either (otherwise Ipopt decides, as for any scenario)
         outputs = (o.pv_p_w, o.pv_q_var, o.wind_p_w, o.wind_q_var, o.dg_p_w)
         idle = not any(np.any(a) for a in outputs if a is not None)
+        state_id = None if o.state_id is None else str(o.state_id)
         try:
-            if not free and idle:
+            if model is None:  # class C: the state its power flow reached, else one without DER
+                if state_id is None:
+                    state, model = self._settle_no_der(o)
+                    state_id = state.state_id
+                else:
+                    model = self.runner.state_model(state_id)
+            elif not free and idle:
                 return self._fixed(o, costs, limits, model)
-            problem = self._problem(str(o.state_id))
+            assert state_id is not None  # labelled, or class C at a state
+            problem = self._problem(state_id, costs.export_split)
 
             def solve(start: PowerFlowStart | None = None) -> OPFResult:
                 return problem.solve(
@@ -221,11 +250,11 @@ class OPFLabeller:
             result = solve()
             start = "flat"
             note: str | None = None
-            if not result.solved and result.status not in NO_RETRY_STATUSES:
+            retry = not result.solved and result.status not in NO_RETRY_STATUSES
+            if retry and labelled and o.v is not None:
                 # A second solve from the power-flow solution, a feasible point when the scenario
                 # is of class A: from the flat start Ipopt can end such a scenario infeasible or
-                # unfinished (seen on IEEE 13, 34, 123).
-                assert o.v is not None
+                # unfinished (seen on IEEE 13, 34, 123). Class C has no power flow to start from.
                 empty, w_empty = np.zeros(len(self.units)), np.zeros(len(self.wind_units))
                 n_dg = len(self.dg_units)
                 pf = PowerFlowStart(
@@ -237,10 +266,10 @@ class OPFLabeller:
                     wind_p_w=o.wind_p_w if o.wind_p_w is not None else w_empty,
                     wind_q_var=o.wind_q_var if o.wind_q_var is not None else w_empty,
                 )
-                retry = solve(pf)
-                if not retry.solved:  # keep Ipopt's verdict from the flat start too
+                second = solve(pf)
+                if not second.solved:  # keep Ipopt's verdict from the flat start too
                     note = f"flat start: {result.status}"
-                result = replace(retry, t_solve_s=result.t_solve_s + retry.t_solve_s)
+                result = replace(second, t_solve_s=result.t_solve_s + second.t_solve_s)
                 start = "power_flow"
             check = None
             if result.solved:
@@ -248,7 +277,8 @@ class OPFLabeller:
         except Exception as exc:  # recorded, never dropped
             first = str(exc).splitlines()[0] if str(exc) else ""
             message = f"{type(exc).__name__}: {first}"
-            return OPFRow(o.scenario_id, "error", opf_class, message, costs=costs)
+            return OPFRow(o.scenario_id, "error", opf_class, message, costs=costs,
+                          state_id=state_id)  # fmt: skip
         curtailment: float | None = None
         active: tuple[int, int, int] | None = None
         if is_opf_label(result.status, None if check is None else check.verified):
@@ -259,8 +289,11 @@ class OPFLabeller:
             active = self._active(problem.bounds, result.v, model)
         return OPFRow(
             o.scenario_id, result.status, opf_class, note, result, check, curtailment, costs,
-            limits, active, start,
+            limits, active, start, state_id,
         )  # fmt: skip
+
+    def _settle_no_der(self, o: ScenarioOutcome) -> tuple[NetworkState, ElectricalModel]:
+        return self.runner.settle_no_der(split_scenario_id(o.scenario_id)[2], o)
 
     def _fixed(
         self, o: ScenarioOutcome, costs: Costs, q_max: FloatArray, model: ElectricalModel
@@ -278,7 +311,8 @@ class OPFLabeller:
         n_pv, n_wind, n_dg = len(self.units), len(self.wind_units), len(self.dg_units)
         n_bess = len(self.bess_units)
         bess = o.bess_p_w if o.bess_p_w is not None else np.zeros(0)
-        objective = costs.c1[0] * p_src + costs.c2[0] * p_src**2
+        objective = source_cost(p_src, costs.c1[0], costs.c2[0], costs.c1_export,
+                                costs.source_c2_export)  # fmt: skip
         objective += costs.c1[1 + n_pv + n_wind : 1 + n_pv + n_wind + n_bess] @ bess
         objective += costs.c2[1 + n_pv + n_wind : 1 + n_pv + n_wind + n_bess] @ bess**2
         if self.zip_objective == "loss_aware":
@@ -326,7 +360,7 @@ class OPFLabeller:
         high = int(np.sum(vpn >= bounds.vpn_hi_v * (1 - ACTIVE_REL)))
         names, lines = set(bounds.transformer_names), set(bounds.line_names)
         at_rating = sum(
-            transformer_loading(e, v) >= 1 - ACTIVE_REL
+            transformer_loading(e, v, bounds.trafo_thermal_mode) >= 1 - ACTIVE_REL
             for e in rated_transformers(model)
             if e.name in names
         )
@@ -341,7 +375,9 @@ class OPFLabeller:
         tiebreak` of each control's rating; no ``c2`` on a storage unit, whose active power is
         fixed), or ``sampled`` drawn from the scenario's ``"opf_costs"`` stream (source c1, c2,
         then c1 and c2 per PV unit, then c1 and c2 per DG, then c1 and c2 per wind unit: each kind
-        added after the others leaves their draws unchanged); storage units cost nothing."""
+        added after the others leaves their draws unchanged); storage units cost nothing. Either
+        way the source's export costs ``export_price_ratio`` times its ``c1`` per W, with no
+        ``c2``."""
         n, n_dg, spec = len(self.units), len(self.dg_units), self.costs
         n_wind, n_bess = len(self.wind_units), len(self.bess_units)
         if isinstance(spec, EconomicCosts):
@@ -349,7 +385,8 @@ class OPFLabeller:
             p2 = tiebreak(spec.p_tiebreak_pu, self.s_ref_va)
             p2[n + n_wind : n + n_wind + n_bess] = 0.0
             cq = tiebreak(spec.q_tiebreak_pu, self.s_ref_va)
-            return Costs(c1=base.c1, c2=np.r_[base.c2[0], p2], cq=cq)
+            c1e = spec.export_price_ratio * float(base.c1[0])
+            return Costs(c1=base.c1, c2=np.r_[base.c2[0], p2], cq=cq, source_c1_export=c1e)
         s = split_scenario_id(sid)[2]
         rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, "opf_costs")
         source = [float(spec.source_c1.sample(rng)), float(spec.source_c2.sample(rng))]
@@ -363,17 +400,22 @@ class OPFLabeller:
         return Costs(
             c1=np.array([source[0], *c1, *w1, *none, *dg1]),
             c2=np.array([source[1], *c2, *w2, *none, *dg2]),
+            source_c1_export=spec.export_price_ratio * source[0],
         )
 
-    def _problem(self, state_id: str) -> OPFProblem:
-        return self._problems.get_or_set(state_id, lambda: self._new_problem(state_id))
+    def _problem(self, state_id: str, split: bool) -> OPFProblem:
+        return self._problems.get_or_set(
+            (state_id, split), lambda: self._new_problem(state_id, split)
+        )
 
-    def _new_problem(self, state_id: str) -> OPFProblem:
+    def _new_problem(self, state_id: str, split: bool) -> OPFProblem:
         assert self.source is not None
         model = self.runner.state_model(state_id)
         problem = OPFProblem(model, self.source, *self.limits_pu, self.time_limit_s, self.s_base_va,
                              self.v_nev_max_v, zip_objective=self.zip_objective,
-                             source_power_at=self.source_power_at)  # fmt: skip
+                             source_power_at=self.source_power_at,
+                             trafo_thermal_mode=self.trafo_thermal_mode,
+                             export_split=split)  # fmt: skip
         runner = self.runner
         loads = runner.load_elements
         pv = tuple(u.generator for u in (runner.pv.units if runner.pv is not None else ()))
@@ -389,16 +431,17 @@ class OPFLabeller:
     def _class(self, v: NDArray[np.complex128], model: ElectricalModel) -> str:
         """``A`` when the uncontrolled power flow keeps every voltage within its bounds, every
         coil of a rated transformer within its share of the rating
-        (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) and every conductor of a
-        rated line or switch within its ampacity
-        (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise; ``model``
-        at the scenario's state."""
+        (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`, in
+        ``networks.trafo_thermal_mode``) and every conductor of a rated line or switch within its
+        ampacity (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise;
+        ``model`` at the scenario's state."""
         b = self.bounds
         vpn = np.abs(pair_voltages(v, b.pairs))
         inside = bool(np.all((vpn >= b.vpn_lo_v) & (vpn <= b.vpn_hi_v)))
-        rated = all(transformer_loading(e, v) <= 1.0 for e in rated_transformers(model)) and all(
-            line_loading(e, v) <= 1.0 for e in rated_lines(model)
-        )
+        mode = b.trafo_thermal_mode
+        rated = all(
+            transformer_loading(e, v, mode) <= 1.0 for e in rated_transformers(model)
+        ) and all(line_loading(e, v) <= 1.0 for e in rated_lines(model))
         return "A" if inside and rated else "B"
 
     def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:
@@ -414,6 +457,8 @@ class OPFLabeller:
                 "cost_preset": self.costs.preset,
                 "source_c1": float(r.costs.c1[0]) if r.costs is not None else None,
                 "source_c2": float(r.costs.c2[0]) if r.costs is not None else None,
+                "source_c1_export": r.costs.c1_export if r.costs is not None else None,
+                "source_c2_export": r.costs.source_c2_export if r.costs is not None else None,
                 "objective": None if r.result is None else r.result.objective,
                 "source_p_w": None if r.result is None else r.result.source_p_w,
                 "iterations": None if r.result is None else r.result.iterations,
@@ -430,6 +475,7 @@ class OPFLabeller:
                 "n_vmax_active": None if r.active is None else r.active[1],
                 "n_rating_active": None if r.active is None else r.active[2],
                 "opf_start": r.start,
+                "opf_state_id": r.state_id,
             }
             for r in rows
         ]

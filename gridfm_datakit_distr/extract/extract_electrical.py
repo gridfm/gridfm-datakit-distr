@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+
+import numpy as np
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.model.classes import (
@@ -259,17 +262,33 @@ def _ratings(
     rated_codes: set[str],
     line_amps: Mapping[str, float | None] | None,
 ) -> tuple[float | None, float | None]:
-    api = ctx.api
     if element_class in LINE_CLASSES:
         if line_amps is not None and raw.name.lower() in line_amps:
             return line_amps[raw.name.lower()], None
         ctx.activate_element(raw.name)
         return _declared_amps(ctx, raw.name, rated_codes), None
-    if element_class == "transformer":
-        api.Transformers.Name(raw.name.split(".", 1)[1])
-        api.Transformers.Wdg(1)
-        return None, float(api.Transformers.kVA()) * 1e3
     return None, None
+
+
+def winding_ratings(
+    ctx: DssContext, name: str, n_phases: int
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """A transformer's rating (VA) and rated coil current (A) per winding, rounded to float32 as
+    stored: ``kVA`` of each ``Wdg``, and that over ``n_phases`` times the rated coil voltage,
+    ``kV`` over √3 for a wye of two or three phases (OpenDSS's phase-to-phase rating), ``kV``
+    otherwise (a delta coil, a single-phase winding). A rated current of 0 where ``kVA`` or ``kV``
+    is not positive."""
+    api = ctx.api
+    api.Transformers.Name(name.split(".", 1)[1])
+    va, amps = [], []
+    for w in range(1, int(api.Transformers.NumWindings()) + 1):
+        api.Transformers.Wdg(w)
+        s = float(api.Transformers.kVA()) * 1e3
+        kv = float(api.Transformers.kV()) * 1e3
+        v_coil = kv / math.sqrt(3) if n_phases >= 2 and not api.Transformers.IsDelta() else kv
+        va.append(float(np.float32(s)))
+        amps.append(float(np.float32(s / (n_phases * v_coil))) if s > 0 and v_coil > 0 else 0.0)
+    return tuple(va), tuple(amps)
 
 
 def extract_electrical(
@@ -350,6 +369,10 @@ def extract_circuit(
         rating_a, rating_va = (
             _ratings(ctx, raw, element_class, rated_codes, line_amps) if is_pd else (None, None)
         )
+        windings: tuple[tuple[float, ...] | None, tuple[float, ...] | None] = (None, None)
+        if element_class == "transformer":  # rating_va: winding 1's
+            windings = winding_ratings(ctx, raw.name, raw.n_conductors - 1)
+            rating_va = windings[0][0]
         n_phases, is_delta = connections.get(raw.name.lower(), (None, None))
         elements.append(
             Element(
@@ -366,6 +389,8 @@ def extract_circuit(
                 zip=zips.get(raw.name.lower()),
                 n_phases=n_phases,
                 is_delta=is_delta,
+                winding_rating_va=windings[0],
+                winding_rating_a=windings[1],
             )
         )
         if element_class == "vsource":

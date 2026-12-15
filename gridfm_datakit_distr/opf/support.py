@@ -15,12 +15,14 @@ and on a unit's output (:func:`relative_excess`), which the capacity of the disp
 generators, the verification of a dispatch and its evaluation use without the OPF, the statuses
 of an OPF row (:data:`LABEL_STATUSES`) with the test of a label (:func:`is_opf_label`,
 :func:`opf_label_mask`), and the terms of the objective the labels, the evaluation and the factor
-graph share (:func:`tiebreak`, :func:`zip_deviation_w`, :class:`ObjectiveSettings`). No CasADi
-here: the check runs without the ``opf`` extra.
+graph share (:func:`tiebreak`, :func:`source_cost`, :func:`zip_deviation_w`,
+:class:`ObjectiveSettings`). No CasADi here: the check runs without the ``opf`` extra.
 """
 
 from __future__ import annotations
 
+import functools
+import itertools
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
@@ -193,48 +195,173 @@ def relative_excess(excess: ArrayLike, scale: ArrayLike, zero_tol: float = 0.0) 
     return np.divide(excess, scale, out=at_zero, where=scale > 0)
 
 
-def coils(element: Element) -> tuple[NDArray[np.intp], FloatArray]:
-    """The coils a rated transformer's loading is read on: local positions ``(v_from, v_to,
-    i_from, i_to)`` and a weight each. The coil's voltage is ``V[v_from] - V[v_to]``, its current
-    ``w (I[i_from] - I[i_to])`` (``I[-1]``: 0).
-
-    A winding whose last conductor has Yprim entries has a star point there (a wye winding's
-    neutral, or node 0; a single-phase winding's other end): each other conductor ``p`` is a coil,
-    ``(p, last, p, -1)``, weight 1. A three-phase delta winding (its last conductor's row and
-    column empty) has the coils between consecutive conductors; their current is not seen at the
-    terminals (a zero-sequence current may circulate), so they are read, as ``(I_k - I_k+1) / 3``,
-    only on a transformer without a star-point winding, where nothing drives one. A transformer
-    with one carries the same coil currents on it."""
-    assert element.yprim is not None
-    c, y = element.n_conductors, element.yprim
-    star, delta = [], []
-    for t in range(element.n_terminals):
-        last = t * c + c - 1
-        if c == 4 and not (y[last].any() or y[:, last].any()):
-            delta += [
-                (t * c + k, t * c + (k + 1) % 3, t * c + k, t * c + (k + 1) % 3) for k in range(3)
-            ]
-        else:
-            star += [(p, last, p, -1) for p in range(t * c, last)]
-    rows, weight = (star, 1.0) if star else (delta, 1.0 / 3.0)
-    return np.array(rows, dtype=np.intp).reshape(-1, 4), np.full(len(rows), weight)
+TrafoThermalMode = Literal["current", "power", "both"]
+"""``networks.trafo_thermal_mode``: what holds a transformer to its ratings
+(:func:`transformer_loading`)."""
+FIT_REL_TOL = 1e-9
+"""Largest relative residual of the per-phase model of a transformer's Yprim
+(:func:`thermal_rows`)."""
 
 
-def transformer_loading(element: Element, v: NDArray[np.complex128]) -> float:
-    """Largest coil loading of a rated transformer at node voltages ``v`` (V): over its
-    :func:`coils`, ``n |V_coil| |I_coil| / rating``, ``I`` from the Yprim, ``n`` the phases of a
-    winding (each coil's share of the rating is ``rating / n``). ``|S|`` into a winding is a lower
-    bound (phases cancel): one phase behind a Dyn transformer reaches its share of the rating at a
-    third of it."""
+@dataclass(frozen=True, slots=True, eq=False)
+class ThermalRows:
+    """The thermal limits of a rated transformer, one row each, linear in its local voltages ``V``
+    (V; a position on ground at 0): the row's current ``current @ V`` (A), its voltage
+    ``voltage @ V`` (V), its rated current ``rating_a`` (A; NaN without a stored one) and its
+    share of its winding's rating ``share_va`` (VA, the rating over the winding's phases; 0 on a
+    terminal, which ``power`` does not bound).
+
+    A row is a coil (``is_coil``), every phase of every winding, or a terminal (bushing) of a
+    three-phase delta winding, rated √3 times its coils' current; a bushing's voltage is its
+    conductor's to the mean of the winding's three, the phase-to-neutral voltage of the delta's
+    balanced equivalent."""
+
+    current: NDArray[np.complex128]
+    voltage: FloatArray
+    rating_a: FloatArray
+    share_va: FloatArray
+    is_coil: NDArray[np.bool_]
+
+    def loading(self, local_v: NDArray[np.complex128], mode: TrafoThermalMode) -> FloatArray:
+        """Each row's loading at local voltages ``local_v`` (``(n_pos,)``, or ``(n_pos, k)``
+        for ``k`` states; 1 at its limit): ``|I| / rating_a`` (``current``),
+        ``n |V| |I| / rating`` (``power``), the larger of the two (``both``); 0 on a row rated
+        0 (no limit)."""
+        i = np.abs(self.current @ local_v)
+        out = []
+        if mode in ("current", "both"):
+            out.append(_per(i, self.rated_a()))
+        if mode in ("power", "both"):
+            out.append(_per(np.abs(self.voltage @ local_v) * i, self.share_va))
+        return np.asarray(np.max(out, axis=0), dtype=np.float64)
+
+    def rated_a(self) -> FloatArray:
+        """``rating_a``; ``ValueError`` if a winding has no stored rated current."""
+        if np.isnan(self.rating_a).any():
+            raise ValueError("a transformer without rated coil currents (winding_rating_a): "
+                             "trafo_thermal_mode 'power' only")  # fmt: skip
+        return self.rating_a
+
+
+def _per(x: FloatArray, rating: FloatArray) -> FloatArray:
+    """``x / rating`` row by row, 0 where the rating is not positive (no limit)."""
+    r = rating.reshape(rating.shape + (1,) * (x.ndim - 1))
+    return np.divide(x, r, out=np.zeros(x.shape), where=r > 0)
+
+
+def thermal_rows(element: Element) -> ThermalRows:
+    """The :class:`ThermalRows` of a rated transformer: the current of every coil, exact in
+    OpenDSS's model, and of every bushing of a three-phase delta winding.
+
+    OpenDSS models a transformer of ``n`` phases as ``n`` identical single-phase units, one per
+    phase (core limb), each of the ``W`` windings' coils on it, coupled by a ``W x W`` admittance
+    ``Y_c``, plus a shunt to ground at some terminals (the anti-float admittance, a neutral's
+    ``Rneut``): ``Yprim = Aᵀ (I_n ⊗ Y_c) A + diag(d)``, ``A`` the coils' voltages from the
+    terminals' (a wye coil from its phase conductor to the winding's last conductor, a
+    single-phase winding's from its first to its second, a three-phase delta's ``k`` between
+    conductors ``k`` and ``k ± 1``, the direction read from the fit). ``Y_c`` and ``d`` are
+    fitted to the Yprim (least squares, unique; ``ValueError`` when the residual exceeds
+    :data:`FIT_REL_TOL` of it), so each coil's current is ``(I_n ⊗ Y_c) A V``: a delta coil's
+    includes the zero-sequence current that circulates in the delta, which its terminals do not
+    see (a single-phase load behind a Dyn transformer loads one primary coil, at its share of the
+    rating, at a third of the rating's apparent power), and the magnetising current of winding 1.
+    The shunts at the terminals are not in the coils (they are in a bushing's current). Ratings:
+    ``winding_rating_va`` and ``winding_rating_a`` of each winding (without them,
+    ``rating_va`` for every winding and no rated current; a rating of 0, no limit)."""
     assert element.yprim is not None
     assert element.rating_va
+    c, w, y = element.n_conductors, element.n_terminals, element.yprim
+    va = element.winding_rating_va or (element.rating_va,) * w
+    amps = element.winding_rating_a or (np.nan,) * w
+    current, a, delta = _coil_model(y.tobytes(), y.shape[0], c)
+    n_ph = c - 1
+    winding = np.tile(np.arange(w), n_ph)  # rows: phase-major, then winding
+    voltage = [a]
+    rows_i = [current]
+    rated_a = [np.asarray(amps, dtype=np.float64)[winding]]
+    share = [np.asarray(va, dtype=np.float64)[winding] / n_ph]
+    coil = [np.ones(len(winding), dtype=bool)]
+    for t in np.flatnonzero(delta):
+        pos = t * c + np.arange(3)
+        u = np.zeros((3, w * c))
+        u[np.arange(3), pos] = 1.0
+        u[:, pos] -= 1.0 / 3.0
+        voltage.append(u)
+        rows_i.append(y[pos])
+        rated_a.append(np.full(3, np.sqrt(3) * float(amps[t])))
+        share.append(np.zeros(3))  # power mode bounds the coils alone
+        coil.append(np.zeros(3, dtype=bool))
+    return ThermalRows(
+        current=np.vstack(rows_i).astype(np.complex128),
+        voltage=np.vstack(voltage),
+        rating_a=np.concatenate(rated_a),
+        share_va=np.concatenate(share),
+        is_coil=np.concatenate(coil),
+    )
+
+
+@functools.lru_cache(maxsize=4096)
+def _coil_model(
+    yprim: bytes, n_pos: int, c: int
+) -> tuple[NDArray[np.complex128], FloatArray, NDArray[np.bool_]]:
+    """Coil currents ``(n_ph W, n_pos)`` (rows phase-major, then winding), coil voltages
+    ``A`` and which windings are three-phase deltas, of a transformer's Yprim (bytes of a
+    complex128 ``(n_pos, n_pos)``, ``c`` conductors per terminal): :func:`thermal_rows`."""
+    y = np.frombuffer(yprim, dtype=np.complex128).reshape(n_pos, n_pos)
+    w, n_ph = n_pos // c, c - 1
+    last = np.arange(w) * c + c - 1
+    delta = np.array([c == 4 and not (y[k].any() or y[:, k].any()) for k in last])
+    eye = np.eye(n_pos)
+    shunts = [np.outer(e, e).ravel() for e in eye]
+    best: tuple[float, NDArray[np.complex128], FloatArray] | None = None
+    for turns in itertools.product((1, 2), repeat=int(delta.sum())):  # to k+1 or k-1 (mod 3)
+        step = iter(turns)
+        a = np.zeros((n_ph, w, n_pos))
+        for t in range(w):
+            shift = next(step) if delta[t] else 0
+            for k in range(n_ph):
+                a[k, t] += eye[t * c + k]
+                a[k, t] -= eye[t * c + (k + shift) % 3] if delta[t] else eye[last[t]]
+        # Yprim = sum_k A_k^T Y_c A_k + diag(d): linear in the W^2 + n_pos unknowns
+        coupling = [np.einsum("ki,kj->ij", a[:, p], a[:, q]).ravel()
+                    for p in range(w) for q in range(w)]  # fmt: skip
+        m = np.array(coupling + shunts).T
+        x, _, rank, _ = np.linalg.lstsq(m, y.ravel(), rcond=None)
+        if rank < m.shape[1]:
+            continue
+        residual = float(np.linalg.norm(m @ x - y.ravel()) / np.linalg.norm(y))
+        if best is None or residual < best[0]:
+            y_c = x[: w * w].reshape(w, w)
+            currents = np.einsum("pq,kqj->kpj", y_c, a).reshape(-1, n_pos)
+            best = (residual, currents, a.reshape(-1, n_pos))
+    if best is None or not best[0] <= FIT_REL_TOL:
+        found = "no full-rank fit" if best is None else f"a residual of {best[0]:.1e}"
+        raise ValueError(f"a transformer Yprim outside OpenDSS's per-phase model ({found})")
+    return best[1], best[2], delta
+
+
+def transformer_loading(
+    element: Element, v: NDArray[np.complex128], mode: TrafoThermalMode = "current"
+) -> float:
+    """Largest loading of a rated transformer at node voltages ``v`` (V) over its
+    :func:`thermal_rows` in ``mode`` (:data:`TrafoThermalMode`): 1 at a limit. ``current``:
+    ``|I_coil| / I_rated`` of every coil of every winding (IEC 60076-7, IEEE C57.91: heating
+    follows the current) and ``|I| / (√3 I_rated)`` of every bushing of a delta winding;
+    ``power``: ``n |V_coil| |I_coil| / rating`` of every coil (PowerModelsDistribution's,
+    pandapower's apparent-power rating, per coil) and ``n |V| |I| / rating`` of every bushing;
+    ``both``: the larger. ``|S|`` into a winding would be a lower bound, its phases cancelling."""
     local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
-    current = np.r_[element.yprim @ local, 0.0]  # position -1: no current
-    idx, weight = coils(element)
-    v_coil = local[idx[:, 0]] - local[idx[:, 1]]
-    i_coil = weight * (current[idx[:, 2]] - current[idx[:, 3]])
-    n = element.n_conductors - 1
-    return float(n * np.max(np.abs(v_coil) * np.abs(i_coil)) / element.rating_va)
+    return float(np.max(thermal_rows(element).loading(local, mode)))
+
+
+def thermal_mode_of(config: Mapping[str, Any]) -> TrafoThermalMode:
+    """``networks.trafo_thermal_mode`` of a resolved config (``manifest.json``'s ``config``);
+    ``power`` without it (a dataset made before it existed: its labels held the coils' apparent
+    power). ``ValueError`` on a value outside the choices."""
+    mode = (config.get("networks") or {}).get("trafo_thermal_mode", "power")
+    if mode not in get_args(TrafoThermalMode):
+        raise ValueError(f"unknown networks.trafo_thermal_mode {mode!r}")
+    return mode
 
 
 def enabled_by_name(model: ElectricalModel, element_class: str) -> list[Element]:
@@ -329,7 +456,8 @@ class OPFBounds:
     conventional: list[NDArray[np.int64]]
     """Zones whose voltage to ground is a numerical convention: only differences count."""
     transformer_names: tuple[str, ...]
-    """Transformers whose coil loading is bounded by their rating (:func:`rated_transformers`)."""
+    """Transformers whose coil loading is bounded by their ratings (:func:`rated_transformers`),
+    in :attr:`trafo_thermal_mode`."""
     line_names: tuple[str, ...]
     """Lines and switches whose conductor currents are bounded by their ampacity
     (:func:`rated_lines`)."""
@@ -341,6 +469,8 @@ class OPFBounds:
     bess_names: tuple[str, ...] = ()
     """Storage generators by name, the controls after the wind units: the order of the variant's
     units."""
+    trafo_thermal_mode: TrafoThermalMode = "current"
+    """What holds a rated transformer to its ratings (:func:`transformer_loading`)."""
 
     @property
     def inverter_names(self) -> tuple[str, ...]:
@@ -366,10 +496,11 @@ def build_bounds(
     vmax_pu: float,
     s_base_va: float,
     v_nev_max_v: float | None = None,
+    trafo_thermal_mode: TrafoThermalMode = "current",
 ) -> OPFBounds:
     """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu`` and the
-    neutral-to-earth cap ``v_nev_max_v`` (V; None: none) (:func:`vpn_bounds`), and power base
-    ``s_base_va`` (VA)."""
+    neutral-to-earth cap ``v_nev_max_v`` (V; None: none) (:func:`vpn_bounds`), power base
+    ``s_base_va`` (VA) and the transformers' ``trafo_thermal_mode``."""
     pvs, winds, bess, dgs = generator_units(model)
     pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu, v_nev_max_v)
     return OPFBounds(
@@ -384,6 +515,7 @@ def build_bounds(
         transformer_names=tuple(e.name for e in rated_transformers(model)),
         line_names=tuple(e.name for e in rated_lines(model)),
         s_base_va=s_base_va,
+        trafo_thermal_mode=trafo_thermal_mode,
     )
 
 
@@ -398,6 +530,25 @@ def tiebreak(eps_pu: float, s_rated_va: ArrayLike) -> FloatArray:
     on its reactive power."""
     s = np.asarray(s_rated_va, dtype=np.float64)
     return np.divide(eps_pu, s, out=np.zeros(s.shape), where=s > 0)
+
+
+def source_cost(
+    p_w: ArrayLike, c1: ArrayLike, c2: ArrayLike, c1_export: ArrayLike, c2_export: ArrayLike
+) -> FloatArray:
+    """The source's cost of delivering ``p_w`` (W; negative: export): ``c2 p^2 + c1 p`` on import
+    ``p >= 0``, ``c2_export p^2 + c1_export p`` on export, convex for ``0 <= c1_export <= c1``,
+    ``c2, c2_export >= 0``. A dataset made before export had its own price stored none: there
+    ``c1_export = c1`` and ``c2_export = c2``, the one quadratic of that time."""
+    p = np.asarray(p_w, dtype=np.float64)
+    c1e, c2e = np.asarray(c1_export, dtype=np.float64), np.asarray(c2_export, dtype=np.float64)
+    out = np.where(p >= 0, np.asarray(c1) * p + np.asarray(c2) * p**2, c1e * p + c2e * p**2)
+    return np.asarray(out, dtype=np.float64)
+
+
+def export_split(c1: float, c2: float, c1_export: float, c2_export: float) -> bool:
+    """Whether the source's cost (:func:`source_cost`) is anything but ``c1 p``: the OPF then
+    splits its power into import and export (:mod:`~gridfm_datakit_distr.opf.problem`)."""
+    return c1_export != c1 or c2 != 0.0 or c2_export != 0.0
 
 
 def zip_deviation_w(

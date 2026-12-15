@@ -13,8 +13,9 @@ gridfm_datakit_distr version
 ```
 
 `@v2.2.0` is the latest release; it writes data schema 2.1.0 (2.0.0 plus ZIP loads). The `main`
-branch, which this documentation describes, writes data schema 2.2.0: 2.1.0 plus the phases and
-connection of loads and generators, and it reads 2.0.0 and 2.1.0 datasets.
+branch, which this documentation describes, writes data schema 2.3.0: 2.1.0 plus the phases and
+connection of loads and generators (2.2.0), the ratings of each transformer winding, the source's
+export price and the OPF's network state (2.3.0), and it reads 2.0.0 to 2.2.0 datasets.
 
 Releases after v2.2.0 are to be published on PyPI as well. Once one is there,
 `pip install gridfm-datakit-distr` installs it, and `pip install "gridfm-datakit-distr[opf]"` with

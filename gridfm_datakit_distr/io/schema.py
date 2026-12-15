@@ -12,7 +12,7 @@ import pyarrow as pa
 
 from gridfm_datakit_distr.io import datakit_columns as datakit
 
-SCHEMA_VERSION = "2.2.0"
+SCHEMA_VERSION = "2.3.0"
 
 
 def _required(name: str, type_: pa.DataType) -> pa.Field[Any]:
@@ -23,9 +23,9 @@ def _nullable(name: str, type_: pa.DataType) -> pa.Field[Any]:
     return pa.field(name, type_, nullable=True)
 
 
-def _list(type_: pa.DataType) -> pa.DataType:
+def _list(type_: pa.DataType, item: str = "item") -> pa.DataType:
     """A list of non-null ``type_`` values."""
-    return pa.list_(pa.field("item", type_, nullable=False))
+    return pa.list_(pa.field(item, type_, nullable=False))
 
 
 # ---------------------------------------------------------------- variant level (outputs.md §4)
@@ -69,18 +69,25 @@ ELEMENTS = pa.schema(
         _nullable("zip_pq", pa.float64()),
         _nullable("n_phases", pa.int8()),
         _nullable("is_delta", pa.bool_()),
+        # "element": Parquet's name of a list's items, which a stored table reads back with
+        _nullable("winding_rating_va", _list(pa.float32(), "element")),
+        _nullable("winding_rating_a", _list(pa.float32(), "element")),
     ]
 )
 """``variants/elements``: one row per element. ``load_v_rated_v`` and ``zip_*`` are a ZIP load's
 rated branch voltage (V) and OpenDSS ``ZIPV`` weights (``z + i + p = 1`` for P and for Q), null
 for every other element (constant power); added in 2.1.0. ``n_phases`` and ``is_delta`` are a
 load's or generator's OpenDSS ``Phases`` and ``Conn``, null for every other element; added in
-2.2.0."""
+2.2.0. ``winding_rating_va`` and ``winding_rating_a`` are a transformer's rating (VA) and rated
+coil current (A) per winding, in terminal order, null for every other element; added in 2.3.0."""
 ZIP_COLUMNS = ("load_v_rated_v", "zip_zp", "zip_ip", "zip_pp", "zip_zq", "zip_iq", "zip_pq")
 """The columns of ``variants/elements`` that schema 2.0.0 did not have (null when absent)."""
 CONNECTION_COLUMNS = ("n_phases", "is_delta")
 """The columns of ``variants/elements`` that schemas before 2.2.0 did not have (null when
 absent: the branches follow the nodes)."""
+WINDING_COLUMNS = ("winding_rating_va", "winding_rating_a")
+"""The columns of ``variants/elements`` that schemas before 2.3.0 did not have (null when
+absent: every winding has ``rating_va``)."""
 
 ELEMENT_TERMINALS = pa.schema(
     [
@@ -256,9 +263,17 @@ OPF_META = pa.schema(
         _nullable("n_vmax_active", pa.int32()),
         _nullable("n_rating_active", pa.int32()),
         _nullable("opf_start", pa.string()),
+        _nullable("source_c1_export", pa.float64()),
+        _nullable("source_c2_export", pa.float64()),
+        _nullable("opf_state_id", pa.string()),
     ]
 )
-"""``opf/opf_meta``: one row per scenario of a dataset with OPF labels."""
+"""``opf/opf_meta``: one row per scenario of a dataset with OPF labels. ``source_c1_export``,
+``source_c2_export`` (the source's cost of exported power) and ``opf_state_id`` (the network state
+of the OPF) were added in 2.3.0."""
+OPF_META_COLUMNS_2_3 = ("source_c1_export", "source_c2_export", "opf_state_id")
+"""The columns of ``opf/opf_meta`` that schemas before 2.3.0 did not have (null when absent: the
+export costs those of import, the state the scenario's)."""
 
 OPF_DER = pa.schema(
     [

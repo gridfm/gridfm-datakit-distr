@@ -185,8 +185,10 @@ def cross_check(
     # Ipopt's 1e-6 acceptable level); the objective agreement check below still guards accuracy.
     assert str(status) in {"LOCALLY_SOLVED", "ALMOST_LOCALLY_SOLVED"}
 
-    # PMD's cost is its reference generator's power, at the ideal voltages behind the source
-    problem = OPFProblem(model, pmd_source(source, model), 0.94, 1.10, source_power_at="ideal")
+    # PMD's cost is its reference generator's power, at the ideal voltages behind the source;
+    # its transformer bound is on apparent power, as the coils' share of the rating here
+    problem = OPFProblem(model, pmd_source(source, model), 0.94, 1.10, source_power_at="ideal",
+                         trafo_thermal_mode="power")  # fmt: skip
     customers = customers_of(prepared)
     assert problem.load_names == tuple(c.element for c in customers)
     bess_w = [bess_kw[name.split(".", 1)[1].lower()] * 1e3 for name in problem.bess_names]

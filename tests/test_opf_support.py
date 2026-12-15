@@ -173,7 +173,9 @@ def test_a_delta_coil_is_read_on_the_coil_not_the_line(tmp_path: Path) -> None:
     v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
     (dd,) = [e for e in model.elements if e.element_class == "transformer"]
     # the primary coils carry the transformer's own losses too (XHL 2 %): 1.169
-    assert transformer_loading(dd, v) == pytest.approx(2 / np.sqrt(3), rel=2e-2)
+    assert transformer_loading(dd, v, "power") == pytest.approx(2 / np.sqrt(3), rel=2e-2)
+    # the coil current over the rated one: 1.178, higher by the voltage drop
+    assert transformer_loading(dd, v, "current") == pytest.approx(2 / np.sqrt(3), rel=3e-2)
 
 
 def test_the_line_loading_is_the_engine_s_largest_conductor_current_over_the_ampacity(

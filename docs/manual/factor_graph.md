@@ -86,17 +86,19 @@ Scenarios are selected by the first argument given:
 
 `task="pf"` needs a converged power flow. `task="opf"` needs an OPF label (`opf_status`
 `Solve_Succeeded` or `fixed_feasible`, and `verified`: [OPF labels](opf.md)), and the graphs then
-carry `FactorGraph.opf`. A selected scenario without a label of the task is a `ValueError`, as is a
-split table with a row that names no scenario of the dataset, such as one saved before a merge that
-renumbered its networks ([Evaluation](evaluation.md#splits)). `require_controls_hold=True`
-(`task="opf"` only) then leaves out the selected scenarios whose `opf_meta.controls_hold` is False,
-the labels whose regulators or switched capacitors would move at the label's dispatch; the scenarios
-of networks without controls (null) and those whose controls hold stay. Every OPF label is the
-optimum at the scenario's taps and steps, which the graphs hold, so this is a choice of which labels
-to learn, not a correction. `load(ids)` reads any scenarios of the dataset at once, selected or not,
-and names the `pf_status` of one without a converged power flow in its `ValueError`. Scenarios are
-held in `scenario_id` order. The arrays of the `cache_size` (default 64) most recent network states
-are kept.
+carry `FactorGraph.opf`, at the OPF's network state (`opf_meta.opf_state_id`). A class-C label
+([OPF labels](opf.md#class-c)) has no power-flow voltages: its `v_pf_pu` is None. A selected
+scenario without a label of the task is a `ValueError`, as is a split table with a row that names no
+scenario of the dataset, such as one saved before a merge that renumbered its networks
+([Evaluation](evaluation.md#splits)). `require_controls_hold=True` (`task="opf"` only) then leaves
+out the selected scenarios whose `opf_meta.controls_hold` is False, the labels whose regulators or
+switched capacitors would move at the label's dispatch; the scenarios of networks without controls
+(null) and those whose controls hold stay. Every OPF label is the optimum at the scenario's taps and
+steps, which the graphs hold, so this is a choice of which labels to learn, not a correction.
+`load(ids)` reads any scenarios of the dataset at once, selected or not, and with `task="pf"` names
+the `pf_status` of one without a converged power flow in its `ValueError`. Scenarios are held in
+`scenario_id` order. The arrays of the `cache_size` (default 64) most recent network states are
+kept.
 
 ## 4. Features and labels
 
@@ -133,18 +135,18 @@ Labels:
 
 | Field | Shape | Content |
 |---|---|---|
-| `g.v_pf_pu` | `(N, 2)` | the power flow's node voltages (re, im); `static.conductors.v_label_mask` marks the nodes to score (all but the ground-by-convention zone's) |
+| `g.v_pf_pu` | `(N, 2)` or None | the power flow's node voltages (re, im), None without a converged power flow (a class-C OPF label); `static.conductors.v_label_mask` marks the nodes to score (all but the ground-by-convention zone's) |
 | `g.opf.v_pu` | `(N, 2)` | the OPF's node voltages |
 | `g.opf.p_pu`, `g.opf.q_pu` | `(U,)` | the dispatch, injected (generation positive), of the controls `g.opf.unit_device`: PV, wind, storage, DG, in the stored order of `opf/opf_der` (a storage unit's `p` its set-point) |
 | `g.opf.p_avail_pu`, `s_rated_pu`, `q_max_pu`, `c1_pu`, `c2_pu` | `(U,)` | each control's bounds and costs (a generator's circle: `s_rated_pu · p_avail_pu / P^max`) |
 | `g.opf.cq_pu` | `(U,)` or None | the reactive tie-break, `q_tiebreak_pu / s_rated` scaled by `S_b²` (None without one) |
-| `g.opf.objective`, `source_p_pu`, `source_c1_pu`, `source_c2_pu` | scalar | the label's objective and the source's power and costs |
+| `g.opf.objective`, `source_p_pu`, `source_c1_pu`, `source_c2_pu`, `source_c1_export_pu`, `source_c2_export_pu` | scalar | the label's objective and the source's power and costs, of import and of export ([OPF labels](opf.md#export-price)) |
 | `g.opf.controls_hold` | bool or None | `opf_meta.controls_hold`: whether the controls would keep the scenario's taps and steps at the label's dispatch; None without controls |
 | `g.opf.zip_objective`, `source_power_at` | str | the label's `opf.zip_objective` and `opf.source_power_at` ([OPF labels](opf.md#the-problem)) |
 
 `opf_objective(g, v_pu, p_pu, q_pu)` gives the OPF's objective from per-unit values alone:
 `Σ c2 p² + c1 p` over the source (`source_power_pu(g, v_pu)`, at its terminal or its ideal
-voltages as `g.opf.source_power_at`) and the controls, plus `Σ cq q²`, minus with `loss_aware` the
+voltages as `g.opf.source_power_at`; its export at the export costs) and the controls, plus `Σ cq q²`, minus with `loss_aware` the
 source's `c1` times `zip_deviation_pu(g, v_pu)`, how much more the loads draw at `v_pu` than at
 their set-points. At the label it is `g.opf.objective` up to the stored float32 set-points and
 source voltage (below).
@@ -232,11 +234,12 @@ read of each table, not one per scenario.
 
 `HeteroData` carries the labels of §4:
 
-- `conductor`: `y` (`v_pf_pu`), `v_label_mask`, `base_v`, and `y_opf` with OPF targets;
+- `conductor`: `y` (`v_pf_pu`, NaN when it is None), `v_label_mask`, `base_v`, and `y_opf` with
+  OPF targets;
 - `device`, with OPF targets: `opf_mask` and the dispatch, bounds and costs, scattered per device,
   0 off the controls;
-- the graph: `scenario_id`, `s_base_va`, and with OPF targets `objective`, `source_p_pu`,
-  `source_c1_pu`, `source_c2_pu`.
+- the graph: `scenario_id`, `s_base_va`, `has_pf_label`, and with OPF targets `objective`,
+  `source_p_pu`, `source_c1_pu`, `source_c2_pu`, `source_c1_export_pu`, `source_c2_export_pu`.
 
 A prediction per device `(D,)` of one graph, gathered at `g.opf.unit_device`, goes back through
 `denormalize_opf_dispatch`.

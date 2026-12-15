@@ -321,13 +321,17 @@ def _check_parts(root: Path, manifest: Manifest) -> None:
 
 
 def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
-    """The states named in ``scenarios/scenario_meta`` that ``states/states`` does not hold;
+    """The states named in ``scenarios/scenario_meta`` or ``opf/opf_meta.opf_state_id`` (a
+    class-C OPF's) that ``states/states`` does not hold;
     without any, the states of ``states/states`` whose tap-dependent Yprims ``states/yprim_state``
     does not hold. The states are compared, not the parts: a run can stop with one table merged per
     variant and the other not. ``parts``: :func:`_part_keys`."""
     meta = read_table(root / "scenarios" / "scenario_meta", columns=["state_id"])
     stored = read_table_or_none(root / "states" / "states", columns=["state_id"])
     named = {str(s) for s in pc.unique(meta["state_id"]).drop_null().to_pylist()}
+    opf = read_table_or_none(root / "opf" / "opf_meta")
+    if opf is not None and "opf_state_id" in opf.column_names:  # schema 2.3.0
+        named.update(str(s) for s in pc.unique(opf["opf_state_id"]).drop_null().to_pylist())
     lost = named if stored is None else named.difference(stored["state_id"].to_pylist())
     if lost:
         return [f"states/states of state {s}" for s in sorted(lost)]
@@ -486,7 +490,9 @@ def _copy_variant(src: Path, dst: Path, i_src: int, i: int, k: int) -> None:
                 data = pq.read_table(path)
                 col = data.schema.get_field_index("scenario_id")
                 data = data.set_column(col, data.schema.field(col), pc.add(data.column(col), shift))
-                writer.write_part(table, key, data, schema.SCENARIO_TABLES[table])
+                full = schema.SCENARIO_TABLES[table]  # a dataset of an earlier schema: its columns
+                stored = pa.schema([f for f in full if f.name in data.column_names])
+                writer.write_part(table, key, data, stored)
             else:
                 target = dst / table / f"part-{key}.parquet"
                 target.parent.mkdir(parents=True, exist_ok=True)

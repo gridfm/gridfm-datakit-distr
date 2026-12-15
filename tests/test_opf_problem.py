@@ -499,19 +499,23 @@ def test_the_derivatives_given_to_ipopt_are_exact(
     AD of the NLP's own constraints and objective at a random point, quadratic costs of active
     and reactive power, a negative sequence and either source power included, to round-off of
     the matrix's largest entry (the source's ``c2 p^2`` reaches 5e9 here, one ulp 1e-6); the
-    Hessian is the upper triangle Ipopt expects."""
+    Hessian is the upper triangle Ipopt expects. Every block: transformer rows of both thermal
+    modes and the source's import and export apart."""
     write_circuit(tmp_path / "src", circuit)
     prepared = prepare_network(Network(id="t/d", source="src", master="master.dss"), root=tmp_path)
     source = read_source(prepared.ctx, prepared.model)
-    problem = OPFProblem(prepared.model, source, VMIN_PU, VMAX_PU, source_power_at=at)
-    if circuit is EVERY_BLOCK:
+    every = circuit is EVERY_BLOCK
+    problem = OPFProblem(prepared.model, source, VMIN_PU, VMAX_PU, source_power_at=at,
+                         trafo_thermal_mode="both" if every else "current",
+                         export_split=every)  # fmt: skip
+    if every:
         assert all((problem._nl_lim, problem._nt, problem._grounded.size))
         assert all((problem.pv_names, problem.dg_names, problem.bess_names))
     assert (problem._ne > 0) == ("Line.sw " in circuit["master.dss"])  # rows from I_e
     rng = np.random.default_rng(0)
     ng = problem._ng
     c1, c2, cq = rng.uniform(0, 1, 1 + ng), rng.uniform(0.1, 1, 1 + ng), rng.uniform(0.1, 1, ng)
-    par = problem.parameters(1.02, 0.02, 2.2, c1, c2, cq=cq)
+    par = problem.parameters(1.02, 0.02, 2.2, c1, c2, cq=cq, export=(0.3 * c1[0], 0.4))
     assert_exact_derivatives(problem, par, rng)
 
 

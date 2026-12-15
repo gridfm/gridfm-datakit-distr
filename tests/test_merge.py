@@ -353,6 +353,42 @@ def test_an_input_whose_states_were_not_merged(pf: dict[str, Path], tmp_path: Pa
 # ---------------------------------------------------------------------------------- OPF labels
 
 
+def as_schema_2_2_0(root: Path, out: Path) -> Path:
+    """A copy of ``root`` as schema 2.2.0 wrote it: no winding ratings, export costs or OPF
+    state."""
+    from gridfm_datakit_distr.io import schema
+
+    shutil.copytree(root, out)
+    drops = {
+        "variants/elements": schema.WINDING_COLUMNS,
+        "opf/opf_meta": schema.OPF_META_COLUMNS_2_3,
+    }
+    for table, columns in drops.items():
+        for part in sorted((out / table).rglob("*.parquet")):
+            pq.write_table(pq.read_table(part).drop_columns(list(columns)), part)
+    manifest = json.loads((out / MANIFEST).read_text(encoding="utf-8"))
+    manifest["schema_version"] = "2.2.0"
+    (out / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    return out
+
+
+def test_datasets_of_schema_2_2_0_merge_as_they_are(opf: dict[str, Path], tmp_path: Path) -> None:
+    """Two 2.2.0 datasets with OPF labels merge into a 2.2.0 dataset of their columns, which
+    reads with the 2.3.0 reader's fallbacks."""
+    lv = as_schema_2_2_0(opf["lv"], tmp_path / "lv")
+    dg = as_schema_2_2_0(opf["dg"], tmp_path / "dg")
+    out = tmp_path / "merged"
+    assert merge([lv, dg], out).schema_version == "2.2.0"
+    meta = pq.read_table(next((out / "opf" / "opf_meta").rglob("*.parquet")))
+    assert "opf_state_id" not in meta.column_names
+    reader = DatasetReader(out)
+    ids = reader.meta.column("scenario_id").to_pylist()
+    states = dict(zip(ids, reader.meta.column("state_id").to_pylist(), strict=True))
+    for o in reader.opf_scenarios(ids):
+        assert (o.source_c1_export, o.source_c2_export) == (o.source_c1, o.source_c2)
+        assert o.opf_state_id == states[o.scenario_id]
+
+
 def test_datasets_with_opf_labels(opf: dict[str, Path], tmp_path: Path) -> None:
     """With OPF labels (and DG): the OPF tables are moved with their scenarios, the manifest
     keeps each network's ``dg`` and ``opf_not_supported``, and the labels evaluate."""

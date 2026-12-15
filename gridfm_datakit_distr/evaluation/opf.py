@@ -12,9 +12,9 @@ or set on a stored scenario and solved on its tables without OpenDSS
   ground reference and across a delta or phase-to-phase unit), per unit of that voltage; with a
   neutral-to-earth cap (``networks.voltage_limits.v_nev_max_v``), a neutral's ``|V_n|`` above it,
   per unit of the neutral node's nominal line-to-neutral voltage;
-- transformers: the largest coil loading above 1
-  (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) of every enabled rated
-  transformer;
+- transformers: the largest loading above 1 of a coil or delta terminal of every enabled rated
+  transformer, in the dataset's ``networks.trafo_thermal_mode``
+  (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`);
 - lines: the largest conductor current above the ampacity, per unit of it
   (:func:`~gridfm_datakit_distr.opf.support.line_loading`), of every rated line and switch;
 - inverters: ``|p + jq|`` of a PV or wind unit above its rating, of a dispatchable generator
@@ -31,7 +31,8 @@ dispatch is feasible when the power flow converges, every load and generator mee
 (:func:`~gridfm_datakit_distr.engine.setpoints.setpoint_report`) and every excess is within
 the tolerance. Its objective is the OPF's (:meth:`OPFScenarioSpec.objective`), ``sum c2 p^2 + c1 p``
 over the source (the active power it delivers at the solved voltages, at its terminal or its ideal
-voltages, :func:`~gridfm_datakit_distr.model.source.source_active_power`) and the controls, plus
+voltages, :func:`~gridfm_datakit_distr.model.source.source_active_power`, export at its own price,
+:func:`~gridfm_datakit_distr.opf.support.source_cost`) and the controls, plus
 the reactive tie-break ``sum cq q^2`` and, with ``zip_objective`` ``loss_aware``, minus the
 source's ``c1`` times the ZIP loads' deviation from their set-points
 (:func:`~gridfm_datakit_distr.opf.support.zip_deviation_w`), compared with the label's: gaps are
@@ -62,12 +63,15 @@ from gridfm_datakit_distr.model.source import Source, SourcePowerAt, source_acti
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
     ObjectiveSettings,
+    TrafoThermalMode,
     ZIPObjective,
     is_opf_label,
     line_loading,
     rated_lines,
     rated_transformers,
     relative_excess,
+    source_cost,
+    thermal_mode_of,
     tiebreak,
     transformer_loading,
     voltage_excess,
@@ -189,6 +193,14 @@ class OPFScenarioSpec:
     source_power_at: SourcePowerAt = "terminal"
     """``opf.source_power_at``: where the source's power is read
     (:func:`~gridfm_datakit_distr.model.source.source_active_power`)."""
+    source_c1_export: float | None = None
+    """The source's ``c1`` of export (:func:`~gridfm_datakit_distr.opf.support.source_cost`);
+    None: :attr:`source_c1`, as a dataset made before export had its own price."""
+    source_c2_export: float | None = None
+    """Its ``c2`` of export; None: :attr:`source_c2` (the one quadratic of such a dataset)."""
+    trafo_thermal_mode: TrafoThermalMode = "current"
+    """``networks.trafo_thermal_mode``: what holds a transformer to its ratings
+    (:func:`~gridfm_datakit_distr.opf.support.thermal_mode_of`)."""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -204,14 +216,16 @@ class OPFScenarioSpec:
     def objective(
         self, p_source_w: float, p_w: FloatArray, q_var: FloatArray, zip_deviation_w: float = 0.0
     ) -> float:
-        """The OPF's objective: ``c2 p^2 + c1 p`` summed over the source and the controls
-        (``p_w``, ``q_var``: PV, wind, storage, then DG), plus ``sum cq q^2``, minus
-        ``source_c1`` times ``zip_deviation_w`` (W) with ``zip_objective`` ``loss_aware``."""
+        """The OPF's objective: ``c2 p^2 + c1 p`` summed over the source (its export at
+        :attr:`source_c1_export`, :attr:`source_c2_export`) and the controls (``p_w``,
+        ``q_var``: PV, wind, storage, then DG), plus ``sum cq q^2``, minus ``source_c1`` times
+        ``zip_deviation_w`` (W) with ``zip_objective`` ``loss_aware``."""
         q2 = 0.0 if self.der_cq is None else float(self.der_cq @ np.asarray(q_var) ** 2)
         zip_term = self.source_c1 * zip_deviation_w if self.zip_objective == "loss_aware" else 0.0
+        c1e = self.source_c1 if self.source_c1_export is None else self.source_c1_export
+        c2e = self.source_c2 if self.source_c2_export is None else self.source_c2_export
         return float(
-            self.source_c1 * p_source_w
-            + self.source_c2 * p_source_w**2
+            source_cost(p_source_w, self.source_c1, self.source_c2, c1e, c2e)
             + self.der_c1 @ p_w
             + self.der_c2 @ p_w**2
             + q2
@@ -236,7 +250,7 @@ class OPFScenarioSpec:
         scenario without a label, an unverified one included."""
         ids = [int(s) for s in scenario_ids]
         columns = ["scenario_id", "opf_status", "verified", "controls_hold", "source_c1",
-                   "source_c2", "objective"]  # fmt: skip
+                   "source_c2", "objective", "source_c1_export", "source_c2_export"]  # fmt: skip
         labels = {
             r["scenario_id"]: r for r in reader.rows("opf/opf_meta", ids, columns).to_pylist()
         }
@@ -257,6 +271,7 @@ class OPFScenarioSpec:
         limits = config["networks"]["voltage_limits"]
         v_nev = resolve_v_nev_max_v(limits.get("v_nev_max_v"))  # absent before it existed
         settings = ObjectiveSettings.from_config(config)
+        thermal = thermal_mode_of(config)
         kva_per_kw = (config.get("dg") or {}).get("inverter_kva_per_kw")
         loss_aware = settings.zip_objective == "loss_aware"
         loads = (rows_by_key(reader.rows("scenarios/loads", ids, ["scenario_id", "element_idx",
@@ -325,6 +340,9 @@ class OPFScenarioSpec:
                 load_names=tuple(elements[r["element_idx"]].name for r in load_rows),
                 load_p_w=_column(load_rows, "p_w"),
                 source_power_at=settings.source_power_at,
+                source_c1_export=label["source_c1_export"],  # null before schema 2.3.0
+                source_c2_export=label["source_c2_export"],
+                trafo_thermal_mode=thermal,
             )  # fmt: skip
         return out
 
@@ -503,7 +521,9 @@ def evaluate_opf_scenario(
     model_at_state: ElectricalModel | None = None,
     tol_pu: float = TOLERANCE_PU,
 ) -> OPFScenarioEvaluation:
-    """Evaluate ``predicted`` in a stored scenario (``DatasetReader.scenarios``) without OpenDSS:
+    """Evaluate ``predicted`` in a stored scenario (``DatasetReader.scenarios`` with
+    ``opf_state=True``: at the network state of its OPF, which a class-C scenario has apart)
+    without OpenDSS:
     the scenario's draws with the PV units, wind units and generators of ``spec`` at the
     dispatch (storage
     and loads as stored), solved by
@@ -512,7 +532,7 @@ def evaluate_opf_scenario(
     The fixed point keeps every generator and constant-power load at its power and a ZIP load
     at its ZIP power at the voltage reached, so ``setpoints_ok`` is True whenever it converges:
     OpenDSS's switch to constant impedance outside ``[vminpu, vmaxpu]`` has no
-    counterpart here. ``model_at_state`` is the model at the scenario's network state
+    counterpart here. ``model_at_state`` is the model at that network state
     (``DatasetReader.state_model``), required when the variant has tap-dependent elements;
     the variant's model by default. The source voltage is the scenario's, as stored (float32),
     which :meth:`OPFScenarioSpec.from_dataset` also reads. ``ValueError`` on dispatches of the
@@ -576,7 +596,8 @@ def _score(
         )  # fmt: skip
     bounds = vpn_bounds(model, spec.vmin_pu, spec.vmax_pu, spec.v_nev_max_v)
     voltage = voltage_excess(model, v, *bounds)
-    transformers = [transformer_loading(e, v) for e in rated_transformers(model)]
+    mode = spec.trafo_thermal_mode
+    transformers = [transformer_loading(e, v, mode) for e in rated_transformers(model)]
     transformer = max(max(transformers, default=0.0) - 1.0, 0.0)
     line = max(max((line_loading(e, v) for e in rated_lines(model)), default=0.0) - 1.0, 0.0)
     p_source = source_active_power(

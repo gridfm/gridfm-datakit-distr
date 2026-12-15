@@ -60,7 +60,8 @@ META_COLUMNS = (
 """The columns of ``scenarios/scenario_meta`` the reader needs."""
 OPF_META_COLUMNS = (
     "scenario_id", "opf_status", "opf_class", "verified", "controls_hold", "objective",
-    "source_p_w", "source_c1", "source_c2", "curtailment_w",
+    "source_p_w", "source_c1", "source_c2", "curtailment_w", "source_c1_export",
+    "source_c2_export", "opf_state_id",
 )  # fmt: skip
 """The columns of ``opf/opf_meta`` in :class:`OPFData`."""
 OPF_DER_COLUMNS = ("element_idx", "p_w", "q_var", "q_max_var", "c1", "c2")
@@ -139,6 +140,14 @@ class OPFData:
     source_c1: float
     source_c2: float
     curtailment_w: float | None
+    source_c1_export: float
+    """The source's ``c1`` of export (``opf_meta.source_c1_export``; ``source_c1`` in a dataset
+    made before it, schema 2.2.0 and earlier)."""
+    source_c2_export: float
+    """Its ``c2`` of export (``source_c2`` before schema 2.3.0)."""
+    opf_state_id: str | None
+    """The network state of the OPF: ``opf_meta.opf_state_id``, else the scenario's
+    (``scenario_meta.state_id``, as in a dataset made before schema 2.3.0)."""
     der_element_idx: NDArray[np.int64]
     """The units as stored: the PV units, the wind units, the storage units (active power at
     their set-points), then the dispatchable generators."""
@@ -405,20 +414,25 @@ class DatasetReader:
 
     def rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
-        them (``part_key`` of each id's network, variant and chunk)."""
+        them (``part_key`` of each id's network, variant and chunk). A nullable column of this
+        schema that a dataset of an earlier one lacks is read as nulls."""
         by_key: dict[str, list[int]] = {}
         for sid in ids:
             i, k, s = split_scenario_id(int(sid))
             by_key.setdefault(part_key(i, k, s // self.chunk_size), []).append(int(sid))
         pieces = []
+        full = schema.SCENARIO_TABLES[table]
         for key, mine in by_key.items():
             path = self.root / table / f"part-{key}.parquet"
             if path.exists():  # a chunk without rows of this table writes none
-                pieces.append(pq.read_table(path, filters=[("scenario_id", "in", mine)],
-                                            columns=columns))  # fmt: skip
+                stored = pq.read_schema(path).names
+                wanted = columns if columns is not None else full.names
+                piece = pq.read_table(path, filters=[("scenario_id", "in", mine)],
+                                      columns=[c for c in wanted if c in stored])  # fmt: skip
+                pieces.append(_with_nulls(piece, full, wanted))
         if pieces:
             return pa.concat_tables(pieces)
-        empty = schema.SCENARIO_TABLES[table].empty_table()
+        empty = full.empty_table()
         return empty if columns is None else empty.select(columns)
 
     def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
@@ -428,11 +442,19 @@ class DatasetReader:
         arrays: :meth:`opf_scenarios`."""
         return {name: self.rows(name, ids) for name in OPF_TABLES}
 
-    def scenarios(self, ids: Sequence[int]) -> Iterator[ScenarioData]:
-        """The scenarios ``ids`` (in that order)."""
+    def scenarios(self, ids: Sequence[int], *, opf_state: bool = False) -> Iterator[ScenarioData]:
+        """The scenarios ``ids`` (in that order); with ``opf_state``, each at the network state
+        of its OPF (:attr:`OPFData.opf_state_id`; a dataset with ``opf``), which a class-C
+        scenario without a state of its own has apart (:attr:`ScenarioData.state_id`,
+        :attr:`ScenarioData.y_state`)."""
         wanted = pc.is_in(self.meta["scenario_id"], pa.array([int(i) for i in ids], pa.int64()))
         meta = self.meta.filter(wanted).to_pydict()  # by column: no dict per row
         row = {sid: n for n, sid in enumerate(meta["scenario_id"])}
+        opf_states: dict[int, str] = {}
+        if opf_state:
+            found = self.rows("opf/opf_meta", ids, ["scenario_id", "opf_state_id"]).to_pydict()
+            opf_states = {sid: st for sid, st in zip(found["scenario_id"], found["opf_state_id"],
+                                                     strict=True) if st is not None}  # fmt: skip
         sids, idx, s = [], [], []
         for name, sign in (("scenarios/loads", 1.0), ("scenarios/der", -1.0)):
             t = self.rows(name, ids, ["scenario_id", "element_idx", "p_w", "q_var"])
@@ -451,7 +473,7 @@ class DatasetReader:
         for sid in (int(i) for i in ids):
             n = row[sid]  # KeyError: not a scenario of the dataset
             variant = self.variant(meta["variant_id"][n])
-            state = meta["state_id"][n]
+            state = opf_states.get(sid, meta["state_id"][n])
             yield ScenarioData(
                 scenario_id=sid,
                 variant=variant,
@@ -481,13 +503,23 @@ class DatasetReader:
         p, q, q_max, c1, c2 = (der[c].to_numpy()[order].astype(np.float64)
                                for c in OPF_DER_COLUMNS[1:])  # fmt: skip
         stored = _voltages(self.rows("opf/opf_node_results", ids, NODE_COLUMNS))
+        wanted = pc.is_in(self.meta["scenario_id"], pa.array(ids, pa.int64()))
+        found = self.meta.filter(wanted).select(["scenario_id", "state_id"]).to_pydict()
+        state = dict(zip(found["scenario_id"], found["state_id"], strict=True))
         for sid in ids:
             n = row[sid]
             label = is_opf_label(meta["opf_status"][n], meta["verified"][n])
             span = spans.get(sid, slice(0, 0)) if label else slice(0, 0)
+            fields = {c: meta[c][n] for c in OPF_META_COLUMNS[1:]}
+            # before schema 2.3.0: one quadratic for import and export, the scenario's state
+            for c in ("c1", "c2"):
+                if fields[f"source_{c}_export"] is None:
+                    fields[f"source_{c}_export"] = fields[f"source_{c}"]
+            if fields["opf_state_id"] is None:
+                fields["opf_state_id"] = state.get(sid)
             yield OPFData(
                 scenario_id=sid,
-                **{c: meta[c][n] for c in OPF_META_COLUMNS[1:]},
+                **fields,
                 der_element_idx=idx[span],
                 der_p_w=p[span],
                 der_q_var=q[span],
@@ -496,6 +528,18 @@ class DatasetReader:
                 der_c2=c2[span],
                 v=stored.get(sid) if label else None,
             )
+
+
+def _with_nulls(table: pa.Table, full: pa.Schema, columns: Sequence[str]) -> pa.Table:
+    """``table`` with each of ``columns`` it lacks added as nulls (a nullable column of ``full``,
+    the current schema, that an earlier one did not have), in the order of ``columns``."""
+    for c in columns:
+        if c not in table.column_names:
+            field = full.field(c)
+            if not field.nullable:
+                raise ValueError(f"column {c} missing from a stored table")
+            table = table.append_column(field, pa.nulls(table.num_rows, field.type))
+    return table.select(list(columns))
 
 
 def _part(root: Path, table: str, key: str) -> pa.Table:

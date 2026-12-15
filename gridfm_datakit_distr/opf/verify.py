@@ -6,8 +6,9 @@ controls off at the context's label tolerance, and the solution is checked: ever
 generator at its set point (:func:`setpoint_report`), node voltages equal to the OPF's within
 :data:`TOLERANCE_PU` of each node's base (in a zone whose voltage to ground is a numerical
 convention, the voltages relative to the zone's first node: its common mode is no label), the
-bounded voltages within the OPF's bounds up to :data:`TOLERANCE_PU`, every coil of every
-transformer the OPF bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`),
+bounded voltages within the OPF's bounds up to :data:`TOLERANCE_PU`, every coil and delta
+terminal of every transformer the OPF bounds, in its ``trafo_thermal_mode``
+(:func:`~gridfm_datakit_distr.opf.support.transformer_loading`),
 every conductor of every line and switch it bounds
 (:func:`~gridfm_datakit_distr.opf.support.line_loading`), every PV and wind unit within its
 inverter rating and every DG within its capability circle, and every DG and storage unit within
@@ -128,8 +129,11 @@ def verify(
     dv = voltage_gap(v, result.v, base_v, bounds.conventional)
     excess_max = voltage_excess(model, v, bounds.pairs, bounds.vpn_lo_v, bounds.vpn_hi_v)
     bounded = set(bounds.transformer_names)
+    mode = bounds.trafo_thermal_mode
     loading = {
-        e.name: transformer_loading(e, v) for e in rated_transformers(model) if e.name in bounded
+        e.name: transformer_loading(e, v, mode)
+        for e in rated_transformers(model)
+        if e.name in bounded
     }
     over = {name: x for name, x in loading.items() if not x <= 1.0 + TOLERANCE_PU}
     bounded_lines = set(bounds.line_names)

@@ -83,6 +83,33 @@ All notable changes to this project are documented in this file. The format is b
   `0 ≤ p ≤ a · P^max`, `|q| ≤ reactive_fraction · S` and `p² + q² ≤ S²`,
   `S = a · inverter_kva_per_kw · P^max`, so a generator can absorb reactive power; the
   verification, `inverter_excess` and `control_bound_excess` check the circle and `|q| ≤ q_max`.
+- Export price of the source: `opf.costs.export_price_ratio` (1.0; in 0 to 1, both presets) prices
+  the source's export at that fraction of its import price, a convex two-piece cost
+  `c2 p² + c1 p` for import and `c2_export p² + c1_export p` for export (`c1_export = ratio · c1`,
+  `c2_export = 0`), so that the source's `c2` no longer penalises export. Below 1, or with a `c2`,
+  the NLP splits the source's power into import and export (`OPFProblem(export_split=True)`,
+  `Costs.source_c1_export`, `source_c2_export`); at 1 with `c2 = 0` it is the NLP of before. The
+  NLP, `fixed_feasible` rows, `OPFScenarioSpec.objective`, `evaluate_opf_*` and the factor graph's
+  `opf_objective` (`OPFTargets.source_c1_export_pu`, `source_c2_export_pu`) share the cost
+  (`opf.support.source_cost`); stored in `opf_meta.source_c1_export`, `source_c2_export`
+  ([OPF labels](docs/manual/opf.md#export-price)).
+- Transformer ratings per winding: `variants/elements.winding_rating_va` (each winding's `kVA`)
+  and `winding_rating_a` (its rated coil current), and `networks.trafo_thermal_mode` (`current`,
+  the default; `power`; `both`): every coil of every winding within its rated current and each
+  terminal of a delta winding within √3 times it, or every coil within its winding's share of the
+  rating, in the OPF, its verification, `opf_class`, `n_rating_active`, the statistics,
+  `evaluate_pf_scenario` / `evaluate_opf_scenario` (`trafo_thermal_mode`) and the factor graph.
+  The coil currents, a delta's circulating zero sequence included, are those of OpenDSS's own
+  transformer model, fitted to the Yprim (`opf.support.thermal_rows`, `ThermalRows`,
+  `transformer_loading(element, v, mode)`; [OPF labels](docs/manual/opf.md#transformer-ratings)).
+- OPF labels of class C: a scenario whose power flow ended `off_setpoint` or `not_converged` is
+  solved from a flat start at its own network state, or at the state its controls reach with every
+  PV, wind and DG unit at zero (`VariantRunner.settle_no_der`), stored in `states/`; verified as
+  any other. `opf_meta.opf_state_id` records the state. `FactorGraphDataset(task="opf")`,
+  `evaluate_opf_scenario`, `evaluate_predictions(task="opf")` and `make_splits(task="opf")` read
+  the OPF at that state (`DatasetReader.scenarios(ids, opf_state=True)`); a class-C graph has
+  `v_pf_pu = None` (`TorchFactorGraphDataset`: `y` NaN, `has_pf_label` false)
+  ([OPF labels](docs/manual/opf.md#class-c)).
 
 ### Changed
 
@@ -164,6 +191,14 @@ All notable changes to this project are documented in this file. The format is b
   `OPFScenarioSpec.objective` takes the reactive dispatch and the ZIP deviation. The factor
   graph's OPF controls and `opf_objective` include storage and need `q_pu`.
   `model.source.source_active_power` takes `at` (`terminal` by default).
+- `opf_meta.opf_status` `no_pf_label` is now only a scenario whose power flow raised or failed
+  before its draws; `no_free_variable` covers class C as class B.
+- The transformer loading of the OPF, its class, the statistics and the PF evaluation
+  (`opf.support.transformer_loading`, which replaces `coils`) checks every winding against its
+  own rating. In `power` mode, the mode of a dataset made before `trafo_thermal_mode`, a
+  Dyn transformer's delta coils, with the zero sequence that circulates in them, and every
+  winding of a three-winding or split-phase transformer are now held as well; such a dataset's
+  classes and statistics can differ from the ones it was made with.
 
 ### Fixed
 
@@ -254,6 +289,30 @@ the number of conductors, a delta's branch from a neutral or ground turned round
 - The development builds after release 2.2.0 carry the version 2.3.0.devN. A dataset of schema
   2.2.0 written by an earlier build has the generator version 2.2.0 and lacks those rows: it is
   not resumed (another version), and `--overwrite` generates it again.
+
+### Migration from schema 2.2.0 to 2.3.0
+
+`SCHEMA_VERSION` is 2.3.0, an additive change: `variants/elements` gains the nullable list columns
+`winding_rating_va` and `winding_rating_a` (float32; a transformer's ratings per winding, null for
+every other element), and `opf/opf_meta` the nullable columns `source_c1_export`,
+`source_c2_export` (float64) and `opf_state_id` (string). Every other table is unchanged.
+
+- `DatasetReader` reads 2.0.0, 2.1.0 and 2.2.0 datasets. The missing columns read as null and
+  fall back to their earlier meaning: each winding of a rated transformer at `rating_va`, with the
+  rated coil current that gives at its nominal coil voltage (none for a three-phase transformer
+  whose Yprim is a state's, tap-dependent: `power` mode alone); the source's export at
+  `source_c1`, `source_c2` (`OPFData.source_c1_export`, `source_c2_export`); each OPF at its
+  scenario's `state_id` (`OPFData.opf_state_id`). A manifest without
+  `networks.trafo_thermal_mode` reads as `power` (`opf.support.thermal_mode_of`).
+- `OPFProblem` takes `trafo_thermal_mode` (`current` by default; `power` is the earlier bound,
+  extended to every winding) and `export_split`; `build_bounds` takes `trafo_thermal_mode`;
+  `OPFScenarioSpec` gains `source_c1_export`, `source_c2_export` and `trafo_thermal_mode`;
+  `FactorGraph.v_pf_pu` is `FloatArray | None`. `Element` gains `winding_rating_va` and
+  `winding_rating_a`, keyword fields that default to None.
+- A dataset begun with schema 2.2.0 does not resume. Only datasets of the same schema merge; a
+  merge of 2.2.0 datasets keeps their tables and schema version.
+- The golden files are under `integrationtests/golden/2.3.0/`, equal to the 2.2.0 files but for
+  `schema_version`.
 
 ## [2.2.0] - 2026-12-11
 

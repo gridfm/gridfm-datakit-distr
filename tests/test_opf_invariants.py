@@ -59,7 +59,7 @@ def violation(labeller: OPFLabeller, o: ScenarioOutcome, row: OPFRow) -> float:
     """The largest violation of the NLP's bounds and rows at ``o``'s power flow (per unit)."""
     assert o.v is not None
     assert row.costs is not None
-    problem = labeller._problem(str(o.state_id))
+    problem = labeller._problem(str(o.state_id), row.costs.export_split)
     n_pv, n_dg = len(labeller.units), len(labeller.dg_units)
     p_avail = o.pv_p_avail_w if o.pv_p_avail_w is not None else np.zeros(n_pv)
     start = PowerFlowStart(

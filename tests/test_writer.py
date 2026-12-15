@@ -90,11 +90,15 @@ def test_the_docs_state_the_schema_version() -> None:
 
 def test_units_store_their_phases_and_connection() -> None:
     """``variants/elements`` ends with OpenDSS's ``Phases`` and ``Conn`` of a load or generator,
-    nullable (other elements, earlier schemas)."""
+    then a transformer's ratings per winding, all nullable (other elements, earlier schemas)."""
     elements = schema.ELEMENTS
-    assert elements.names[-2:] == list(schema.CONNECTION_COLUMNS) == ["n_phases", "is_delta"]
+    assert elements.names[-4:-2] == list(schema.CONNECTION_COLUMNS) == ["n_phases", "is_delta"]
     for name, kind in zip(schema.CONNECTION_COLUMNS, (pa.int8(), pa.bool_()), strict=True):
         assert elements.field(name).type == kind
+        assert elements.field(name).nullable
+    assert elements.names[-2:] == list(schema.WINDING_COLUMNS)
+    for name in schema.WINDING_COLUMNS:
+        assert elements.field(name).type.value_type == pa.float32()
         assert elements.field(name).nullable
 
 

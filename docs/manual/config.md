@@ -116,6 +116,7 @@ it is normalised ([Networks](networks.md)).
 |---|---|---|---|
 | `networks.include` | list of strings (each of at least 1 character), at least 1 item | required | Catalog or custom network ids or `fnmatch` patterns (`*` also matches `/`), each matching a network; `<pattern>@<representation>` loads that representation. Sorted by id, they number the networks (`network_idx`) ([Networks](networks.md#selecting-networks)). |
 | `networks.neutral_representation` | one of `explicit`, `kron` | `explicit` | `kron`: the `kron` representation where a network has one; `explicit`: each network's default model. An `@representation` in `include` wins. |
+| `networks.trafo_thermal_mode` | one of `current`, `power`, `both` | `current` | What holds a rated transformer to its ratings in the OPF, its verification, the classes and the statistics: `current`, every coil of every winding within its rated current (`kVA / (phases · coil kV)`) and every terminal of a delta winding within √3 times it; `power`, every coil's `phases · |V| |I|` within the winding's kVA; `both` ([OPF labels](opf.md#the-problem)). A dataset made without it reads as `power`. |
 | `networks.s_base_va` | `auto` or a number > 0 (VA) | `auto` | Power base (VA) of every network (`catalog/networks.s_base_va`, `export-posseq`). `auto`: per network, its largest source-zone transformer, else its total nominal load, else 1 MVA. |
 | `networks.load_vminpu` | number > 0 and < 1 | `0.6` | Lower end of the voltage window (pu of rated) within which every load and DER unit is constant P, Q; outside it OpenDSS makes it an impedance and the scenario is `off_setpoint`. |
 | `networks.load_vmaxpu` | number > 1 | `1.5` | Upper end of that window. |
@@ -414,6 +415,7 @@ small quadratic tie-break on each unit's output per unit of its rating
 |---|---|---|---|
 | `opf.costs.p_tiebreak_pu` | number ≥ 0 | `0.0001` | `c2 = p_tiebreak_pu / s_rated` per W² of each PV unit, wind unit and dispatchable generator (`s_rated`: `scenarios/der.s_rated_va`): a strictly convex cost in its active power, the marginal cost at the rating `2 p_tiebreak_pu`; 0: none. |
 | `opf.costs.q_tiebreak_pu` | number ≥ 0 | `1e-05` | `q_tiebreak_pu / s_rated` per var² on the reactive power of each PV unit, wind unit, storage unit and dispatchable generator; 0: none. |
+| `opf.costs.export_price_ratio` | number ≥ 0 and ≤ 1 | `1.0` | The source's price of export over its price of import: power the source takes back from the network costs `-export_price_ratio · source_c1` per W, and the source's `c2` applies to import alone; 1 with `c2 = 0`: export counts as negative import ([OPF labels](opf.md#the-problem)). |
 
 #### `opf.costs` with `preset: sampled`
 
@@ -431,6 +433,7 @@ leaves the others unchanged).
 | `opf.costs.dg_c2` | value spec, ≥ 0 | `0.0` | Generator, per W². |
 | `opf.costs.wind_c1` | value spec, ≥ 0 | `{distribution: uniform, low: 0.0, high: 1.0}` | Wind unit, per W (as `pv_c1`). |
 | `opf.costs.wind_c2` | value spec, ≥ 0 | `0.0` | Wind unit, per W². |
+| `opf.costs.export_price_ratio` | number ≥ 0 and ≤ 1 | `1.0` | The source's price of export over its price of import: power the source takes back from the network costs `-export_price_ratio · source_c1` per W, and the source's `c2` applies to import alone; 1 with `c2 = 0`: export counts as negative import ([OPF labels](opf.md#the-problem)). |
 
 ## `settings`
 

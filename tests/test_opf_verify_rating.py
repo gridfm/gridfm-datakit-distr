@@ -26,7 +26,14 @@ def test_a_dispatch_over_a_transformer_rating_is_not_verified(tmp_path: Path) ->
     (xfm,) = [e for e in model.elements if e.name == "Transformer.t"]
     assert transformer_loading(xfm, result.v) == pytest.approx(1.0, rel=1e-6)
     assert verify(case.prepared.ctx, model, case.problem.bounds, result).verified
-    lower = dataclasses.replace(xfm, rating_va=0.95 * 250e3)
+    assert xfm.winding_rating_va is not None
+    assert xfm.winding_rating_a is not None
+    lower = dataclasses.replace(
+        xfm,
+        rating_va=0.95 * 250e3,
+        winding_rating_va=tuple(0.95 * x for x in xfm.winding_rating_va),
+        winding_rating_a=tuple(0.95 * x for x in xfm.winding_rating_a),
+    )
     elements = [lower if e is xfm else e for e in model.elements]
     derated = dataclasses.replace(model, elements=elements)
     check = verify(case.prepared.ctx, derated, case.problem.bounds, result)

@@ -313,8 +313,9 @@ def test_the_transformer_loading_is_the_opfs(tmp_path: Path) -> None:
         sid = first["scenario_id"]
         v = np.array([complex(r["v_re"], r["v_im"]) for r in nodes if r["scenario_id"] == sid])
         s = module.NetworkStats("t")
-        module._loadings(s, layout, v[None, :], plan.currents(v)[None, :])
         model, _ = m.states.at_state(first["state_id"])
+        xf = module._transformer_loadings(model, v[None, :], "current")
+        module._loadings(s, layout, plan.currents(v)[None, :], xf)
         expected = [
             transformer_loading(e, v)
             for e in model.elements
@@ -349,13 +350,15 @@ def test_the_statistics_read_a_delta_transformer_on_its_coils(tmp_path: Path) ->
         element_class=np.array([e.element_class for e in model.elements]),
         rating_a=np.array([e.rating_a or np.nan for e in model.elements]),
     )
-    stats = module.NetworkStats("t/dd")
     layout = module._rows(m, plan, model)  # type: ignore[arg-type]
-    module._loadings(stats, layout, v[None, :], plan.currents(v)[None, :])
     (dd,) = [e for e in model.elements if e.element_class == "transformer"]
-    assert stats.histograms["transformer_loading"].maximum == pytest.approx(
-        transformer_loading(dd, v)
-    )
+    for mode in ("current", "power", "both"):
+        stats = module.NetworkStats("t/dd")
+        xf = module._transformer_loadings(model, v[None, :], mode)
+        module._loadings(stats, layout, plan.currents(v)[None, :], xf)
+        assert stats.histograms["transformer_loading"].maximum == pytest.approx(
+            transformer_loading(dd, v, mode)
+        )
 
 
 # ---------------------------------------------------------------------- OPF summary

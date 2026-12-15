@@ -232,14 +232,15 @@ def test_ieee123_switch_rows_hold_without_a_rounding_floor(
             assert o.v is not None
             assert o.pv_p_avail_w is not None
             assert o.pv_q_max_var is not None
-            problem = labeller._problem(str(o.state_id))
+            costs = labeller.costs_of(o.scenario_id)
+            problem = labeller._problem(str(o.state_id), costs.export_split)
             assert len(problem._switches) == 8
             spy = _Spy(problem._solver)
             problem._solver = spy  # type: ignore[assignment]
             result = problem.solve(
                 source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
                 pv_p_avail_w=o.pv_p_avail_w, pv_s_rated_va=labeller.s_rated_va,
-                costs=labeller.costs_of(o.scenario_id), pv_q_max_var=o.pv_q_max_var,
+                costs=costs, pv_q_max_var=o.pv_q_max_var,
             )  # fmt: skip
             problem._solver = spy.solver
             assert result.solved, (s, result.status)

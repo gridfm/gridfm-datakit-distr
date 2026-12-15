@@ -49,7 +49,12 @@ from gridfm_datakit_distr.evaluation.opf import (
 )
 from gridfm_datakit_distr.evaluation.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
-from gridfm_datakit_distr.opf.support import TOLERANCE_PU, opf_label_mask
+from gridfm_datakit_distr.opf.support import (
+    TOLERANCE_PU,
+    TrafoThermalMode,
+    opf_label_mask,
+    thermal_mode_of,
+)
 
 Task = Literal["pf", "opf"]
 IntArray = NDArray[np.int64]
@@ -153,7 +158,9 @@ def evaluate_predictions(
     metrics: PFMetrics | OPFMetrics
     if task == "pf":
         metrics = aggregate_pf(
-            e for b in _batches(chosen) for e in _pf(reader, b, read(b), vmin, vmax)
+            e
+            for b in _batches(chosen)
+            for e in _pf(reader, b, read(b), vmin, vmax, thermal_mode_of(reader.manifest.config))
         )
     else:
         metrics = aggregate_opf(
@@ -269,7 +276,12 @@ def _check_keys(sid: int, found: IntArray, expected: IntArray, name: str) -> Non
 
 
 def _pf(
-    reader: DatasetReader, batch: list[int], rows: _Rows, vmin: float, vmax: float
+    reader: DatasetReader,
+    batch: list[int],
+    rows: _Rows,
+    vmin: float,
+    vmax: float,
+    mode: TrafoThermalMode,
 ) -> Iterator[PFScenarioEvaluation]:
     for sc in reader.scenarios(batch):
         assert sc.v is not None  # labelled
@@ -277,7 +289,7 @@ def _pf(
         _check_keys(sc.scenario_id, rows.key[span], np.arange(sc.v.size), "node_idx")
         v = rows.x[span] + 1j * rows.y[span]  # sorted, complete: node order
         model = reader.state_model(sc)
-        yield evaluate_pf_scenario(sc, v, vmin, vmax, model_at_state=model)
+        yield evaluate_pf_scenario(sc, v, vmin, vmax, model_at_state=model, trafo_thermal_mode=mode)
 
 
 def _opf(
@@ -285,7 +297,7 @@ def _opf(
 ) -> list[OPFScenarioEvaluation]:
     specs = OPFScenarioSpec.from_dataset(reader, batch)
     out = []
-    for sc in reader.scenarios(batch):
+    for sc in reader.scenarios(batch, opf_state=True):  # the state of its OPF
         spec, model = specs[sc.scenario_id], reader.state_model(sc)
         idx = {e.name: e.idx for e in model.elements}
         expected = np.array([idx[name] for name in spec.names], dtype=np.int64)

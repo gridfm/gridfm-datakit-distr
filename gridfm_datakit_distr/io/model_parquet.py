@@ -23,6 +23,7 @@ import pyarrow.compute as pc
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.electrical import (
+    GROUND,
     ZIP,
     ComplexMatrix,
     ElectricalModel,
@@ -81,9 +82,19 @@ def _elements_table(model: ElectricalModel) -> pa.Table:
             **{c: [z[k] for z in zips] for k, c in enumerate(schema.ZIP_COLUMNS)},
             "n_phases": [e.n_phases for e in els],
             "is_delta": [e.is_delta for e in els],
+            "winding_rating_va": [_listed(e.winding_rating_va) for e in els],
+            "winding_rating_a": [_listed(e.winding_rating_a) for e in els],
         },
         schema=schema.ELEMENTS,
     )
+
+
+def _listed(values: tuple[float, ...] | None) -> list[float] | None:
+    return None if values is None else list(values)
+
+
+def _tuple(values: list[float] | None) -> tuple[float, ...] | None:
+    return None if values is None else tuple(values)
 
 
 def _terminals_table(model: ElectricalModel) -> pa.Table:
@@ -189,7 +200,9 @@ def from_tables(
     holds the variant-level tables (:func:`variant_level_tables`) and optionally
     ``states/yprim_state``; other tables are ignored. ``variants/elements`` of an earlier schema
     reads without what it lacks (:func:`with_earlier_columns`): 2.0.0 at constant power, before
-    2.2.0 without the units' phases and connection."""
+    2.2.0 without the units' phases and connection, before 2.3.0 without the windings'
+    ratings."""
+    legacy = schema.WINDING_COLUMNS[0] not in tables[ELEMENTS].column_names  # before 2.3.0
     tables = {**tables, ELEMENTS: with_earlier_columns(tables[ELEMENTS])}
     for name in (NODES, ELEMENTS, TERMINALS, YPRIM):
         schema.check_schema(tables[name], schema.TABLES[name], name)
@@ -254,10 +267,14 @@ def from_tables(
             zip=None if r["zip_zp"] is None else ZIP(*(r[c] for c in schema.ZIP_COLUMNS)),
             n_phases=r["n_phases"],
             is_delta=r["is_delta"],
+            winding_rating_va=_tuple(r["winding_rating_va"]),
+            winding_rating_a=_tuple(r["winding_rating_a"]),
         )
         for r in rows
     ]
     network_id, _ = split_variant_id(variant_id)
+    if legacy:
+        elements = [_with_winding_ratings(e, nodes) for e in elements]
     base = ElectricalModel(
         network_id=network_id, variant_id=variant_id, nodes=nodes, elements=elements
     )
@@ -269,18 +286,60 @@ def from_tables(
     return with_state_yprims(base, state, state_id)
 
 
+_ANGLE = {"a": 0.0, "b": -2 * np.pi / 3, "c": 2 * np.pi / 3, "s1": 0.0, "s2": np.pi}
+"""Nominal phase angle of a conductor (a neutral's voltage is 0)."""
+
+
+def _with_winding_ratings(e: Element, nodes: list[Node]) -> Element:
+    """A rated transformer of a schema before 2.3.0 (no winding ratings) with ``rating_va`` on
+    every winding and the rated coil current that gives at its nominal coil voltage: the
+    nominal phasors' difference across its first coil (a three-phase delta's from its first to
+    its second conductor, read from its Yprim; any other winding's from its first conductor to
+    its last). A three-phase one without a Yprim in the variant (tap-dependent: its Yprim is a
+    state's) gets no rated current, its windings' connection unknown: ``trafo_thermal_mode``
+    ``power`` alone, the mode of such a dataset. Every other element as it is."""
+    if e.element_class != "transformer" or e.winding_rating_va is not None or not e.rating_va:
+        return e
+    c, y = e.n_conductors, e.yprim
+    if c == 4 and y is None:
+        return replace(e, winding_rating_va=(e.rating_va,) * e.n_terminals)
+
+    def phasor(node: int) -> complex:
+        if node == GROUND or nodes[node].conductor not in _ANGLE:
+            return 0j
+        n = nodes[node]
+        return complex(n.nominal_v_ln * np.exp(1j * _ANGLE[n.conductor]))
+
+    amps = []
+    for t, terminal in enumerate(e.terminals):
+        last = t * c + c - 1
+        delta = c == 4 and y is not None and not (y[last].any() or y[:, last].any())
+        v_coil = abs(phasor(terminal[0]) - phasor(terminal[1 if delta else c - 1]))
+        amps.append(float(np.float32(e.rating_va / ((c - 1) * v_coil))) if v_coil > 0 else 0.0)
+    return replace(e, winding_rating_va=(e.rating_va,) * e.n_terminals,
+                   winding_rating_a=tuple(amps))  # fmt: skip
+
+
 def with_earlier_columns(
     elements: pa.Table,
-    groups: tuple[tuple[str, ...], ...] = (schema.ZIP_COLUMNS, schema.CONNECTION_COLUMNS),
+    groups: tuple[tuple[str, ...], ...] = (
+        schema.ZIP_COLUMNS,
+        schema.CONNECTION_COLUMNS,
+        schema.WINDING_COLUMNS,
+    ),
 ) -> pa.Table:
     """``variants/elements`` with each group of columns a schema added, null, where it has none
     of the group: the ZIP columns (schema 2.0.0: constant power), the connection columns (before
-    2.2.0: the branches follow the nodes). A group in part stays so, for the schema check."""
+    2.2.0: the branches follow the nodes), the winding ratings (before 2.3.0: every winding has
+    ``rating_va``). A group in part stays so, for the schema check."""
     for group in groups:
         if not any(c in elements.column_names for c in group):
             for c in group:
                 field = schema.ELEMENTS.field(c)
                 elements = elements.append_column(field, pa.nulls(elements.num_rows, field.type))
+    names = schema.ELEMENTS.names
+    if elements.column_names != names and sorted(elements.column_names) == sorted(names):
+        elements = elements.select(names)  # a group added before a later one
     return elements
 
 

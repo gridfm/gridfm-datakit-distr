@@ -37,11 +37,12 @@ a split empty: check `split_counts`.
 
 `task="pf"` (the default) keeps the scenarios with a converged power flow, `task="opf"` those
 with an OPF label (`opf/opf_meta.opf_status` `Solve_Succeeded` or `fixed_feasible`, and
-`verified`: an unverified dispatch is no label), and `only_labelled=False` keeps every scenario.
-With `task="opf"`, `require_controls_hold=True` also leaves out the scenarios whose
-`opf_meta.controls_hold` is False (the controls would move the taps or steps at the label's
-dispatch) and keeps those without controls (null). The filters remove scenarios but never move one
-to another split, so the OPF splits are the PF splits restricted to the OPF labels.
+`verified`: an unverified dispatch is no label; class C included, [OPF labels](opf.md#class-c)),
+and `only_labelled=False` keeps every scenario. With `task="opf"`, `require_controls_hold=True`
+also leaves out the scenarios whose `opf_meta.controls_hold` is False (the controls would move the
+taps or steps at the label's dispatch) and keeps those without controls (null). The filters remove
+scenarios but never move one to another split, so the OPF splits are the PF splits restricted to
+the OPF labels.
 
 ```python
 from pathlib import Path
@@ -112,7 +113,8 @@ those of the dataset statistics (`stats/stats.json`):
   without neutral in any zone without a ground reference (also IEEE 37's, which line capacitance
   ties to ground), and the phase-to-phase branches of delta and split-phase loads and generators
   ([OPF labels](opf.md#the-problem)); `thermal`:
-  a rated transformer above its rating (largest coil loading) or a phase conductor of a line or
+  a rated transformer above its ratings (largest loading, as the dataset's
+  `networks.trafo_thermal_mode`: [OPF labels](opf.md#transformer-ratings)) or a phase conductor of a line or
   switch with a declared ampacity above it; `neutral`: a neutral conductor of such a line above its
   ampacity; `any`: one of them. Currents are `Yprim · V`. `thermal` and `neutral` count only in the
   scenarios of networks where something is rated. A non-finite predicted voltage, or the loading
@@ -154,12 +156,14 @@ their outputs. `OPFScenarioSpec` holds what the scenario's OPF needs, all of it 
 dataset: the units' names, available power, rating and reactive limit (`scenarios/der`,
 `opf/opf_der.q_max_var`; a generator's available capacity `a · P^max` is the bound of its `p`, and
 `dg.inverter_kva_per_kw` times it the radius of its capability circle; a storage unit's set-point
-and inverter rating), the costs (`opf/opf_meta.source_c1`, `source_c2`, `opf/opf_der.c1`, `c2`, and
+and inverter rating), the costs (`opf/opf_meta.source_c1`, `source_c2`, `source_c1_export`,
+`source_c2_export`, `opf/opf_der.c1`, `c2`, and
 the reactive tie-break `cq` from the manifest's `opf.costs.q_tiebreak_pu` and
 `scenarios/der.s_rated_va`), the objective's settings (`opf.zip_objective`, with the loads'
 set-points of `scenarios/loads` for `loss_aware`, and `opf.source_power_at`), the source voltage
 (`scenario_meta`), the voltage bounds, and the label's objective and dispatch
-(`opf/opf_meta.objective`, `opf/opf_der.p_w`, `q_var`). Its optional `s_base_va` is the power
+(`opf/opf_meta.objective`, `opf/opf_der.p_w`, `q_var`), and the dataset's
+`networks.trafo_thermal_mode`. Its optional `s_base_va` is the power
 base of the label's NLP: the power of ten at or below a tenth of the customers' total nominal
 `|S|`, at least 1 kVA (`opf.problem.power_base`, [OPF labels](opf.md)).
 
@@ -188,7 +192,9 @@ unrounded value a stiff source delivers about 1 W more or less (up to 50 W behin
 `DatasetReader.opf_scenarios(ids)` reads the labels themselves, one `OPFData` per scenario of
 `ids` in that order, labelled or not: the fields of `opf/opf_meta` (`opf_status`, `opf_class`,
 `verified`, `controls_hold`, `objective`, `source_p_w`, `source_c1`, `source_c2`,
-`curtailment_w`), the dispatch of the units as arrays in stored order (the PV units, the wind
+`source_c1_export`, `source_c2_export`, `opf_state_id`, `curtailment_w`; the export costs and
+the state fall back to `source_c1`, `source_c2` and the scenario's `state_id` in a dataset before
+schema 2.3.0), the dispatch of the units as arrays in stored order (the PV units, the wind
 units, the storage units, then the generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
 the OPF's node voltages `v` (complex, V, in node order). Without a label (unverified included,
 also where a dataset of an earlier version stored its dispatch) the arrays are empty and `v` is
@@ -201,8 +207,9 @@ v_opf = labels[test_opf[0]].v  # the OPF's node voltages, as ScenarioData.v hold
 ```
 
 `evaluate_opf_scenario` scores a dispatch without OpenDSS. It sets the dispatch on a stored
-scenario (`DatasetReader.scenarios`; loads and storage as stored), solves the power flow on the
-admittance of the scenario's network state with the stored source, as the closed loop does
+scenario (`DatasetReader.scenarios(ids, opf_state=True)`, at the OPF's network state
+`opf_meta.opf_state_id`, a class-C scenario's included; loads and storage as stored), solves the
+power flow on the admittance of that network state with the stored source, as the closed loop does
 (`validate.closed_loop.fixed_point`), and measures the solution as `evaluate_opf_dispatch` does.
 The fixed point holds every generator and constant-power load at its power and a ZIP load at its
 ZIP power at the voltages reached, so `setpoints_ok` is true whenever it converges: OpenDSS's
@@ -215,7 +222,7 @@ from gridfm_datakit_distr.evaluation import OPFScenarioSpec, aggregate_opf, eval
 
 specs = OPFScenarioSpec.from_dataset(reader, test_opf)
 evaluations = []
-for sc in reader.scenarios(test_opf):
+for sc in reader.scenarios(test_opf, opf_state=True):
     spec = specs[sc.scenario_id]
     predicted = predict_dispatch(sc, spec)  # your model: an OPFDispatch, in the spec's unit order
     model = reader.state_model(sc)
@@ -231,7 +238,7 @@ Per scenario (`OPFScenarioEvaluation`):
   (`|V_p - V_n|` beyond its bounds, per unit of the pair's nominal voltage, over the pairs the
   OPF bounds; with the dataset's `v_nev_max_v`, also each capped neutral's `|V_n|` above the cap,
   per unit of the neutral's nominal line-to-neutral voltage: `OPFScenarioSpec.v_nev_max_v`, None for none), transformers
-  (largest coil loading above 1), lines and switches with a declared ampacity (largest conductor
+  (largest loading above 1, as `OPFScenarioSpec.trafo_thermal_mode`), lines and switches with a declared ampacity (largest conductor
   current above it, per unit of it), inverters (`|p + jq|` above the rating of a PV or wind unit,
   above the capability circle of a generator, per unit of it), and control bounds
   (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV or wind unit per unit of its rating;
@@ -244,7 +251,7 @@ Per scenario (`OPFScenarioEvaluation`):
   transformer and line excesses are NaN when the power flow does not converge;
 - the objective of the label's OPF, `Σ c2 p² + c1 p` over the source (the active power it
   delivers at the solved voltages, at its terminal or its ideal voltages as the label's
-  `opf.source_power_at`) and the controls, plus `Σ cq q²`, minus with `loss_aware` the source's
+  `opf.source_power_at`; its export at `source_c1_export`, `source_c2_export`) and the controls, plus `Σ cq q²`, minus with `loss_aware` the source's
   `c1` times the ZIP loads' deviation from their set-points at the solved voltages
   ([OPF labels](opf.md#the-problem)), and its signed gap to the label's objective
   (negative when the prediction is cheaper), absolute and relative

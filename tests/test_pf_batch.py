@@ -184,6 +184,30 @@ def test_a_state_whose_controls_fail_is_not_registered(
     assert o.origin == "static_settle"
 
 
+def test_settling_without_der_holds_the_draws_with_the_units_at_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``settle_no_der`` reuses a scenario's draws with every placed unit at 0 kW and registers
+    the state its controls reach; where they do not settle, the initial state."""
+    cfg = config(scenarios={"controls": {"tap_jitter_steps": 0}}, pv={"penetration": 1.0})
+    r = runner(tmp_path, CONTROLLED, cfg)
+    s, o = next((s, o) for s in range(10) if (o := r.run(s)).pv_p_w is not None
+                and o.pv_p_w.sum() > 0)  # fmt: skip
+    assert o.pf_status == "converged"
+    assert r.der_generators
+    state, model = r.settle_no_der(s, o)
+    assert state.state_id in r.registry
+    assert model.variant_id == r.variant_id
+    api = r.ctx.api
+    for name in r.der_generators:
+        api.Generators.Name(name.split(".", 1)[1])
+        assert api.Generators.kW() == 0.0
+    other = dataclasses.replace(r.initial_state, taps=(), origin="static_settle")
+    monkeypatch.setattr(r, "_controls", lambda s, draws: (other, SolveStatus(False, 7), "no"))
+    fallback, _ = r.settle_no_der(s, o)
+    assert fallback is r.initial_state
+
+
 def test_each_scenario_records_its_own_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

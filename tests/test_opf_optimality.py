@@ -26,7 +26,7 @@ from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.problem import SOLVED, Costs, OPFProblem, OPFResult, economic
-from gridfm_datakit_distr.opf.support import line_loading, transformer_loading
+from gridfm_datakit_distr.opf.support import line_loading, source_cost, transformer_loading
 from gridfm_datakit_distr.solve.pf_batch import (
     NEG_SEQUENCE_SOURCE,
     add_negative_sequence_source,
@@ -76,7 +76,8 @@ def make_case(root: Path, circuit: dict[str, str], **inputs: Any) -> Case:
     write_circuit(root / "src", circuit)
     prepared = prepare_network(Network(id="t/opt", source="src", master="master.dss"), root=root)
     source = read_source(prepared.ctx, prepared.model)
-    problem = OPFProblem(prepared.model, source, 0.94, 1.10)
+    export_split = inputs["costs"].export_split
+    problem = OPFProblem(prepared.model, source, 0.94, 1.10, export_split=export_split)
     u2, angle = float(inputs.get("u2", 0.0)), inputs.get("angle")
     if u2:  # the engine holds the negative sequence as a current source
         ctx = prepared.ctx
@@ -125,9 +126,10 @@ def objective(case: Case, p: np.ndarray, q: np.ndarray, *, strict: bool = True) 
     if strict and not inside:
         return None
     p_src = source_active_power(case.source, v, 1.0, case.u2, case.angle)
-    p_k = np.r_[p_src, p]
-    cq = 0.0 if case.costs.cq is None else float(case.costs.cq @ q**2)
-    return float(case.costs.c1 @ p_k + case.costs.c2 @ p_k**2) + cq
+    c = case.costs
+    cq = 0.0 if c.cq is None else float(c.cq @ q**2)
+    f_src = source_cost(p_src, c.c1[0], c.c2[0], c.c1_export, c.source_c2_export)
+    return float(f_src + c.c1[1:] @ p + c.c2[1:] @ p**2) + cq
 
 
 def steps(case: Case, p: np.ndarray, q: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:

@@ -127,6 +127,14 @@ class Element:
     (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`)."""
     is_delta: bool | None = None
     """A load's or generator's OpenDSS ``Conn``, delta or wye; None where ``n_phases`` is."""
+    winding_rating_va: tuple[float, ...] | None = None
+    """A transformer's rating per winding (VA), in terminal order (OpenDSS ``kVA`` of each
+    ``Wdg``); stored as float32. None for every other element, and where it is not known (files
+    before schema 2.3.0): every winding then has :attr:`rating_va`, winding 1's."""
+    winding_rating_a: tuple[float, ...] | None = None
+    """A transformer's rated coil current per winding (A): its rating over the phases times the
+    rated coil voltage (OpenDSS ``kV``, over √3 for a wye of two or three phases); stored as
+    float32. None where :attr:`winding_rating_va` is."""
 
     def __post_init__(self) -> None:
         if not self.terminals or not self.terminals[0]:
@@ -147,6 +155,10 @@ class Element:
             # OpenDSS: a phase more for the star point, or to close a delta of one or two phases
             if n < 1 or n_conductors != (n if self.is_delta and n >= 3 else n + 1):
                 raise ValueError(f"{self.name}: {n} phases {conn} on {n_conductors} conductors")
+        for ratings in (self.winding_rating_va, self.winding_rating_a):
+            if ratings is not None and len(ratings) != len(self.terminals):
+                raise ValueError(f"{self.name}: {len(ratings)} winding ratings for "
+                                 f"{len(self.terminals)} terminals")  # fmt: skip
         if self.yprim is not None:
             n = self.n_positions
             if self.yprim.shape != (n, n) or self.yprim.dtype != np.complex128:

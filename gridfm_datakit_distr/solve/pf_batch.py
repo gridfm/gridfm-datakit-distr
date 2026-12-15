@@ -513,6 +513,32 @@ class VariantRunner:
         except Exception as exc:  # recorded, never dropped
             return self._outcome(s, draws, start, "error", None, 0, error=exc, tripped=tripped)
 
+    def settle_no_der(self, s: int, o: ScenarioOutcome) -> tuple[NetworkState, ElectricalModel]:
+        """The state scenario ``s`` (outcome ``o``, whose draws it reuses) reaches with every PV,
+        wind and DG unit at ``p = q = 0``, and the model at it: loads, storage set-points and the
+        source as drawn, the controls settled as :meth:`run` settles them, the initial state
+        where they do not settle. The context is left solved at that state, controls frozen,
+        holding those set-points, and the state is registered (:meth:`new_states`): the state of
+        the OPF of a class-C scenario that reached none (``opf_meta.opf_state_id``)."""
+        pv = wind = None
+        if o.pv_p_avail_w is not None:
+            zero = np.zeros_like(o.pv_p_avail_w)
+            pv = PVDraw(o.pv_p_avail_w, zero, zero)
+        if o.wind_p_avail_w is not None:
+            zero = np.zeros_like(o.wind_p_avail_w)
+            wind = WindDraw(o.wind_p_avail_w, zero, zero)
+        dg = None if o.dg_p_w is None else np.zeros_like(o.dg_p_w)
+        draws = _Draws(o.load_p_w, o.load_q_var, pv, o.profile_time_s, o.source_v_pu, o.bess_p_w,
+                       dg, o.dg_p_avail_w, o.source_u2, o.source_u2_angle_rad, wind)  # fmt: skip
+        self._set(draws)
+        state, status, _ = self._controls(s, draws)
+        if status is not None and not status.converged:
+            state = self.initial_state
+            apply_state(self.ctx, state)
+            self._set(draws)
+        self._solve()  # the state's Yprims (model_at_state), converged or not
+        return state, self._at_state(state)
+
     # ------------------------------------------------------------------ steps
 
     def _set(self, draws: _Draws) -> None:

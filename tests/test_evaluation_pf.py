@@ -23,7 +23,7 @@ from gridfm_datakit_distr.evaluation import (
 )
 from gridfm_datakit_distr.evaluation import metrics as metrics_module
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, VariantTables
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, phase_neutral_pairs
 from gridfm_datakit_distr.opf.support import transformer_loading
 from gridfm_datakit_distr.solve.executor import generate
@@ -228,11 +228,21 @@ def test_inputs_are_checked(dataset: Path) -> None:
 def rated(
     model: ElectricalModel, amps: dict[str, float] | None = None, va: dict[str, float] | None = None
 ) -> ElectricalModel:
-    """``model`` with these ratings only (A of lines and switches, VA of transformers)."""
+    """``model`` with these ratings only (A of lines and switches, VA of transformers: its
+    windings' ratings scaled with it)."""
     amps, va = amps or {}, va or {}
+
+    def scaled(e: Element, x: tuple[float, ...] | None) -> tuple[float, ...] | None:
+        if x is None or e.name not in va or not e.rating_va:
+            return None
+        return tuple(r * va[e.name] / e.rating_va for r in x)
+
     elements = [
-        replace(e, rating_a=amps.get(e.name), rating_va=va.get(e.name)) for e in model.elements
-    ]
+        replace(e, rating_a=amps.get(e.name), rating_va=va.get(e.name),
+                winding_rating_va=scaled(e, e.winding_rating_va),
+                winding_rating_a=scaled(e, e.winding_rating_a))
+        for e in model.elements
+    ]  # fmt: skip
     return ElectricalModel(model.network_id, model.variant_id, model.nodes, elements)
 
 
@@ -287,9 +297,9 @@ def test_transformer_overloads_are_counted(dataset: Path) -> None:
     base = state_model(dataset, sc)
     t = next(e for e in base.elements if e.name == "Transformer.t")
     assert t.rating_va == 400e3
-    loading = transformer_loading(t, sc.v)
-    model = rated(base, va={"Transformer.t": 400e3 * loading / 0.5})  # 0.5 at the label
-    evaluations = four_cases(dataset, sc, 2.0 * sc.v, model)  # 2.0 at twice the voltages
+    loading = transformer_loading(t, sc.v)  # coil currents: linear in the voltages
+    model = rated(base, va={"Transformer.t": 400e3 * loading / 0.6})  # 0.6 at the label
+    evaluations = four_cases(dataset, sc, 2.0 * sc.v, model)  # 1.2 at twice the voltages
     check_counts(evaluations, "thermal")
     check_counts(evaluations, "any")
     assert all(e.predicted["neutral"] is None for e in evaluations)

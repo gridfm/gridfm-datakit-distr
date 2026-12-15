@@ -1,15 +1,18 @@
 """The OPF's objective and the controls it gained (needs the ``opf`` extra): the quadratic
-tie-break, the ZIP loads' objective, the dispatchable generators' capability circle, the storage
-units' reactive power and the source's power at its terminal; each as the NLP, the stored
-labels, ``OPFScenarioSpec`` and the factor graph see it."""
+tie-break, the source's export price, the ZIP loads' objective, the dispatchable generators'
+capability circle, the storage units' reactive power and the source's power at its terminal;
+each as the NLP, the stored labels, ``OPFScenarioSpec`` and the factor graph see it."""
 
 from __future__ import annotations
 
+import json
+import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
 pytest.importorskip("casadi")
@@ -18,6 +21,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario
 from gridfm_datakit_distr.evaluation.opf import control_bound_excess, inverter_excess
 from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, source_active_power
@@ -35,6 +39,7 @@ from gridfm_datakit_distr.opf.support import (
     LABEL_STATUSES,
     NO_FREE_VARIABLE,
     SOLVED,
+    source_cost,
     tiebreak,
     zip_deviation_w,
 )
@@ -157,6 +162,77 @@ def test_the_tiebreak_splits_co_located_units_uniquely(tmp_path: Path) -> None:
 
 
 # ------------------------------------------------------------------- the ZIP objective
+
+
+# ------------------------------------------------------------------------ the export price
+
+# A 3 kW generator on h1's node; the PV units at 6 kW each against 5 kW of load: they alone export.
+EXPORT = add(
+    OPF_FEEDER["master.dss"],
+    "New Generator.dg_h1 bus1=b1.1.4 phases=1 kV=0.23 kW=3 kvar=0 model=1 vminpu=0.6 vmaxpu=1.5",
+)
+
+
+def solve_export(f: Feeder, costs: Costs) -> OPFResult:
+    """Wide voltage bounds: only the units' limits bind."""
+    problem = OPFProblem(f.model, f.source, 0.5, 1.5, export_split=costs.export_split)
+    assert problem.pv_names == ("Generator.pv_h2", "Generator.pv_h3")
+    assert problem.dg_names == ("Generator.dg_h1",)
+    result = problem.solve(
+        source_v_pu=1.0, **f.loads(), pv_p_avail_w=[6e3] * 2, pv_s_rated_va=[6.6e3] * 2,
+        pv_q_max_var=[0.44 * 6.6e3] * 2, costs=costs, dg_p_max_w=[3e3],
+        dg_s_rated_va=[3.3e3], dg_q_max_var=[0.44 * 3.3e3],
+    )  # fmt: skip
+    assert result.status == SOLVED
+    return result
+
+
+def test_an_export_price_below_the_generators_cost_stops_their_export(tmp_path: Path) -> None:
+    """Export at the import price (ratio 1): the generator (0.1 per W) runs at its capacity and
+    the source exports. At 0.05 of it, below the generator's cost, the generator stops while the
+    PV units (0 per W) still export at their available power; the objective is the two-piece
+    cost at the solution (import and export never both above 0)."""
+    f = feeder(tmp_path, EXPORT)
+    linear = economic(2, 1)
+    assert not linear.export_split  # the NLP of before
+    r1 = solve_export(f, linear)
+    assert r1.dg_p_w[0] == pytest.approx(3e3, rel=1e-6)
+    np.testing.assert_allclose(r1.pv_p_w, 6e3, rtol=1e-6)
+    cheap = replace(linear, source_c1_export=0.05)
+    assert cheap.export_split
+    r = solve_export(f, cheap)
+    assert r.dg_p_w[0] < 1e-3 * 3e3
+    np.testing.assert_allclose(r.pv_p_w, 6e3, rtol=1e-6)
+    assert r.source_p_w < -5e3
+    expected = source_cost(r.source_p_w, 1.0, 0.0, 0.05, 0.0) + 0.1 * r.dg_p_w[0]
+    assert r.objective == pytest.approx(float(expected), rel=1e-6)
+
+
+def test_the_source_c2_does_not_penalise_export(tmp_path: Path) -> None:
+    """A source ``c2`` of 1e-4 per W²: one quadratic for import and export would cap the export
+    at ``c1 / (2 c2)`` = 5 kW, curtailing the PV units; the two-piece cost puts ``c2`` on import
+    alone, so every unit runs at its capacity and the source exports more."""
+    f = feeder(tmp_path, EXPORT)
+    costs = replace(economic(2, 1), c2=np.array([1e-4, 0.0, 0.0, 0.0]))
+    assert costs.export_split
+    r = solve_export(f, costs)
+    np.testing.assert_allclose(r.pv_p_w, 6e3, rtol=1e-6)
+    assert r.dg_p_w[0] == pytest.approx(3e3, rel=1e-6)
+    assert r.source_p_w < -5.5e3
+    assert r.objective == pytest.approx(r.source_p_w + 0.1 * r.dg_p_w[0], rel=1e-6)
+
+
+def test_the_export_costs_are_checked() -> None:
+    """The cost is convex: an export price within [0, the import price], a ``c2`` of export at
+    least 0; a problem refuses costs of the other form."""
+    with pytest.raises(ValueError, match="source_c1_export"):
+        replace(economic(1), source_c1_export=1.5)
+    with pytest.raises(ValueError, match="source_c1_export"):
+        replace(economic(1), source_c1_export=-0.1)
+    with pytest.raises(ValueError, match="source_c2_export"):
+        replace(economic(1), source_c2_export=-1e-6)
+    assert source_cost(-2.0, 1.0, 3.0, 0.5, 0.25) == pytest.approx(-0.5 * 2 + 0.25 * 4)
+    assert source_cost(2.0, 1.0, 3.0, 0.5, 0.25) == pytest.approx(2 + 3 * 4)
 
 
 def test_import_cost_lowers_the_voltages_and_loss_aware_does_not(tmp_path: Path) -> None:
@@ -305,13 +381,24 @@ def per_unit(g: FactorGraph, v: np.ndarray) -> np.ndarray:
     return np.stack([u.real, u.imag], axis=-1)
 
 
-@pytest.fixture(scope="module", params=["import_cost", "loss_aware"])
+@pytest.fixture(
+    scope="module", params=["import_cost", "loss_aware", "export_price", "sampled_export"]
+)
 def parity(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Labelled:
     mode = request.param
     extra = {"loads": {"zip": {}}} if mode == "loss_aware" else {}
+    opf: dict[str, Any] = {"zip_objective": mode}
+    if mode == "export_price":  # export at 0.3 of the import price, above the DG's 0.1
+        opf = {"costs": {"preset": "economic", "export_price_ratio": 0.3}}
+    if mode == "sampled_export":  # a source c2 on import alone, export at half the price
+        c2 = {"distribution": "uniform", "low": 1e-6, "high": 1e-5}
+        opf = {"costs": {"preset": "sampled", "source_c2": c2, "export_price_ratio": 0.5}}
     root = tmp_path_factory.mktemp(f"parity_{mode}")
-    data = labelled(root, dg_catalog(root), config(opf={"zip_objective": mode}, **extra))
+    data = labelled(root, dg_catalog(root), config(opf=opf, **extra))
     assert len(data.solved()) >= 4
+    if mode in ("export_price", "sampled_export"):  # both pieces of the source's cost are met
+        p = [data.rows[s][0].result.source_p_w for s in data.solved()]
+        assert min(p) < 0 < max(p), p
     return data
 
 
@@ -364,6 +451,48 @@ def test_the_objective_is_the_same_in_the_nlp_the_spec_and_the_factor_graph(
         np.testing.assert_allclose(r.pv_p_w[twins[0]], r.pv_p_w[twins[1]], rtol=1e-6, atol=1e-3)
         np.testing.assert_allclose(r.pv_q_var[twins[0]], r.pv_q_var[twins[1]], rtol=1e-6,
                                    atol=1e-3)  # fmt: skip
+
+
+def test_a_dataset_before_2_3_0_prices_export_at_the_import_price(
+    parity: Labelled, tmp_path: Path
+) -> None:
+    """Without the export costs and the OPF's state (schema 2.2.0), the spec and the factor
+    graph take ``source_c1``, ``source_c2`` and the scenario's state: one quadratic for import
+    and export, the stored objective wherever the source imports, and where it exports the
+    stored objective plus ``(c1 - c1_export) p + (c2 - c2_export) p²``."""
+    copy = tmp_path / "legacy"
+    shutil.copytree(parity.out, copy)
+    for part in sorted((copy / "opf" / "opf_meta").rglob("*.parquet")):
+        pq.write_table(pq.read_table(part).drop_columns(list(schema.OPF_META_COLUMNS_2_3)), part)
+    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    manifest["schema_version"] = "2.2.0"
+    (copy / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    reader = DatasetReader(copy)
+    ids = parity.solved()
+    specs = OPFScenarioSpec.from_dataset(reader, ids)
+    for g in FactorGraphDataset(copy, task="opf", scenario_ids=ids):
+        row, o, source, model = parity.rows[g.scenario_id]
+        r, spec = row.result, specs[g.scenario_id]
+        assert g.opf is not None
+        assert g.opf.state_id == o.state_id
+        assert spec.source_c1_export is None
+        p, q = dispatch(r)
+        p_src = source_active_power(source, r.v, o.source_v_pu, o.source_u2,
+                                    o.source_u2_angle_rad, at=spec.source_power_at)  # fmt: skip
+        dev = 0.0
+        if spec.zip_objective == "loss_aware":
+            dev = zip_deviation_w(model, r.v, spec.load_names, o.load_p_w)
+        f = spec.objective(p_src, p, q, dev)
+        c = row.costs
+        assert (spec.source_c1, spec.source_c2) == (c.c1[0], c.c2[0])
+        expected = r.objective
+        if p_src < 0:
+            expected += (c.c1[0] - c.c1_export) * p_src + (c.c2[0] - c.source_c2_export) * p_src**2
+        assert f == pytest.approx(expected, rel=1e-9, abs=1e-6)
+        if spec.zip_objective != "loss_aware":
+            s_base = g.static.s_base_va
+            graph_f = opf_objective(g, per_unit(g, r.v), p / s_base, q / s_base)
+            assert graph_f == pytest.approx(f, rel=PARITY_REL, abs=1e-9)
 
 
 # ----------------------------------------------------------- generators: circle, symmetric q
