@@ -515,6 +515,118 @@ def test_volt_var_on_an_open_delta_pv_unit_replays(tmp_path: Path) -> None:
         assert d.max_dpq < 1e-5
 
 
+OWN_GENERATORS = """\
+New Generator.pv_native bus1=load.1.2.3 phases=3 kV=0.4 kW=3 kvar=1.5 kVA=5 model=1
+New Generator.d2 bus1=load.1.2 phases=2 conn=delta kV=0.4 kW=2 kvar=-0.5 model=1 vminpu=0.5
+New Generator.off bus1=load.1.2.3 phases=3 kV=0.4 kW=5 kvar=1 enabled=no
+"""
+"""A network's own generators: a wye named like a placed PV unit (``kVA`` set), an open delta
+whose branch to ground has 0.58 of its rated voltage (its own window; ``kVA`` OpenDSS's
+default, 1.2 kW) and a disabled one."""
+OWN_ROWS = {
+    "Generator.d2": ("generator", 2000.0, -500.0, 2000.0, 2400.0, None),
+    "Generator.pv_native": ("generator", 3000.0, 1500.0, 3000.0, 5000.0, None),
+}
+"""Their ``scenarios/der`` rows, after the placed units: type, ``p_w``, ``q_var``,
+``p_avail_w``, ``s_rated_va``, ``tripped``."""
+
+
+def der_rows(out: Path) -> dict[int, list[tuple[str, tuple[Any, ...]]]]:
+    """Per scenario, in stored order: each ``scenarios/der`` row's element name and values."""
+    reader = DatasetReader(out)
+    variant = dict(zip(reader.meta["scenario_id"].to_pylist(),
+                       reader.meta["variant_id"].to_pylist(), strict=True))  # fmt: skip
+    found: dict[int, list[tuple[str, tuple[Any, ...]]]] = {}
+    for r in read_table(out / "scenarios/der").to_pylist():
+        name = reader.variant(variant[r["scenario_id"]]).model.elements[r["element_idx"]].name
+        values = ("der_type", "p_w", "q_var", "p_avail_w", "s_rated_va", "tripped")
+        found.setdefault(r["scenario_id"], []).append((name, tuple(r[c] for c in values)))
+    return found
+
+
+@pytest.mark.parametrize("penetration", [0.0, 1.0])
+def test_a_networks_own_generators_replay_at_their_setpoints(
+    tmp_path: Path, penetration: float
+) -> None:
+    """The enabled generators of the network's own files, whatever their names, are stored in
+    ``scenarios/der`` after the placed units (``der_type`` ``generator``, OpenDSS's ``kW``,
+    ``kvar`` and ``kVA``), with or without placed units: the stored voltages replay and the factor
+    graph meets KCL. The placed units keep their rows, and the network stays outside the OPF."""
+    from gridfm_datakit_distr.io.manifest import Manifest
+    from gridfm_datakit_distr.validate.closed_loop import closed_loop
+    from gridfm_datakit_distr.views.factor_graph import DEVICE_KINDS, FactorGraphDataset
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    twin = write_circuit(tmp_path / "twin", TWO_BUS)
+    master.write_text(master.read_text() + OWN_GENERATORS)
+    found = {}
+    for name, circuit in (("own", master), ("twin", twin)):
+        raw = data({"id": "own/a", "master": str(circuit)})
+        raw["pv"] = {"penetration": penetration}
+        raw["opf"] = {}
+        generate(validate_config(raw), tmp_path / "out" / name)
+        found[name] = der_rows(tmp_path / "out" / name)
+    out = tmp_path / "out" / "own"
+    reader = DatasetReader(out)
+    ids = reader.meta["scenario_id"].to_pylist()
+    assert set(reader.meta["pf_status"].to_pylist()) == {"converged"}
+    for sid in ids:  # the placed units as without the generators, then these
+        placed = found["twin"].get(sid, [])
+        assert bool(placed) == bool(penetration)
+        assert found["own"][sid] == [*placed, *OWN_ROWS.items()]
+    assert all(closed_loop(sc).max_dv_pu < 1e-6 for sc in reader.scenarios(ids))
+    graph_devices(out)  # KCL, in batches and alone
+    for g in FactorGraphDataset(out):
+        dev, s_base = g.static.devices, g.static.s_base_va
+        own = {dev.names[d]: d for d, k in enumerate(dev.kind) if DEVICE_KINDS[k] == "generator"}
+        assert set(own) == set(OWN_ROWS)
+        for name, (_, p, q, *_) in OWN_ROWS.items():  # injected: drawn negative
+            assert -s_base * complex(g.p0_pu[own[name]], g.q0_pu[own[name]]) == pytest.approx(
+                complex(p, q)
+            )
+    reason = Manifest.load(out).networks[0]["opf_not_supported"]
+    assert "generator not placed by the variant" in reason
+    assert "Generator.pv_native" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Edit Load.ld phases=2 conn=wye bus1=load.0.1.2 kV=0.69282",  # ground in a phase's place
+        "New Generator.g bus1=load.1.1.2 phases=2 conn=delta kV=0.4 kW=1",  # a branch a to a
+    ],
+)
+def test_generate_refuses_a_unit_the_dataset_cannot_store(tmp_path: Path, command: str) -> None:
+    """A load or generator whose branches the dataset cannot store stops ``generate`` and
+    ``--dry-run`` with its network, name and connection, before anything is written: a new
+    dataset gets nothing, not even a manifest, so the corrected config (another config hash)
+    then generates there without ``--overwrite``; an earlier one stays as it was under
+    ``--overwrite``."""
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["networks"]["load_vminpu"] = 0.5
+    path = tmp_path / "config.yaml"
+    path.write_text(json.dumps(raw))
+    args = ["generate", str(path), "--cache", str(tmp_path)]
+    result = CliRunner().invoke(app, [*args, "--data-dir", str(tmp_path / "data")])
+    assert result.exit_code == 0, result.output
+    before = listing(tmp_path / "data")
+    raw["networks"]["custom"][0]["extra_commands"] = [command]
+    path.write_text(json.dumps(raw))
+    for data_dir, extra in (("data", ["--dry-run"]), ("data", ["--overwrite"]), ("new", [])):
+        result = CliRunner().invoke(app, [*args, "--data-dir", str(tmp_path / data_dir), *extra])
+        assert result.exit_code == 1, result.output
+        assert "error: own/a: " in result.output
+        assert ") has a branch the dataset cannot store" in result.output
+    assert listing(tmp_path / "data") == before
+    assert not (tmp_path / "new" / "own" / "manifest.json").exists()
+    raw["networks"]["custom"][0]["extra_commands"] = []  # corrected
+    path.write_text(json.dumps(raw))
+    result = CliRunner().invoke(app, [*args, "--data-dir", str(tmp_path / "new")])
+    assert result.exit_code == 0, result.output
+    assert listing(tmp_path / "data") == before
+
+
 def test_changed_local_profiles_are_read_again(tmp_path: Path) -> None:
     master = write_circuit(tmp_path / "circuit", PROFILED)
     raw = data({"id": "own/a", "master": str(master)})

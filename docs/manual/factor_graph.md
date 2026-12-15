@@ -149,9 +149,9 @@ largest are left out, because a relative error there is round-off. The check rai
 for a non-finite residual or gross current at any node, including those below the cutoff.
 The stored labels satisfy it to the precision of the stored set-points, with a backward error
 at most 2.5e-8 on IEEE 13, a CSIRO
-feeder, IEEE 123 and IEEE 8500. A generator of the network's own files (kind `generator`) has no
-row in `scenarios/der` and is read at zero power, so a scenario with one in service does not
-satisfy it. The residual can serve as a physics loss, or as a check of a
+feeder, IEEE 123 and IEEE 8500. None of the catalog networks has generators of its own; a custom
+network's own generator (kind `generator`) is read at its row in `scenarios/der`, so it enters
+the check like the variant's units. The residual can serve as a physics loss, or as a check of a
 prediction before it is scored.
 
 ```python

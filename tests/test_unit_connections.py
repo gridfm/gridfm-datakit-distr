@@ -231,3 +231,34 @@ def test_protection_reads_a_delta_on_its_branches_alone() -> None:
     assert unit_branches(model, delta) == unit_branches(model, wye) == [(0, 3), (1, 3)]
     assert protection_pairs(model, delta) == [(0, 3), (1, 3)]
     assert protection_pairs(model, wye) == [(0, 3), (1, 3), (0, 1)]
+
+
+def test_generate_refuses_the_units_the_dataset_cannot_store() -> None:
+    """The reader's criterion, before a dataset is written: an enabled unit with a wye's phase on a
+    neutral or ground, a branch between two of them or from a node to itself is refused with its
+    connection; a delta closed or joined by them, a wye whose star is a phase and a disabled unit
+    pass."""
+    from gridfm_datakit_distr.solve.executor import GenerationError, check_units
+
+    nodes = [Node(i, "b", c, f"b.{i + 1}", 0.23) for i, c in enumerate("abcn")]
+
+    def model(terminal: list[int], n: int, delta: bool, enabled: bool = True) -> ElectricalModel:
+        unit = Element(0, "Load.x", "load", False, [terminal], enabled=enabled, n_phases=n,
+                       is_delta=delta)  # fmt: skip
+        return ElectricalModel("t", "t/v0000", nodes, [unit])
+
+    refused = [
+        ([GROUND, 0, 1], 2, False, "phases=2 conn=wye bus1=b.0.1.2"),
+        ([3, GROUND], 1, True, "phases=1 conn=delta bus1=b.4.0"),
+        ([0, 0, 1], 2, True, "phases=2 conn=delta bus1=b.1.1.2"),
+    ]
+    for terminal, n, delta, facts in refused:
+        with pytest.raises(GenerationError, match=rf"^t/x: Load\.x \({facts}\) has a branch"):
+            check_units("t/x", model(terminal, n, delta))
+        check_units("t/x", model(terminal, n, delta, enabled=False))
+    for terminal, n, delta in (
+        ([0, GROUND, 1], 2, True),
+        ([3, 0, 1], 3, True),
+        ([0, 1, 2], 2, False),
+    ):
+        check_units("t/x", model(terminal, n, delta))

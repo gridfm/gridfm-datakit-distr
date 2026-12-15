@@ -107,13 +107,16 @@ def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> 
     tripped: list[bool | None] = []
     for o in drawn:
         p, q = der_setpoints(o.pv_p_w, o.pv_q_var, o.bess_p_w, o.dg_p_w, o.wind_p_w, o.wind_q_var)
+        if o.native_p_w is not None and o.native_q_var is not None:  # then the network's own
+            p = o.native_p_w if p is None else np.r_[p, o.native_p_w]
+            q = o.native_q_var if q is None else np.r_[q, o.native_q_var]
         if p is None or q is None:
             continue
-        # storage: its p; DG: its available capacity
-        avail = (o.pv_p_avail_w, o.wind_p_avail_w, o.bess_p_w, o.dg_p_avail_w)
+        # storage: its p; DG: its available capacity; the network's own generators: their p
+        avail = (o.pv_p_avail_w, o.wind_p_avail_w, o.bess_p_w, o.dg_p_avail_w, o.native_p_w)
         p_avail = [a for a in avail if a is not None]
         der.append((o.scenario_id, p, q, np.concatenate(p_avail)))
-        flags: list[bool | None] = [None] * der_idx.size  # null: wind, storage, DG, no pv.trip
+        flags: list[bool | None] = [None] * der_idx.size  # null but PV units with pv.trip
         if o.pv_tripped is not None:  # per PV unit, the first DER generators
             assert o.pv_tripped.size == layout.n_pv
             flags[: layout.n_pv] = o.pv_tripped.tolist()

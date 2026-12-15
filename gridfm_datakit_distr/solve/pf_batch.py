@@ -213,12 +213,14 @@ class ChunkLayout:
     load_idx: NDArray[np.int32]
     """Element index of each load, in :attr:`VariantRunner.load_elements` order."""
     der_idx: NDArray[np.int32]
-    """Element index of each DER generator, in :attr:`VariantRunner.der_generators` order."""
+    """Element index of each DER generator, in :attr:`VariantRunner.der_generators` order, then
+    of each of :attr:`VariantRunner.native_generators`."""
     der_type: tuple[str, ...]
-    """``pv``, ``wind``, ``bess`` or ``dg`` per DER generator."""
+    """``pv``, ``wind``, ``bess`` or ``dg`` per DER generator, then ``generator`` per generator
+    of the network's own (:attr:`VariantRunner.native_generators`)."""
     rated: NDArray[np.float64]
     """Rating per DER generator: PV's and wind's apparent power (VA), storage's and DG's active
-    power (W)."""
+    power (W), a network's own generator's OpenDSS ``kVA`` (VA)."""
     n_pv: int
     """PV units: the first ``n_pv`` DER generators."""
 
@@ -277,6 +279,11 @@ class ScenarioOutcome:
     pv_q_max_var: NDArray[np.float64] | None = None
     wind_q_max_var: NDArray[np.float64] | None = None
     """Reactive bounds (var) at the drawn availability, before any control or curtailment."""
+    native_p_w: NDArray[np.float64] | None = None
+    """The network's own generators (:attr:`VariantRunner.native_generators`): OpenDSS's ``kW``
+    and ``kvar`` after the scenario's last solve, the setpoints the setpoint check holds them to
+    (W, var; generation positive); None without such generators."""
+    native_q_var: NDArray[np.float64] | None = None
 
 
 class VariantRunner:
@@ -331,16 +338,40 @@ class VariantRunner:
         self.der_generators = tuple(names)
         """The DER generators: PV units, wind units, storage units, then DG (the rows of
         ``scenarios/der``)."""
+        placed = {g.lower() for g in names}
+        self.native_generators = tuple(
+            sorted(
+                e.name
+                for e in self.model.elements
+                if e.element_class == "generator" and e.enabled and e.name.lower() not in placed
+            )
+        )
+        """The network's own enabled generators (every enabled generator the variant did not
+        place), in name order: never set here, stored after the DER generators."""
+        api = self.ctx.api
+        generators = api.Generators.AllNames()  # read once: the natives' and the DER's indices
+        self._native_idx = engine_indices(generators, self.native_generators)
+        """Their engine indices (1-based)."""
+        native_rated = []
+        for j in self._native_idx:
+            api.Generators.Idx(j)
+            native_rated.append(1e3 * float(api.Generators.kVARated()))
         index = {e.name: e.idx for e in self.model.elements}
         kinds = (("pv", units), ("wind", wind), ("bess", bess), ("dg", dg))
         self.layout = ChunkLayout(
             load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
-            der_idx=np.array([index[g] for g in self.der_generators], dtype=np.int32),
-            der_type=tuple(kind for kind, placed in kinds for _ in placed),
+            der_idx=np.array(
+                [index[g] for g in (*self.der_generators, *self.native_generators)], dtype=np.int32
+            ),
+            der_type=(
+                *(kind for kind, placed in kinds for _ in placed),
+                *("generator" for _ in self.native_generators),
+            ),
             rated=np.r_[
                 [u.s_rated_va for u in units],
                 [u.s_rated_va for u in wind],
                 [1e3 * u.kw for u in (*bess, *dg)],
+                native_rated,
             ],
             n_pv=len(units),
         )
@@ -364,7 +395,7 @@ class VariantRunner:
         if not self._settles:
             self.ctx.command("Set ControlMode=OFF")
         self._load_idx = engine_indices(self.ctx.api.Loads.AllNames(), self.load_elements)
-        self._der_idx = engine_indices(self.ctx.api.Generators.AllNames(), self.der_generators)
+        self._der_idx = engine_indices(generators, self.der_generators)
         """Engine indices (1-based) of the customers' loads and the DER generators."""
         self._states: BoundedCache[str, ElectricalModel] = BoundedCache(MAX_CACHED_STATES)
         """The models at the last states met, whatever the unit (:meth:`state_model`)."""
@@ -380,6 +411,18 @@ class VariantRunner:
             else None
         )
         """The source, when the circuit holds its negative-sequence current source."""
+
+    def _natives(self) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+        """The network's own generators' ``kW`` and ``kvar`` as the engine holds them now (W,
+        var); None, None without such generators."""
+        if not self._native_idx:
+            return None, None
+        api, p, q = self.ctx.api, [], []
+        for j in self._native_idx:
+            api.Generators.Idx(j)
+            p.append(1e3 * float(api.Generators.kW()))
+            q.append(1e3 * float(api.Generators.kvar()))
+        return np.array(p), np.array(q)
 
     @property
     def registry(self) -> dict[str, NetworkState]:
@@ -631,6 +674,7 @@ class VariantRunner:
         if draws is None:  # failed before its draws: none recorded
             draws = _NO_DRAWS
         pv, wind = draws.pv, draws.wind
+        native_p, native_q = self._natives()  # after the scenario's last solve
         return ScenarioOutcome(
             scenario_id=scenario_id(self.i, self.k, s),
             network_id=self.network_id,
@@ -668,6 +712,8 @@ class VariantRunner:
             wind_q_var=None if wind is None else wind.q_var,
             wind_p_avail_w=None if wind is None else wind.p_avail_w,
             wind_q_max_var=None if wind is None else wind.q_max_var,
+            native_p_w=native_p,
+            native_q_var=native_q,
         )
 
 

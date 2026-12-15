@@ -151,11 +151,8 @@ grounded there, or with more than one, fails generation). With these and `Y_stat
 setpoints of `scenarios/loads` and `scenarios/der` determine the voltages of
 `scenarios/node_results`: the reference loader `gridfm_datakit_distr.io.reader` and the power flow
 of `gridfm_datakit_distr.validate.closed_loop` reproduce them without OpenDSS. The tests require
-agreement within 1e-6 pu. Not so with a custom network's own OpenDSS generators (not placed by
-the variant) at non-zero power: no table stores their output, so the closed loop and the factor
-graph's KCL leave it out (3 kW on a two-bus circuit: 2.3e-3 pu and a KCL residual of 9.5e-4 pu),
-and such a network has no OPF labels (`opf_not_supported`). Their output is not part of this
-contract. No catalog network has one. Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
+agreement within 1e-6 pu, a custom network's own OpenDSS generators included
+([`scenarios/der`](#scenariosder)). Measured on ten catalog networks: 2.5e-8 to 9.0e-8 pu, set by the
 float32 setpoints. Float64 setpoints (an earlier option) gave below 4e-10 pu on six of them and
 3.6e-9 to 1.7e-8 pu on IEEE 13, 37, 123 and EDP industrial, where the limit is the stored OpenDSS
 solution, which
@@ -325,7 +322,9 @@ a neutral or ground draws the same current turned round, so its first node is al
 three-phase delta on a, b, n has (a, b), (b, n), (a, n), an open delta on a, ground, b has
 (a, ground), (b, ground). The same holds for `scenarios/der`. Not covered: a wye's branch from a
 neutral or ground, a branch between two of them (a neutral and ground) and a branch from a
-node to itself. `generate` writes such a unit, whose scenarios the reader then refuses.
+node to itself. `generate` and `--dry-run` stop at a network with such an enabled unit (its
+name and connection in the error) before they write or replace a dataset; the reader refuses one
+in a dataset written earlier.
 
 Datasets before 2.2.0 have no `n_phases` and `is_delta`, and the reader takes the branches from
 the nodes. A unit whose last conductor is a neutral or ground is a wye, with one branch from each
@@ -344,8 +343,7 @@ conductors that contradicts them or its terminal rows, is an error for the reade
 
 Every load is constant power, or ZIP with its weights in `variants/elements`, so a
 converged scenario's loads draw exactly their setpoints, a ZIP load's at its voltages
-(`n_off_setpoint = 0`), and the stored tables determine the voltages, but for a custom network's
-own generators ([`variants/variants`](#variantsvariantspart-parquet)).
+(`n_off_setpoint = 0`), and the stored tables determine the voltages.
 
 ### `scenarios/der`
 
@@ -353,13 +351,13 @@ own generators ([`variants/variants`](#variantsvariantspart-parquet)).
 |---|---|---|
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | DER element (OpenDSS `Generator` in v1) |
-| `der_type` | string | `pv`, `wind` (wind unit, `Generator.wind_<load>`), `bess` (storage, `Generator.bess_<load>`), `dg` (dispatchable generator, `Generator.dg_<load>`), `ev`, `hp` (EV and HP are modelled as loads in v1; kept for future use) |
-| `p_w`, `q_var` | float32 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0; DG: `dg.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0) |
-| `p_avail_w` | float32 | available active power (PV: kWp × the clear-sky shape × cloud factor × the unit's availability, [Scenarios](scenarios.md#pv-output); wind: kW × the scenario's capacity factor × the unit's availability, [Scenarios](scenarios.md#wind-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators)) |
-| `s_rated_va` | float32 | inverter rating (PV and wind; storage: its power rating, from the SMART-DS table on the customer's PV peak power unless `storage.kw` overrides it, [Variants](variants.md#storage); DG: its capacity `P^max`; the OPF's box bound of both `p` and `q`, not a circle, is `p_avail_w`) |
-| `tripped` | bool, nullable | with `pv.trip`, a PV unit that tripped on over- or under-voltage: `p_w` and `q_var` are 0 in the label, `p_avail_w` what it had available ([Scenarios](scenarios.md#pv-voltage-trip)); null for wind, storage and DG and without `pv.trip` |
+| `der_type` | string | `pv`, `wind` (wind unit, `Generator.wind_<load>`), `bess` (storage, `Generator.bess_<load>`), `dg` (dispatchable generator, `Generator.dg_<load>`), `generator` (an enabled generator of the network's own files, every one the variant did not place, whatever its name), `ev`, `hp` (EV and HP are modelled as loads in v1; kept for future use) |
+| `p_w`, `q_var` | float32 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0; DG: `dg.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0; a network's own generator: OpenDSS's `kW` and `kvar` after the scenario's solve, which the set-point check holds it to, never set by the generation) |
+| `p_avail_w` | float32 | available active power (PV: kWp × the clear-sky shape × cloud factor × the unit's availability, [Scenarios](scenarios.md#pv-output); wind: kW × the scenario's capacity factor × the unit's availability, [Scenarios](scenarios.md#wind-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators); a network's own generator: its `p_w`) |
+| `s_rated_va` | float32 | inverter rating (PV and wind; storage: its power rating, from the SMART-DS table on the customer's PV peak power unless `storage.kw` overrides it, [Variants](variants.md#storage); DG: its capacity `P^max`; the OPF's box bound of both `p` and `q`, not a circle, is `p_avail_w`; a network's own generator: its OpenDSS `kVA`, 1.2 × `kW` when its file sets none) |
+| `tripped` | bool, nullable | with `pv.trip`, a PV unit that tripped on over- or under-voltage: `p_w` and `q_var` are 0 in the label, `p_avail_w` what it had available ([Scenarios](scenarios.md#pv-voltage-trip)); null for every other unit and without `pv.trip` |
 
-A scenario's rows list its variant's PV units, then its wind units, then its storage units, then its dispatchable generators, each in name order.
+A scenario's rows list its variant's PV units, then its wind units, then its storage units, then its dispatchable generators, then the network's own generators, each in name order. A network with its own generators has no OPF labels (`opf_not_supported`): the OPF dispatches only the units the variant places. Datasets written before the network's own generators had rows (schema 2.0.0 and 2.1.0, and schema 2.2.0 by generator version 2.2.0, which a resume refuses) store none and the reader does not supply them: a scenario with such a generator in service at non-zero power does not replay, and the dataset has to be generated again.
 
 ---
 
@@ -403,7 +401,7 @@ A single-phase equivalent of the three-phase backbone, **solved directly** on it
 - **Branches.** `rate_a` is the sum of the elements' ratings (0 if none: unlimited); `br_status` 1; `ang_min`, `ang_max` ∓360. Transformers: `tap` is the no-load positive-sequence ratio at the from side, the vector-group shift is not modelled (`shift` = 0; the removed shift is in `x_vector_shift_deg`). Shunts at backbone buses (capacitors, reactors) are `GS`, `BS` at 1 pu. `min_vm_pu`, `max_vm_pu` are `networks.voltage_limits` (per unit of each bus's nominal voltage, `variants/nodes.kv_nominal_ln`) restated on the bus's `vn_kv` base, so that they bound the same voltages: on the CSIRO feeders and the European LV feeder, nominally 230 V on a 416 V base, 0.94 and 1.10 become 0.9002 and 1.0534.
 - **Scenarios.** `scenario` = 0 … n − 1 over the scenarios whose view converged, in the order of `scenario_id`; partition k = `scenario` // 200. The stable key is `load_scenario_idx` = `x_scenario_id` = `scenario_id`: `scenario` changes when a dataset grows. Branch flows come from the voltages and the branch admittances (`S = V conj(Y V)` on 100 MVA).
 - **Truth.** `x_truth_Vm`, `x_truth_Va` are the positive-sequence component of the full model's voltages at the bus, in the view's reference: the source at angle 0 and each zone rotated by its cumulative vector-group shift. The component is the same for phase-to-neutral and phase-to-ground voltages, because a common-mode voltage has no positive sequence; hence one pair of columns.
-- **Extra columns** (prefix `x_`, ignored by graphkit). Bus: `x_scenario_id`, `x_truth_Vm`, `x_truth_Va`, and `x_der_p_mw`, `x_der_q_mvar`, `x_der_p_avail_mw` (DER output and available power aggregated at the bus: PV, wind, storage and dispatchable generators, a storage unit counted at its set-point in both, a DG at its set-point and its available capacity). Branch: `x_scenario_id`, `x_vector_shift_deg`. Generator and admittance: `x_scenario_id`.
+- **Extra columns** (prefix `x_`, ignored by graphkit). Bus: `x_scenario_id`, `x_truth_Vm`, `x_truth_Va`, and `x_der_p_mw`, `x_der_q_mvar`, `x_der_p_avail_mw` (DER output and available power aggregated at the bus: PV, wind, storage and dispatchable generators, a storage unit counted at its set-point in both, a DG at its set-point and its available capacity; the rows of `scenarios/der`, a network's own generators included). Branch: `x_scenario_id`, `x_vector_shift_deg`. Generator and admittance: `x_scenario_id`.
 
 The view's power flow is a fixed-point (Z-bus) iteration on the LU factors of its admittance matrix, with the source bus as slack and every other bus at constant power, iterated to round-off; no engine is involved.
 

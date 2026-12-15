@@ -60,9 +60,7 @@ from tests.circuits import (
 from tests.test_executor import REGULATED
 from tests.test_zip_loads import DEVICES
 
-# DELTA_DELTA without its own generator: the variants' units only (a generator the variants did
-# not place has no set-point in scenarios/der, so the stored tables would not determine the
-# voltages)
+# DELTA_DELTA without its own generator: the variants' units only
 FLOATING_ZONE = {
     "master.dss": "\n".join(
         row
@@ -262,7 +260,8 @@ def test_placed_units_come_from_the_perturbation() -> None:
 
 def test_a_native_generator_is_no_placed_unit(tmp_path_factory: pytest.TempPathFactory) -> None:
     """A generator of the network's own files is ``generator`` though its name has the placed-PV
-    prefix (``Generator.pv_native``); the variant's PV units, from its perturbation, are ``pv``."""
+    prefix (``Generator.pv_native``); the variant's PV units, from its perturbation, are ``pv``.
+    It is read at its stored set-point, so the scenario satisfies the KCL check."""
     out = generated(tmp_path_factory.mktemp("fg_native"), NATIVE_CONFIG)
     g = FactorGraphDataset(out)[0]
     dev = g.static.devices
@@ -273,7 +272,16 @@ def test_a_native_generator_is_no_placed_unit(tmp_path_factory: pytest.TempPathF
     assert "pv" in placed.values()
     unit_kinds = {kind for kind, _, _ in fg.PLACED}
     assert {name: kind for name, kind in kinds.items() if kind in unit_kinds} == placed
-    assert g.p0_pu[dev.names.index("Generator.pv_native")] == 0.0  # no set-point stored
+    der = read_table(out / "scenarios" / "der").to_pylist()
+    own = next(r for r in der if r["der_type"] == "generator")
+    i = dev.names.index("Generator.pv_native")
+    assert dev.element_idx[i] == own["element_idx"]
+    s_base = g.static.s_base_va
+    assert -s_base * complex(g.p0_pu[i], g.q0_pu[i]) == pytest.approx(
+        complex(own["p_w"], own["q_var"]), rel=1e-6
+    )
+    assert own["p_w"] > 0
+    assert kcl_residual(g, g.v_pf_pu, g.p0_pu, g.q0_pu).backward() <= 1e-6
 
 
 def test_a_ground_position_takes_its_terminals_base(pf_graphs: list[FactorGraph]) -> None:

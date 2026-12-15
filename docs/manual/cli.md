@@ -94,7 +94,8 @@ master must exist (a config error). A loadshape provider
 (`network_loadshapes`) must find loadshapes in every network: the networks
 without them are listed as `loads.provider: <network_id>: <reason>`, exit 2, also
 with `--dry-run`.
-The generator loads and checks the networks before it replaces an existing dataset.
+The generator loads and checks the networks before it writes a new dataset's `manifest.json` or
+replaces an existing dataset: a run stopped there leaves the output directory as it was.
 
 **New, resumed or refused.** The output directory is
 

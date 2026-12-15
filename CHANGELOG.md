@@ -70,6 +70,19 @@ All notable changes to this project are documented in this file. The format is b
   a two-phase wye whose star point is a phase conductor replay, get OPF labels and have a factor
   graph.
 - The factor graph loads a dataset without DER units.
+- A custom network's own OpenDSS generators (every enabled `Generator` the variant did not place)
+  have rows in `scenarios/der`, `der_type` `generator`, after the variant's units: OpenDSS's `kW`
+  and `kvar` after the scenario's solve, `p_avail_w` equal to `p_w`, `s_rated_va` their OpenDSS
+  `kVA`. The closed loop, the factor graph's KCL check and the positive-sequence view's DER columns
+  now include their output; before, it was left out (2.3e-3 pu on a two-bus circuit with 3 kW).
+  They are still not dispatched, and such a network still has no OPF labels.
+- `generate` and `generate --dry-run` stop, naming the network, the element and its connection,
+  at an enabled load or generator whose branches the dataset cannot store (a wye phase on a
+  neutral or ground, a branch between two of them or from a node to itself), before writing a
+  dataset the reader refuses or replacing one with `--overwrite`.
+- A new dataset's `manifest.json` is written once its networks load and pass their checks. A run
+  stopped there leaves nothing behind, so a corrected config runs in the same place without
+  `--overwrite`; before, the stale manifest made it refuse.
 
 ### Migration from schema 2.1.0 to 2.2.0
 
@@ -109,6 +122,14 @@ the number of conductors, a delta's branch from a neutral or ground turned round
   version, and reads with the same branches as before.
 - The C7 golden files are under `integrationtests/golden/2.2.0/`, equal to the 2.1.0 files but for
   `schema_version`.
+- `scenarios/der` keeps its columns; its rows include a custom network's own generators, with
+  `der_type` `generator`. Datasets of schema 2.0.0 and 2.1.0 have no such rows, and the reader does
+  not supply them: one with an own generator in service at non-zero power has a closed loop and a
+  factor graph that leave out its output. Generate such a dataset again; a dataset without own
+  generators, every catalog network's included, is unchanged.
+- The development builds after release 2.2.0 carry the version 2.3.0.devN. A dataset of schema
+  2.2.0 written by an earlier build has the generator version 2.2.0 and lacks those rows: it is
+  not resumed (another version), and `--overwrite` generates it again.
 
 ## [2.2.0] - 2026-12-11
 

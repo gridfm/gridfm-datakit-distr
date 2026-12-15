@@ -122,7 +122,13 @@ networks:
   `networks.load_vminpu` (default 0.6) OpenDSS turns the load into an impedance and the scenario
   is `off_setpoint`; a lower `load_vminpu` keeps it at constant power (a generator of the circuit
   keeps its own `vminpu`, OpenDSS's default 0.9). Datasets of schema 2.0.0 and 2.1.0 read such
-  units from their nodes, some wrongly: generate them again.
+  units from their nodes, some wrongly: generate them again. A unit with a wye phase on a neutral
+  or ground, a branch between two of them or from a node to itself (`bus1=load.0.1.2` with
+  `phases=2 conn=wye`) cannot be stored: `generate` and `--dry-run` stop at it, naming it.
+- **Own generators.** The circuit's enabled `Generator` elements run at their own `kW` and `kvar`
+  in every scenario: they are fixed power-flow injections, stored in `scenarios/der` with
+  `der_type` `generator` ([Outputs](outputs.md#scenariosder)), never dispatched. A network with
+  one has no OPF labels (`opf_not_supported`).
 - **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
   `opendss`, its `license` (default `custom`, kept as given; give an SPDX identifier: the
   Croissant metadata turns any other licence without spaces into an spdx.org URL) and `citation`,

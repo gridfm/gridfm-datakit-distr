@@ -89,9 +89,9 @@ class StoredVariant:
     customer_elements: tuple[str, ...]
     """Load names, in the order of each scenario's ``scenarios/loads`` rows."""
     der_generators: tuple[str, ...]
-    """DER generator names (PV, storage, then dispatchable generators), in the order of each
-    scenario's ``scenarios/der`` rows; the ``der_*`` arrays of :class:`StoredScenario` follow
-    it."""
+    """DER generator names (the variant's units, then the network's own generators), in the
+    order of each scenario's ``scenarios/der`` rows; the ``der_*`` arrays of
+    :class:`StoredScenario` follow it."""
     tolerance: float
     """OpenDSS ``Tolerance`` of the generation's solves."""
     s_base_va: float

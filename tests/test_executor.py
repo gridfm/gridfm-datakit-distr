@@ -17,6 +17,7 @@ import pyarrow.compute
 import pyarrow.parquet as pq
 import pytest
 
+from gridfm_datakit_distr import __version__
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import datakit_columns as datakit
 from gridfm_datakit_distr.io import schema
@@ -289,6 +290,41 @@ def test_another_config_needs_overwrite(tmp_path: Path) -> None:
     assert (stray / "notes.txt").read_text() == "mine"
 
 
+def test_a_dataset_of_an_earlier_build_needs_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same schema version, earlier generator: the build 2.2.0 wrote schema 2.2.0 without the
+    network's own generators in ``scenarios/der``, so its datasets are not resumed. Refused
+    untouched, replaced with overwrite, and the replacement, stopped part-way, resumes."""
+    earlier = "2.2.0"
+    assert __version__ != earlier  # a later build carries its own version
+    cat, out = catalog(tmp_path), tmp_path / "out"
+    generate(config(), out, catalog=cat, root=tmp_path)
+    manifest = Manifest.load(out)
+    assert manifest.schema_version == schema.SCHEMA_VERSION
+    manifest.versions["generator"] = earlier
+    manifest.save()
+    with pytest.raises(GenerationError, match="another config or version"):
+        generate(config(), out, catalog=cat, root=tmp_path)
+    assert Manifest.load(out).versions["generator"] == earlier
+    real = executor._record
+
+    def interrupted(*args: Any) -> None:
+        real(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(executor, "_record", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        generate(config(overwrite=True), out, catalog=cat, root=tmp_path)
+    monkeypatch.undo()
+    replaced = Manifest.load(out)
+    assert replaced.versions["generator"] == __version__
+    assert [u.status for u in replaced.units.values()].count("done") == 1
+    generate(config(), out, catalog=cat, root=tmp_path)  # resumes the replacement
+    generate(config(), tmp_path / "full", catalog=cat, root=tmp_path)
+    same_dataset(tmp_path / "full", out)
+
+
 def test_the_identity_holds_casadi_only_with_opf_labels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,8 +337,8 @@ def test_the_identity_holds_casadi_only_with_opf_labels(
     assert "casadi" not in executor.versions(config())
     out, jobs = tmp_path / "out", jobs_of(on, cat)
     monkeypatch.setattr(executor, "version", lambda name: "1.0")
-    executor._open(on, out, jobs)
-    executor._open(on, out, jobs)  # the same versions resume
+    executor._open(on, out, jobs)[0].save()  # generate saves it once its networks load
+    assert executor._open(on, out, jobs)[2] is False  # the same versions resume
     monkeypatch.setattr(executor, "version", lambda name: "2.0")
     with pytest.raises(GenerationError, match="another config or version"):
         executor._open(on, out, jobs)
@@ -311,18 +347,25 @@ def test_the_identity_holds_casadi_only_with_opf_labels(
 def test_the_first_manifest_written_lists_the_networks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run killed right after the manifest is created resumes it: it holds its networks."""
+    """A run killed right after the manifest is first written resumes it: it holds its networks."""
     written: list[list[dict[str, Any]]] = []
     real = Manifest.save
 
     def save(self: Manifest) -> None:
         written.append(list(self.networks))
         real(self)
+        raise KeyboardInterrupt  # killed right after
 
     monkeypatch.setattr(Manifest, "save", save)
-    jobs = jobs_of(config(), catalog(tmp_path))
-    executor._open(config(), tmp_path / "out", jobs)
+    cat, out = catalog(tmp_path), tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        generate(config(), out, catalog=cat, root=tmp_path)
+    jobs = jobs_of(config(), cat)
     assert [n["network_id"] for n in written[0]] == [j.network.id for j in jobs]
+    assert [n["network_id"] for n in Manifest.load(out).networks] == [j.network.id for j in jobs]
+    monkeypatch.undo()
+    resumed = generate(config(), out, catalog=cat, root=tmp_path)  # not refused
+    assert {u.status for u in resumed.units.values()} == {"done"}
 
 
 def test_a_slot_serves_one_variant_of_one_run(

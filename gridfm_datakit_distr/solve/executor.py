@@ -47,8 +47,10 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.reader import read_table_or_none
+from gridfm_datakit_distr.io.reader import UNIT_CLASSES, read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.networks import cache
 from gridfm_datakit_distr.networks.catalog import (
     LOCAL_SOURCE,
@@ -236,7 +238,7 @@ def generate(
     jobs, networks = _network_tables(config, checked, catalog, root, manifest, known)
     if replacing:  # every network has loaded and can be represented in the dataset
         shutil.rmtree(out)
-    manifest.save()
+    manifest.save()  # a new manifest's first write: its networks loaded and checked
     DatasetWriter(out).write_table("catalog/networks", networks, schema.CATALOG_NETWORKS)
     manifest.add_units(plan_units(config, jobs))
     todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
@@ -287,7 +289,8 @@ def _open(
 ) -> tuple[Manifest, dict[str, dict[str, Any]], bool]:
     """The manifest, reusable network rows and whether to replace an existing dataset.
     A local circuit can change without a change to the config, so check its fingerprint
-    before deciding to resume. Keep a replacement in memory until its networks load."""
+    before deciding to resume. A new manifest stays in memory until its networks load and pass
+    their checks (``generate`` saves it): a refused run writes nothing."""
     resolved = config.model_dump(mode="json")
     current = versions(config)
     existing = (out / MANIFEST).exists()
@@ -329,9 +332,7 @@ def _open(
         }
         for job in jobs
     ]
-    if existing:
-        return Manifest(out, resolved, config_hash(resolved), current, networks), {}, True
-    return Manifest.create(out, resolved, current, networks), {}, False
+    return Manifest(out, resolved, config_hash(resolved), current, networks), {}, existing
 
 
 def _network_tables(
@@ -356,6 +357,7 @@ def _network_tables(
             ready.append(job)
             continue
         loaded = load_network(job.network, options, root)
+        check_units(job.network.id, loaded.model)
         records.append(network_record(loaded, source))
         targets = collect_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
@@ -371,6 +373,23 @@ def _network_tables(
             job = replace(job, dg_kw=dg.kw)
         ready.append(job)
     return ready, networks_table(records, manifest.networks)
+
+
+def check_units(network_id: str, model: ElectricalModel) -> None:
+    """``GenerationError`` for the first enabled load or generator whose branches the dataset
+    cannot store (``unit_branches`` None), which the reader would refuse in every scenario."""
+    for e in model.elements:
+        if e.enabled and e.element_class in UNIT_CLASSES and unit_branches(model, e) is None:
+            on = [model.nodes[k] for k in e.terminals[0] if k != GROUND]
+            nodes = ["0" if k == GROUND else model.nodes[k].opendss_node.rsplit(".", 1)[1]
+                     for k in e.terminals[0]]  # fmt: skip
+            bus1 = ".".join([on[0].bus if on else "?", *nodes])
+            raise GenerationError(
+                f"{network_id}: {e.name} (phases={e.n_phases} "
+                f"conn={'delta' if e.is_delta else 'wye'} bus1={bus1}) has a branch the dataset "
+                "cannot store: a wye phase on a neutral or ground, a branch between two of them "
+                "or from a node to itself"
+            )
 
 
 def _done_networks(config: GenerationConfig, jobs: Sequence[Job], manifest: Manifest) -> set[int]:
