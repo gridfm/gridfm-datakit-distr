@@ -16,7 +16,7 @@ import casadi as ca
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
-from gridfm_datakit_distr.model.source import Source
+from gridfm_datakit_distr.model.source import Source, SourcePowerAt
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf import problem as opf_problem
@@ -248,6 +248,9 @@ def test_the_source_rows_are_written_in_impedance_form(case: Case) -> None:
     assert not others.any()
 
 
+NO_BESS = np.zeros(0)
+
+
 def test_the_source_rows_hold_at_the_power_flow(case: Case) -> None:
     """At the engine's power-flow solution the source rows are satisfied to the solver's
     tolerance: the stiff source admittance no longer amplifies the engine's rounding."""
@@ -256,7 +259,7 @@ def test_the_source_rows_hold_at_the_power_flow(case: Case) -> None:
     v = ctx.ynode_voltages()[case.to_model]
     s = case.problem.s_base_va
     load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
-    x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load)
+    x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS)
     assert np.max(np.abs(source_rows(case, nlp_rows(case, x)))) <= 1e-9
 
 
@@ -276,7 +279,7 @@ def test_the_source_rows_hold_at_an_unbalanced_power_flow(tmp_path: Path) -> Non
     v = ctx.ynode_voltages()[case.to_model]
     s = case.problem.s_base_va
     load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
-    x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load)
+    x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS)
     assert np.max(np.abs(source_rows(case, nlp_rows(case, x, 1.0, u2, angle)))) <= 1e-9
     for wrong in ((0.0, 0.0), (u2, -angle)):
         assert np.max(np.abs(source_rows(case, nlp_rows(case, x, 1.0, *wrong)))) > 1e-3
@@ -401,7 +404,9 @@ def test_a_closed_switch_is_written_in_impedance_form(
     v = ctx.ynode_voltages()[sw.to_model]
     load = np.array([complex(c.p_w, c.q_var) for c in customers_of(sw.prepared)], np.complex128)
     load /= s
-    g = nlp_rows(sw, problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load))
+    g = nlp_rows(
+        sw, problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS)
+    )
     assert np.abs(g[: 2 * n]).max() <= 1e-9  # Kirchhoff
     assert np.abs(g[2 * n : 2 * n + 2 * ne]).max() <= 1e-12  # the switch's rows
     a = solve(sw, pv_kw=10.0, kva_per_kwp=1.1)
@@ -481,27 +486,32 @@ EVERY_BLOCK = {
 }
 
 
+@pytest.mark.parametrize("at", ["terminal", "ideal"])
 @pytest.mark.parametrize(
     "circuit",
     [EVERY_BLOCK, OPF_FEEDER, OPF_LOADS, closed_switch(OPF_FEEDER, amps=60.0)],
     ids=["every_block", "feeder", "no_units", "rated_closed_switch"],
 )
-def test_the_derivatives_given_to_ipopt_are_exact(tmp_path: Path, circuit: dict[str, str]) -> None:
+def test_the_derivatives_given_to_ipopt_are_exact(
+    tmp_path: Path, circuit: dict[str, str], at: SourcePowerAt
+) -> None:
     """The constraint Jacobian and the Hessian of the Lagrangian Ipopt receives equal CasADi's
-    AD of the NLP's own constraints and objective at a random point, quadratic costs and a
-    negative sequence included, to round-off of the matrix's largest entry (the source's
-    ``c2 p^2`` reaches 5e9 here, one ulp 1e-6); the Hessian is the upper triangle Ipopt expects."""
+    AD of the NLP's own constraints and objective at a random point, quadratic costs of active
+    and reactive power, a negative sequence and either source power included, to round-off of
+    the matrix's largest entry (the source's ``c2 p^2`` reaches 5e9 here, one ulp 1e-6); the
+    Hessian is the upper triangle Ipopt expects."""
     write_circuit(tmp_path / "src", circuit)
     prepared = prepare_network(Network(id="t/d", source="src", master="master.dss"), root=tmp_path)
     source = read_source(prepared.ctx, prepared.model)
-    problem = OPFProblem(prepared.model, source, VMIN_PU, VMAX_PU)
+    problem = OPFProblem(prepared.model, source, VMIN_PU, VMAX_PU, source_power_at=at)
     if circuit is EVERY_BLOCK:
         assert all((problem._nl_lim, problem._nt, problem._grounded.size))
         assert all((problem.pv_names, problem.dg_names, problem.bess_names))
     assert (problem._ne > 0) == ("Line.sw " in circuit["master.dss"])  # rows from I_e
     rng = np.random.default_rng(0)
-    nc = 1 + len(problem.pv_names) + len(problem.dg_names)
-    par = problem.parameters(1.02, 0.02, 2.2, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc))
+    ng = problem._ng
+    c1, c2, cq = rng.uniform(0, 1, 1 + ng), rng.uniform(0.1, 1, 1 + ng), rng.uniform(0.1, 1, ng)
+    par = problem.parameters(1.02, 0.02, 2.2, c1, c2, cq=cq)
     assert_exact_derivatives(problem, par, rng)
 
 
@@ -511,7 +521,7 @@ def test_the_derivatives_with_a_neutral_to_earth_cap_are_exact(case: Case) -> No
     problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, v_nev_max_v=10.0)
     assert np.count_nonzero(problem.vpn_lo_v == 0) == 3  # the neutrals of src, b1 and b2
     rng = np.random.default_rng(1)
-    nc = 1 + len(problem.pv_names)
+    nc = 1 + problem._ng
     par = problem.parameters(1.0, 0.0, None, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc))
     assert_exact_derivatives(problem, par, rng)
 

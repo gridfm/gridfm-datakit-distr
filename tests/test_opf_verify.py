@@ -151,10 +151,11 @@ def zero_rated(case: Case) -> OPFResult:
 
 @pytest.mark.parametrize("s_base_va", [S_BASE_VA, 1e6])
 def test_a_unit_rated_at_zero_verifies_at_zero_output(case: Case, s_base_va: float) -> None:
-    """The NLP leaves a unit rated 0 VA at a round-off of its power base: measured 4e-8 VA under
-    1 kVA, 2e-5 VA under 10 kVA, 5e-3 VA under 1 MVA."""
+    """The NLP bounds a unit rated 0 VA to exactly 0 (its box clipped to the rating), under any
+    power base."""
     problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=s_base_va)
     result = zero_rated(replace(case, problem=problem))
+    assert result.pv_p_w[0] == result.pv_q_var[0] == 0.0
     check = verify(case.prepared.ctx, case.prepared.model, problem.bounds, result)
     assert check.verified, check.reason
 
@@ -167,9 +168,11 @@ def test_a_verified_label_with_a_unit_rated_at_zero_is_feasible(
     given the NLP's power base; without it any output there is an infinite excess."""
     problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, s_base_va=s_base_va)
     result = zero_rated(replace(case, problem=problem))
+    q = result.pv_q_var.copy()
+    q[0] = 1e-2 * TOLERANCE_PU * s_base_va  # a round-off of the base, as an older label may hold
+    result = replace(result, pv_q_var=q)
     ctx, model = case.prepared.ctx, case.prepared.model
     assert verify(ctx, model, problem.bounds, result).verified
-    assert np.hypot(result.pv_p_w[0], result.pv_q_var[0]) > 0  # the round-off under test
     label = OPFDispatch(result.pv_p_w, result.pv_q_var)
     spec = OPFScenarioSpec(
         pv_names=problem.pv_names, dg_names=(), pv_p_avail_w=np.array([2e3, 2e3]),

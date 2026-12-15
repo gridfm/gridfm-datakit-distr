@@ -359,8 +359,9 @@ tabulate its distribution as above; for example (illustrative values, not a meas
 Each storage unit ([Variants](variants.md#storage)) is fixed at `p = setpoint · kW` per scenario,
 with `setpoint` (`storage.setpoint`, uniform in −1 to 1 by default) drawn per
 unit and scenario: positive discharging into the network, negative charging; `q = 0`. A snapshot
-has no state of charge, so any set-point within the rating is admitted, at any hour; the unit is
-fixed in the power flow and in the OPF ([OPF labels](opf.md#the-problem)). In `scenarios/der` its
+has no state of charge, so any set-point within the rating is admitted, at any hour; its active
+power is fixed in the power flow and in the OPF, which dispatches its reactive power with
+`storage.reactive_control` ([OPF labels](opf.md#the-problem)). In `scenarios/der` its
 rows have `der_type` `bess` and `p_avail_w` equal to `p_w`.
 
 ## Dispatchable generators
@@ -372,8 +373,8 @@ the source of the DG setup gives only the OPF's bounds, in which the OPF then di
 ([OPF labels](opf.md#the-problem)).
 
 `a`, the unit's availability (`dg.availability`), is drawn per unit and
-scenario: the unit has `a · P^max` available, in the power flow and as the OPF's bound of `p` and
-`q`. A unit with `a = 0` is out of service, at `p = q = 0` in both; between 0 and 1 it is derated.
+scenario: the unit has `a · P^max` available, in the power flow and as the OPF's bound of `p`, and
+a capability circle of radius `a · s_rated_va` in the OPF. A unit with `a = 0` is out of service, at `p = q = 0` in both; between 0 and 1 it is derated.
 The default 1 keeps every unit available in every scenario; a distribution takes units out, e.g.
 `{distribution: choice, values: [0, 1], weights: [0.05, 0.95]}` puts one unit in twenty out of
 service. No outage rate is assumed by default.

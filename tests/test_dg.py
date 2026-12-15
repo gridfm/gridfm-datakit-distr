@@ -91,7 +91,7 @@ def test_units_sit_on_their_loads_nodes_after_a_phase_move(
         assert f" bus1={moved} " in news[f"Generator.dg_{load.split('.')[1]}"]
     assert all(" kW=0 kvar=0 model=1 " in c for c in news.values())
     assert '"dg_kw"' in p.to_json()
-    units = dg_units(p)
+    units = dg_units(p, DG())
     assert [(u.generator, u.load, u.kw) for u in units] == [
         ("Generator.dg_h3", "Load.h3", 12.5),
         ("Generator.dg_h7", "Load.h7", 12.5),
@@ -131,7 +131,7 @@ def test_a_network_with_fewer_than_four_loads_gets_no_dg(tmp_path: Path) -> None
 
 def test_setpoints_are_within_the_capacity_and_drawn_per_unit() -> None:
     p = Perturbation(0, dg_kw={"Load.a": 10.0, "Load.b": 10.0, "Load.c": 10.0})
-    fleet = DGSetpoints(dg_units(p), DG())
+    fleet = DGSetpoints(dg_units(p, DG()), DG())
     draws = np.array([fleet.draw(SEED, 0, 0, s)[0] for s in range(20)])
     assert (draws >= 0).all()
     assert (draws <= 10e3).all()
@@ -153,7 +153,7 @@ THREE_UNITS = Perturbation(0, dg_kw={"Load.a": 10.0, "Load.b": 10.0, "Load.c": 1
 
 
 def test_the_default_availability_draws_nothing() -> None:
-    fleet = DGSetpoints(dg_units(THREE_UNITS), DG())
+    fleet = DGSetpoints(dg_units(THREE_UNITS, DG()), DG())
     assert fleet.spec.availability == Fixed(1.0)
     spec = fleet.spec.setpoint
     for s in range(5):
@@ -165,7 +165,7 @@ def test_the_default_availability_draws_nothing() -> None:
 
 
 def test_a_drawn_availability_scales_the_capacity_and_the_setpoint() -> None:
-    fleet = DGSetpoints(dg_units(THREE_UNITS), DG())
+    fleet = DGSetpoints(dg_units(THREE_UNITS, DG()), DG())
     spec = {"distribution": "uniform", "low": 0.5, "high": 1.0}
     derated = DGSetpoints(fleet.units, DG(availability=spec))
     shares = []
@@ -252,12 +252,14 @@ def test_dg_rows_follow_pv_and_storage_in_the_der_table(tmp_path: Path) -> None:
     o = outcomes[0]
     assert o.dg_p_w is not None
     assert [d["p_w"] for d in dg] == np.float32(o.dg_p_w).tolist()
-    assert all(d["p_avail_w"] == d["s_rated_va"] == 10e3 and d["q_var"] == 0.0 for d in dg)
+    assert all(d["p_avail_w"] == 10e3 and d["q_var"] == 0.0 for d in dg)
+    assert all(d["s_rated_va"] == np.float32(1.1 * 10e3) for d in dg)  # the inverter's kVA
 
 
 def test_a_unit_out_of_service_injects_nothing(tmp_path: Path) -> None:
     """Availability 0 or 1 per unit and scenario: a unit out of service has p = q = 0 in the
-    engine and ``p_avail_w`` 0 in ``scenarios/der``; ``s_rated_va`` stays ``P^max``."""
+    engine and ``p_avail_w`` 0 in ``scenarios/der``; ``s_rated_va`` stays the
+    inverter's ``1.1 P^max``."""
     spec = {"distribution": "choice", "values": [0.0, 1.0], "weights": [0.5, 0.5]}
     r = runner(
         tmp_path,
@@ -292,7 +294,7 @@ def test_a_unit_out_of_service_injects_nothing(tmp_path: Path) -> None:
         assert o.dg_p_avail_w is not None
         assert [d["p_avail_w"] for d in rows] == np.float32(o.dg_p_avail_w).tolist()
         assert [d["p_w"] for d in rows] == np.float32(o.dg_p_w).tolist()
-        assert all(d["s_rated_va"] == 10e3 and d["q_var"] == 0.0 for d in rows)
+        assert all(d["s_rated_va"] == np.float32(11e3) and d["q_var"] == 0.0 for d in rows)
 
 
 def test_the_load_ramp_scales_dg_too() -> None:

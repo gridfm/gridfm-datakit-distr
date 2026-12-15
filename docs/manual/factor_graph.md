@@ -135,10 +135,19 @@ Labels:
 |---|---|---|
 | `g.v_pf_pu` | `(N, 2)` | the power flow's node voltages (re, im); `static.conductors.v_label_mask` marks the nodes to score (all but the ground-by-convention zone's) |
 | `g.opf.v_pu` | `(N, 2)` | the OPF's node voltages |
-| `g.opf.p_pu`, `g.opf.q_pu` | `(U,)` | the dispatch, injected (generation positive), of the controls `g.opf.unit_device`: PV, wind, DG, in the stored order of `opf/opf_der` |
-| `g.opf.p_avail_pu`, `s_rated_pu`, `q_max_pu`, `c1_pu`, `c2_pu` | `(U,)` | each control's bounds and costs |
+| `g.opf.p_pu`, `g.opf.q_pu` | `(U,)` | the dispatch, injected (generation positive), of the controls `g.opf.unit_device`: PV, wind, storage, DG, in the stored order of `opf/opf_der` (a storage unit's `p` its set-point) |
+| `g.opf.p_avail_pu`, `s_rated_pu`, `q_max_pu`, `c1_pu`, `c2_pu` | `(U,)` | each control's bounds and costs (a generator's circle: `s_rated_pu · p_avail_pu / P^max`) |
+| `g.opf.cq_pu` | `(U,)` or None | the reactive tie-break, `q_tiebreak_pu / s_rated` scaled by `S_b²` (None without one) |
 | `g.opf.objective`, `source_p_pu`, `source_c1_pu`, `source_c2_pu` | scalar | the label's objective and the source's power and costs |
 | `g.opf.controls_hold` | bool or None | `opf_meta.controls_hold`: whether the controls would keep the scenario's taps and steps at the label's dispatch; None without controls |
+| `g.opf.zip_objective`, `source_power_at` | str | the label's `opf.zip_objective` and `opf.source_power_at` ([OPF labels](opf.md#the-problem)) |
+
+`opf_objective(g, v_pu, p_pu, q_pu)` gives the OPF's objective from per-unit values alone:
+`Σ c2 p² + c1 p` over the source (`source_power_pu(g, v_pu)`, at its terminal or its ideal
+voltages as `g.opf.source_power_at`) and the controls, plus `Σ cq q²`, minus with `loss_aware` the
+source's `c1` times `zip_deviation_pu(g, v_pu)`, how much more the loads draw at `v_pu` than at
+their set-points. At the label it is `g.opf.objective` up to the stored float32 set-points and
+source voltage (below).
 
 The OPF's dispatch is injected and the device set-points are drawn: `g.opf_device_power()` gives
 the drawn `(p, q)` per device at the label, the controls at `-p_pu`, `-q_pu`.

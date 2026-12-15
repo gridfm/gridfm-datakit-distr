@@ -140,7 +140,8 @@ class OPFData:
     source_c2: float
     curtailment_w: float | None
     der_element_idx: NDArray[np.int64]
-    """The units as stored: the PV units, then the dispatchable generators (storage has none)."""
+    """The units as stored: the PV units, the wind units, the storage units (active power at
+    their set-points), then the dispatchable generators."""
     der_p_w: NDArray[np.float64]
     der_q_var: NDArray[np.float64]
     der_q_max_var: NDArray[np.float64]

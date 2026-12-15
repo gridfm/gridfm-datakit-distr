@@ -48,7 +48,8 @@ def arr(*values: float) -> np.ndarray:
 
 
 def make_spec(**overrides: Any) -> OPFScenarioSpec:
-    """Two PV units (the second rated 0 VA) and two generators (the second out of service)."""
+    """Two PV units (the second rated 0 VA) and two generators (the second out of service), each
+    rated 1.1 kVA per kW with ``|q| <= 0.44 S``."""
     fields: dict[str, Any] = {
         "pv_names": ("Generator.pv_a", "Generator.pv_b"),
         "dg_names": ("Generator.dg_a", "Generator.dg_b"),
@@ -56,6 +57,8 @@ def make_spec(**overrides: Any) -> OPFScenarioSpec:
         "pv_s_rated_va": arr(5e3, 0.0),
         "pv_q_max_var": arr(2e3, 0.0),
         "dg_p_max_w": arr(10e3, 0.0),
+        "dg_s_rated_va": arr(11e3, 0.0),
+        "dg_q_max_var": arr(4.84e3, 0.0),
         "source_c1": 1.0,
         "source_c2": 0.0,
         "der_c1": arr(0.0, 0.0, 0.1, 0.1),
@@ -112,12 +115,18 @@ def test_inverter_and_control_bounds() -> None:
     assert control_bound_excess(spec, negative) == pytest.approx(500.0 / 5e3)
     dg = replace(inside, dg_p_w=arr(12e3, 0.0), dg_q_var=arr(-1e3, 0.0))
     assert control_bound_excess(spec, dg) == pytest.approx(2e3 / 10e3)
+    absorbing = replace(inside, dg_q_var=arr(-4.84e3, 0.0))  # |q| at its bound, either sign
+    assert control_bound_excess(spec, absorbing) == 0.0
+    assert inverter_excess(spec, absorbing) == pytest.approx(np.hypot(10e3, 4.84e3) / 11e3 - 1)
+    dg_q = replace(inside, dg_p_w=arr(5e3, 0.0), dg_q_var=arr(-5.84e3, 0.0))  # inside the circle
+    assert inverter_excess(spec, dg_q) == 0.0
+    assert control_bound_excess(spec, dg_q) == pytest.approx(1e3 / 10e3)
     # a unit of scale 0 (rated 0 VA, out of service): infinite at any output, no 0/0 warning
     zero_rated = replace(inside, pv_q_var=arr(-2e3, 1e-3))
     assert inverter_excess(spec, zero_rated) == math.inf
     assert control_bound_excess(spec, zero_rated) == math.inf
     out_of_service = replace(inside, dg_q_var=arr(0.0, 1.0))
-    assert inverter_excess(spec, out_of_service) == 0.0
+    assert inverter_excess(spec, out_of_service) == math.inf  # its circle has radius 0
     assert control_bound_excess(spec, out_of_service) == math.inf
     # within zero_tol_va (the NLP's round-off) such a unit is at zero output, above it not
     round_off = replace(inside, pv_p_w=arr(4e3, -1e-9), pv_q_var=arr(-2e3, 1e-9),
@@ -132,6 +141,26 @@ def test_inverter_and_control_bounds() -> None:
     not_finite = replace(inside, pv_p_w=arr(math.nan, 0.0))
     assert inverter_excess(spec, not_finite) == math.inf
     assert control_bound_excess(spec, not_finite) == math.inf
+
+
+def test_storage_bounds() -> None:
+    """A storage unit's active power is its set-point, its ``|q|`` within its limit; both
+    excesses relative to its rating; it has no circle of its own (its limit is inside one)."""
+    bess = {"bess_names": ("Generator.bess_a",), "bess_p_w": arr(-3e3),
+            "bess_s_rated_va": arr(5.5e3), "bess_q_max_var": arr(2e3),
+            "der_c1": arr(0.0, 0.0, 0.0, 0.1, 0.1), "der_c2": np.zeros(5)}  # fmt: skip
+    spec = make_spec(**bess)
+    inside = OPFDispatch(arr(4e3, 0.0), arr(-2e3, 0.0), arr(10e3, 0.0), arr(0.0, 0.0),
+                         bess_p_w=arr(-3e3), bess_q_var=arr(-2e3))  # fmt: skip
+    assert control_bound_excess(spec, inside) == 0.0
+    assert inverter_excess(spec, inside) == 0.0
+    moved = replace(inside, bess_p_w=arr(-2.9e3))
+    assert control_bound_excess(spec, moved) == pytest.approx(100.0 / 5.5e3)
+    beyond = replace(inside, bess_q_var=arr(2.5e3))
+    assert control_bound_excess(spec, beyond) == pytest.approx(500.0 / 5.5e3)
+    assert inverter_excess(spec, beyond) == 0.0
+    with pytest.raises(ValueError, match=r"dispatch.bess_q_var: expected 1 values"):
+        control_bound_excess(spec, replace(inside, bess_q_var=ZERO))
 
 
 def evaluation(**overrides: Any) -> OPFScenarioEvaluation:
@@ -632,10 +661,17 @@ def stored(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
 
 def beyond(spec: OPFScenarioSpec, scale: float) -> OPFDispatch:
     """PV units at ``scale`` times their rating and generators at ``scale`` times their capacity
-    (1 kW if out of service), no reactive power."""
+    (1 kW if out of service), storage at its set-point, no reactive power."""
     n_pv, n_dg = len(spec.pv_names), len(spec.dg_names)
     dg = np.where(spec.dg_p_max_w > 0, spec.dg_p_max_w, 1e3)
-    return OPFDispatch(scale * spec.pv_s_rated_va, np.zeros(n_pv), scale * dg, np.zeros(n_dg))
+    return OPFDispatch(
+        scale * spec.pv_s_rated_va,
+        np.zeros(n_pv),
+        scale * dg,
+        np.zeros(n_dg),
+        bess_p_w=spec.bess_p_w,
+        bess_q_var=np.zeros(len(spec.bess_names)),
+    )
 
 
 UNDEFINED = ("voltage_excess_pu", "transformer_excess_pu", "line_excess_pu", "objective_pred",
@@ -658,7 +694,7 @@ def test_the_stored_tables_evaluate_as_opendss_does(stored: Stored) -> None:
     (job,) = executor.jobs_of(stored.config, stored.catalog)
     dg = reader.manifest.networks[0].get("dg") or {}  # P^max, from the generation's preflight
     job = replace(job, dg_kw=dg["p_max_w"] / 1e3 if dg.get("p_max_w") else None)
-    pairs: list[tuple[str, OPFScenarioEvaluation, OPFScenarioEvaluation]] = []
+    pairs: list[tuple[str, OPFScenarioEvaluation, OPFScenarioEvaluation, bool]] = []
     try:
         for sc in reader.scenarios(stored.labelled):
             _, k, s = split_scenario_id(sc.scenario_id)
@@ -678,11 +714,11 @@ def test_the_stored_tables_evaluate_as_opendss_does(stored: Stored) -> None:
             for case, d in cases.items():
                 free = evaluate_opf_scenario(sc, spec, d, model_at_state=model)
                 ref = evaluate_opf_dispatch(runner.ctx, model, source, spec, d)
-                pairs.append((case, free, ref))
+                pairs.append((case, free, ref, bool(np.any(spec.dg_s_rated_va == 0))))
     finally:
         executor._init_worker(None)
     assert len(pairs) == 3 * len(stored.labelled)
-    for case, free, ref in pairs:
+    for case, free, ref, off in pairs:
         assert (free.converged, free.feasible) == (ref.converged, ref.feasible), case
         assert free.setpoints_ok == free.converged  # constant power: at its set-points
         assert free.inverter_excess_pu == ref.inverter_excess_pu
@@ -695,7 +731,9 @@ def test_the_stored_tables_evaluate_as_opendss_does(stored: Stored) -> None:
         if case == "diverging":
             assert not free.converged
             assert all(math.isnan(getattr(free, name)) for name in UNDEFINED)
-            assert free.inverter_excess_pu == pytest.approx(1e4 - 1)
+            # a generator out of service has a circle of radius 0: 1 kW is infinitely beyond it
+            expected = math.inf if off else pytest.approx(1e4 - 1)
+            assert free.inverter_excess_pu == expected
             continue
         assert free.converged
         assert free.feasible == (case == "label")
@@ -704,7 +742,7 @@ def test_the_stored_tables_evaluate_as_opendss_does(stored: Stored) -> None:
         assert free.objective_pred == pytest.approx(ref.objective_pred, rel=1e-5)
         assert abs(free.objective_gap_rel - ref.objective_gap_rel) < 1e-5
     if stored.name == "dg":  # PV and DG beyond their ratings raise the voltages there
-        assert all(f.voltage_excess_pu > 1e-2 for case, f, _ in pairs if case == "beyond")
+        assert all(f.voltage_excess_pu > 1e-2 for case, f, _, _ in pairs if case == "beyond")
 
 
 def test_a_stored_scenario_refuses_what_it_cannot_evaluate(stored: Stored) -> None:
@@ -766,7 +804,10 @@ def test_a_unit_of_scale_zero_is_labelled_exactly_zero(stored: Stored) -> None:
     off = [
         (s.label_dispatch.p_w[k], s.label_dispatch.q_var[k])
         for s in specs.values()
-        for k in np.flatnonzero(np.r_[s.pv_s_rated_va, s.dg_p_max_w] == 0)
+        # the order of p_w: PV, wind, storage (never of scale 0), generators
+        for k in np.flatnonzero(
+            np.r_[s.inverter_s_rated_va, np.ones(len(s.bess_names)), s.dg_p_max_w] == 0
+        )
     ]
     assert all(p == 0.0 and q == 0.0 for p, q in off)
     if stored.name == "dg":  # availability 0 drawn for some

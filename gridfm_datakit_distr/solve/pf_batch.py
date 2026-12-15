@@ -219,8 +219,8 @@ class ChunkLayout:
     """``pv``, ``wind``, ``bess`` or ``dg`` per DER generator, then ``generator`` per generator
     of the network's own (:attr:`VariantRunner.native_generators`)."""
     rated: NDArray[np.float64]
-    """Rating per DER generator: PV's and wind's apparent power (VA), storage's and DG's active
-    power (W), a network's own generator's OpenDSS ``kVA`` (VA)."""
+    """Apparent-power rating per DER generator (VA): an inverter's (PV, wind, storage), a DG's at
+    availability 1, a network's own generator's OpenDSS ``kVA``."""
     n_pv: int
     """PV units: the first ``n_pv`` DER generators."""
 
@@ -328,10 +328,10 @@ class VariantRunner:
         wind_spec = config.wind
         wind = wind_units(variant.perturbation, wind_spec) if wind_spec is not None else ()
         self.wind = WindOutputs(wind, wind_spec) if wind and wind_spec else None
-        bess = storage_units(variant.perturbation)
         storage, dg_spec = config.storage, config.dg
+        bess = storage_units(variant.perturbation, storage) if storage is not None else ()
         self.storage = StorageSetpoints(bess, storage) if bess and storage else None
-        dg = dg_units(variant.perturbation)
+        dg = dg_units(variant.perturbation, dg_spec) if dg_spec is not None else ()
         self.dg = DGSetpoints(dg, dg_spec) if dg and dg_spec else None
         inverters = [u.generator for u in units] + [u.generator for u in wind]
         names = inverters + [u.generator for u in (*bess, *dg)]
@@ -370,7 +370,7 @@ class VariantRunner:
             rated=np.r_[
                 [u.s_rated_va for u in units],
                 [u.s_rated_va for u in wind],
-                [1e3 * u.kw for u in (*bess, *dg)],
+                [u.s_rated_va for u in (*bess, *dg)],
                 native_rated,
             ],
             n_pv=len(units),

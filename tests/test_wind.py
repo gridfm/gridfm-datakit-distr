@@ -8,6 +8,7 @@ import json
 import math
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -480,7 +481,8 @@ def test_wind_units_are_dispatched_curtailed_and_verified(lv: Path) -> None:
     der_order = [k for (s, k), r in pf.items() if s == rows[0]["scenario_id"]]
     assert [r["element_idx"] for r in rows[:6]] == der_order  # the order of scenarios/der
     wind = [r for r in rows if pf[r["scenario_id"], r["element_idx"]]["der_type"] == "wind"]
-    assert {(r["c1"], r["c2"]) for r in rows} == {(0.0, 0.0)}  # economic: renewables free
+    # economic: renewables free, but for the tie-break 1e-4 / S of the 30 kVA units
+    assert {(r["c1"], r["c2"]) for r in rows} == {(0.0, 1e-4 / 30e3)}
     for r in wind:
         d = pf[r["scenario_id"], r["element_idx"]]
         s, avail = d["s_rated_va"], d["p_avail_w"]
@@ -633,14 +635,15 @@ def test_sampled_wind_costs_come_last_and_leave_the_others_unchanged(
     assert len({r["c1"] for r in wind}) == len(wind)  # per unit and scenario
     for sid in {r["scenario_id"] for r in rows}:
         order = [kind[sid, r["element_idx"]] for r in rows if r["scenario_id"] == sid]
-        assert order == sorted(order, key=["pv", "wind", "dg"].index)
-    others = {(r["scenario_id"], r["element_idx"]): (r["c1"], r["c2"]) for r in rows
-              if r not in wind}  # fmt: skip
-    before = {(r["scenario_id"], r["element_idx"]): (r["c1"], r["c2"])
-              for r in read_table(without.out / "opf/opf_der").to_pylist()}  # fmt: skip
-    both = others.keys() & before.keys()
-    assert both
-    assert all(others[k] == before[k] for k in both)
+        assert order == sorted(order, key=["pv", "wind", "bess", "dg"].index)
+    # a unit is its kind and its rank in it: wind shifts the element indices of the others
+    others = costs_by_rank(rows, kind)
+    old = read_table(without.out / "opf/opf_der").to_pylist()
+    pf_old = by_kind(without.out)
+    before = costs_by_rank(old, {(r["scenario_id"], r["element_idx"]): pf_old[
+        r["scenario_id"], r["element_idx"]]["der_type"] for r in old})  # fmt: skip
+    assert {k for _, k, _ in others} == {"pv", "wind", "bess", "dg"}
+    assert {k: c for k, c in others.items() if k[1] != "wind"} == before
     meta = read_table(stored.out / "opf/opf_meta").to_pylist()
     meta_before = {
         r["scenario_id"]: r for r in read_table(without.out / "opf/opf_meta").to_pylist()
@@ -656,15 +659,28 @@ def test_sampled_wind_costs_come_last_and_leave_the_others_unchanged(
         assert cost == pytest.approx(m["objective"], rel=1e-6, abs=1e-2)  # float32 dispatch
 
 
+def costs_by_rank(
+    rows: list[dict[str, Any]], kind: dict[tuple[int, int], str]
+) -> dict[tuple[int, str, int], tuple[float, float]]:
+    """``opf/opf_der``'s ``(c1, c2)`` by scenario, unit kind and the unit's rank in its kind."""
+    out, rank = {}, Counter[tuple[int, str]]()
+    for r in rows:
+        key = (r["scenario_id"], kind[r["scenario_id"], r["element_idx"]])
+        out[(*key, rank[key])] = (r["c1"], r["c2"])
+        rank[key] += 1
+    return out
+
+
 def beyond(spec: Any, scale: float) -> Any:
     """PV and wind units at ``scale`` times their rating, generators at ``scale`` times their
-    capacity (1 kW if out of service), no reactive power."""
+    capacity (1 kW if out of service), storage at its set-point, no reactive power."""
     from gridfm_datakit_distr.evaluation import OPFDispatch
 
     n_pv, n_dg, n_wind = len(spec.pv_names), len(spec.dg_names), len(spec.wind_names)
     dg = np.where(spec.dg_p_max_w > 0, spec.dg_p_max_w, 1e3)
     return OPFDispatch(scale * spec.pv_s_rated_va, np.zeros(n_pv), scale * dg, np.zeros(n_dg),
-                       scale * spec.wind_s_rated_va, np.zeros(n_wind))  # fmt: skip
+                       scale * spec.wind_s_rated_va, np.zeros(n_wind), spec.bess_p_w,
+                       np.zeros(len(spec.bess_names)))  # fmt: skip
 
 
 @pytest.fixture
@@ -714,27 +730,29 @@ def test_stored_wind_labels_evaluate_as_opendss_does(stored: Stored, replay: Any
         for case, d in cases.items():
             free = evaluate_opf_scenario(sc, spec, d, model_at_state=model)
             ref = evaluate_opf_dispatch(replay.ctx, model, source, spec, d)
-            pairs.append((case, free, ref))
+            pairs.append((case, free, ref, bool(np.any(spec.dg_s_rated_va == 0))))
             if case == "label":
                 assert ref.feasible
                 assert ref.dispatch == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
                 # sampled costs on the float32 dispatch: ~1e-5 (the economic labels: 1e-6)
                 assert abs(ref.objective_gap_rel) <= 1e-4, ref.objective_gap_abs
-    for case, free, ref in pairs:
+    for case, free, ref, off in pairs:
         assert (free.converged, free.feasible) == (ref.converged, ref.feasible), case
         assert free.inverter_excess_pu == ref.inverter_excess_pu
         assert free.control_bound_excess_pu == ref.control_bound_excess_pu
         assert free.dispatch == ref.dispatch
         if case == "diverging":
             assert not free.converged
-            assert free.inverter_excess_pu == pytest.approx(1e4 - 1)
+            # a generator out of service has a circle of radius 0: 1 kW is infinitely beyond it
+            expected = math.inf if off else pytest.approx(1e4 - 1)
+            assert free.inverter_excess_pu == expected
             continue
         assert free.feasible == (case == "label")
         for name in ("voltage_excess_pu", "transformer_excess_pu", "line_excess_pu"):
             assert abs(getattr(free, name) - getattr(ref, name)) < 1e-6, (case, name)
         assert free.objective_pred == pytest.approx(ref.objective_pred, rel=1e-5)
         assert abs(free.objective_gap_rel - ref.objective_gap_rel) < 1e-5
-    assert any(f.inverter_excess_pu == pytest.approx(0.5) for c, f, _ in pairs if c == "beyond")
+    assert any(f.inverter_excess_pu == pytest.approx(0.5) for c, f, _, _ in pairs if c == "beyond")
 
 
 def test_the_bounds_of_a_wind_unit_in_the_evaluation() -> None:

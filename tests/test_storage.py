@@ -163,7 +163,7 @@ def test_units_are_generators_on_their_customers_nodes(
     assert len(news) == 6
     assert all(" kW=0 kvar=0 model=1 " in c for c in news)
     assert '"storage_kw"' in p.to_json()
-    units = storage_units(p)
+    units = storage_units(p, storage())
     assert [u.generator for u in units] == sorted(u.generator for u in units)
 
 
@@ -172,7 +172,7 @@ def test_units_are_generators_on_their_customers_nodes(
 
 def test_setpoints_are_within_the_rating_and_drawn_per_unit(targets: VariantTargets) -> None:
     p = sample_perturbation(VariantSpec(pv=ALL_PV, storage=storage()), targets, SEED, 0, 0)
-    fleet = StorageSetpoints(storage_units(p), storage())
+    fleet = StorageSetpoints(storage_units(p, storage()), storage())
     rated = np.array([1e3 * u.kw for u in fleet.units])
     draws = np.array([fleet.draw(SEED, 0, 0, s) for s in range(20)])
     assert (np.abs(draws) <= rated).all()
@@ -271,7 +271,8 @@ def test_storage_rows_in_the_der_table(tmp_path: Path) -> None:
     assert o.bess_p_w is not None
     assert [d["p_w"] for d in bess] == np.float32(o.bess_p_w).tolist()
     assert all(d["p_avail_w"] == d["p_w"] and d["q_var"] == 0.0 for d in bess)
-    assert [d["s_rated_va"] for d in bess] == [1e3 * u.kw for u in r.storage.units]
+    rated = [np.float32(1.1e3 * u.kw) for u in r.storage.units]  # the inverter's kVA
+    assert [d["s_rated_va"] for d in bess] == rated
 
 
 def test_the_load_ramp_scales_storage_too(tmp_path: Path) -> None:

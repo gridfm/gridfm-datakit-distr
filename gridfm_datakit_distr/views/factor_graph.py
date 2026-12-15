@@ -82,7 +82,7 @@ from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
 from gridfm_datakit_distr.model.pairs import voltage_bound_pairs
-from gridfm_datakit_distr.model.source import scenario_e, vsource_of
+from gridfm_datakit_distr.model.source import SourcePowerAt, scenario_e, vsource_of
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
     DG_PREFIX,
@@ -90,7 +90,14 @@ from gridfm_datakit_distr.model.units import (
     WIND_PREFIX,
     generator_name,
 )
-from gridfm_datakit_distr.opf.support import is_opf_label, opf_label_mask, vpn_bounds
+from gridfm_datakit_distr.opf.support import (
+    ObjectiveSettings,
+    ZIPObjective,
+    is_opf_label,
+    opf_label_mask,
+    tiebreak,
+    vpn_bounds,
+)
 from gridfm_datakit_distr.views.stored import PosSeqSettings
 
 FloatArray = NDArray[np.float64]
@@ -106,7 +113,7 @@ DEVICE_KINDS = ("load", "pv", "wind", "bess", "dg", "generator", "vsource")
 :func:`placed_units`); ``generator``: a generator of the network's own files, whatever its name
 (none in the OPF's scope)."""
 CONNECTIONS = ("wye_g", "wye_n", "delta", "p2p", "source")
-OPF_KINDS = ("pv", "wind", "dg")
+OPF_KINDS = ("pv", "wind", "bess", "dg")
 """The OPF's controls, in its order (``opf/opf_der``)."""
 CONSTANT_POWER = (0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
 """ZIP weights of a constant-power unit."""
@@ -300,8 +307,9 @@ class FactorGraphStatic:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class OPFTargets:
-    """A scenario's OPF label, per unit, its controls (the PV units, wind units and dispatchable
-    generators) in the stored order of ``opf/opf_der``: PV, wind, then DG."""
+    """A scenario's OPF label, per unit, its controls (the PV units, wind units, storage units and
+    dispatchable generators) in the stored order of ``opf/opf_der``: PV, wind, storage, then
+    DG."""
 
     status: str
     objective: float
@@ -315,8 +323,11 @@ class OPFTargets:
     unit_device: IntArray
     """The device of each control."""
     p_avail_pu: FloatArray
-    """``scenarios/der.p_avail_w`` (a generator: ``a · P^max``, the bound of its p and q)."""
+    """``scenarios/der.p_avail_w`` (a generator: ``a · P^max``, the bound of its p; a storage
+    unit: its set-point, its fixed p)."""
     s_rated_pu: FloatArray
+    """``scenarios/der.s_rated_va``: an inverter's rating; a generator's at availability 1, its
+    capability circle ``s_rated · a`` (``a = p_avail / P^max``)."""
     q_max_pu: FloatArray
     c1_pu: FloatArray
     c2_pu: FloatArray
@@ -328,6 +339,14 @@ class OPFTargets:
     controls_hold: bool | None = None
     """``opf_meta.controls_hold``: whether the regulators and switched capacitors would keep the
     scenario's taps and steps at the label's dispatch; None without controls."""
+    cq_pu: FloatArray | None = None
+    """The reactive tie-break ``cq S_b²`` of each control (``opf.costs.q_tiebreak_pu``); None:
+    none."""
+    zip_objective: ZIPObjective = "import_cost"
+    """``opf.zip_objective``: ``loss_aware`` subtracts the source's ``c1`` times the ZIP loads'
+    deviation (:func:`zip_deviation_pu`)."""
+    source_power_at: SourcePowerAt = "terminal"
+    """``opf.source_power_at``: where the source's power is read (:func:`source_power_pu`)."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -351,7 +370,7 @@ class FactorGraph:
 
     def opf_device_power(self) -> tuple[FloatArray, FloatArray]:
         """``(p, q)`` drawn per device at the OPF label: the set-points with the controls at their
-        dispatch (loads and storage as stored)."""
+        dispatch (storage at its stored active power, loads as stored)."""
         if self.opf is None:
             raise ValueError(f"scenario {self.scenario_id} has no OPF targets (task 'pf')")
         p, q = self.p0_pu.copy(), self.q0_pu.copy()
@@ -406,25 +425,55 @@ def denormalize_opf_dispatch(graph: FactorGraph, p_pu: FloatArray, q_pu: FloatAr
         dg_q_var=q[of["dg"]] * s_base,
         wind_p_w=p[of["wind"]] * s_base,
         wind_q_var=q[of["wind"]] * s_base,
+        bess_p_w=p[of["bess"]] * s_base,
+        bess_q_var=q[of["bess"]] * s_base,
     )
 
 
-def source_power_pu(graph: FactorGraph, v_pu: FloatArray) -> float:
-    """Active power the source delivers at ``v_pu``, per unit:
-    ``Re(e_sᴴ y_s (e_s - v_s))``, the OPF's source cost argument."""
+def source_power_pu(graph: FactorGraph, v_pu: FloatArray, at: SourcePowerAt | None = None) -> float:
+    """Active power the source delivers at ``v_pu``, per unit, of ``i_s = y_s (e_s - v_s)``:
+    at its terminal, ``Re(v_sᴴ i_s)``, or at its ideal voltages, ``Re(e_sᴴ i_s)`` (``at``:
+    ``terminal`` or ``ideal``; None: the OPF label's ``source_power_at``, ``terminal`` without
+    one), the OPF's source cost argument."""
+    if at is None:
+        at = graph.opf.source_power_at if graph.opf is not None else "terminal"
     st, e = graph.static, graph.e_s_pu
     v = _complex(v_pu)[st.source_nodes]
-    return float(np.real(np.vdot(e, st.y_s_pu @ (e - v))))
+    return float(np.real(np.vdot(v if at == "terminal" else e, st.y_s_pu @ (e - v))))
 
 
-def opf_objective(graph: FactorGraph, v_pu: FloatArray, p_pu: FloatArray) -> float:
-    """The OPF's objective ``Σ c2 p² + c1 p`` over the source (at ``v_pu``) and the controls
-    (``p_pu``, :attr:`OPFTargets.unit_device` order), from per-unit values and costs."""
+def zip_deviation_pu(graph: FactorGraph, v_pu: FloatArray) -> float:
+    """How much more active power the loads draw at ``v_pu`` than at their set-points, per unit:
+    ``Σ (p0 / n) (z_p r² + i_p r + p_p - 1)`` over the branches of every load, ``r`` the
+    branch voltage over ``v_rated_pu`` (0 for a constant-power load)."""
+    dev = graph.static.devices
+    v = _complex(v_pu)
+    load = dev.kind[dev.branch_device] == DEVICE_KINDS.index("load")
+    b, p, q = dev.branch_device[load], dev.branch_p[load], dev.branch_q[load]
+    dv = v[p] - np.where(q == GROUND, 0.0, v[np.maximum(q, 0)])
+    share = (graph.p0_pu[b] / dev.n_branches[b]).astype(np.complex128)
+    drawn = zip_power(share, np.abs(dv) / dev.v_rated_pu[b], dev.zip_weights[b])
+    return float(np.sum(drawn.real - share.real))
+
+
+def opf_objective(
+    graph: FactorGraph, v_pu: FloatArray, p_pu: FloatArray, q_pu: FloatArray
+) -> float:
+    """The OPF's objective from per-unit values and costs: ``Σ c2 p² + c1 p`` over the source (at
+    ``v_pu``, :func:`source_power_pu`) and the controls (``p_pu``, ``q_pu``,
+    :attr:`OPFTargets.unit_device` order), plus ``Σ cq q²``, minus the source's ``c1`` times
+    :func:`zip_deviation_pu` with ``zip_objective`` ``loss_aware``."""
     if graph.opf is None:
         raise ValueError(f"scenario {graph.scenario_id} has no OPF targets (task 'pf')")
     o, p = graph.opf, np.asarray(p_pu, dtype=np.float64)
+    q = np.asarray(q_pu, dtype=np.float64)
     ps = source_power_pu(graph, v_pu)
-    return float(o.source_c1_pu * ps + o.source_c2_pu * ps**2 + o.c1_pu @ p + o.c2_pu @ p**2)
+    f = o.source_c1_pu * ps + o.source_c2_pu * ps**2 + o.c1_pu @ p + o.c2_pu @ p**2
+    if o.cq_pu is not None:
+        f += o.cq_pu @ q**2
+    if o.zip_objective == "loss_aware":
+        f -= o.source_c1_pu * zip_deviation_pu(graph, v_pu)
+    return float(f)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -879,6 +928,8 @@ class FactorGraphDataset:
         limits = reader.manifest.config.get("networks", {}).get("voltage_limits", {})
         self.v_nev_max_v = resolve_v_nev_max_v(limits.get("v_nev_max_v"))
         """``networks.voltage_limits.v_nev_max_v`` (V), None without a cap."""
+        self.objective_settings = ObjectiveSettings.from_config(reader.manifest.config)
+        """The terms of the OPF's objective beyond the stored costs."""
         self._s_base = s_base_va if s_base_va is not None else settings.s_base_va
         catalog = pq.read_table(root / "catalog" / "networks.parquet",
                                 columns=["network_id", "s_base_va"]).to_pydict()  # fmt: skip
@@ -1109,7 +1160,8 @@ class FactorGraphDataset:
         unit = _devices_of(dev, opf_der.of(sid, "element_idx"), sid)
         bad = [dev.names[d] for d in unit if DEVICE_KINDS[dev.kind[d]] not in OPF_KINDS]
         if bad:
-            raise ValueError(f"scenario {sid}: OPF controls that are not PV, wind or DG: {bad}")
+            raise ValueError(f"scenario {sid}: OPF controls that are not PV, wind, storage or "
+                             f"DG: {bad}")  # fmt: skip
         p_avail, s_rated = np.zeros(dev.kind.size), np.zeros(dev.kind.size)
         at = _devices_of(dev, der.of(sid, "element_idx"), sid)
         p_avail[at] = der.of(sid, "p_avail_w").astype(np.float64)
@@ -1121,6 +1173,7 @@ class FactorGraphDataset:
         objective, p_source = meta["objective"][n], meta["source_p_w"][n]
         if objective is None or p_source is None:
             raise ValueError(f"scenario {sid}: an OPF label without objective or source power")
+        settings = self.objective_settings
         return OPFTargets(
             status=str(status),
             objective=float(objective),
@@ -1137,6 +1190,9 @@ class FactorGraphDataset:
             q_pu=column("q_var") / s_base,
             v_pu=_pairs(_voltages(nodes, sid, st) / st.base_v),
             controls_hold=meta["controls_hold"][n],
+            cq_pu=tiebreak(settings.q_tiebreak_pu, s_rated[unit]) * s_base**2,
+            zip_objective=settings.zip_objective,
+            source_power_at=settings.source_power_at,
         )
 
     # --------------------------------------------------------------- evaluation

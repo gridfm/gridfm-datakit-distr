@@ -326,9 +326,10 @@ def test_a_zip_load_at_the_source_bus_closes_the_posseq_balance(tmp_path: Path) 
 # -------------------------------------------------------------------------------------- OPF
 
 
-def test_the_opf_derivatives_with_zip_rows_are_exact(tmp_path: Path) -> None:
-    """The ZIP rows of every connection, each with its own weights: Jacobian and Hessian equal
-    CasADi's AD."""
+@pytest.mark.parametrize("objective", ["import_cost", "loss_aware"])
+def test_the_opf_derivatives_with_zip_rows_are_exact(tmp_path: Path, objective: Any) -> None:
+    """The ZIP rows of every connection, each with its own weights, and the loss-aware
+    objective's term in them: Jacobian and Hessian equal CasADi's AD."""
     pytest.importorskip("casadi")
     from gridfm_datakit_distr.extract.source import read_source
     from gridfm_datakit_distr.model.pairs import unit_branches
@@ -346,11 +347,11 @@ def test_the_opf_derivatives_with_zip_rows_are_exact(tmp_path: Path) -> None:
         Network(id="t/d", source="src", master="master.dss"), root=tmp_path, edits=edits
     )
     problem = OPFProblem(prepared.model, read_source(prepared.ctx, prepared.model), VMIN_PU,
-                         VMAX_PU)  # fmt: skip
+                         VMAX_PU, zip_objective=objective)  # fmt: skip
     model = prepared.model
     branches = sum(len(unit_branches(model, e) or ()) for e in model.elements if e.zip)
     assert problem._zip.size == branches == 14
-    nc = 1 + len(problem.pv_names) + len(problem.dg_names)
+    nc = 1 + problem._ng
     share = rng.uniform(0.01, 0.1, branches) + 1j * rng.uniform(0.0, 0.05, branches)
     par = problem.parameters(1.02, 0.02, 2.2, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc),
                              share)  # fmt: skip

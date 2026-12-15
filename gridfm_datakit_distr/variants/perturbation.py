@@ -27,7 +27,9 @@ Each quantity draws from its own stream of the variant's seed, in name order:
   the variant, each from its own child of the stream; no edit;
 - PV and wind units (:func:`_inverter_units`): the penetration, then one uniform and one size per
   customer, whatever the penetration, each kind from its own streams (``der_*`` for PV,
-  ``wind_*`` for wind); storage units at PV customers likewise;
+  ``wind_*`` for wind); storage units at PV customers likewise; a drawn reactive limit of the
+  storage units and of the dispatchable generators, one per customer from its own stream
+  (``storage_reactive_fraction``, ``dg_reactive_fraction``; a fixed one draws nothing);
 - topology (``variants.topology``): tie-switch swaps, then outages, each on the topology the
   previous ones left and touching an element at most once. A swap draws a uniform permutation of
   the tie switches (:meth:`SwitchingGraph.ties`) and, for each in turn, of the closed switches on
@@ -133,9 +135,15 @@ class Perturbation:
     """Drawn share of the PV customers with a storage unit."""
     storage_kw: dict[str, float] = field(default_factory=dict)
     """Customer load -> power rating of its storage unit (kW)."""
+    storage_reactive_fraction: dict[str, float] = field(default_factory=dict)
+    """Customer load -> reactive limit of its storage unit in the OPF (fraction of the inverter
+    rating), when drawn."""
     dg_kw: dict[str, float] = field(default_factory=dict)
     """Customer load -> capacity ``P^max`` of its dispatchable generator (kW), not drawn: the
     network's."""
+    dg_reactive_fraction: dict[str, float] = field(default_factory=dict)
+    """Customer load -> reactive limit of its dispatchable generator in the OPF (fraction of its
+    rating), when drawn."""
     source_impedance: float = 1.0
     """Factor on the source's impedance (1: not drawn)."""
     variant_scale: float = 1.0
@@ -171,7 +179,9 @@ class Perturbation:
             ("wind_reactive_fraction", self.wind_reactive_fraction),
             ("wind_reactive_threshold", self.wind_reactive_threshold),
             ("storage_kw", self.storage_kw),
+            ("storage_reactive_fraction", self.storage_reactive_fraction),
             ("dg_kw", self.dg_kw),
+            ("dg_reactive_fraction", self.dg_reactive_fraction),
             ("load_zip", {k: list(v) for k, v in self.load_zip.items()}),
         ):
             if values:
@@ -214,6 +224,8 @@ class VariantSpec:
     """The storage units of the customers with PV."""
     dg_kw: float | None = None
     """A dispatchable generator of that capacity (kW) at each of :func:`dg_sites`."""
+    dg_reactive_fraction: ValueSpec | None = None
+    """The dispatchable generators' reactive limit (``dg.reactive_fraction``); None: not drawn."""
     load_level: ValueSpec | None = None
     """The load level ``L``."""
     load_zip: LoadZIP | None = None
@@ -274,6 +286,13 @@ def sample_perturbation(
     share, storage_kw = _storage(variant.storage, targets, kwp, seed, net, k, attempt)
     dg_kw = variant.dg_kw
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
+    q_spec = variant.storage.reactive_fraction if variant.storage else None
+    storage_q = _per_customer(
+        q_spec, storage_kw, "storage_reactive_fraction", targets, seed, net, k, attempt
+    )
+    dg_q = _per_customer(
+        variant.dg_reactive_fraction, dg, "dg_reactive_fraction", targets, seed, net, k, attempt
+    )
     source = 1.0
     if spec.source_impedance_scale != _IDENTITY:
         rng = variant_rng(seed, net, k, "source_impedance", attempt)
@@ -311,7 +330,9 @@ def sample_perturbation(
         wind_reactive_threshold=w_threshold,
         storage_share=share,
         storage_kw=storage_kw,
+        storage_reactive_fraction=storage_q,
         dg_kw=dg,
+        dg_reactive_fraction=dg_q,
         source_impedance=source,
         variant_scale=level,
         pv_trip=trip,
@@ -465,6 +486,26 @@ def _storage(
     rng = variant_rng(seed, net, k, "storage_size", attempt)
     sizes = {c.element: float(spec.kw.sample(rng)) for c in targets.customers}
     return share, {e: sizes[e] for e in placed}
+
+
+def _per_customer(
+    spec: ValueSpec | None,
+    placed: dict[str, float],
+    stream: str,
+    targets: VariantTargets,
+    seed: int,
+    net: int,
+    k: int,
+    attempt: int,
+) -> dict[str, float]:
+    """One draw of ``spec`` per customer from ``stream``, whatever the placement, kept for the
+    ``placed`` units; nothing drawn for a fixed spec (or none) or without units."""
+    if spec is None or isinstance(spec, Fixed) or not placed:
+        return {}
+    rng = variant_rng(seed, net, k, stream, attempt)
+    draws = [float(spec.sample(rng)) for _ in targets.customers]
+    kept = zip(targets.customers, draws, strict=True)
+    return {c.element: v for c, v in kept if c.element in placed}
 
 
 _Units = tuple[float, dict[str, float], dict[str, float], dict[str, float], dict[str, float]]

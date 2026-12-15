@@ -673,8 +673,10 @@ class Wind(_Config):
 
 class Storage(_Config):
     """Battery storage units at PV customers (`Generator.bess_<load>`), placed and sized per
-    variant, fixed at a signed set-point per scenario in the power flow and the OPF
-    ([Variants](variants.md#storage), [Scenarios](scenarios.md#storage-set-points))."""
+    variant, at a signed active set-point per scenario in the power flow and the OPF; with
+    `reactive_control` the OPF dispatches their reactive power within the inverter's limits
+    ([Variants](variants.md#storage), [Scenarios](scenarios.md#storage-set-points),
+    [OPF labels](opf.md#the-problem))."""
 
     share: FractionSpec = Field(
         description="Probability that a PV customer gets a unit, drawn per variant."
@@ -689,14 +691,28 @@ class Storage(_Config):
         description="Active power as a fraction of the rating (positive discharging), drawn per "
         "unit and scenario.",
     )
+    reactive_control: bool = Field(
+        default=True,
+        description="Whether the OPF dispatches each unit's reactive power, its active power "
+        "fixed at the set-point; false: zero reactive power, as in the power flow.",
+    )
+    inverter_kva_per_kw: float = Field(
+        default=1.1, ge=1.0, description="Inverter rating (kVA) per kW of the unit's rating."
+    )
+    reactive_fraction: FractionSpec = Field(
+        default=Fixed(0.44),
+        description="Reactive limit in the OPF as a fraction of the inverter rating (as "
+        "`pv.reactive_fraction`); drawn per unit and variant.",
+    )
 
 
 class DG(_Config):
     """Dispatchable generators (`Generator.dg_<load>`) at every 4th load, as in Geth, Claeys and
     Deconinck (PSCC 2022): capacity `P^max` per network, set-point and availability `a` per
-    scenario; the OPF dispatches `0 <= p, q <= a · P^max`
-    ([Variants](variants.md#dispatchable-generators),
-    [Scenarios](scenarios.md#dispatchable-generators))."""
+    scenario; the OPF dispatches `0 <= p <= a · P^max` and `|q| <= q_max` within the capability
+    circle `p² + q² <= S²`, `S = a · inverter_kva_per_kw · P^max`,
+    `q_max = reactive_fraction · S` ([Variants](variants.md#dispatchable-generators),
+    [Scenarios](scenarios.md#dispatchable-generators), [OPF labels](opf.md#the-problem))."""
 
     capacity_scale: float = Field(
         default=1.0,
@@ -712,6 +728,14 @@ class DG(_Config):
     availability: FractionSpec = Field(
         default=Fixed(1.0),
         description="Availability `a`, drawn per unit and scenario (0: out of service).",
+    )
+    inverter_kva_per_kw: float = Field(
+        default=1.1, ge=1.0, description="Apparent-power rating (kVA) per kW of capacity."
+    )
+    reactive_fraction: FractionSpec = Field(
+        default=Fixed(0.44),
+        description="Reactive limit in the OPF as a fraction of the rating at the scenario's "
+        "availability (as `pv.reactive_fraction`); drawn per unit and variant.",
     )
 
 
@@ -774,9 +798,24 @@ class Scenarios(_Config):
 
 
 class EconomicCosts(_Config):
-    """Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1."""
+    """Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1, with a
+    small quadratic tie-break on each unit's output per unit of its rating
+    ([OPF labels](opf.md#the-problem))."""
 
     preset: Literal["economic"] = "economic"
+    p_tiebreak_pu: float = Field(
+        default=1e-4,
+        ge=0.0,
+        description="`c2 = p_tiebreak_pu / s_rated` per W² of each PV unit, wind unit and "
+        "dispatchable generator (`s_rated`: `scenarios/der.s_rated_va`): a strictly convex cost "
+        "in its active power, the marginal cost at the rating `2 p_tiebreak_pu`; 0: none.",
+    )
+    q_tiebreak_pu: float = Field(
+        default=1e-5,
+        ge=0.0,
+        description="`q_tiebreak_pu / s_rated` per var² on the reactive power of each PV unit, "
+        "wind unit, storage unit and dispatchable generator; 0: none.",
+    )
 
 
 class SampledCosts(_Config):
@@ -814,6 +853,19 @@ class OPF(_Config):
         gt=0,
         description="Wall-clock limit (s) of each Ipopt solve; a retry from the power flow can "
         "double it ([OPF labels](opf.md#reproducibility)).",
+    )
+    zip_objective: Literal["import_cost", "loss_aware"] = Field(
+        default="import_cost",
+        description="`import_cost`: the source's power at its cost, as PowerModelsDistribution; "
+        "`loss_aware`: minus the source's `c1` times the ZIP loads' deviation from their "
+        "set-points, so that lowering the voltages to shed load gains nothing "
+        "([OPF labels](opf.md#the-problem)). The same without ZIP loads.",
+    )
+    source_power_at: Literal["terminal", "ideal"] = Field(
+        default="terminal",
+        description="Where the source's power (`opf_meta.source_p_w`) is read: `terminal`, "
+        "into the network at the source bus; `ideal`, behind the source impedance, its losses "
+        "included, as PowerModelsDistribution's reference generator.",
     )
 
 

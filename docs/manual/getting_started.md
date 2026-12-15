@@ -457,10 +457,10 @@ Output:
 
 ```text
 PV unit               P pf  P OPF  Q OPF  |Q| max   (kW, kvar)
-Generator.pv_load19  18.97   0.00  -9.68     9.68
 Generator.pv_load22  18.97   0.00  -9.68     9.68
+Generator.pv_load19  18.97   0.01  -9.68     9.68
 Generator.pv_load18  18.97   3.42  -9.68     9.68
-Generator.pv_load16  18.97   4.09  -9.68     9.68
+Generator.pv_load16  18.97   4.08  -9.68     9.68
 Generator.pv_load14  18.97   5.54  -9.68     9.68
 all 23 units         436.2  210.7 -222.6
 curtailed 225.5 kW

@@ -1,9 +1,8 @@
 """OPF evaluation metrics: a predicted dispatch checked by a power flow.
 
-The predicted set-points of the PV units, wind units and dispatchable generators are set on a
-context that
-holds the scenario (loads, storage set-points and source voltage set, controls frozen, the label
-tolerance) and the power flow is solved with the controls off (:func:`evaluate_opf_dispatch`),
+The predicted set-points of the PV units, wind units, storage units and dispatchable generators
+are set on a context that holds the scenario (loads and source voltage set, controls frozen, the
+label tolerance) and the power flow is solved with the controls off (:func:`evaluate_opf_dispatch`),
 or set on a stored scenario and solved on its tables without OpenDSS
 (:func:`evaluate_opf_scenario`); the solution is measured against the OPF's bounds
 (:mod:`gridfm_datakit_distr.opf.problem`), each as an excess per unit (0 within the bound):
@@ -18,20 +17,25 @@ or set on a stored scenario and solved on its tables without OpenDSS
   transformer;
 - lines: the largest conductor current above the ampacity, per unit of it
   (:func:`~gridfm_datakit_distr.opf.support.line_loading`), of every rated line and switch;
-- inverters: ``|p + jq|`` of a PV or wind unit above its rating, per unit of it;
+- inverters: ``|p + jq|`` of a PV or wind unit above its rating, of a dispatchable generator
+  above its capability circle, per unit of it;
 - control bounds: ``0 <= p <= p_avail`` and ``|q| <= q_max`` of a PV or wind unit, per unit of its
-  rating;
-  ``0 <= p <= p_max`` and ``0 <= q <= p_max`` of a dispatchable generator, per unit of ``p_max``.
+  rating; ``0 <= p <= p_max`` and ``|q| <= q_max`` of a dispatchable generator, per unit of
+  ``p_max``; ``p`` at the set-point and ``|q| <= q_max`` of a storage unit, per unit of its
+  inverter rating.
 
 A unit whose scale (rating or ``p_max``) is 0 has an infinite excess at any nonzero output beyond
 ``tol_pu`` of the NLP's power base (:attr:`OPFScenarioSpec.s_base_va`; any nonzero output
 without it), as in the verification of the labels (:mod:`gridfm_datakit_distr.opf.verify`). The
 dispatch is feasible when the power flow converges, every load and generator meets its set-point
 (:func:`~gridfm_datakit_distr.engine.setpoints.setpoint_report`) and every excess is within
-the tolerance. Its objective is the OPF's, ``sum c2 p^2 + c1 p`` over the source (the active power
-it delivers at the solved voltages,
-:func:`~gridfm_datakit_distr.model.source.source_active_power`), the PV units, the wind units and
-the generators, compared with the label's: gaps are signed, negative when the prediction is cheaper.
+the tolerance. Its objective is the OPF's (:meth:`OPFScenarioSpec.objective`), ``sum c2 p^2 + c1 p``
+over the source (the active power it delivers at the solved voltages, at its terminal or its ideal
+voltages, :func:`~gridfm_datakit_distr.model.source.source_active_power`) and the controls, plus
+the reactive tie-break ``sum cq q^2`` and, with ``zip_objective`` ``loss_aware``, minus the
+source's ``c1`` times the ZIP loads' deviation from their set-points
+(:func:`~gridfm_datakit_distr.opf.support.zip_deviation_w`), compared with the label's: gaps are
+signed, negative when the prediction is cheaper.
 The dispatch error needs no power flow (:func:`dispatch_error`).
 
 Importing this module imports neither the engine nor CasADi; :func:`evaluate_opf_dispatch`
@@ -54,17 +58,21 @@ from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, to_plain
 from gridfm_datakit_distr.io.reader import ScenarioData, rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.model.source import Source, source_active_power
+from gridfm_datakit_distr.model.source import Source, SourcePowerAt, source_active_power
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
+    ObjectiveSettings,
+    ZIPObjective,
     is_opf_label,
     line_loading,
     rated_lines,
     rated_transformers,
     relative_excess,
+    tiebreak,
     transformer_loading,
     voltage_excess,
     vpn_bounds,
+    zip_deviation_w,
 )
 from gridfm_datakit_distr.validate.closed_loop import fixed_point
 
@@ -81,9 +89,9 @@ def _empty() -> FloatArray:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class OPFDispatch:
-    """Set-points of the PV units, dispatchable generators and wind units (W, var), in the order
-    of :attr:`OPFScenarioSpec.pv_names`, :attr:`OPFScenarioSpec.dg_names` and
-    :attr:`OPFScenarioSpec.wind_names`."""
+    """Set-points of the PV units, dispatchable generators, wind units and storage units (W, var),
+    in the order of :attr:`OPFScenarioSpec.pv_names`, :attr:`OPFScenarioSpec.dg_names`,
+    :attr:`OPFScenarioSpec.wind_names` and :attr:`OPFScenarioSpec.bess_names`."""
 
     pv_p_w: FloatArray
     pv_q_var: FloatArray
@@ -91,16 +99,19 @@ class OPFDispatch:
     dg_q_var: FloatArray = field(default_factory=_empty)
     wind_p_w: FloatArray = field(default_factory=_empty)
     wind_q_var: FloatArray = field(default_factory=_empty)
+    bess_p_w: FloatArray = field(default_factory=_empty)
+    bess_q_var: FloatArray = field(default_factory=_empty)
 
     @property
     def p_w(self) -> FloatArray:
         """Active powers in the OPF's order (:attr:`OPFScenarioSpec.names`): PV units, wind
-        units, then generators."""
-        return np.concatenate([self.inverter_p_w, self.dg_p_w]).astype(np.float64)
+        units, storage units, then generators."""
+        return np.concatenate([self.inverter_p_w, self.bess_p_w, self.dg_p_w]).astype(np.float64)
 
     @property
     def q_var(self) -> FloatArray:
-        return np.concatenate([self.inverter_q_var, self.dg_q_var]).astype(np.float64)
+        parts = [self.inverter_q_var, self.bess_q_var, self.dg_q_var]
+        return np.concatenate(parts).astype(np.float64)
 
     @property
     def inverter_p_w(self) -> FloatArray:
@@ -125,12 +136,12 @@ class OPFScenarioSpec:
     pv_s_rated_va: FloatArray
     pv_q_max_var: FloatArray
     dg_p_max_w: FloatArray
-    """Each generator's available capacity ``a · P^max`` (W), the bound of its p and q."""
+    """Each generator's available capacity ``a · P^max`` (W), the bound of its p."""
     source_c1: float
     source_c2: float
     der_c1: FloatArray
-    """``c1`` of the PV units, the wind units, then the generators (per W): :attr:`names`'
-    order."""
+    """``c1`` of the PV units, the wind units, the storage units, then the generators (per W):
+    :attr:`names`' order."""
     der_c2: FloatArray
     source_v_pu: float
     vmin_pu: float
@@ -155,25 +166,56 @@ class OPFScenarioSpec:
     v_nev_max_v: float | None = None
     """The cap (V) on each neutral's voltage to earth, None for none
     (``networks.voltage_limits.v_nev_max_v``)."""
+    dg_s_rated_va: FloatArray = field(default_factory=_empty)
+    """Each generator's capability circle at its availability (VA)."""
+    dg_q_max_var: FloatArray = field(default_factory=_empty)
+    """Each generator's reactive limit (var): ``|q| <= q_max``."""
+    bess_names: tuple[str, ...] = ()
+    """Generator names of the storage units, e.g. ``Generator.bess_h2``."""
+    bess_p_w: FloatArray = field(default_factory=_empty)
+    """Each storage unit's set-point (W): its fixed active power."""
+    bess_s_rated_va: FloatArray = field(default_factory=_empty)
+    bess_q_max_var: FloatArray = field(default_factory=_empty)
+    der_cq: FloatArray | None = None
+    """``cq`` of each control (per var^2), :attr:`names`' order: the reactive tie-break; None:
+    none."""
+    zip_objective: ZIPObjective = "import_cost"
+    """``opf.zip_objective``: with ``loss_aware``, the objective has minus ``source_c1`` times the
+    ZIP loads' deviation (:attr:`load_names`, :attr:`load_p_w`)."""
+    load_names: tuple[str, ...] = ()
+    """The loads, e.g. ``Load.h2``, whose ZIP deviation enters a ``loss_aware`` objective."""
+    load_p_w: FloatArray = field(default_factory=_empty)
+    """Their set-points (W)."""
+    source_power_at: SourcePowerAt = "terminal"
+    """``opf.source_power_at``: where the source's power is read
+    (:func:`~gridfm_datakit_distr.model.source.source_active_power`)."""
 
     @property
     def names(self) -> tuple[str, ...]:
-        """Every control, in the OPF's order: PV units, wind units, then generators."""
-        return self.pv_names + self.wind_names + self.dg_names
+        """Every control, in the OPF's order: PV units, wind units, storage units, then
+        generators."""
+        return self.pv_names + self.wind_names + self.bess_names + self.dg_names
 
     @property
     def inverter_s_rated_va(self) -> FloatArray:
         """Inverter ratings (VA): PV, then wind (:attr:`OPFDispatch.inverter_p_w`)."""
         return np.concatenate([self.pv_s_rated_va, self.wind_s_rated_va]).astype(np.float64)
 
-    def objective(self, p_source_w: float, p_w: FloatArray) -> float:
-        """``c2 p^2 + c1 p`` summed over the source and the controls (``p_w``: PV, wind, then
-        DG)."""
+    def objective(
+        self, p_source_w: float, p_w: FloatArray, q_var: FloatArray, zip_deviation_w: float = 0.0
+    ) -> float:
+        """The OPF's objective: ``c2 p^2 + c1 p`` summed over the source and the controls
+        (``p_w``, ``q_var``: PV, wind, storage, then DG), plus ``sum cq q^2``, minus
+        ``source_c1`` times ``zip_deviation_w`` (W) with ``zip_objective`` ``loss_aware``."""
+        q2 = 0.0 if self.der_cq is None else float(self.der_cq @ np.asarray(q_var) ** 2)
+        zip_term = self.source_c1 * zip_deviation_w if self.zip_objective == "loss_aware" else 0.0
         return float(
             self.source_c1 * p_source_w
             + self.source_c2 * p_source_w**2
             + self.der_c1 @ p_w
             + self.der_c2 @ p_w**2
+            + q2
+            - zip_term
         )
 
     @classmethod
@@ -183,11 +225,15 @@ class OPFScenarioSpec:
         """The spec of each scenario of ``scenario_ids`` with an OPF label (``opf_status``
         ``Solve_Succeeded`` or ``fixed_feasible``, ``verified``:
         :func:`~gridfm_datakit_distr.opf.support.is_opf_label`), from the dataset's tables; the
-        voltage bounds are the manifest's ``networks.voltage_limits``. :attr:`s_base_va` is None:
-        the dataset does not store the NLP's power base, nor the nominal loads it comes from, and
-        a guess too high would pass outputs the label's verification rejects. Its labels need
-        none: the OPF fixes a unit of scale 0 with equal bounds, at exactly 0. ``ValueError`` for
-        a scenario without a label, an unverified one included."""
+        voltage bounds are the manifest's ``networks.voltage_limits``, the terms of the objective
+        beyond the stored costs its ``opf``
+        (:class:`~gridfm_datakit_distr.opf.support.ObjectiveSettings`), a generator's capability
+        circle ``dg.inverter_kva_per_kw`` times its available capacity (``ValueError`` for a
+        dataset with generators made before the circle existed). :attr:`s_base_va` is None: the
+        dataset does not store the NLP's power base, nor the nominal loads it comes from, and a
+        guess too high would pass outputs the label's verification rejects. Its labels need none:
+        the OPF fixes a unit of scale 0 with equal bounds, at exactly 0. ``ValueError`` for a
+        scenario without a label, an unverified one included."""
         ids = [int(s) for s in scenario_ids]
         columns = ["scenario_id", "opf_status", "verified", "controls_hold", "source_c1",
                    "source_c2", "objective"]  # fmt: skip
@@ -207,32 +253,44 @@ class OPFScenarioSpec:
         dispatch = rows_by_key(reader.rows("opf/opf_der", ids, columns), "scenario_id")
         wanted = pc.is_in(reader.meta["scenario_id"], pa.array(ids, pa.int64()))
         meta = {r["scenario_id"]: r for r in reader.meta.filter(wanted).to_pylist()}
-        limits = reader.manifest.config["networks"]["voltage_limits"]
+        config = reader.manifest.config
+        limits = config["networks"]["voltage_limits"]
         v_nev = resolve_v_nev_max_v(limits.get("v_nev_max_v"))  # absent before it existed
+        settings = ObjectiveSettings.from_config(config)
+        kva_per_kw = (config.get("dg") or {}).get("inverter_kva_per_kw")
+        loss_aware = settings.zip_objective == "loss_aware"
+        loads = (rows_by_key(reader.rows("scenarios/loads", ids, ["scenario_id", "element_idx",
+                 "p_w"]), "scenario_id") if loss_aware else {})  # fmt: skip
         out: dict[int, OPFScenarioSpec] = {}
         for sid in ids:
             m, label = meta[sid], labels[sid]
             der = {r["element_idx"]: r for r in units[sid].to_pylist()} if sid in units else {}
             rows = dispatch[sid].to_pylist() if sid in dispatch else []
-            pv, wind, dg = (
+            pv, wind, bess, dg = (
                 [r for r in rows if der[r["element_idx"]]["der_type"] == kind]
-                for kind in ("pv", "wind", "dg")
+                for kind in ("pv", "wind", "bess", "dg")
             )
-            pv_units, wind_units, dg_units = (
-                [der[r["element_idx"]] for r in kind] for kind in (pv, wind, dg)
+            pv_units, wind_units, bess_units, dg_units = (
+                [der[r["element_idx"]] for r in kind] for kind in (pv, wind, bess, dg)
             )
+            if dg and kva_per_kw is None:
+                raise ValueError(f"{reader.root}: generators of a dataset made before their "
+                                 "capability circle (no dg.inverter_kva_per_kw)")  # fmt: skip
+            controls = pv + wind + bess + dg
             elements = reader.variant(m["variant_id"]).model.elements
+            p_max = _column(dg_units, "p_avail_w")
+            load_rows = loads[sid].to_pylist() if sid in loads else []
             out[sid] = cls(
                 pv_names=tuple(elements[r["element_idx"]].name for r in pv),
                 dg_names=tuple(elements[r["element_idx"]].name for r in dg),
                 pv_p_avail_w=_column(pv_units, "p_avail_w"),
                 pv_s_rated_va=_column(pv_units, "s_rated_va"),
                 pv_q_max_var=_column(pv, "q_max_var"),
-                dg_p_max_w=_column(dg_units, "p_avail_w"),
+                dg_p_max_w=p_max,
                 source_c1=float(label["source_c1"]),
                 source_c2=float(label["source_c2"]),
-                der_c1=_column(pv + wind + dg, "c1"),
-                der_c2=_column(pv + wind + dg, "c2"),
+                der_c1=_column(controls, "c1"),
+                der_c2=_column(controls, "c2"),
                 source_v_pu=float(m["source_v_pu"]),
                 vmin_pu=float(limits["vmin_pu"]),
                 vmax_pu=float(limits["vmax_pu"]),
@@ -244,6 +302,8 @@ class OPFScenarioSpec:
                     _column(dg, "q_var"),
                     _column(wind, "p_w"),
                     _column(wind, "q_var"),
+                    _column(bess, "p_w"),
+                    _column(bess, "q_var"),
                 ),
                 source_u2=float(m["source_u2"] or 0.0),
                 source_u2_angle_rad=m["source_u2_angle_rad"],
@@ -253,7 +313,19 @@ class OPFScenarioSpec:
                 wind_q_max_var=_column(wind, "q_max_var"),
                 controls_hold=label["controls_hold"],
                 v_nev_max_v=v_nev,
-            )
+                dg_s_rated_va=float(kva_per_kw or 0.0) * p_max,
+                dg_q_max_var=_column(dg, "q_max_var"),
+                bess_names=tuple(elements[r["element_idx"]].name for r in bess),
+                bess_p_w=_column(bess_units, "p_avail_w"),  # a storage unit's: its set-point
+                bess_s_rated_va=_column(bess_units, "s_rated_va"),
+                bess_q_max_var=_column(bess, "q_max_var"),
+                der_cq=tiebreak(settings.q_tiebreak_pu,
+                                _column([der[r["element_idx"]] for r in controls], "s_rated_va")),
+                zip_objective=settings.zip_objective,
+                load_names=tuple(elements[r["element_idx"]].name for r in load_rows),
+                load_p_w=_column(load_rows, "p_w"),
+                source_power_at=settings.source_power_at,
+            )  # fmt: skip
         return out
 
 
@@ -278,6 +350,8 @@ class DispatchError:
 
 def _check(spec: OPFScenarioSpec, d: OPFDispatch, name: str) -> None:
     n_pv, n_dg, n_wind = len(spec.pv_names), len(spec.dg_names), len(spec.wind_names)
+    n_bess = len(spec.bess_names)
+    n_all = n_pv + n_wind + n_bess + n_dg
     shapes = {
         f"{name}.pv_p_w": (d.pv_p_w, n_pv),
         f"{name}.pv_q_var": (d.pv_q_var, n_pv),
@@ -288,13 +362,23 @@ def _check(spec: OPFScenarioSpec, d: OPFDispatch, name: str) -> None:
         "spec.pv_p_avail_w": (spec.pv_p_avail_w, n_pv),
         "spec.pv_s_rated_va": (spec.pv_s_rated_va, n_pv),
         "spec.pv_q_max_var": (spec.pv_q_max_var, n_pv),
+        f"{name}.bess_p_w": (d.bess_p_w, n_bess),
+        f"{name}.bess_q_var": (d.bess_q_var, n_bess),
         "spec.dg_p_max_w": (spec.dg_p_max_w, n_dg),
+        "spec.dg_s_rated_va": (spec.dg_s_rated_va, n_dg),
+        "spec.dg_q_max_var": (spec.dg_q_max_var, n_dg),
         "spec.wind_p_avail_w": (spec.wind_p_avail_w, n_wind),
         "spec.wind_s_rated_va": (spec.wind_s_rated_va, n_wind),
         "spec.wind_q_max_var": (spec.wind_q_max_var, n_wind),
-        "spec.der_c1": (spec.der_c1, n_pv + n_wind + n_dg),
-        "spec.der_c2": (spec.der_c2, n_pv + n_wind + n_dg),
+        "spec.bess_p_w": (spec.bess_p_w, n_bess),
+        "spec.bess_s_rated_va": (spec.bess_s_rated_va, n_bess),
+        "spec.bess_q_max_var": (spec.bess_q_max_var, n_bess),
+        "spec.der_c1": (spec.der_c1, n_all),
+        "spec.der_c2": (spec.der_c2, n_all),
+        "spec.load_p_w": (spec.load_p_w, len(spec.load_names)),
     }
+    if spec.der_cq is not None:
+        shapes["spec.der_cq"] = (spec.der_cq, n_all)
     for key, (values, n) in shapes.items():
         if np.shape(values) != (n,):
             raise ValueError(f"{key}: expected {n} values, got shape {np.shape(values)}")
@@ -328,27 +412,37 @@ def _relative(excess: FloatArray, scale: FloatArray, zero_tol: float) -> float:
 
 
 def inverter_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: float = 0.0) -> float:
-    """Largest ``|p + jq| / s_rated - 1`` over the PV and wind units, 0 within the ratings; on a
-    unit rated 0 VA an output up to ``zero_tol_va`` is zero, a larger one an infinite excess."""
-    s, rated = np.hypot(d.inverter_p_w, d.inverter_q_var), spec.inverter_s_rated_va
-    return _relative(s - rated, rated, zero_tol_va)
+    """Largest ``|p + jq| / s_rated - 1`` over the PV and wind units and the generators (their
+    capability circles), 0 within the ratings; on a unit rated 0 VA an output up to
+    ``zero_tol_va`` is zero, a larger one an infinite excess."""
+    _check(spec, d, "dispatch")
+    p, q = np.r_[d.inverter_p_w, d.dg_p_w], np.r_[d.inverter_q_var, d.dg_q_var]
+    rated = np.r_[spec.inverter_s_rated_va, spec.dg_s_rated_va]
+    return _relative(np.hypot(p, q) - rated, rated, zero_tol_va)
 
 
 def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: float = 0.0) -> float:
     """Largest excess of a control over its box bound (module docstring), 0 within them; on a
     unit of scale 0 an excess up to ``zero_tol_va`` (W or var) is zero, a larger one infinite."""
+    _check(spec, d, "dispatch")
     p, q = d.inverter_p_w, d.inverter_q_var  # PV and wind
     p_avail = np.concatenate([spec.pv_p_avail_w, spec.wind_p_avail_w])
     q_max = np.concatenate([spec.pv_q_max_var, spec.wind_q_max_var])
     inverters = np.max([-p, p - p_avail, np.abs(q) - q_max], axis=0, initial=0.0)
     dg = np.max(
-        [-d.dg_p_w, d.dg_p_w - spec.dg_p_max_w, -d.dg_q_var, d.dg_q_var - spec.dg_p_max_w],
+        [-d.dg_p_w, d.dg_p_w - spec.dg_p_max_w, np.abs(d.dg_q_var) - spec.dg_q_max_var],
+        axis=0,
+        initial=0.0,
+    )
+    bess = np.max(
+        [np.abs(d.bess_p_w - spec.bess_p_w), np.abs(d.bess_q_var) - spec.bess_q_max_var],
         axis=0,
         initial=0.0,
     )
     return max(
         _relative(inverters, spec.inverter_s_rated_va, zero_tol_va),
         _relative(dg, spec.dg_p_max_w, zero_tol_va),
+        _relative(bess, spec.bess_s_rated_va, zero_tol_va),
     )
 
 
@@ -486,9 +580,13 @@ def _score(
     transformer = max(max(transformers, default=0.0) - 1.0, 0.0)
     line = max(max((line_loading(e, v) for e in rated_lines(model)), default=0.0) - 1.0, 0.0)
     p_source = source_active_power(
-        source, v, spec.source_v_pu, spec.source_u2, spec.source_u2_angle_rad
-    )
-    objective = spec.objective(p_source, predicted.p_w)
+        source, v, spec.source_v_pu, spec.source_u2, spec.source_u2_angle_rad,
+        at=spec.source_power_at,
+    )  # fmt: skip
+    deviation = 0.0
+    if spec.zip_objective == "loss_aware":
+        deviation = zip_deviation_w(model, v, spec.load_names, spec.load_p_w)
+    objective = spec.objective(p_source, predicted.p_w, predicted.q_var, deviation)
     gap = objective - spec.label_objective
     feasible = setpoints_ok and all(
         x <= tol_pu for x in (voltage, transformer, line, inverter, control)

@@ -1,16 +1,17 @@
 """Verification of an OPF dispatch in OpenDSS.
 
-The dispatch is set on the PV units, wind units and DG of a context that holds the scenario
-(loads, storage set-points and source voltage set, controls frozen), the power flow is solved with
-the controls off at the context's label tolerance, and the solution is checked: every load and
+The dispatch is set on the PV units, wind units, storage units and DG of a context that holds the
+scenario (loads and source voltage set, controls frozen), the power flow is solved with the
+controls off at the context's label tolerance, and the solution is checked: every load and
 generator at its set point (:func:`setpoint_report`), node voltages equal to the OPF's within
 :data:`TOLERANCE_PU` of each node's base (in a zone whose voltage to ground is a numerical
 convention, the voltages relative to the zone's first node: its common mode is no label), the
 bounded voltages within the OPF's bounds up to :data:`TOLERANCE_PU`, every coil of every
 transformer the OPF bounds (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`),
 every conductor of every line and switch it bounds
-(:func:`~gridfm_datakit_distr.opf.support.line_loading`) and every PV and wind unit within its
-inverter rating, up to :data:`TOLERANCE_PU` of it (a unit rated 0 VA at zero output, up to
+(:func:`~gridfm_datakit_distr.opf.support.line_loading`), every PV and wind unit within its
+inverter rating and every DG within its capability circle, and every DG and storage unit within
+its reactive limit, each up to :data:`TOLERANCE_PU` of it (a limit of 0 at zero output, up to
 :data:`TOLERANCE_PU` of the NLP's power base). The NLP and
 OpenDSS share the admittances, so the two solutions agree to the solvers' accuracy. The
 generators get back their outputs afterwards; a failed check is returned, never raised.
@@ -116,7 +117,8 @@ def verify(
     names = bounds.control_names
     p_inv = np.r_[result.pv_p_w, result.wind_p_w]
     q_inv = np.r_[result.pv_q_var, result.wind_q_var]
-    p_set, q_set = np.r_[p_inv, result.dg_p_w], np.r_[q_inv, result.dg_q_var]
+    p_set = np.r_[p_inv, result.bess_p_w, result.dg_p_w]
+    q_set = np.r_[q_inv, result.bess_q_var, result.dg_q_var]
     with solved_dispatch(ctx, model, names, p_set, q_set) as solved:
         if solved is None:
             return Verification(False, "power flow not converged", False, np.nan, np.nan, None)
@@ -134,13 +136,21 @@ def verify(
     line_load = {e.name: line_loading(e, v) for e in rated_lines(model) if e.name in bounded_lines}
     over_line = {name: x for name, x in line_load.items() if not x <= 1.0 + TOLERANCE_PU}
     # rated 0 VA: zero output to the NLP's accuracy (its base)
-    rated = np.r_[result.pv_s_rated_va, result.wind_s_rated_va]
-    over_rating = relative_excess(
-        np.hypot(p_inv, q_inv) - rated, rated, TOLERANCE_PU * bounds.s_base_va
-    )
+    zero_tol = TOLERANCE_PU * bounds.s_base_va
+    rated = np.r_[result.pv_s_rated_va, result.wind_s_rated_va, result.dg_s_rated_va]
+    s_out = np.hypot(np.r_[p_inv, result.dg_p_w], np.r_[q_inv, result.dg_q_var])
+    over_rating = relative_excess(s_out - rated, rated, zero_tol)
     beyond = {
         name: 1.0 + float(x)
-        for name, x in zip(bounds.inverter_names, over_rating, strict=True)
+        for name, x in zip(bounds.circle_names, over_rating, strict=True)
+        if not x <= TOLERANCE_PU
+    }
+    q_max = np.r_[result.bess_q_max_var, result.dg_q_max_var]
+    q_out = np.abs(np.r_[result.bess_q_var, result.dg_q_var])
+    over_q = relative_excess(q_out - q_max, q_max, zero_tol)
+    beyond_q = {
+        name: float(x)
+        for name, x in zip(bounds.bess_names + bounds.dg_names, over_q, strict=True)
         if not x <= TOLERANCE_PU
     }
     failed = []
@@ -159,6 +169,9 @@ def verify(
     if beyond:
         worst = max(beyond, key=beyond.__getitem__)
         failed.append(f"inverter rating exceeded: {worst} at {beyond[worst]:.6f} of it")
+    if beyond_q:
+        worst = max(beyond_q, key=beyond_q.__getitem__)
+        failed.append(f"reactive limit exceeded: {worst} by {beyond_q[worst]:.2e} of it")
     reason = "; ".join(failed) or None
     return Verification(reason is None, reason, True, dv, excess_max, hold)
 

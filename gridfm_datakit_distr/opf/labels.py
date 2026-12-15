@@ -7,7 +7,8 @@ runner's context, which still holds the scenario. Every scenario gets a row (out
 
 - the Ipopt status of the solve (``Solve_Succeeded`` is a label once verified);
 - ``fixed_feasible`` for a class-A scenario with nothing free: its power flow is the label, already
-  solved and checked in OpenDSS, with no NLP built or solved and no second solve;
+  solved and checked in OpenDSS, with no NLP built or solved and no second solve (storage units at
+  their set-points, no reactive power);
 - ``not_supported`` with the reason, for a network outside the OPF's scope (opf.md);
 - ``no_pf_label`` for a scenario without a power-flow label (not solved);
 - ``error`` with the exception, if building, solving or verifying raised.
@@ -31,7 +32,7 @@ import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import GenerationConfig, SampledCosts
+from gridfm_datakit_distr.config.schema import EconomicCosts, GenerationConfig
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.cache import BoundedCache
@@ -59,8 +60,10 @@ from gridfm_datakit_distr.opf.support import (
     live_source,
     rated_lines,
     rated_transformers,
+    tiebreak,
     transformer_loading,
     unsupported_reason,
+    zip_deviation_w,
 )
 from gridfm_datakit_distr.opf.support import LABEL_STATUSES as LABEL_STATUSES  # re-exported
 from gridfm_datakit_distr.opf.verify import Verification, controls_hold, verify
@@ -99,10 +102,9 @@ class OPFRow:
     inverter could inject; None without a label."""
     costs: Costs | None = None
     """The scenario's cost coefficients (source first, then the PV units, the wind units, the
-    DG)."""
+    storage units, the DG)."""
     q_max_var: FloatArray | None = None
-    """The largest |q| each PV unit, then each wind unit could dispatch (var), then each DG's
-    capacity."""
+    """The largest |q| each PV unit, wind unit, storage unit, then DG could dispatch (var)."""
     active: tuple[int, int, int] | None = None
     """Limits active at a label's solution: voltages at their lower and upper bounds,
     transformers and rated lines or switches at their rating (within :data:`ACTIVE_REL` of the
@@ -123,6 +125,8 @@ class OPFLabeller:
             raise ValueError("OPF labels need the config's opf section")
         self.costs = opf.costs
         self.time_limit_s = opf.time_limit_s
+        self.zip_objective = opf.zip_objective
+        self.source_power_at = opf.source_power_at
         model = runner.model
         self.reason = unsupported_reason(model, placed_generators=runner.der_generators)
         """Why the network is outside the OPF's scope; None inside."""
@@ -136,6 +140,18 @@ class OPFLabeller:
         self.wind_s_rated_va = np.array([u.s_rated_va for u in self.wind_units], dtype=np.float64)
         self.dg_units = runner.dg.units if runner.dg is not None else ()
         self.dg_idx = np.array([index[u.generator] for u in self.dg_units], dtype=np.int32)
+        self.bess_units = runner.storage.units if runner.storage is not None else ()
+        self.bess_idx = np.array([index[u.generator] for u in self.bess_units], dtype=np.int32)
+        ratings = np.r_[
+            self.s_rated_va,
+            self.wind_s_rated_va,
+            [u.s_rated_va for u in self.bess_units],
+            [u.s_rated_va for u in self.dg_units],
+        ]
+        self.s_ref_va = ratings.astype(np.float32).astype(np.float64)
+        """Each control's ``scenarios/der.s_rated_va`` as stored (float32; PV, wind, storage,
+        DG): the scale of the ``economic`` tie-break, which the stored tables then reproduce
+        exactly."""
         limits = config.networks.voltage_limits
         self.limits_pu = (limits.vmin_pu, limits.vmax_pu)
         self.v_nev_max_v = limits.resolved_v_nev_max_v()
@@ -162,8 +178,10 @@ class OPFLabeller:
             return OPFRow(o.scenario_id, "no_pf_label", opf_class, costs=costs)
         p_avail = o.pv_p_avail_w if o.pv_p_avail_w is not None else np.zeros(0)
         bess = o.bess_p_w if o.bess_p_w is not None else np.zeros(0)
-        # each DG's available capacity a · P^max (W): the bound of its p and q
+        bess_q = self.runner.storage.q_max_var(bess) if self.runner.storage else np.zeros(0)
+        # each DG's available capacity a · P^max (W): the bound of its p; its circle and |q|
         dg_max = o.dg_p_avail_w if o.dg_p_avail_w is not None else np.zeros(0)
+        dg_s, dg_q = self.runner.dg.limits(dg_max) if self.runner.dg else (dg_max, dg_max)
         q_max = o.pv_q_max_var if o.pv_q_max_var is not None else np.zeros(0)
         w_avail = o.wind_p_avail_w if o.wind_p_avail_w is not None else np.zeros(0)
         w_q_max = o.wind_q_max_var if o.wind_q_max_var is not None else np.zeros(0)
@@ -171,7 +189,9 @@ class OPFLabeller:
             np.any((p_avail > 0) | (q_max > 0))
             or np.any((w_avail > 0) | (w_q_max > 0))
             or np.any(dg_max > 0)
+            or np.any(bess_q > 0)
         )
+        limits = np.r_[q_max, w_q_max, bess_q, dg_q]
         if opf_class == "B" and not free:
             # No free variable: the NLP is the power flow's square system, which Ipopt solves while
             # ignoring the bounds (`Feasible_Point_Found`); the violation stands by construction.
@@ -184,7 +204,7 @@ class OPFLabeller:
         idle = not any(np.any(a) for a in outputs if a is not None)
         try:
             if not free and idle:
-                return self._fixed(o, costs, np.r_[q_max, w_q_max, dg_max], model)
+                return self._fixed(o, costs, limits, model)
             problem = self._problem(str(o.state_id))
 
             def solve(start: PowerFlowStart | None = None) -> OPFResult:
@@ -194,7 +214,8 @@ class OPFLabeller:
                     pv_q_max_var=q_max, start=start, bess_p_w=bess, dg_p_max_w=dg_max,
                     source_u2=o.source_u2, source_u2_angle_rad=o.source_u2_angle_rad,
                     wind_p_avail_w=w_avail, wind_s_rated_va=self.wind_s_rated_va,
-                    wind_q_max_var=w_q_max,
+                    wind_q_max_var=w_q_max, dg_s_rated_va=dg_s, dg_q_max_var=dg_q,
+                    bess_q_max_var=bess_q,
                 )  # fmt: skip
 
             result = solve()
@@ -236,28 +257,36 @@ class OPFLabeller:
             p_max = np.minimum(np.r_[p_avail, w_avail], rated)
             curtailment = float(np.sum(p_max - np.r_[result.pv_p_w, result.wind_p_w]))
             active = self._active(problem.bounds, result.v, model)
-        q_max = np.r_[q_max, w_q_max, dg_max]
         return OPFRow(
             o.scenario_id, result.status, opf_class, note, result, check, curtailment, costs,
-            q_max, active, start,
+            limits, active, start,
         )  # fmt: skip
 
     def _fixed(
         self, o: ScenarioOutcome, costs: Costs, q_max: FloatArray, model: ElectricalModel
     ) -> OPFRow:
         """The :data:`FIXED_FEASIBLE` row of ``o`` (``model``: at its state): its power flow,
-        every control at zero."""
+        every control at zero but the storage units, at their set-points without reactive power
+        (``q_max``: the controls' reactive limits, PV, wind, storage, DG)."""
         assert o.v is not None
         assert self.source is not None
         if self._live_source is None:  # inside label's try: a bad source is recorded per scenario
             self._live_source = live_source(self.runner.model, self.source)
         t0 = time.perf_counter()
         p_src = source_active_power(self._live_source, o.v, o.source_v_pu, o.source_u2,
-                                    o.source_u2_angle_rad)  # fmt: skip
+                                    o.source_u2_angle_rad, at=self.source_power_at)  # fmt: skip
         n_pv, n_wind, n_dg = len(self.units), len(self.wind_units), len(self.dg_units)
+        n_bess = len(self.bess_units)
+        bess = o.bess_p_w if o.bess_p_w is not None else np.zeros(0)
+        objective = costs.c1[0] * p_src + costs.c2[0] * p_src**2
+        objective += costs.c1[1 + n_pv + n_wind : 1 + n_pv + n_wind + n_bess] @ bess
+        objective += costs.c2[1 + n_pv + n_wind : 1 + n_pv + n_wind + n_bess] @ bess**2
+        if self.zip_objective == "loss_aware":
+            names = self.runner.load_elements
+            objective -= costs.c1[0] * zip_deviation_w(model, o.v, names, o.load_p_w)
         result = OPFResult(
             status=FIXED_FEASIBLE,
-            objective=float(costs.c1[0] * p_src + costs.c2[0] * p_src**2),
+            objective=float(objective),
             iterations=0,
             t_solve_s=time.perf_counter() - t0,
             v=o.v,
@@ -270,6 +299,11 @@ class OPFLabeller:
             wind_p_w=np.zeros(n_wind),
             wind_q_var=np.zeros(n_wind),
             wind_s_rated_va=self.wind_s_rated_va,
+            dg_s_rated_va=np.zeros(n_dg),
+            dg_q_max_var=np.zeros(n_dg),
+            bess_p_w=bess,
+            bess_q_var=np.zeros(n_bess),
+            bess_q_max_var=q_max[n_pv + n_wind : n_pv + n_wind + n_bess],
         )
         # No second solve: o is OpenDSS's converged solution at its setpoints, every PV unit and DG
         # at zero in the context, and class A checked every bound on o.v, more tightly than verify.
@@ -302,14 +336,20 @@ class OPFLabeller:
         return low, high, int(at_rating)
 
     def costs_of(self, sid: int) -> Costs:
-        """The cost coefficients of scenario ``sid`` (source, PV units, wind units, DG): the
-        preset ``economic``, or ``sampled`` drawn from the scenario's ``"opf_costs"`` stream
-        (source c1, c2, then c1 and c2 per PV unit, then c1 and c2 per DG, then c1 and c2 per wind
-        unit: each kind added after the others leaves their draws unchanged)."""
+        """The cost coefficients of scenario ``sid`` (source, PV units, wind units, storage units,
+        DG): the preset ``economic`` with its tie-break (:func:`~gridfm_datakit_distr.opf.support.
+        tiebreak` of each control's rating; no ``c2`` on a storage unit, whose active power is
+        fixed), or ``sampled`` drawn from the scenario's ``"opf_costs"`` stream (source c1, c2,
+        then c1 and c2 per PV unit, then c1 and c2 per DG, then c1 and c2 per wind unit: each kind
+        added after the others leaves their draws unchanged); storage units cost nothing."""
         n, n_dg, spec = len(self.units), len(self.dg_units), self.costs
-        n_wind = len(self.wind_units)
-        if not isinstance(spec, SampledCosts):
-            return economic(n + n_wind, n_dg)  # PV and wind both at 0
+        n_wind, n_bess = len(self.wind_units), len(self.bess_units)
+        if isinstance(spec, EconomicCosts):
+            base = economic(n + n_wind, n_dg, n_bess)  # PV and wind both at 0
+            p2 = tiebreak(spec.p_tiebreak_pu, self.s_ref_va)
+            p2[n + n_wind : n + n_wind + n_bess] = 0.0
+            cq = tiebreak(spec.q_tiebreak_pu, self.s_ref_va)
+            return Costs(c1=base.c1, c2=np.r_[base.c2[0], p2], cq=cq)
         s = split_scenario_id(sid)[2]
         rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, "opf_costs")
         source = [float(spec.source_c1.sample(rng)), float(spec.source_c2.sample(rng))]
@@ -319,8 +359,10 @@ class OPFLabeller:
         dg2 = [float(spec.dg_c2.sample(rng)) for _ in range(n_dg)]
         w1 = [float(spec.wind_c1.sample(rng)) for _ in range(n_wind)]  # last: the others unchanged
         w2 = [float(spec.wind_c2.sample(rng)) for _ in range(n_wind)]
+        none = [0.0] * n_bess
         return Costs(
-            c1=np.array([source[0], *c1, *w1, *dg1]), c2=np.array([source[1], *c2, *w2, *dg2])
+            c1=np.array([source[0], *c1, *w1, *none, *dg1]),
+            c2=np.array([source[1], *c2, *w2, *none, *dg2]),
         )
 
     def _problem(self, state_id: str) -> OPFProblem:
@@ -330,12 +372,13 @@ class OPFLabeller:
         assert self.source is not None
         model = self.runner.state_model(state_id)
         problem = OPFProblem(model, self.source, *self.limits_pu, self.time_limit_s, self.s_base_va,
-                             self.v_nev_max_v)  # fmt: skip
+                             self.v_nev_max_v, zip_objective=self.zip_objective,
+                             source_power_at=self.source_power_at)  # fmt: skip
         runner = self.runner
         loads = runner.load_elements
         pv = tuple(u.generator for u in (runner.pv.units if runner.pv is not None else ()))
         wind = tuple(u.generator for u in self.wind_units)
-        bess = tuple(u.generator for u in (runner.storage.units if runner.storage else ()))
+        bess = tuple(u.generator for u in self.bess_units)
         dg = tuple(u.generator for u in self.dg_units)
         names = (problem.load_names, problem.pv_names, problem.wind_names, problem.bess_names,
                  problem.dg_names)  # fmt: skip
@@ -359,8 +402,9 @@ class OPFLabeller:
         return "A" if inside and rated else "B"
 
     def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:
-        """``opf/opf_meta`` for every row; ``opf/opf_der`` (the PV units, the wind units, then
-        the DG) and ``opf/opf_node_results`` for the labels (:func:`is_opf_label`: verified)."""
+        """``opf/opf_meta`` for every row; ``opf/opf_der`` (the PV units, the wind units, the
+        storage units, then the DG: the rows of ``scenarios/der``) and ``opf/opf_node_results``
+        for the labels (:func:`is_opf_label`: verified)."""
         meta = [
             {
                 "scenario_id": r.scenario_id,
@@ -390,7 +434,7 @@ class OPFLabeller:
             for r in rows
         ]
         out = {"opf/opf_meta": pa.Table.from_pylist(meta, schema=schema.OPF_META)}
-        der_idx = np.r_[self.pv_idx, self.wind_idx, self.dg_idx].astype(np.int32)
+        der_idx = np.r_[self.pv_idx, self.wind_idx, self.bess_idx, self.dg_idx].astype(np.int32)
         n_nodes = self.runner.model.n_nodes
         # one table per output, of the labels' arrays concatenated
         sids: list[int] = []
@@ -405,8 +449,9 @@ class OPFLabeller:
             assert r.costs is not None
             assert r.q_max_var is not None
             sids.append(r.scenario_id)
-            p.append(np.r_[r.result.pv_p_w, r.result.wind_p_w, r.result.dg_p_w])
-            q.append(np.r_[r.result.pv_q_var, r.result.wind_q_var, r.result.dg_q_var])
+            res = r.result
+            p.append(np.r_[res.pv_p_w, res.wind_p_w, res.bess_p_w, res.dg_p_w])
+            q.append(np.r_[res.pv_q_var, res.wind_q_var, res.bess_q_var, res.dg_q_var])
             q_max.append(r.q_max_var)
             c1.append(r.costs.c1[1:])
             c2.append(r.costs.c2[1:])

@@ -144,15 +144,20 @@ print(json.dumps(aggregate_pf(evaluations).to_dict(), indent=1))
 
 ## OPF metrics
 
-A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit, wind unit and
-dispatchable generator, W and var) is checked by a power flow: in OpenDSS, as the labels are
+A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit, wind unit,
+storage unit and dispatchable generator, W and var; a storage unit's active power is its
+set-point) is checked by a power flow: in OpenDSS, as the labels are
 ([OPF labels](opf.md)), or on the stored tables. `evaluate_opf_dispatch` sets the dispatch on an engine context that holds
-the scenario (loads, storage set-points and source voltage set, controls frozen, the label
+the scenario (loads and source voltage set, controls frozen, the label
 tolerance), solves with the controls off, measures the solution, and gives the generators back
 their outputs. `OPFScenarioSpec` holds what the scenario's OPF needs, all of it stored in the
 dataset: the units' names, available power, rating and reactive limit (`scenarios/der`,
-`opf/opf_der.q_max_var`; a generator's available capacity is the bound of its `p` and `q`), the
-costs (`opf/opf_meta.source_c1`, `source_c2`, `opf/opf_der.c1`, `c2`), the source voltage
+`opf/opf_der.q_max_var`; a generator's available capacity `a · P^max` is the bound of its `p`, and
+`dg.inverter_kva_per_kw` times it the radius of its capability circle; a storage unit's set-point
+and inverter rating), the costs (`opf/opf_meta.source_c1`, `source_c2`, `opf/opf_der.c1`, `c2`, and
+the reactive tie-break `cq` from the manifest's `opf.costs.q_tiebreak_pu` and
+`scenarios/der.s_rated_va`), the objective's settings (`opf.zip_objective`, with the loads'
+set-points of `scenarios/loads` for `loss_aware`, and `opf.source_power_at`), the source voltage
 (`scenario_meta`), the voltage bounds, and the label's objective and dispatch
 (`opf/opf_meta.objective`, `opf/opf_der.p_w`, `q_var`). Its optional `s_base_va` is the power
 base of the label's NLP: the power of ten at or below a tenth of the customers' total nominal
@@ -161,7 +166,11 @@ base of the label's NLP: the power of ten at or below a tenth of the customers' 
 `OPFScenarioSpec.from_dataset(reader, scenario_ids)` reads the specs of scenarios with an OPF
 label (`Solve_Succeeded` or `fixed_feasible`, and `verified`; `ValueError` for any other, an
 unverified one included), with the label's `controls_hold` (None without controls), from a
-`DatasetReader`, with the bounds of the manifest's `networks.voltage_limits`. The dataset does
+`DatasetReader`, with the bounds of the manifest's `networks.voltage_limits`; it raises
+`ValueError` for a dataset with dispatchable generators made before their capability circle
+(no `dg.inverter_kva_per_kw` in its manifest), and reads a manifest without the objective's
+settings as `q_tiebreak_pu` 0, `import_cost` and `ideal`, the objective it was labelled with. The
+dataset does
 not store the NLP's power base: `s_base_va` is None (set it with `dataclasses.replace`). Nor
 can it be recovered from the tables: the customers' nominal loads it comes from are not stored
 (`scenarios/loads` holds each scenario's drawn powers, `catalog/networks.s_base_va` the
@@ -180,7 +189,7 @@ unrounded value a stiff source delivers about 1 W more or less (up to 50 W behin
 `ids` in that order, labelled or not: the fields of `opf/opf_meta` (`opf_status`, `opf_class`,
 `verified`, `controls_hold`, `objective`, `source_p_w`, `source_c1`, `source_c2`,
 `curtailment_w`), the dispatch of the units as arrays in stored order (the PV units, the wind
-units, then the generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
+units, the storage units, then the generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
 the OPF's node voltages `v` (complex, V, in node order). Without a label (unverified included,
 also where a dataset of an earlier version stored its dispatch) the arrays are empty and `v` is
 None. Like the rest of `io.reader`, it imports neither OpenDSS nor CasADi.
@@ -223,15 +232,21 @@ Per scenario (`OPFScenarioEvaluation`):
   OPF bounds; with the dataset's `v_nev_max_v`, also each capped neutral's `|V_n|` above the cap,
   per unit of the neutral's nominal line-to-neutral voltage: `OPFScenarioSpec.v_nev_max_v`, None for none), transformers
   (largest coil loading above 1), lines and switches with a declared ampacity (largest conductor
-  current above it, per unit of it), inverters (`|p + jq|` above the rating, per unit of it), and
-  control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV or wind unit per unit of its rating;
-  `0 ≤ p ≤ p_max`, `0 ≤ q ≤ p_max` of a generator per unit of `p_max`). A unit rated 0 (or a
+  current above it, per unit of it), inverters (`|p + jq|` above the rating of a PV or wind unit,
+  above the capability circle of a generator, per unit of it), and control bounds
+  (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV or wind unit per unit of its rating;
+  `0 ≤ p ≤ p_max`, `|q| ≤ q_max` of a generator per unit of `p_max`; `p` at its set-point,
+  `|q| ≤ q_max` of a storage unit per unit of its inverter rating). A unit rated 0 (or a
   generator out of service) has an infinite excess at any output beyond `tol_pu · s_base_va`,
-  the round-off the NLP leaves there and the label's verification accepts (at any nonzero
-  output when `s_base_va` is not given), and a non-finite control an infinite excess. The voltage,
+  the round-off the label's verification accepts, which labels of earlier generators can hold
+  (the NLP now bounds such a unit to exactly 0; at any nonzero output when `s_base_va` is not
+  given), and a non-finite control an infinite excess. The voltage,
   transformer and line excesses are NaN when the power flow does not converge;
-- the objective `Σ c2 p² + c1 p` over the source (the active power it delivers at the solved
-  voltages), the PV and wind units and the generators, and its signed gap to the label's objective
+- the objective of the label's OPF, `Σ c2 p² + c1 p` over the source (the active power it
+  delivers at the solved voltages, at its terminal or its ideal voltages as the label's
+  `opf.source_power_at`) and the controls, plus `Σ cq q²`, minus with `loss_aware` the source's
+  `c1` times the ZIP loads' deviation from their set-points at the solved voltages
+  ([OPF labels](opf.md#the-problem)), and its signed gap to the label's objective
   (negative when the prediction is cheaper), absolute and relative
   (`gap / max(|objective_label|, 1)`);
 - the dispatch error against the label: MAE, RMSE and maximum of `p` (W) and `q` (var), and

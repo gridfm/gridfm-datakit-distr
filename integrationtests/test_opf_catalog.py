@@ -47,7 +47,8 @@ VMIN_PU, VMAX_PU = 0.94, 1.10
 """Of the feeders' nominal 230 V: 216.2 to 253.0 V, the bounds of the reference case."""
 OBJECTIVE_W = -194192.36617879625
 """Derived number: the objective this formulation reached on this case in the study that chose
-it (Ipopt tol 1e-9, OpenDSS's source model), 13.0 % of the PV curtailed."""
+it (Ipopt tol 1e-9, OpenDSS's source model, its power behind the source impedance:
+``source_power_at="ideal"``), 13.0 % of the PV curtailed."""
 
 
 def pv_edits(network_id: str) -> list[str]:
@@ -70,8 +71,9 @@ def curtailing_case() -> tuple[PreparedNetwork, OPFProblem, OPFResult]:
     prepared = prepare_network(load_catalog().network(NETWORK), edits=pv_edits(NETWORK))
     assert prepared.solve.converged
     problem = OPFProblem(
-        prepared.model, read_source(prepared.ctx, prepared.model), VMIN_PU, VMAX_PU
-    )
+        prepared.model, read_source(prepared.ctx, prepared.model), VMIN_PU, VMAX_PU,
+        source_power_at="ideal",
+    )  # fmt: skip
     customers = customers_of(prepared)
     assert tuple(c.element for c in customers) == problem.load_names
     n_pv = len(problem.pv_names)

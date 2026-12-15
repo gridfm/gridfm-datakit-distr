@@ -9,7 +9,8 @@ without error; other columns are ignored:
 - ``pf``: ``scenario_id`` (int64), ``node_idx`` (int32 or int64), ``v_re``, ``v_im`` (float32 or
   float64, V), one row per node of the scenario's variant: ``scenarios/node_results``;
 - ``opf``: ``scenario_id``, ``element_idx``, ``p_w``, ``q_var`` (W, var), one row per PV unit,
-  wind unit and dispatchable generator of the scenario's label: ``opf/opf_der``. A scenario
+  wind unit, storage unit and dispatchable generator of the scenario's label: ``opf/opf_der``
+  (a storage unit's ``p_w`` its set-point). A scenario
   without such units has no rows; it is scored (the power flow at its stored set-points) when a
   split selects it.
 
@@ -291,12 +292,14 @@ def _opf(
         span = rows.of(sc.scenario_id)
         key = rows.key[span]
         _check_keys(sc.scenario_id, key, expected, "element_idx")
-        order = np.searchsorted(key, expected)  # key sorted: the spec's order (PV, wind, DG)
+        order = np.searchsorted(key, expected)  # key sorted: the spec's order
         p, q = rows.x[span][order], rows.y[span][order]
-        a, b = len(spec.pv_names), len(spec.pv_names) + len(spec.wind_names)
+        a = len(spec.pv_names)
+        b = a + len(spec.wind_names)
+        c = b + len(spec.bess_names)  # PV, wind, storage, DG
         dispatch = OPFDispatch(
             pv_p_w=p[:a], pv_q_var=q[:a], wind_p_w=p[a:b], wind_q_var=q[a:b],
-            dg_p_w=p[b:], dg_q_var=q[b:],
+            bess_p_w=p[b:c], bess_q_var=q[b:c], dg_p_w=p[c:], dg_q_var=q[c:],
         )  # fmt: skip
         out.append(evaluate_opf_scenario(sc, spec, dispatch, model_at_state=model, tol_pu=tol_pu))
     return out

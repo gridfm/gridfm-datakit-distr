@@ -271,9 +271,10 @@ OPF_DER = pa.schema(
         _required("c2", pa.float64()),
     ]
 )
-"""``opf/opf_der``: the dispatch of each controllable DER unit (the PV units, then the dispatchable
-generators; storage keeps its set-points and has no rows), for the scenarios with an OPF label
-(verified: :func:`~gridfm_datakit_distr.opf.support.is_opf_label`)."""
+"""``opf/opf_der``: the dispatch of each controllable DER unit (the PV units, the wind units, the
+storage units at their active set-points, then the dispatchable generators: the rows of
+``scenarios/der``), for the scenarios with an OPF label (verified:
+:func:`~gridfm_datakit_distr.opf.support.is_opf_label`)."""
 
 # ----------------------------------------- positive-sequence view (outputs.md §7.2), datakit's
 

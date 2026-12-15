@@ -61,6 +61,28 @@ All notable changes to this project are documented in this file. The format is b
   every explicit neutral node but ideal grounds and `ground_by_convention` nodes, in the OPF, its
   verification and class, `evaluate_opf_scenario` (`OPFScenarioSpec.v_nev_max_v`) and the factor
   graph's `bounded_pair` edges ([OPF labels](docs/manual/opf.md#the-problem)).
+- OPF objective settings (no schema change; [OPF labels](docs/manual/opf.md#the-problem)):
+  `opf.costs.p_tiebreak_pu` (1e-4) and `q_tiebreak_pu` (1e-5) of the `economic` preset, a
+  strictly convex tie-break `c2 = p_tiebreak_pu / S` on the active power of each PV unit, wind
+  unit and dispatchable generator (stored in `opf_der.c2`) and `cq = q_tiebreak_pu / S` on the
+  reactive power of every control, `S` its `scenarios/der.s_rated_va`, so that units on one node
+  split their sum uniquely; `opf.zip_objective` (`import_cost`, the default, or `loss_aware`,
+  minus the source's `c1` times the ZIP loads' deviation from their set-points, so that shedding
+  load by lowering the voltages gains nothing); `opf.source_power_at` (`terminal`, the default,
+  or `ideal`). The NLP, `fixed_feasible` rows, `OPFScenarioSpec.objective`, `evaluate_opf_*` and
+  the factor graph's `opf_objective(g, v_pu, p_pu, q_pu)` (`OPFTargets.cq_pu`, `zip_objective`,
+  `source_power_at`) share the objective; `cq` is not stored but follows from the manifest's
+  config and `s_rated_va`.
+- Storage reactive power in the OPF: `storage.reactive_control` (true), `inverter_kva_per_kw`
+  (1.1) and `reactive_fraction` (0.44, a value spec drawn per unit from its own stream). The OPF
+  keeps a storage unit's active power at its set-point and dispatches
+  `|q| ≤ min(reactive_fraction · S, sqrt(S² − p²))`, `S = inverter_kva_per_kw · kW`, at no cost;
+  its rows join `opf/opf_der`. Curtailment stays PV and wind only.
+- Dispatchable generators' capability circle: `dg.inverter_kva_per_kw` (1.1) and
+  `reactive_fraction` (0.44, drawn per unit from its own stream). The OPF dispatches
+  `0 ≤ p ≤ a · P^max`, `|q| ≤ reactive_fraction · S` and `p² + q² ≤ S²`,
+  `S = a · inverter_kva_per_kw · P^max`, so a generator can absorb reactive power; the
+  verification, `inverter_excess` and `control_bound_excess` check the circle and `|q| ≤ q_max`.
 
 ### Changed
 
@@ -104,6 +126,44 @@ All notable changes to this project are documented in this file. The format is b
   0.021 pu at their delta loads; regenerate such datasets. The changed config dump (a
   `v_nev_max_v` key) changes `config_hash`, so a dataset of an earlier generator neither resumes
   nor merges with a new one.
+- OPF labels (no schema change; [OPF labels](docs/manual/opf.md#the-problem)): with the
+  defaults above, a dataset regenerated with an OPF section has other labels than generator
+  2.2.0's for the same seed. The power flow and every draw it makes are unchanged: the new draws
+  use their own streams. On 32 scenarios each (seed 11, storage and dispatchable generators),
+  against the generator before these changes, `Solve_Succeeded` went from 6 to 32 on EDP
+  industrial (the others had ended at `Solved_To_Acceptable_Level`, no label) and from 28 to 31
+  on CSIRO ENWL `n05_f8`, and stayed at 10 on IEEE 13 (median Ipopt iterations 214.5 to 204.5,
+  total 4758 to 2293) and at 32 on IEEE 123.
+  - The source's power `opf_meta.source_p_w`, the `p` of its cost, is read at its terminal,
+    `Re(V_sᴴ I_s)`, by default; it was read behind the source impedance (`ideal`), larger by
+    that impedance's loss `Re(I_sᴴ Z_s I_s)`, which the OPF minimised as if it were the
+    network's. In the NLP, `I_s` now comes from the network's side of the source nodes'
+    current-law rows, equal at a solution to `Y_s (E − V_s)` but without the stiff `Y_s` in the
+    objective's curvature: on IEEE 13 the median Ipopt iterations halve against `Y_s (E − V_s)`
+    (479 to 228.5 at the terminal, 418 to 220 ideal).
+  - `scenarios/der.s_rated_va` of a storage unit is `storage.inverter_kva_per_kw` times its
+    power rating, of a dispatchable generator `dg.inverter_kva_per_kw` times `P^max`: both were
+    the unit's kW. A generator's `opf_der.q_max_var` is its reactive limit; it was `a · P^max`,
+    the bound of `0 ≤ q`.
+  - A unit rated 0 VA is bounded to exactly 0 output; the NLP left a round-off of its power base
+    there.
+  - With `economic` costs, every PV, wind and generator row of `opf_der` has the tie-break
+    `c2 > 0`, and `opf_meta.objective` includes `Σ cq q²`.
+- Reading earlier datasets: `ObjectiveSettings.from_config` reads a manifest without the new keys
+  as `q_tiebreak_pu` 0, `import_cost` and `ideal`, the objective its labels were made with, so
+  `OPFScenarioSpec.from_dataset` and the factor graph reproduce their objectives.
+  `OPFScenarioSpec.from_dataset` raises `ValueError` for a dataset with dispatchable generators
+  made without `dg.inverter_kva_per_kw` (its generators' labels have no circle to evaluate):
+  generate it again. The new config keys change `config_hash`, so a dataset of an earlier
+  generator neither resumes nor merges with a new one.
+- `evaluation`: `OPFDispatch` gains `bess_p_w`, `bess_q_var` (empty by default), and
+  `OPFScenarioSpec` gains the storage units (`bess_names`, `bess_p_w`, `bess_s_rated_va`,
+  `bess_q_max_var`), the generators' circle and reactive limit (`dg_s_rated_va`,
+  `dg_q_max_var`), `der_cq`, `zip_objective` with the loads' set-points, and `source_power_at`;
+  `der_c1`, `der_c2` and `OPFScenarioSpec.names` list PV, wind, storage, then DG.
+  `OPFScenarioSpec.objective` takes the reactive dispatch and the ZIP deviation. The factor
+  graph's OPF controls and `opf_objective` include storage and need `q_pu`.
+  `model.source.source_active_power` takes `at` (`terminal` by default).
 
 ### Fixed
 

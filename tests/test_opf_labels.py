@@ -136,7 +136,9 @@ def test_the_slice_feeder_is_solved_and_verified(dataset: Path) -> None:
     der = read(dataset, "opf/opf_der")
     der = der.filter(pc.is_in(der["scenario_id"], mine))
     assert der.num_rows == 3 * len(rows)  # one PV unit per customer
-    assert set(der.column("c1").to_pylist()) == set(der.column("c2").to_pylist()) == {0.0}
+    assert set(der.column("c1").to_pylist()) == {0.0}
+    # the tie-break 1e-4 / S of the inverters rated 30 kVA, which splits co-located units
+    assert set(der.column("c2").to_pylist()) == {1e-4 / 30e3}
     nodes = read(dataset, "opf/opf_node_results")
     assert nodes.filter(pc.is_in(nodes["scenario_id"], mine)).num_rows == 12 * len(rows)
     assert "casadi" in Manifest.load(dataset).versions  # the dataset's, not per scenario
@@ -359,8 +361,9 @@ def test_a_fixed_label_on_a_regulated_network_reports_controls_hold(
 def test_a_fixed_label_is_the_solution_of_the_nlp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
 ) -> None:
-    """A ``fixed_feasible`` row holds what the NLP gives: its source power is the NLP's at the
-    power-flow voltages, and Ipopt, solving the square system, lands on the same voltages."""
+    """A ``fixed_feasible`` row holds what the NLP gives: Ipopt, solving the square system, lands
+    on the power-flow voltages, and the row's source power is the NLP's there to the power flow's
+    accuracy."""
     checked: list[dict[str, Any]] = []  # asserted below: a raise in the labeller fails a unit only
     real = OPFLabeller.label
 
@@ -389,6 +392,7 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
             "p": row.result.source_p_w, "p_nlp": float(problem._p_source(x, par)) * s,
             "objective": row.result.objective, "status": result.status,
             "objective_ipopt": result.objective, "dv_pu": np.max(np.abs(result.v - o.v) / base),
+            "p_ipopt": result.source_p_w,
         })  # fmt: skip
         return row
 
@@ -398,11 +402,13 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     assert len(checked) == 8
     for c in checked:
-        assert c["p"] == pytest.approx(c["p_nlp"], rel=1e-10)  # round-off of E^H Y_s (E - V)
+        # the NLP's source current, from the network's side of the source rows, barely moves
+        # with the voltages; the row's, Y_s (E - V_s) as the evaluation has it, |Y_s| times as
+        # much: 3.5e-10 pu between the power flow's and Ipopt's voltages move it by 0.022 W
+        assert c["p_nlp"] == pytest.approx(c["p_ipopt"], rel=1e-9)
+        assert c["p"] == pytest.approx(c["p_ipopt"], abs=0.05)
         assert c["status"] == SOLVED
         assert c["dv_pu"] <= 1e-8
-        # the source's power is |Y_s| times as sensitive to the voltages as they are to the
-        # solvers' tolerances: 3.5e-10 pu moves it by 1e-5 of itself on this stiff source
         assert c["objective"] == pytest.approx(c["objective_ipopt"], rel=1e-4)
     if changes:
         meta = read(out, "opf/opf_meta").to_pylist()
@@ -411,7 +417,11 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
         assert np.allclose(drawn, 0.02)  # stored as float32
 
 
-def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
+def test_storage_keeps_its_setpoint_and_dispatches_reactive_power(tmp_path: Path) -> None:
+    """Storage charging and discharging stays at its power-flow set-point in the OPF and
+    dispatches its reactive power within ``min(0.44 S, sqrt(S² - p²))`` (``S`` 1.1 kVA per kW):
+    every scenario is solved, verified in OpenDSS, and has its storage rows in ``opf/opf_der``
+    at no cost."""
     common = {"networks.include": ["t/lv"]}
     out, without = tmp_path / "out", tmp_path / "without"
     data = config(**{
@@ -425,14 +435,25 @@ def test_storage_stays_at_its_setpoint_in_the_opf(tmp_path: Path) -> None:
     assert max(abs(r["p_w"]) for r in bess) > 10e3
     opf = {r["scenario_id"]: r for r in read(out, "opf/opf_meta").to_pylist()}
     solved = [r for r in opf.values() if r["opf_status"] in LABEL_STATUSES]
-    assert len(solved) >= 3
-    # at night a violation the storage causes has no PV to move it: not solved, recorded
-    assert {r["opf_status"] for r in opf.values()} <= LABEL_STATUSES | {NO_FREE_VARIABLE}
-    assert NO_FREE_VARIABLE in {r["opf_status"] for r in opf.values()}
+    # at night the storage's reactive power is free: a violation it causes is solved too
+    assert {r["opf_status"] for r in opf.values()} == {SOLVED}
     # OpenDSS holds the storage set-points: the OPF's voltages agree only if it used them too
     assert all(r["verified"] and r["verify_max_dv_pu"] <= 1e-6 for r in solved)
-    pv = {r["element_idx"] for r in der if r["der_type"] == "pv"}
-    assert {r["element_idx"] for r in read(out, "opf/opf_der").to_pylist()} == pv
+    rows = read(out, "opf/opf_der").to_pylist()
+    pv_idx = {r["element_idx"] for r in der if r["der_type"] == "pv"}
+    assert {r["element_idx"] for r in rows} == pv_idx | {r["element_idx"] for r in bess}
+    pf = {(r["scenario_id"], r["element_idx"]): r for r in bess}
+    dispatched = [(r, pf[r["scenario_id"], r["element_idx"]]) for r in rows
+                  if (r["scenario_id"], r["element_idx"]) in pf]  # fmt: skip
+    assert len(dispatched) == len(bess)
+    assert all(r["p_w"] == d["p_w"] and r["c1"] == r["c2"] == 0.0 for r, d in dispatched)
+    for r, d in dispatched:
+        s, p = d["s_rated_va"], float(d["p_w"])
+        assert s == np.float32(1.1 * 20e3)
+        limit = min(0.44 * s, float(np.sqrt(max(s**2 - p**2, 0.0))))
+        assert r["q_max_var"] == pytest.approx(limit, rel=1e-6)
+        assert abs(r["q_var"]) <= r["q_max_var"] * (1 + 1e-6)
+    assert any(abs(r["q_var"]) > 100.0 for r, _ in dispatched)  # the reactive power is used
     # discharging relieves the source, charging loads it
     base = {r["scenario_id"]: r for r in read(without, "opf/opf_meta").to_pylist()}
     net = Counter[int]()
@@ -487,8 +508,9 @@ DG_ONLY: dict[str, Any] = {
 
 def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     """Geth et al.'s setup: DG ten times cheaper than the source raise their output until an
-    operational bound is active or they run out of capacity. Every scenario is solved and verified
-    in OpenDSS, including the class-B ones that had nothing to move without DG."""
+    operational bound is active or they run out of capacity, within the capability circle of
+    1.1 kVA per kW and ``|q| <= 0.44 S``. Every scenario is solved and verified in OpenDSS,
+    including the class-B ones that had nothing to move without DG."""
     out, without = tmp_path / "out", tmp_path / "without"
     generate(config(**DG_ONLY, **{"dg": {}}), out,
              catalog=dg_catalog(tmp_path), root=tmp_path)  # fmt: skip
@@ -502,7 +524,8 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
     assert all(r["curtailment_w"] == 0.0 for r in opf.values())  # PV only
     (net,) = Manifest.load(out).networks
     p_max = net["dg"]["p_max_w"]
-    p_max32 = float(np.float32(p_max))  # q_max_var is stored as float32
+    s_rated = float(np.float32(1.1 * p_max))  # the tie-break's scale, as stored
+    q_max32 = float(np.float32(0.44 * 1.1 * p_max))  # q_max_var is stored as float32
     der = read(out, "scenarios/der").to_pylist()
     dg_idx = {r["element_idx"] for r in der if r["der_type"] == "dg"}
     assert len(dg_idx) == 2
@@ -515,13 +538,16 @@ def test_dg_are_dispatched_until_a_bound_is_active(tmp_path: Path) -> None:
         assert at_capacity or sum(r[k] for k in active) >= 1
     assert {r["element_idx"] for r in rows} == dg_idx
     assert len(rows) == 2 * len(opf)
-    assert {(r["c1"], r["c2"], r["q_max_var"]) for r in rows} == {(0.1, 0.0, p_max32)}
+    assert {(r["c1"], r["c2"], r["q_max_var"]) for r in rows} == {(0.1, 1e-4 / s_rated, q_max32)}
     tol = 1e-6 * p_max
-    assert all(-tol <= r["p_w"] <= p_max + tol and -tol <= r["q_var"] <= p_max + tol for r in rows)
+    assert all(-tol <= r["p_w"] <= p_max + tol and abs(r["q_var"]) <= q_max32 + tol for r in rows)
+    assert all(r["p_w"] ** 2 + r["q_var"] ** 2 <= (s_rated + tol) ** 2 for r in rows)
     assert sum(r["p_w"] for r in rows) > 0.1 * p_max
-    for sid, r in opf.items():  # the objective is the source's power plus a tenth of the DG's
-        p = sum(d["p_w"] for d in rows if d["scenario_id"] == sid)
-        assert r["objective"] == pytest.approx(r["source_p_w"] + 0.1 * p, rel=1e-6, abs=1e-3)
+    for sid, r in opf.items():  # the source's power, a tenth of the DG's and the tie-breaks
+        dg = [d for d in rows if d["scenario_id"] == sid]
+        cost = sum(0.1 * d["p_w"] + (1e-4 * d["p_w"] ** 2 + 1e-5 * d["q_var"] ** 2) / s_rated
+                   for d in dg)  # fmt: skip
+        assert r["objective"] == pytest.approx(r["source_p_w"] + cost, rel=1e-6, abs=1e-3)
 
 
 def test_dg_out_of_service_are_fixed_at_zero_in_the_opf(tmp_path: Path) -> None:
@@ -558,8 +584,8 @@ def test_dg_out_of_service_are_fixed_at_zero_in_the_opf(tmp_path: Path) -> None:
 
 def test_a_derated_dg_is_bounded_by_its_available_capacity(tmp_path: Path) -> None:
     """Availability 0 or 0.5 per unit and scenario: a unit out of service stays at zero while the
-    others are dispatched up to half their capacity, the bound then active for some;
-    ``opf_der.q_max_var`` is the unit's ``p_avail_w``."""
+    others are dispatched up to half their capacity, the bound then active for some; the
+    capability circle and ``opf_der.q_max_var`` (0.44 of it) scale with the availability."""
     out = tmp_path / "out"
     spec = {"distribution": "choice", "values": [0.0, 0.5], "weights": [0.5, 0.5]}
     dg = {"dg": {"availability": spec}}
@@ -571,7 +597,9 @@ def test_a_derated_dg_is_bounded_by_its_available_capacity(tmp_path: Path) -> No
     }
     rows = read(out, "opf/opf_der").to_pylist()
     assert rows
-    assert all(r["q_max_var"] == avail[r["scenario_id"], r["element_idx"]] for r in rows)
+    for r in rows:
+        q_max = 0.44 * 1.1 * avail[r["scenario_id"], r["element_idx"]]
+        assert r["q_max_var"] == pytest.approx(q_max, rel=1e-6)
     off = [r for r in rows if r["q_max_var"] == 0.0]
     on = [r for r in rows if r["q_max_var"] > 0.0]
     assert off
@@ -579,9 +607,11 @@ def test_a_derated_dg_is_bounded_by_its_available_capacity(tmp_path: Path) -> No
     assert all(r["p_w"] == r["q_var"] == 0.0 for r in off)
     (net,) = Manifest.load(out).networks
     half = 0.5 * net["dg"]["p_max_w"]
-    assert {r["q_max_var"] for r in on} == {float(np.float32(half))}  # stored as float32
+    assert {r["q_max_var"] for r in on} == {float(np.float32(0.484 * half))}  # stored as float32
     tol = 1e-6 * half
-    assert all(-tol <= r["p_w"] <= half + tol and -tol <= r["q_var"] <= half + tol for r in on)
+    assert all(-tol <= r["p_w"] <= half + tol and abs(r["q_var"]) <= 0.484 * half + tol
+               for r in on)  # fmt: skip
+    assert all(r["p_w"] ** 2 + r["q_var"] ** 2 <= (1.1 * half + tol) ** 2 for r in on)
     assert any(r["p_w"] >= half - tol for r in on)  # the derated bound is active
     meta = read(out, "opf/opf_meta").to_pylist()
     assert all(r["verified"] for r in meta if r["opf_status"] in LABEL_STATUSES)

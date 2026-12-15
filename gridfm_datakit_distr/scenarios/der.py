@@ -26,7 +26,10 @@ Solar Energy 24, 1980).
 Storage units (``Generator.bess_<load>``, placed with PV customers) are fixed at a set-point per
 scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``"storage_setpoint"`` (positive:
 discharging), ``q = 0``. ``p_avail_w`` of a storage unit is its set-point: it has nothing to
-curtail.
+curtail. Its inverter is rated ``s_rated = inverter_kva_per_kw · kW``; with
+``storage.reactive_control`` the OPF dispatches its reactive power within
+``q_max = min(reactive_fraction · s_rated, sqrt(s_rated² - p²))``
+(:meth:`StorageSetpoints.q_max_var`), its active power fixed at the set-point.
 
 Wind units (``Generator.wind_<load>``, placed as PV) behind an inverter with PV's limits:
 ``p_avail = kW · cf · a``, ``cf`` the capacity factor, one per scenario for the whole network
@@ -49,8 +52,10 @@ rating circle, it never curtails). The draw is the uncontrolled start, ``q = 0``
 Dispatchable generators (``Generator.dg_<load>``, at every 4th customer, ``variants/dg.py``) are
 set per scenario to ``p = setpoint · a · P^max``, ``setpoint`` drawn per unit from
 ``"dg_setpoint"``, ``q = 0``: the power flow's operating point; the OPF dispatches them within
-``0 <= p, q <= a · P^max``. The availability ``a`` (0: out of service), one per unit and scenario
-from ``"dg_availability"`` (a fixed value draws nothing); ``p_avail_w`` of a DG is ``a · P^max``.
+``0 <= p <= a · P^max``, ``|q| <= reactive_fraction · S`` and ``p² + q² <= S²``,
+``S = a · s_rated`` with ``s_rated = inverter_kva_per_kw · P^max`` (:meth:`DGSetpoints.limits`).
+The availability ``a`` (0: out of service), one per unit and scenario from ``"dg_availability"``
+(a fixed value draws nothing); ``p_avail_w`` of a DG is ``a · P^max``.
 """
 
 from __future__ import annotations
@@ -490,22 +495,33 @@ class RatedUnit:
     load: str
     kw: float
     """Power rating (kW): a storage unit's rating, a DG's capacity ``P^max``."""
+    s_rated_va: float
+    """Apparent-power rating (VA): ``inverter_kva_per_kw · kW``."""
+    reactive_fraction: float
+    """Largest |q| in the OPF as a fraction of the rating (a DG's: at its availability)."""
 
 
-def _units(prefix: str, placed: dict[str, float]) -> tuple[RatedUnit, ...]:
+def _units(
+    prefix: str, placed: dict[str, float], spec: Storage | DG, drawn: dict[str, float]
+) -> tuple[RatedUnit, ...]:
+    k = spec.inverter_kva_per_kw
+    fraction = spec.reactive_fraction
     return tuple(
-        RatedUnit(generator_name(prefix, load), load, kw) for load, kw in sorted(placed.items())
+        RatedUnit(
+            generator_name(prefix, load), load, kw, k * kw * 1e3, _per_unit(drawn, load, fraction)
+        )
+        for load, kw in sorted(placed.items())
     )
 
 
-def storage_units(p: Perturbation) -> tuple[RatedUnit, ...]:
+def storage_units(p: Perturbation, spec: Storage) -> tuple[RatedUnit, ...]:
     """The storage units a variant's perturbation placed, ordered by customer."""
-    return _units(BESS_PREFIX, p.storage_kw)
+    return _units(BESS_PREFIX, p.storage_kw, spec, p.storage_reactive_fraction)
 
 
-def dg_units(p: Perturbation) -> tuple[RatedUnit, ...]:
+def dg_units(p: Perturbation, spec: DG) -> tuple[RatedUnit, ...]:
     """The dispatchable generators of a variant, ordered by customer."""
-    return _units(DG_PREFIX, p.dg_kw)
+    return _units(DG_PREFIX, p.dg_kw, spec, p.dg_reactive_fraction)
 
 
 def _draw_factor(
@@ -526,6 +542,8 @@ class StorageSetpoints:
         self.units = tuple(units)
         self.spec = spec
         self.rated_w = np.array([1e3 * u.kw for u in self.units], dtype=np.float64)
+        self.s_rated_va = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
+        self._q_frac = np.array([u.reactive_fraction for u in self.units], dtype=np.float64)
 
     def draw(self, seed: int, net: int, k: int, s: int) -> NDArray[np.float64]:
         """Active power of each unit in scenario ``s`` (W, discharging positive): the set-point
@@ -533,6 +551,15 @@ class StorageSetpoints:
         spec, n = self.spec.setpoint, len(self.units)
         setpoint = _draw_factor(spec, n, seed, net, k, s, "storage_setpoint")
         return setpoint * self.rated_w
+
+    def q_max_var(self, p_w: NDArray[np.float64]) -> NDArray[np.float64]:
+        """The largest |q| (var) the OPF may dispatch at active powers ``p_w`` (W): the reactive
+        limit, within what the inverter circle leaves at ``p``; 0 without
+        ``reactive_control``."""
+        if not self.spec.reactive_control:
+            return np.zeros(len(self.units))
+        room = np.sqrt(np.maximum(self.s_rated_va**2 - np.asarray(p_w) ** 2, 0.0))
+        return np.minimum(self._q_frac * self.s_rated_va, room)
 
 
 class DGSetpoints:
@@ -543,6 +570,16 @@ class DGSetpoints:
         self.units = tuple(units)
         self.spec = spec
         self.rated_w = np.array([1e3 * u.kw for u in self.units], dtype=np.float64)
+        self._q_frac = np.array([u.reactive_fraction for u in self.units], dtype=np.float64)
+
+    def limits(
+        self, p_avail_w: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """``(s, q_max)`` of each unit at its available capacity ``a · P^max`` (W): the
+        capability circle's radius ``S = a · s_rated = inverter_kva_per_kw · a · P^max`` (VA) and
+        the reactive limit ``reactive_fraction · S`` (var)."""
+        s = self.spec.inverter_kva_per_kw * np.asarray(p_avail_w, dtype=np.float64)
+        return s, self._q_frac * s
 
     def draw(
         self, seed: int, net: int, k: int, s: int

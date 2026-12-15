@@ -214,8 +214,12 @@ The output of each unit is drawn per scenario ([Scenarios](scenarios.md#wind-out
   sizes (0.5–10 kWp) a unit is 4 or 8 kW; a 0.5 kWp unit gets 4 kW, as the table gives. SMART-DS
   sizes the stored energy at twice the rating (kWh = 2 × kW); a snapshot has no state of charge,
   so it is not used. A value spec for `kw` draws the rating per unit and
-  variant instead, e.g. `{distribution: uniform, low: 3.0, high: 5.0}`. The rating is stored as
-  the unit's `s_rated_va`.
+  variant instead, e.g. `{distribution: uniform, low: 3.0, high: 5.0}`.
+- **Inverter.** Rated `inverter_kva_per_kw` × kW (1.1 kVA per kW by default), stored as the
+  unit's `s_rated_va`. With `reactive_control` (default) the OPF dispatches its reactive power,
+  `|q| ≤ min(reactive_fraction · S, sqrt(S² − p²))` at its active set-point, `reactive_fraction`
+  (0.44 by default) per unit as PV's; with `reactive_control: false` it stays at `q = 0`
+  ([OPF labels](opf.md#the-problem)).
 
 ## Dispatchable generators
 
@@ -237,6 +241,11 @@ places them in every variant of every network. What the paper does not fix is ou
   the paper's "can congest the network" names no number, and at 1 the units can together supply
   the nominal load. Whether they congest a given network depends on it; raise `capacity_scale`
   for more binding OPF limits.
+- **Capability.** The paper's `0 ≤ q ≤ P^max` lets a unit deliver `√2 P^max` and absorb nothing.
+  Ours is an inverter's: rated `S = inverter_kva_per_kw · P^max` (1.1 kVA per kW by default,
+  stored as `s_rated_va`), the OPF dispatches `|q| ≤ reactive_fraction · S` (0.44 by default, per
+  unit) within the circle `p² + q² ≤ S²`, both scaled by the availability `a`
+  ([OPF labels](opf.md#the-problem)).
 - **Record.** `manifest.json` (`networks[].dg`): `status`, `n_units` and `p_max_w` (W); the
   dataset card lists them, and `variants/variants.perturbation` holds `dg_kw` per load. A network
   with fewer than 4 loads gets no DG, with status `no_site`.

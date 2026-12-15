@@ -5,7 +5,9 @@ Both solve the same problem: PMD's model of the feeder, read by its own parser, 
 four-conductor source with the phase impedances repeated on the neutral; the own formulation is
 given that source. PV units at every fourth load, reactive power free within ±44 % of their peak
 power (PMD's generator bounds; no capability circle on either side), phase-to-neutral voltages
-within 216.2 to 253.0 V, cost `economic`. The objectives must agree within 1e-6 relative.
+within 216.2 to 253.0 V, cost `economic` without tie-break, the source's power behind its
+impedance as PMD's reference generator's (``source_power_at="ideal"``), storage without reactive
+power. The objectives must agree within 1e-6 relative.
 
 The same check runs with each of three options on, then with all three: storage units at every
 eighth load at fixed set-points, half discharging and half charging (PMD: generators with
@@ -183,7 +185,8 @@ def cross_check(
     # Ipopt's 1e-6 acceptable level); the objective agreement check below still guards accuracy.
     assert str(status) in {"LOCALLY_SOLVED", "ALMOST_LOCALLY_SOLVED"}
 
-    problem = OPFProblem(model, pmd_source(source, model), 0.94, 1.10)
+    # PMD's cost is its reference generator's power, at the ideal voltages behind the source
+    problem = OPFProblem(model, pmd_source(source, model), 0.94, 1.10, source_power_at="ideal")
     customers = customers_of(prepared)
     assert problem.load_names == tuple(c.element for c in customers)
     bess_w = [bess_kw[name.split(".", 1)[1].lower()] * 1e3 for name in problem.bess_names]
@@ -196,9 +199,9 @@ def cross_check(
             load_q_var=[c.q_var for c in customers],
             pv_p_avail_w=[PV_KW * 1e3] * n,
             pv_s_rated_va=[1e9] * n,  # no capability circle: PMD's IVREN generators have none
-            costs=economic(n),
+            costs=economic(n, n_bess=len(bess_w)),  # linear: no tie-break, as PMD's
             pv_q_max_var=[Q_FRACTION * PV_KW * 1e3] * n,
-            bess_p_w=bess_w,
+            bess_p_w=bess_w,  # no bess_q_max_var: q = 0, as PMD's qmin = qmax = 0
             source_u2=source_u2,
             source_u2_angle_rad=U2_ANGLE_RAD,
         )

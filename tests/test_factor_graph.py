@@ -648,7 +648,7 @@ def test_the_bus_graph_reindexes_four_wire_networks(pf_graphs: list[FactorGraph]
 
 def test_the_opf_labels_go_back_feasible(opf: FactorGraphDataset) -> None:
     """The per-unit dispatch of each label, back through ``denormalize_opf_dispatch``, is the
-    label of ``OPFScenarioSpec.from_dataset`` (PV, wind and DG in its order) and evaluates
+    label of ``OPFScenarioSpec.from_dataset`` (PV, wind, storage and DG in its order) and evaluates
     feasible at the label's objective; Kirchhoff holds at the OPF's voltages with the dispatch;
     costs scaled by ``S_b`` and ``S_b²`` give the stored objective."""
     graphs = list(opf)
@@ -666,9 +666,10 @@ def test_the_opf_labels_go_back_feasible(opf: FactorGraphDataset) -> None:
         d = denormalize_opf_dispatch(g, o.p_pu, o.q_pu)
         err = dispatch_error(d, spec.label_dispatch)
         assert max(err.p_max_w, err.q_max_var) <= 1e-9  # float64 round-off of float32 values
-        for name in ("pv_p_w", "wind_p_w", "dg_p_w", "pv_q_var", "wind_q_var", "dg_q_var"):
-            label = getattr(spec.label_dispatch, name)
-            assert np.allclose(getattr(d, name), label, rtol=1e-15, atol=0)
+        for kind in ("pv", "wind", "bess", "dg"):
+            for name in (f"{kind}_p_w", f"{kind}_q_var"):
+                label = getattr(spec.label_dispatch, name)
+                assert np.allclose(getattr(d, name), label, rtol=1e-15, atol=0)
         e = opf.evaluate_opf(g, o.p_pu, o.q_pu)
         assert e.feasible, e
         assert abs(e.objective_gap_rel) <= 1e-5  # measured 3e-7
@@ -681,10 +682,13 @@ def test_the_opf_labels_go_back_feasible(opf: FactorGraphDataset) -> None:
         assert abs(source_power_pu(g, o.v_pu) - o.source_p_pu) <= 1e-4 * max(
             abs(o.source_p_pu), 1.0
         )
-        assert opf_objective(g, o.v_pu, o.p_pu) == pytest.approx(o.objective, rel=1e-3)
-        assert np.all(o.p_pu >= -1e-9)
-        assert np.all(o.p_pu <= o.p_avail_pu + 1e-9)
-    assert set(kinds) == {"pv", "wind", "dg"}
+        assert opf_objective(g, o.v_pu, o.p_pu, o.q_pu) == pytest.approx(o.objective, rel=1e-3)
+        bess = dev.kind[o.unit_device] == DEVICE_KINDS.index("bess")
+        assert np.all(o.p_pu[~bess] >= -1e-9)
+        assert np.all(o.p_pu[~bess] <= o.p_avail_pu[~bess] + 1e-9)
+        assert np.array_equal(o.p_pu[bess], o.p_avail_pu[bess])  # at its set-point
+        assert np.all(np.abs(o.q_pu) <= o.q_max_pu * (1 + 1e-6) + 1e-9)
+    assert set(kinds) == {"pv", "wind", "bess", "dg"}
     g = graphs[0]
     beyond = g.opf.p_avail_pu * 1.5 + 0.5  # type: ignore[union-attr]
     assert not opf.evaluate_opf(g, beyond, g.opf.q_pu).feasible  # type: ignore[union-attr]

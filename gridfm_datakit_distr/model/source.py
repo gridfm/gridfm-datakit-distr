@@ -10,6 +10,7 @@ without OpenDSS (:mod:`gridfm_datakit_distr.io.model_parquet`).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -54,17 +55,27 @@ def scenario_e(
     return np.asarray(v_pu * (e_v + u2 * rotation * negative_sequence(e_v)), dtype=np.complex128)
 
 
+SourcePowerAt = Literal["terminal", "ideal"]
+"""Where the source's power is read (:func:`source_active_power`)."""
+
+
 def source_active_power(
     source: Source,
     v: NDArray[np.complex128],
     v_pu: float,
     u2: float = 0.0,
     angle_rad: float | None = None,
+    at: SourcePowerAt = "terminal",
 ) -> float:
     """Active power (W) the voltage source delivers at node voltages ``v`` (V), the OPF's source
-    cost: ``Re(E^H Y_s (E - V_s))``, ``E`` the scenario's ideal voltages (:func:`scenario_e`)."""
+    cost, of the current ``I_s = Y_s (E - V_s)``, ``E`` the scenario's ideal voltages
+    (:func:`scenario_e`): ``terminal``, into the network at the source's nodes,
+    ``Re(V_s^H I_s)``; ``ideal``, from its ideal voltages behind the impedance, ``Re(E^H I_s)``,
+    larger by the source impedance's loss ``Re(I_s^H Z_s I_s)``."""
     e_v = scenario_e(source.e_v, v_pu, u2, angle_rad)
-    return float(np.real(np.vdot(e_v, source.y_s @ (e_v - v[source.nodes]))))
+    v_s = v[source.nodes]
+    i_s = source.y_s @ (e_v - v_s)
+    return float(np.real(np.vdot(v_s if at == "terminal" else e_v, i_s)))
 
 
 def vsource_of(model: ElectricalModel) -> Element:

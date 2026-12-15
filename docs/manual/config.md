@@ -329,28 +329,36 @@ times each unit's availability; inverter limits as PV's, in the power flow and t
 ## `storage`
 
 Battery storage units at PV customers (`Generator.bess_<load>`), placed and sized per
-variant, fixed at a signed set-point per scenario in the power flow and the OPF
-([Variants](variants.md#storage), [Scenarios](scenarios.md#storage-set-points)). Optional: off when null (the default).
+variant, at a signed active set-point per scenario in the power flow and the OPF; with
+`reactive_control` the OPF dispatches their reactive power within the inverter's limits
+([Variants](variants.md#storage), [Scenarios](scenarios.md#storage-set-points),
+[OPF labels](opf.md#the-problem)). Optional: off when null (the default).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `storage.share` | value spec, ≥ 0 and ≤ 1 | required | Probability that a PV customer gets a unit, drawn per variant. |
 | `storage.kw` | value spec, > 0 or null | null | Rating (kW) of each unit, drawn per unit and variant; null: from its customer's kWp by the SMART-DS rule. |
 | `storage.setpoint` | value spec, ≥ -1 and ≤ 1 | `{distribution: uniform, low: -1.0, high: 1.0}` | Active power as a fraction of the rating (positive discharging), drawn per unit and scenario. |
+| `storage.reactive_control` | boolean | `true` | Whether the OPF dispatches each unit's reactive power, its active power fixed at the set-point; false: zero reactive power, as in the power flow. |
+| `storage.inverter_kva_per_kw` | number ≥ 1 | `1.1` | Inverter rating (kVA) per kW of the unit's rating. |
+| `storage.reactive_fraction` | value spec, ≥ 0 and ≤ 1 | `0.44` | Reactive limit in the OPF as a fraction of the inverter rating (as `pv.reactive_fraction`); drawn per unit and variant. |
 
 ## `dg`
 
 Dispatchable generators (`Generator.dg_<load>`) at every 4th load, as in Geth, Claeys and
 Deconinck (PSCC 2022): capacity `P^max` per network, set-point and availability `a` per
-scenario; the OPF dispatches `0 <= p, q <= a · P^max`
-([Variants](variants.md#dispatchable-generators),
-[Scenarios](scenarios.md#dispatchable-generators)). Optional: off when null (the default).
+scenario; the OPF dispatches `0 <= p <= a · P^max` and `|q| <= q_max` within the capability
+circle `p² + q² <= S²`, `S = a · inverter_kva_per_kw · P^max`,
+`q_max = reactive_fraction · S` ([Variants](variants.md#dispatchable-generators),
+[Scenarios](scenarios.md#dispatchable-generators), [OPF labels](opf.md#the-problem)). Optional: off when null (the default).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `dg.capacity_scale` | number > 0 | `1.0` | Total capacity as a multiple of the customers' total nominal apparent power, split equally. |
 | `dg.setpoint` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 1.0}` | Power-flow active power as a fraction of `a · P^max`, drawn per unit and scenario. |
 | `dg.availability` | value spec, ≥ 0 and ≤ 1 | `1.0` | Availability `a`, drawn per unit and scenario (0: out of service). |
+| `dg.inverter_kva_per_kw` | number ≥ 1 | `1.1` | Apparent-power rating (kVA) per kW of capacity. |
+| `dg.reactive_fraction` | value spec, ≥ 0 and ≤ 1 | `0.44` | Reactive limit in the OPF as a fraction of the rating at the scenario's availability (as `pv.reactive_fraction`); drawn per unit and variant. |
 
 ## `scenarios`
 
@@ -389,6 +397,8 @@ power-flow labels ([OPF labels](opf.md)). Needs the `opf` extra (CasADi). Option
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `opf.time_limit_s` | number > 0 | `300.0` | Wall-clock limit (s) of each Ipopt solve; a retry from the power flow can double it ([OPF labels](opf.md#reproducibility)). |
+| `opf.zip_objective` | one of `import_cost`, `loss_aware` | `import_cost` | `import_cost`: the source's power at its cost, as PowerModelsDistribution; `loss_aware`: minus the source's `c1` times the ZIP loads' deviation from their set-points, so that lowering the voltages to shed load gains nothing ([OPF labels](opf.md#the-problem)). The same without ZIP loads. |
+| `opf.source_power_at` | one of `terminal`, `ideal` | `terminal` | Where the source's power (`opf_meta.source_p_w`) is read: `terminal`, into the network at the source bus; `ideal`, behind the source impedance, its losses included, as PowerModelsDistribution's reference generator. |
 
 ### `opf.costs`
 
@@ -396,7 +406,14 @@ Cost coefficients. One of the following, by `preset` (default `economic`).
 
 #### `opf.costs` with `preset: economic`
 
-Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1.
+Source 1 per W, PV and wind units 0 (minimum import), dispatchable generators 0.1, with a
+small quadratic tie-break on each unit's output per unit of its rating
+([OPF labels](opf.md#the-problem)).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `opf.costs.p_tiebreak_pu` | number ≥ 0 | `0.0001` | `c2 = p_tiebreak_pu / s_rated` per W² of each PV unit, wind unit and dispatchable generator (`s_rated`: `scenarios/der.s_rated_va`): a strictly convex cost in its active power, the marginal cost at the rating `2 p_tiebreak_pu`; 0: none. |
+| `opf.costs.q_tiebreak_pu` | number ≥ 0 | `1e-05` | `q_tiebreak_pu / s_rated` per var² on the reactive power of each PV unit, wind unit, storage unit and dispatchable generator; 0: none. |
 
 #### `opf.costs` with `preset: sampled`
 

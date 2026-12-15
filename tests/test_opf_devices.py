@@ -107,9 +107,11 @@ def test_a_fixed_dispatch_reproduces_the_opendss_power_flow(devices: Case) -> No
     assert check.max_dv_pu <= TOLERANCE_PU
 
 
-def test_dispatchable_generators_have_box_bounds_only(tmp_path: Path) -> None:
-    """The device network with its PV units as dispatchable generators: the NLP has no rating
-    circle for them (no constraint without an upper bound), and its dispatch verifies."""
+def test_dispatchable_generators_have_a_capability_circle(tmp_path: Path) -> None:
+    """The device network with its PV units as dispatchable generators of 1.1 kVA per kW: the
+    NLP bounds each unit's ``p² + q²`` by its rating squared and ``|q|`` by 0.44 of it; a unit
+    with no capacity has no circle row (unbounded: its gradient is zero at its fixed ``p = q =
+    0``), and the dispatch verifies."""
     dss = OPF_DEVICES["master.dss"].replace("Generator.pv_", "Generator.dg_")
     case = build(tmp_path, {"master.dss": dss})
     problem = case.problem
@@ -128,14 +130,24 @@ def test_dispatchable_generators_have_box_bounds_only(tmp_path: Path) -> None:
     customers = customers_of(case.prepared)
     api = case.prepared.ctx.api
     api.Vsources.First()
+    p_max = np.array([10e3, 3e3, 0.0])
+    s_rated, q_max = 1.1 * p_max, 0.44 * 1.1 * p_max
     result = problem.solve(
         source_v_pu=float(api.Vsources.PU()), load_p_w=[c.p_w for c in customers],
         load_q_var=[c.q_var for c in customers], pv_p_avail_w=[], pv_s_rated_va=[],
-        costs=economic(0, 3), dg_p_max_w=[10e3, 3e3, 10e3],
+        costs=economic(0, 3), dg_p_max_w=p_max, dg_s_rated_va=s_rated, dg_q_max_var=q_max,
     )  # fmt: skip
-    assert np.all(np.isfinite(bounds["ubg"]))
+    ubg = np.asarray(bounds["ubg"]).ravel()
+    n_rated = problem._nt + problem._nl_lim
+    circle = ubg[ubg.size - n_rated - 3 : ubg.size - n_rated]
+    np.testing.assert_allclose(circle[:2], (s_rated[:2] / problem.s_base_va) ** 2, rtol=1e-12)
+    assert circle[2] == np.inf
     assert result.status == SOLVED
-    np.testing.assert_allclose(result.dg_p_w, [10e3, 3e3, 10e3], rtol=1e-6)  # cheaper: at p_max
+    np.testing.assert_allclose(result.dg_p_w, p_max, rtol=1e-6, atol=1e-6)  # cheaper: at p_max
+    assert np.all(np.abs(result.dg_q_var) <= q_max * (1 + 1e-7) + 1e-6)
+    assert np.all(result.dg_p_w**2 + result.dg_q_var**2 <= s_rated**2 * (1 + 1e-7) + 1e-6)
+    np.testing.assert_allclose(result.dg_s_rated_va, s_rated, rtol=1e-15)
+    np.testing.assert_allclose(result.dg_q_max_var, q_max, rtol=1e-15)
     check = verify(case.prepared.ctx, case.prepared.model, problem.bounds, result)
     assert check.verified, check.reason
 

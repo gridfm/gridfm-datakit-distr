@@ -4,24 +4,26 @@ The problem of :mod:`gridfm_datakit_distr.opf.problem` covers networks whose pow
 elements (lines, switches, transformers, capacitors, reactors) enter through their admittances at
 the network state, with one voltage source grounded at its second terminal, loads, PV units
 (``Generator.pv_<load>``), wind units (``Generator.wind_<load>``, inverters as PV) and storage
-units (``Generator.bess_<load>``, fixed at their set-point) connected wye (phases to a neutral node
+units (``Generator.bess_<load>``, active power fixed at their set-point) connected wye (phases to a
+neutral node
 or to ground) or delta (one to three phases)
 (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
 (``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
 yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages
 (:func:`vpn_bounds`, :func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`)
 and on a unit's output (:func:`relative_excess`), which the capacity of the dispatchable
-generators, the verification of a dispatch and its evaluation use without the OPF, and the
-statuses of an OPF row (:data:`LABEL_STATUSES`) with the test of a label
-(:func:`is_opf_label`, :func:`opf_label_mask`). No CasADi here: the check runs without the
-``opf`` extra.
+generators, the verification of a dispatch and its evaluation use without the OPF, the statuses
+of an OPF row (:data:`LABEL_STATUSES`) with the test of a label (:func:`is_opf_label`,
+:func:`opf_label_mask`), and the terms of the objective the labels, the evaluation and the factor
+graph share (:func:`tiebreak`, :func:`zip_deviation_w`, :class:`ObjectiveSettings`). No CasADi
+here: the check runs without the ``opf`` extra.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, Literal, cast, get_args
 
 import numpy as np
 import pyarrow as pa
@@ -29,7 +31,7 @@ import pyarrow.compute as pc
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_fed
 from gridfm_datakit_distr.model.pairs import (
     pair_nominal_v,
@@ -37,7 +39,7 @@ from gridfm_datakit_distr.model.pairs import (
     unit_branches,
     voltage_bound_pairs,
 )
-from gridfm_datakit_distr.model.source import Source
+from gridfm_datakit_distr.model.source import Source, SourcePowerAt
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, WIND_PREFIX
 
 FloatArray = NDArray[np.float64]
@@ -336,16 +338,26 @@ class OPFBounds:
     wind_names: tuple[str, ...] = ()
     """Wind generators by name, the controls after the PV units: the order of the variant's wind
     units."""
+    bess_names: tuple[str, ...] = ()
+    """Storage generators by name, the controls after the wind units: the order of the variant's
+    units."""
 
     @property
     def inverter_names(self) -> tuple[str, ...]:
-        """The units bounded by an inverter rating: PV, then wind."""
+        """The PV and wind units."""
         return self.pv_names + self.wind_names
 
     @property
-    def control_names(self) -> tuple[str, ...]:
-        """The controls of the OPF in its order: PV, wind, then dispatchable generators."""
+    def circle_names(self) -> tuple[str, ...]:
+        """The units bounded by a capability circle: PV, wind, then dispatchable generators (a
+        storage unit's box lies within its circle)."""
         return self.inverter_names + self.dg_names
+
+    @property
+    def control_names(self) -> tuple[str, ...]:
+        """The controls of the OPF in its order: PV, wind, storage, then dispatchable
+        generators."""
+        return self.inverter_names + self.bess_names + self.dg_names
 
 
 def build_bounds(
@@ -358,11 +370,12 @@ def build_bounds(
     """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu`` and the
     neutral-to-earth cap ``v_nev_max_v`` (V; None: none) (:func:`vpn_bounds`), and power base
     ``s_base_va`` (VA)."""
-    pvs, winds, _, dgs = generator_units(model)
+    pvs, winds, bess, dgs = generator_units(model)
     pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu, v_nev_max_v)
     return OPFBounds(
         pv_names=tuple(e.name for e in pvs),
         wind_names=tuple(e.name for e in winds),
+        bess_names=tuple(e.name for e in bess),
         dg_names=tuple(e.name for e in dgs),
         pairs=pairs,
         vpn_lo_v=lo,
@@ -372,3 +385,69 @@ def build_bounds(
         line_names=tuple(e.name for e in rated_lines(model)),
         s_base_va=s_base_va,
     )
+
+
+# ----------------------------------------------------------------- terms of the objective
+
+
+def tiebreak(eps_pu: float, s_rated_va: ArrayLike) -> FloatArray:
+    """The ``economic`` preset's tie-break coefficient of each unit: ``eps_pu / s_rated`` (per W^2
+    or var^2), ``s_rated`` its ``scenarios/der.s_rated_va`` (VA); 0 where ``s_rated`` is not
+    positive. ``c2 = p_tiebreak_pu / s_rated`` makes the cost of a unit's active power strictly
+    convex, its marginal cost at the rating ``2 p_tiebreak_pu`` per W; ``q_tiebreak_pu`` likewise
+    on its reactive power."""
+    s = np.asarray(s_rated_va, dtype=np.float64)
+    return np.divide(eps_pu, s, out=np.zeros(s.shape), where=s > 0)
+
+
+def zip_deviation_w(
+    model: ElectricalModel, v: NDArray[np.complex128], names: Sequence[str], p_w: ArrayLike
+) -> float:
+    """``sum (P_0 / n) (z_p u^2 + i_p u + p_p - 1)`` over the branches of the ZIP loads among
+    ``names`` (``Element.zip``; set-points ``p_w``, W, in that order) at node voltages ``v`` (V),
+    ``u = |V_a - V_b| / V_0``: how much more active power they draw than at their set-points.
+    0 without ZIP loads."""
+    by_name = {e.name: e for e in model.elements}
+    total = 0.0
+    for name, p0 in zip(names, np.asarray(p_w, dtype=np.float64), strict=True):
+        e = by_name[name]
+        if e.zip is None:
+            continue
+        branches = unit_branches(model, e)
+        if branches is None:
+            raise ValueError(f"{name}: connection not covered")
+        dv = pair_voltages(v, np.array(branches, dtype=np.int64).reshape(-1, 2))
+        share = np.full(len(branches), p0 / len(branches), dtype=np.complex128)
+        drawn = zip_power(share, np.abs(dv) / e.zip.v_rated_v, np.array(e.zip.weights))
+        total += float(np.sum(drawn.real - share.real))
+    return total
+
+
+ZIPObjective = Literal["import_cost", "loss_aware"]
+"""``opf.zip_objective`` (:class:`~gridfm_datakit_distr.opf.problem.OPFProblem`)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectiveSettings:
+    """What a dataset's OPF objective adds to its stored costs (``opf_meta``, ``opf_der``), from
+    its manifest's config: the reactive tie-break, the ZIP objective and where the source's power
+    is read. A key the config lacks (a dataset made before it existed) takes the value that
+    reproduces the labels of that time: no tie-break, ``import_cost``, ``ideal``."""
+
+    q_tiebreak_pu: float = 0.0
+    zip_objective: ZIPObjective = "import_cost"
+    source_power_at: SourcePowerAt = "ideal"
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any]) -> ObjectiveSettings:
+        """The settings of a resolved config (``manifest.json``'s ``config``); ``ValueError`` on
+        a value outside the choices."""
+        opf = config.get("opf") or {}
+        costs = opf.get("costs") or {}
+        q = costs.get("q_tiebreak_pu", 0.0) if costs.get("preset") == "economic" else 0.0
+        zip_objective = opf.get("zip_objective", "import_cost")
+        at = opf.get("source_power_at", "ideal")
+        if zip_objective not in get_args(ZIPObjective) or at not in get_args(SourcePowerAt):
+            raise ValueError(f"unknown opf.zip_objective {zip_objective!r} or source_power_at "
+                             f"{at!r}")  # fmt: skip
+        return cls(q_tiebreak_pu=float(q), zip_objective=zip_objective, source_power_at=at)

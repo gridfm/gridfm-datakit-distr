@@ -56,6 +56,7 @@ class Case:
     costs: Costs
     dg_max: tuple[float, ...] = ()
     bess: tuple[float, ...] = ()
+    bess_q_max: tuple[float, ...] = ()
     u2: float = 0.0
     angle: float | None = None
 
@@ -67,7 +68,7 @@ class Case:
             load_q_var=[c.q_var for c in customers], pv_p_avail_w=self.p_avail,
             pv_s_rated_va=self.s_rated, costs=self.costs, pv_q_max_var=self.q_max,
             bess_p_w=self.bess, dg_p_max_w=self.dg_max, source_u2=self.u2,
-            source_u2_angle_rad=self.angle,
+            source_u2_angle_rad=self.angle, bess_q_max_var=self.bess_q_max or None,
         )  # fmt: skip
 
 
@@ -89,11 +90,11 @@ def make_case(root: Path, circuit: dict[str, str], **inputs: Any) -> Case:
 
 
 def objective(case: Case, p: np.ndarray, q: np.ndarray, *, strict: bool = True) -> float | None:
-    """The objective at the dispatch ``p``, ``q`` (PV units, then DG) as OpenDSS solves it;
-    ``strict``: None unless converged at the set points within every bound and rating."""
+    """The objective at the dispatch ``p``, ``q`` (PV units, storage, then DG) as OpenDSS solves
+    it; ``strict``: None unless converged at the set points within every bound and rating."""
     ctx, problem, model = case.prepared.ctx, case.problem, case.prepared.model
     api = ctx.api
-    names = problem.pv_names + problem.dg_names
+    names = problem.pv_names + problem.bess_names + problem.dg_names
     before: list[tuple[float, float]] = []
     try:
         for name, p_w, q_var in zip(names, p, q, strict=True):
@@ -125,24 +126,29 @@ def objective(case: Case, p: np.ndarray, q: np.ndarray, *, strict: bool = True) 
         return None
     p_src = source_active_power(case.source, v, 1.0, case.u2, case.angle)
     p_k = np.r_[p_src, p]
-    return float(case.costs.c1 @ p_k + case.costs.c2 @ p_k**2)
+    cq = 0.0 if case.costs.cq is None else float(case.costs.cq @ q**2)
+    return float(case.costs.c1 @ p_k + case.costs.c2 @ p_k**2) + cq
 
 
 def steps(case: Case, p: np.ndarray, q: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Every dispatch one step of one unit away from ``p``, ``q`` within the unit's limits."""
-    npv = len(case.p_avail)
+    """Every dispatch one step of one unit away from ``p``, ``q`` within the unit's limits: PV
+    units and DG within their box and circle, storage in reactive power alone."""
+    npv, nb = len(case.p_avail), len(case.bess)
     q_max = case.s_rated if case.q_max is None else case.q_max
     out = []
     for k in range(len(p)):
         if k < npv:
-            p_hi, q_lo, q_hi, s = case.p_avail[k], -q_max[k], q_max[k], case.s_rated[k]
-        else:
-            p_hi = q_hi = case.dg_max[k - npv]
-            q_lo, s = 0.0, np.inf
-        dp, dq = STEP_REL * max(p_hi, 1.0), STEP_REL * max(q_hi, 1.0)
+            p_lo, p_hi, q_hi, s = 0.0, case.p_avail[k], q_max[k], case.s_rated[k]
+        elif k < npv + nb:
+            p_lo = p_hi = case.bess[k - npv]
+            q_hi, s = case.bess_q_max[k - npv], np.inf
+        else:  # the circle and |q| bound default to the available capacity
+            p_lo, p_hi = 0.0, case.dg_max[k - npv - nb]
+            q_hi = s = p_hi
+        dp, dq = STEP_REL * max(abs(p_hi), 1.0), STEP_REL * max(q_hi, 1.0)
         for p_step, q_step in ((-dp, 0.0), (dp, 0.0), (0.0, -dq), (0.0, dq)):
             pk, qk = p[k] + p_step, q[k] + q_step
-            if 0.0 <= pk <= p_hi and q_lo <= qk <= q_hi and pk**2 + qk**2 <= s**2:
+            if p_lo <= pk <= p_hi and abs(qk) <= q_hi and pk**2 + qk**2 <= s**2:
                 p2, q2 = p.copy(), q.copy()
                 p2[k], q2[k] = pk, qk
                 out.append((p2, q2))
@@ -151,7 +157,8 @@ def steps(case: Case, p: np.ndarray, q: np.ndarray) -> list[tuple[np.ndarray, np
 
 def gains(case: Case, result: OPFResult) -> tuple[float, list[float]]:
     """The objective at ``result``'s dispatch and the change each feasible step brings."""
-    p, q = np.r_[result.pv_p_w, result.dg_p_w], np.r_[result.pv_q_var, result.dg_q_var]
+    p = np.r_[result.pv_p_w, result.bess_p_w, result.dg_p_w]
+    q = np.r_[result.pv_q_var, result.bess_q_var, result.dg_q_var]
     f0 = objective(case, p, q, strict=False)
     assert f0 is not None
     changes = []
@@ -164,13 +171,14 @@ def gains(case: Case, result: OPFResult) -> tuple[float, list[float]]:
 
 FEEDER = {"circuit": OPF_FEEDER, "costs": economic(2)}
 DEVICES = {  # one PV unit, one dispatchable generator, one storage unit discharging 10 kW
+    # (rated 10 kW, 11 kVA: |q| <= sqrt(11² - 10²) kvar)
     "circuit": {
         "master.dss": OPF_DEVICES["master.dss"]
         .replace("Generator.pv_house", "Generator.dg_house")
         .replace("Generator.pv_delta3", "Generator.bess_delta3")
     },
-    "p_avail": [10e3], "s_rated": [11e3], "q_max": [0.44 * 11e3], "costs": economic(1, 1),
-    "dg_max": (3e3,), "bess": (10e3,),
+    "p_avail": [10e3], "s_rated": [11e3], "q_max": [0.44 * 11e3], "costs": economic(1, 1, 1),
+    "dg_max": (3e3,), "bess": (10e3,), "bess_q_max": (float(np.sqrt(11e3**2 - 10e3**2)),),
 }  # fmt: skip
 CASES = {
     # 30 kW at the far end: overvoltage, PV curtailed to the voltage bound
