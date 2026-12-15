@@ -348,7 +348,7 @@ def transformer_loading(
     ``|I_coil| / I_rated`` of every coil of every winding (IEC 60076-7, IEEE C57.91: heating
     follows the current) and ``|I| / (√3 I_rated)`` of every bushing of a delta winding;
     ``power``: ``n |V_coil| |I_coil| / rating`` of every coil (PowerModelsDistribution's,
-    pandapower's apparent-power rating, per coil) and ``n |V| |I| / rating`` of every bushing;
+    pandapower's apparent-power rating, per coil), a bushing having no share of the rating;
     ``both``: the larger. ``|S|`` into a winding would be a lower bound, its phases cancelling."""
     local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
     return float(np.max(thermal_rows(element).loading(local, mode)))

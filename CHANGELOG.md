@@ -88,7 +88,8 @@ All notable changes to this project are documented in this file. The format is b
   `c2 p² + c1 p` for import and `c2_export p² + c1_export p` for export (`c1_export = ratio · c1`,
   `c2_export = 0`), so that the source's `c2` no longer penalises export. Below 1, or with a `c2`,
   the NLP splits the source's power into import and export (`OPFProblem(export_split=True)`,
-  `Costs.source_c1_export`, `source_c2_export`); at 1 with `c2 = 0` it is the NLP of before. The
+  `Costs.source_c1_export`, `source_c2_export`; `Costs` refuses a source `c2 < 0`, whose two-piece
+  cost would not be convex); at 1 with `c2 = 0` it is the NLP of before. The
   NLP, `fixed_feasible` rows, `OPFScenarioSpec.objective`, `evaluate_opf_*` and the factor graph's
   `opf_objective` (`OPFTargets.source_c1_export_pu`, `source_c2_export_pu`) share the cost
   (`opf.support.source_cost`); stored in `opf_meta.source_c1_export`, `source_c2_export`
@@ -123,9 +124,9 @@ All notable changes to this project are documented in this file. The format is b
   version that stored unverified dispatches reads the same way.
 - `opf_meta.curtailment_w` is `Σ (min(p_avail, s_rated) − p_opf)` over the PV and wind units: the
   power an inverter rated below its panels clips is not curtailment. With trips and voltage
-  controls barred with the OPF, this equals the previous `Σ (p_pf − p_opf)` on every label; it is
-  now null on a row that is no label instead of the curtailment of a failed Ipopt iterate.
-
+  controls barred with the OPF, this equals the previous `Σ (p_pf − p_opf)` on every label of
+  classes A and B; it is now null on a row that is no label instead of the curtailment of a failed
+  Ipopt iterate.
 - Dataset card `Known limitations` (`io/card.py`, `known_limitations`) is derived dynamically from
   the resolved config and networks (covering snapshots, loadshapes, PV clear-sky, inverter
   controls/trips, wind, storage, OPF and local custom networks) and shared with Croissant's
@@ -165,8 +166,8 @@ All notable changes to this project are documented in this file. The format is b
     `Re(V_sᴴ I_s)`, by default; it was read behind the source impedance (`ideal`), larger by
     that impedance's loss `Re(I_sᴴ Z_s I_s)`, which the OPF minimised as if it were the
     network's. In the NLP, `I_s` now comes from the network's side of the source nodes'
-    current-law rows, equal at a solution to `Y_s (E − V_s)` but without the stiff `Y_s` in the
-    objective's curvature: on IEEE 13 the median Ipopt iterations halve against `Y_s (E − V_s)`
+    current-law rows, the current of a closed switch at a source node included, equal at a
+    solution to `Y_s (E − V_s)` but without the stiff `Y_s` in the objective's curvature: on IEEE 13 the median Ipopt iterations halve against `Y_s (E − V_s)`
     (479 to 228.5 at the terminal, 418 to 220 ideal).
   - `scenarios/der.s_rated_va` of a storage unit is `storage.inverter_kva_per_kw` times its
     power rating, of a dispatchable generator `dg.inverter_kva_per_kw` times `P^max`: both were

@@ -524,9 +524,9 @@ def evaluate_opf_scenario(
     """Evaluate ``predicted`` in a stored scenario (``DatasetReader.scenarios`` with
     ``opf_state=True``: at the network state of its OPF, which a class-C scenario has apart)
     without OpenDSS:
-    the scenario's draws with the PV units, wind units and generators of ``spec`` at the
-    dispatch (storage
-    and loads as stored), solved by
+    the scenario's draws with the PV units, wind units, storage units and generators of
+    ``spec`` at the dispatch (a storage unit's ``p`` its set-point, its ``q`` dispatched; loads
+    as stored), solved by
     :func:`~gridfm_datakit_distr.validate.closed_loop.fixed_point` on the admittance of its
     network state and the stored source, then measured as :func:`evaluate_opf_dispatch` does.
     The fixed point keeps every generator and constant-power load at its power and a ZIP load

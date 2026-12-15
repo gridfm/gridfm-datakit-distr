@@ -3,8 +3,9 @@
 Unknowns: the node voltages in rectangular coordinates, one current per branch of every load,
 PV unit, wind unit, storage unit and dispatchable generator (DG), the active and reactive
 power of each PV unit, wind unit, storage unit and DG (the controls, in that order), and the
-current ``I_e`` through each conductor of every closed switch. A storage unit's active power is
-fixed at its set-point by equal bounds. Constraints:
+current ``I_e`` through each conductor of every closed switch, then, when the source's cost
+splits, its import and export. A storage unit's active power is fixed at its set-point by equal
+bounds. Constraints:
 
 - Kirchhoff's current law at every node but an ideal ground
   (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0),
@@ -53,8 +54,8 @@ fixed at its set-point by equal bounds. Constraints:
   (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``|I_coil| <= I_rated`` on
   every coil of every winding and ``|I| <= √3 I_rated`` on every terminal of a delta winding
   (``current``, linear rows in the current block below), ``n |V_coil| |I_coil| <= rating`` on
-  every coil and ``n |V| |I| <= rating`` on every delta terminal, ``n`` the phases of the winding
-  (``power``), or both; the currents ``I = T V`` of
+  every coil alone, ``n`` the phases of the winding (``power``: a delta terminal has no share of
+  the rating), or both; the currents ``I = T V`` of
   :func:`~gridfm_datakit_distr.opf.support.thermal_rows`. ``|S|`` into a winding is only a lower
   bound of the loading, phases cancel;
 - ``|I_k| <= rating_a`` on every conductor, phases and neutral, at both ends of every line and
@@ -69,7 +70,7 @@ control ``j``. The source's term is convex piecewise
 ``c2_export p^2 + c1_export p`` on export, ``0 <= c1_export <= c1``. Unless it is ``c1 p`` on
 both sides, ``p`` splits into import and export, ``p = p_imp - p_exp``, both nonnegative, with
 the cost ``c2 p_imp^2 + c1 p_imp - c1_export p_exp + c2_export p_exp^2`` (two variables after the
-controls' and one equality row): its derivative along ``(d, d)``,
+switch currents and one equality row): its derivative along ``(d, d)``,
 ``2 c2 p_imp + c1 - c1_export + 2 c2_export p_exp``, is positive wherever both are, so an optimum
 has one of them at 0. The source's ``p`` is read at its terminal, ``Re(V_s^H I_s)``
 (``source_power_at="terminal"``), or at its ideal voltages behind its impedance, ``Re(E^H I_s)``
@@ -148,8 +149,8 @@ class Costs:
     :attr:`OPFProblem.dg_names` order; ``p`` in W, ``c1`` per W, ``c2`` per W^2. ``cq``: the
     coefficient of ``q^2`` (per var^2) of each control, without the source; None: none. The
     source's ``c1`` and ``c2`` price its import; ``source_c1_export`` (None: its ``c1``) and
-    ``source_c2_export`` its export, ``0 <= source_c1_export <= c1``, ``source_c2_export >= 0``
-    (:func:`~gridfm_datakit_distr.opf.support.source_cost`)."""
+    ``source_c2_export`` its export, ``0 <= source_c1_export <= c1``, ``source_c2_export >= 0``,
+    the source's ``c2 >= 0`` (:func:`~gridfm_datakit_distr.opf.support.source_cost`)."""
 
     c1: FloatArray
     c2: FloatArray
@@ -158,6 +159,8 @@ class Costs:
     source_c2_export: float = 0.0
 
     def __post_init__(self) -> None:
+        if not float(self.c2[0]) >= 0.0:  # a concave import cost: the two-piece cost not convex
+            raise ValueError(f"source c2 {self.c2[0]} is negative")
         c1e = self.source_c1_export
         if c1e is not None and not 0.0 <= c1e <= float(self.c1[0]):
             raise ValueError(f"source_c1_export {c1e} outside [0, source c1 {self.c1[0]}]")
