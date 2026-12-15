@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -551,7 +552,8 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
     """The enabled generators of the network's own files, whatever their names, are stored in
     ``scenarios/der`` after the placed units (``der_type`` ``generator``, OpenDSS's ``kW``,
     ``kvar`` and ``kVA``), with or without placed units: the stored voltages replay and the factor
-    graph meets KCL. The placed units keep their rows, and the network stays outside the OPF."""
+    graph meets KCL. The placed units keep their rows, and the network stays outside the OPF
+    (checked only with the ``opf`` extra)."""
     from gridfm_datakit_distr.io.manifest import Manifest
     from gridfm_datakit_distr.validate.closed_loop import closed_loop
     from gridfm_datakit_distr.views.factor_graph import DEVICE_KINDS, FactorGraphDataset
@@ -559,11 +561,13 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
     master = write_circuit(tmp_path / "circuit", TWO_BUS)
     twin = write_circuit(tmp_path / "twin", TWO_BUS)
     master.write_text(master.read_text() + OWN_GENERATORS)
+    has_opf = importlib.util.find_spec("casadi") is not None  # the config refuses opf without it
     found = {}
     for name, circuit in (("own", master), ("twin", twin)):
         raw = data({"id": "own/a", "master": str(circuit)})
         raw["pv"] = {"penetration": penetration}
-        raw["opf"] = {}
+        if has_opf:
+            raw["opf"] = {}
         generate(validate_config(raw), tmp_path / "out" / name)
         found[name] = der_rows(tmp_path / "out" / name)
     out = tmp_path / "out" / "own"
@@ -584,9 +588,10 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
             assert -s_base * complex(g.p0_pu[own[name]], g.q0_pu[own[name]]) == pytest.approx(
                 complex(p, q)
             )
-    reason = Manifest.load(out).networks[0]["opf_not_supported"]
-    assert "generator not placed by the variant" in reason
-    assert "Generator.pv_native" in reason
+    if has_opf:
+        reason = Manifest.load(out).networks[0]["opf_not_supported"]
+        assert "generator not placed by the variant" in reason
+        assert "Generator.pv_native" in reason
 
 
 @pytest.mark.parametrize(

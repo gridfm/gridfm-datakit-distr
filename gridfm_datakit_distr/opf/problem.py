@@ -425,8 +425,8 @@ class OPFProblem:
         self._ends = np.concatenate(ends) if ends else np.zeros((0, 2), dtype=np.int64)
         self._ne = len(self._ends)
         self._c_e = _incidence(model.n_nodes, self._ends, vb)
-        self._y_e, self._z_e = (
-            sp.block_diag(blocks, format="csr", dtype=np.complex128)
+        self._y_e, self._z_e = (  # sparse-matrix blocks: dense ones return a sparse array
+            sp.block_diag([sp.coo_matrix(b) for b in blocks], format="csr", dtype=np.complex128)
             if blocks
             else sp.csr_matrix(np.zeros((0, 0), dtype=np.complex128))
             for blocks in (y_e, [np.linalg.inv(y) for y in y_e])
