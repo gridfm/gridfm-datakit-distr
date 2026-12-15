@@ -89,3 +89,75 @@ def test_the_config_of_an_earlier_version(tmp_path: Path) -> None:
     assert starts(known_limitations(m, [NETWORK])) == {ALWAYS[0], PV}
     del m.config["pv"]
     assert starts(known_limitations(m, [NETWORK])) == {ALWAYS[0], PV}
+
+
+ELEMENT_ROWS = [  # variant, name, class, enabled, rating_a, rating_va
+    ("x/base", "Line.a", "line", True, 400.0, None),
+    ("x/base", "Line.b", "line", True, None, None),  # no ampacity declared
+    ("x/base", "Line.sw", "switch", True, 600.0, None),
+    ("x/base", "Line.zero", "line", True, 0.0, None),  # 0 A bounds nothing: unrated
+    ("x/base", "Line.off", "line", False, 400.0, None),  # disabled in every variant: not counted
+    ("x/base", "Transformer.t", "transformer", True, None, 5e5),
+    ("x/base", "Transformer.u", "transformer", True, None, None),
+    ("x/base", "Load.l", "load", True, None, None),
+    ("x/v0001", "Line.a", "line", True, 400.0, None),  # every variant: counted once
+    ("x/v0001", "Line.b", "line", True, None, None),
+    ("x/v0001", "Line.sw", "switch", True, 600.0, None),
+    ("x/v0001", "Line.zero", "line", True, 0.0, None),
+    ("x/v0001", "Line.late", "line", True, None, None),  # in one variant only: counted
+    ("x/v0001", "Transformer.t", "transformer", True, None, 5e5),
+    ("x/v0001", "Transformer.u", "transformer", True, None, None),
+    ("y/z/base", "Line.a", "line", True, 100.0, None),  # a network id with a slash
+    ("y/z/base", "Transformer.t", "transformer", True, None, 1e5),
+]
+RATED_X = {"n_lines_rated": 2, "n_lines_total": 5, "n_transformers_rated": 1,
+           "n_transformers_total": 2}  # fmt: skip
+RATED_Y = {"n_lines_rated": 1, "n_lines_total": 1, "n_transformers_rated": 1,
+           "n_transformers_total": 1}  # fmt: skip
+
+
+def test_rated_elements_are_counted_as_the_opf_bounds_them(tmp_path: Path) -> None:
+    """Lines and switches with an ampacity above 0 and transformers with a rating above 0, of the
+    elements enabled in any variant of each network, each once; none without the table."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.io.card import rated_elements
+
+    assert rated_elements(tmp_path) == {}
+    names = ("variant_id", "name", "element_class", "enabled", "rating_a", "rating_va")
+    table = pa.table(dict(zip(names, map(list, zip(*ELEMENT_ROWS, strict=True)), strict=True)))
+    (tmp_path / "variants" / "elements").mkdir(parents=True)
+    pq.write_table(table, tmp_path / "variants" / "elements" / "part-0.parquet")
+    assert rated_elements(tmp_path) == {"x": RATED_X, "y/z": RATED_Y}
+
+
+def test_the_card_shows_the_rated_elements(tmp_path: Path) -> None:
+    """Each network's rated lines and transformers in the table of networks, and a limitation
+    while any is unrated (before the custom networks'); nothing when the counts are unknown."""
+    m = manifest(tmp_path, opf={})
+    y = {**NETWORK, "network_id": "y/z", "source": "local"}
+    rated = {"x": RATED_X, "y/z": RATED_Y}
+    card = dataset_card(m, [NETWORK, y], Counter({"converged": 2}), None, rated)
+    assert "| Network | Source | Licence | Nodes | Neutral | Rated lines and switches | " in card
+    assert "| `x` | epri_ieee | BSD-3-Clause | 4 | kron | 2 of 5 | 1 of 2 |" in card
+    assert "| `y/z` | local | BSD-3-Clause | 4 | kron | 1 of 1 | 1 of 1 |" in card
+    limitations = known_limitations(m, [NETWORK, y], rated)
+    assert limitations[-2] == (
+        "Only 3 of 6 lines and switches and 2 of 3 transformers have a rating declared in their "
+        "OpenDSS source; the others have no loading in the statistics and no bound in the OPF "
+        "(OpenDSS's default 400 A ampacity is never taken as a declared one)."
+    )
+    assert limitations[-1].startswith(LOCAL)
+    section = card.split("## Known limitations\n\n")[1].split("\n\n")[0]
+    assert section.splitlines() == [f"- {x}" for x in limitations]
+    assert known_limitations(m, [NETWORK, y], {"y/z": RATED_Y}) == known_limitations(
+        m, [NETWORK, y]
+    )
+    without = manifest(tmp_path / "pf")
+    assert (
+        "no loading in the statistics (OpenDSS's"
+        in known_limitations(without, [NETWORK], rated)[-1]
+    )
+    plain = dataset_card(m, [NETWORK], Counter({"converged": 2}))
+    assert "| Network | Source | Licence | Nodes | Neutral |\n|---|---|---|---|---|\n" in plain

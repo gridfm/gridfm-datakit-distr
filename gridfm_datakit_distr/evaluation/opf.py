@@ -52,8 +52,8 @@ from gridfm_datakit_distr.io.reader import ScenarioData, rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.opf.support import (
-    LABEL_STATUSES,
     TOLERANCE_PU,
+    is_opf_label,
     line_loading,
     rated_lines,
     rated_transformers,
@@ -144,6 +144,10 @@ class OPFScenarioSpec:
     wind_p_avail_w: FloatArray = field(default_factory=_empty)
     wind_s_rated_va: FloatArray = field(default_factory=_empty)
     wind_q_max_var: FloatArray = field(default_factory=_empty)
+    controls_hold: bool | None = None
+    """``opf_meta.controls_hold`` of the label: whether the network's regulators and switched
+    capacitors would keep the scenario's taps and steps at the label's dispatch; None without
+    controls. The label, and the evaluation, are at those taps and steps either way."""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -170,20 +174,26 @@ class OPFScenarioSpec:
         cls, reader: DatasetReader, scenario_ids: Sequence[int]
     ) -> dict[int, OPFScenarioSpec]:
         """The spec of each scenario of ``scenario_ids`` with an OPF label (``opf_status``
-        ``Solve_Succeeded`` or ``fixed_feasible``), from the dataset's tables; the voltage bounds
-        are the manifest's ``networks.voltage_limits``. :attr:`s_base_va` is None: the dataset
-        does not store the NLP's power base, nor the nominal loads it comes from, and a guess
-        too high would pass outputs the label's verification rejects. Its labels need none: the
-        OPF fixes a unit of scale 0 with equal bounds, at exactly 0. ``ValueError`` for a
-        scenario without a label."""
+        ``Solve_Succeeded`` or ``fixed_feasible``, ``verified``:
+        :func:`~gridfm_datakit_distr.opf.support.is_opf_label`), from the dataset's tables; the
+        voltage bounds are the manifest's ``networks.voltage_limits``. :attr:`s_base_va` is None:
+        the dataset does not store the NLP's power base, nor the nominal loads it comes from, and
+        a guess too high would pass outputs the label's verification rejects. Its labels need
+        none: the OPF fixes a unit of scale 0 with equal bounds, at exactly 0. ``ValueError`` for
+        a scenario without a label, an unverified one included."""
         ids = [int(s) for s in scenario_ids]
-        columns = ["scenario_id", "opf_status", "source_c1", "source_c2", "objective"]
+        columns = ["scenario_id", "opf_status", "verified", "controls_hold", "source_c1",
+                   "source_c2", "objective"]  # fmt: skip
         labels = {
             r["scenario_id"]: r for r in reader.rows("opf/opf_meta", ids, columns).to_pylist()
         }
-        missing = [s for s in ids if labels.get(s, {}).get("opf_status") not in LABEL_STATUSES]
+        missing = [
+            s for s in ids
+            if s not in labels or not is_opf_label(labels[s]["opf_status"], labels[s]["verified"])
+        ]  # fmt: skip
         if missing:
-            raise ValueError(f"{reader.root}: no OPF label for scenarios {missing[:5]}")
+            raise ValueError(f"{reader.root}: no OPF label for scenarios {missing[:5]} (none, or "
+                             "not verified)")  # fmt: skip
         columns = ["scenario_id", "element_idx", "der_type", "p_avail_w", "s_rated_va"]
         units = rows_by_key(reader.rows("scenarios/der", ids, columns), "scenario_id")
         columns = ["scenario_id", "element_idx", "p_w", "q_var", "q_max_var", "c1", "c2"]
@@ -233,6 +243,7 @@ class OPFScenarioSpec:
                 wind_p_avail_w=_column(wind_units, "p_avail_w"),
                 wind_s_rated_va=_column(wind_units, "s_rated_va"),
                 wind_q_max_var=_column(wind, "q_max_var"),
+                controls_hold=label["controls_hold"],
             )
         return out
 
@@ -351,6 +362,8 @@ class OPFScenarioEvaluation:
     objective_gap_rel: float
     """``objective_gap_abs / max(|label_objective|, 1)``."""
     dispatch: DispatchError
+    controls_hold: bool | None = None
+    """The label's :attr:`OPFScenarioSpec.controls_hold`, not the prediction's."""
 
 
 def evaluate_opf_dispatch(
@@ -455,8 +468,9 @@ def _score(
     if v is None:
         nan = math.nan
         return OPFScenarioEvaluation(
-            False, False, False, nan, nan, nan, inverter, control, nan, nan, nan, dispatch
-        )
+            False, False, False, nan, nan, nan, inverter, control, nan, nan, nan, dispatch,
+            spec.controls_hold,
+        )  # fmt: skip
     voltage = voltage_excess(model, v, *vpn_bounds(model, spec.vmin_pu, spec.vmax_pu))
     transformers = [transformer_loading(e, v) for e in rated_transformers(model)]
     transformer = max(max(transformers, default=0.0) - 1.0, 0.0)
@@ -482,6 +496,7 @@ def _score(
         objective_gap_abs=gap,
         objective_gap_rel=gap / max(abs(spec.label_objective), 1.0),
         dispatch=dispatch,
+        controls_hold=spec.controls_hold,
     )
 
 
@@ -513,6 +528,11 @@ class OPFMetrics:
     q_max_var: ValueSummary
     p_rel_l1: ValueSummary
     """Over the scenarios where it is defined (:class:`DispatchError`)."""
+    controls_hold_true: int = 0
+    """Scenarios whose label's controls hold (:attr:`OPFScenarioSpec.controls_hold` True)."""
+    controls_hold_false: int = 0
+    """Scenarios whose label's controls would move the taps or steps at its dispatch (False);
+    the others have no controls."""
 
     def to_dict(self) -> dict[str, Any]:
         """Plain Python values (``json.dumps`` writes them; NaN where undefined)."""
@@ -562,4 +582,6 @@ def aggregate_opf(evaluations: Sequence[OPFScenarioEvaluation]) -> OPFMetrics:
         q_rmse_var=dispatch("q_rmse_var"),
         q_max_var=dispatch("q_max_var"),
         p_rel_l1=ValueSummary.of(_defined([e.dispatch.p_rel_l1 for e in evaluations])),
+        controls_hold_true=sum(e.controls_hold is True for e in evaluations),
+        controls_hold_false=sum(e.controls_hold is False for e in evaluations),
     )

@@ -23,7 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.card import can_be_positive, known_limitations
+from gridfm_datakit_distr.io.card import can_be_positive, known_limitations, rated_elements
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 
 CONFORMS_TO = "http://mlcommons.org/croissant/1.0"
@@ -289,7 +289,7 @@ def croissant(root: Path, *, rai: Mapping[str, Any] | None = None) -> dict[str, 
         "recordSet": record_sets,
         "rai:dataCollection": _collection(config, catalog),
         "rai:dataCollectionType": "Simulation",
-        "rai:dataLimitations": known_limitations(manifest, catalog),
+        "rai:dataLimitations": known_limitations(manifest, catalog, rated_elements(root)),
         **dict.fromkeys(RAI_PLACEHOLDERS, PLACEHOLDER),
         **fields,
     }

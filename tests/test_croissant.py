@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from gridfm_datakit_distr.cli import app
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.card import known_limitations
+from gridfm_datakit_distr.io.card import known_limitations, rated_elements
 from gridfm_datakit_distr.io.croissant import (
     CONFORMS_TO,
     PLACEHOLDER,
@@ -84,7 +84,9 @@ def with_config(dataset: Path, out: Path, edit: Callable[[dict[str, Any]], objec
 def test_the_rai_fields_this_generator_knows(dataset: Path) -> None:
     doc = croissant(dataset)
     catalog = pq.read_table(dataset / "catalog" / "networks.parquet").to_pylist()
-    assert doc["rai:dataLimitations"] == known_limitations(Manifest.load(dataset), catalog)
+    rated = rated_elements(dataset)
+    assert doc["rai:dataLimitations"] == known_limitations(Manifest.load(dataset), catalog, rated)
+    assert doc["rai:dataLimitations"][-1].startswith("Only 0 of ")  # no ampacity declared
     collection = doc["rai:dataCollection"]
     assert collection.startswith("Simulated with gridfm-datakit-distr and OpenDSS. Published ")
     expected = (

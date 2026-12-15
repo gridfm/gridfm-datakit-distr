@@ -85,13 +85,18 @@ Scenarios are selected by the first argument given:
 4. otherwise, every scenario with a label of `task`.
 
 `task="pf"` needs a converged power flow. `task="opf"` needs an OPF label (`opf_status`
-`Solve_Succeeded` or `fixed_feasible`), and the graphs then carry `FactorGraph.opf`. A selected
-scenario without a label of the task is a `ValueError`, as is a split table with a row that names no
-scenario of the dataset, such as one saved before a merge that renumbered its networks
-([Evaluation](evaluation.md#splits)). `load(ids)` reads any scenarios of the dataset at once,
-selected or not, and names the `pf_status` of one without a converged power flow in its
-`ValueError`. Scenarios are held in `scenario_id` order. The arrays of the `cache_size` (default 64)
-most recent network states are kept.
+`Solve_Succeeded` or `fixed_feasible`, and `verified`: [OPF labels](opf.md)), and the graphs then
+carry `FactorGraph.opf`. A selected scenario without a label of the task is a `ValueError`, as is a
+split table with a row that names no scenario of the dataset, such as one saved before a merge that
+renumbered its networks ([Evaluation](evaluation.md#splits)). `require_controls_hold=True`
+(`task="opf"` only) then leaves out the selected scenarios whose `opf_meta.controls_hold` is False,
+the labels whose regulators or switched capacitors would move at the label's dispatch; the scenarios
+of networks without controls (null) and those whose controls hold stay. Every OPF label is the
+optimum at the scenario's taps and steps, which the graphs hold, so this is a choice of which labels
+to learn, not a correction. `load(ids)` reads any scenarios of the dataset at once, selected or not,
+and names the `pf_status` of one without a converged power flow in its `ValueError`. Scenarios are
+held in `scenario_id` order. The arrays of the `cache_size` (default 64) most recent network states
+are kept.
 
 ## 4. Features and labels
 
@@ -128,6 +133,7 @@ Labels:
 | `g.opf.p_pu`, `g.opf.q_pu` | `(U,)` | the dispatch, injected (generation positive), of the controls `g.opf.unit_device`: PV, wind, DG, in the stored order of `opf/opf_der` |
 | `g.opf.p_avail_pu`, `s_rated_pu`, `q_max_pu`, `c1_pu`, `c2_pu` | `(U,)` | each control's bounds and costs |
 | `g.opf.objective`, `source_p_pu`, `source_c1_pu`, `source_c2_pu` | scalar | the label's objective and the source's power and costs |
+| `g.opf.controls_hold` | bool or None | `opf_meta.controls_hold`: whether the controls would keep the scenario's taps and steps at the label's dispatch; None without controls |
 
 The OPF's dispatch is injected and the device set-points are drawn: `g.opf_device_power()` gives
 the drawn `(p, q)` per device at the label, the controls at `-p_pu`, `-q_pu`.

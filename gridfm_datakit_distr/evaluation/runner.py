@@ -48,7 +48,7 @@ from gridfm_datakit_distr.evaluation.opf import (
 )
 from gridfm_datakit_distr.evaluation.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
-from gridfm_datakit_distr.opf.support import LABEL_STATUSES, TOLERANCE_PU
+from gridfm_datakit_distr.opf.support import TOLERANCE_PU, opf_label_mask
 
 Task = Literal["pf", "opf"]
 IntArray = NDArray[np.int64]
@@ -206,17 +206,17 @@ def _predicted(rows: ds.FileSystemDataset, where: Path) -> IntArray:
 
 
 def _labelled(reader: DatasetReader, task: str) -> IntArray:
-    """The scenarios with a label of ``task``."""
+    """The scenarios with a label of ``task`` (``opf``: verified, :func:`opf_label_mask`)."""
     meta = reader.meta
     if task == "pf":
         done = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
         return _column(done, "scenario_id")
     try:
-        opf = read_table(reader.root / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
+        opf = read_table(reader.root / "opf" / "opf_meta",
+                         columns=["scenario_id", "opf_status", "verified"])  # fmt: skip
     except FileNotFoundError:
         raise ValueError(f"{reader.root}: no OPF labels (no opf/opf_meta)") from None
-    return _column(opf.filter(pc.is_in(opf["opf_status"], pa.array(sorted(LABEL_STATUSES)))),
-                   "scenario_id")  # fmt: skip
+    return _column(opf.filter(opf_label_mask(opf)), "scenario_id")
 
 
 @dataclass(frozen=True, slots=True)

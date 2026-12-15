@@ -1,8 +1,9 @@
 """Statistics of a generated dataset.
 
 The summary reads only the manifest and the scenario-level tables: units by status, scenarios by
-power-flow status per network, solve times and the size on disk; with OPF labels, a summary of
-``opf/opf_meta`` per network (no OPF dependency: it reads the table only).
+power-flow status per network, solve times and the size on disk; each network's rated lines and
+transformers (``variants/elements``); with OPF labels, a summary of ``opf/opf_meta`` per network
+(no OPF dependency: it reads the table only).
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.io.card import RatedCounts, rated_elements
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.reader import read_table_or_none
-from gridfm_datakit_distr.opf.support import LABEL_STATUSES, SOLVED
+from gridfm_datakit_distr.opf.support import SOLVED, is_opf_label
 
 ACTIVE_COUNTS = {"vmin": "n_vmin_active", "vmax": "n_vmax_active", "rating": "n_rating_active"}
 CURTAILED_W = 1.0
@@ -42,8 +44,9 @@ class OPFSummary:
     solve_ms: tuple[float, float] | None = None
     """Median and 95th percentile of ``t_solve_s`` (ms) of the scenarios solved by Ipopt."""
     n_curtailed: int = 0
-    """Labelled scenarios (:data:`LABEL_STATUSES`) with ``curtailment_w`` above
-    :data:`CURTAILED_W`; the curtailment totals count the labelled scenarios too."""
+    """Labels (:func:`~gridfm_datakit_distr.opf.support.is_opf_label`: verified) with
+    ``curtailment_w`` above :data:`CURTAILED_W`; the curtailment totals and the active
+    constraints count the labels too."""
     curtailment_total_w: float = 0.0
     curtailment_max_w: float = 0.0
     active_constraints: dict[str, int] = field(
@@ -84,6 +87,10 @@ class Summary:
     bytes_by_dir: dict[str, int] = field(default_factory=dict)
     opf: dict[str, OPFSummary] = field(default_factory=dict)
     """network_id -> its OPF labels; empty without ``opf/opf_meta``."""
+    rated: dict[str, RatedCounts] = field(default_factory=dict)
+    """network_id -> its rated lines and switches and rated transformers, and their totals
+    (:func:`~gridfm_datakit_distr.io.card.rated_elements`); empty without
+    ``variants/elements``."""
 
 
 def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
@@ -104,7 +111,9 @@ def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
     hold = np.array(column("controls_hold"), dtype=object)
     seconds, curtailment = numbers("t_solve_s"), numbers("curtailment_w")
     active = {k: numbers(c) for k, c in ACTIVE_COUNTS.items()}
-    labelled = np.isin(status, list(LABEL_STATUSES))  # an unsolved row's iterate is no label
+    # an unsolved row's iterate, or an unverified dispatch, is no label
+    pairs = zip(status.tolist(), verified.tolist(), strict=True)
+    labelled = np.array([is_opf_label(s, v) for s, v in pairs], dtype=bool)
     out: dict[str, OPFSummary] = {}
     for network_id in sorted(set(networks.tolist())):
         mine = networks == network_id
@@ -122,7 +131,7 @@ def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
             n_curtailed=int((c > CURTAILED_W).sum()),
             curtailment_total_w=float(c.sum()),
             curtailment_max_w=float(c.max()) if c.size else 0.0,
-            active_constraints={k: int((a[mine] > 0).sum()) for k, a in active.items()},
+            active_constraints={k: int((a[mine & labelled] > 0).sum()) for k, a in active.items()},
         )
     return out
 
@@ -165,6 +174,7 @@ def summary(dataset: Path) -> Summary:
         solve_ms=solve_ms,
         bytes_by_dir=dict(sorted(sizes.items())),
         opf=opf,
+        rated=rated_elements(dataset),
     )
 
 
@@ -181,20 +191,28 @@ def summary_text(s: Summary) -> str:
         f"scenarios: {sum(total.values())} ({counts(total)})",
     ]
     for network_id, c in s.scenarios.items():
-        timing = ""
+        tail = ""
         if network_id in s.solve_ms:
             median, p95 = s.solve_ms[network_id]
-            timing = f"; solve {median:.1f} ms median, {p95:.1f} ms p95"
-        lines.append(f"  {network_id}: {counts(c)}{timing}")
+            tail = f"; solve {median:.1f} ms median, {p95:.1f} ms p95"
+        if network_id in s.rated:
+            r = s.rated[network_id]
+            tail += (
+                f"; rated lines {r['n_lines_rated']}/{r['n_lines_total']}, transformers "
+                f"{r['n_transformers_rated']}/{r['n_transformers_total']}"
+            )
+        lines.append(f"  {network_id}: {counts(c)}{tail}")
     if s.opf:
         statuses = sum((o.statuses for o in s.opf.values()), Counter())
         lines.append(f"opf: {sum(statuses.values())} ({counts(statuses)})")
     for network_id, o in s.opf.items():
         a = o.active_constraints
+        held = o.controls_hold_true + o.controls_hold_false  # None: no controls
+        hold = f"; controls_hold {o.controls_hold_true}/{held}" if held else ""
         line = (
             f"  {network_id}: {counts(o.statuses)}; class {counts(o.classes)}; verified "
-            f"{o.verified_true} true, {o.verified_false} false; active vmin {a['vmin']}, vmax "
-            f"{a['vmax']}, rating {a['rating']}; curtailed {o.n_curtailed} "
+            f"{o.verified_true} true, {o.verified_false} false{hold}; active vmin {a['vmin']}, "
+            f"vmax {a['vmax']}, rating {a['rating']}; curtailed {o.n_curtailed} "
             f"({o.curtailment_total_w / 1e3:.1f} kW total, {o.curtailment_max_w / 1e3:.1f} kW max)"
         )
         if o.solve_ms is not None:

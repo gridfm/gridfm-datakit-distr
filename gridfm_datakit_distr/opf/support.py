@@ -12,7 +12,8 @@ yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages
 (:func:`vpn_bounds`, :func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`)
 and on a unit's output (:func:`relative_excess`), which the capacity of the dispatchable
 generators, the verification of a dispatch and its evaluation use without the OPF, and the
-statuses of an OPF row (:data:`LABEL_STATUSES`). No CasADi here: the check runs without the
+statuses of an OPF row (:data:`LABEL_STATUSES`) with the test of a label
+(:func:`is_opf_label`, :func:`opf_label_mask`). No CasADi here: the check runs without the
 ``opf`` extra.
 """
 
@@ -20,8 +21,11 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
@@ -64,7 +68,24 @@ NO_FREE_VARIABLE = "no_free_variable"
 fixed: none placed, PV and wind units without available power or a reactive range, generators out
 of service (availability 0). Not solved: nothing can move to remove the violation."""
 LABEL_STATUSES = frozenset({SOLVED, FIXED_FEASIBLE})
-"""``opf_status`` values that carry an OPF label (rows in ``opf_der`` and ``opf_node_results``)."""
+"""``opf_status`` values that can carry an OPF label: one does when its dispatch is also
+verified (:func:`is_opf_label`)."""
+
+
+def is_opf_label(status: str, verified: bool | None) -> bool:
+    """Whether an ``opf/opf_meta`` row is an OPF label: ``status`` in :data:`LABEL_STATUSES` and
+    the dispatch verified in OpenDSS (``verified`` True). Only labels have rows in ``opf_der`` and
+    ``opf_node_results``, a curtailment and active-limit counts."""
+    return status in LABEL_STATUSES and verified is True
+
+
+def opf_label_mask(table: pa.Table) -> pa.ChunkedArray[pa.BooleanScalar]:
+    """:func:`is_opf_label` of each row of ``opf/opf_meta`` rows ``table`` (columns
+    ``opf_status`` and ``verified``; a null ``verified`` is no label)."""
+    status = pc.is_in(table["opf_status"], pa.array(sorted(LABEL_STATUSES)))
+    verified = table["verified"]
+    mask = pc.and_(status, pc.and_kleene(pc.is_valid(verified), verified))  # null: False
+    return cast("pa.ChunkedArray[pa.BooleanScalar]", mask)  # the stubs make it an Array
 
 
 def unsupported_reason(

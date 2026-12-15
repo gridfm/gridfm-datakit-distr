@@ -196,11 +196,15 @@ numerical convention: the voltages the OPF bounds; pu of the nominal line-to-neu
 √3 times it between phases), of the neutral voltage to ground, of the voltage unbalance factor and of the
 loadings. It writes them to `<dataset>/stats/stats.json`; `--plots` (needs the `plots` extra) also
 writes one PNG per quantity to `<dataset>/stats/`. Voltage limits are the dataset's
-`networks.voltage_limits`. Only converged scenarios count.
+`networks.voltage_limits`. Only converged scenarios count. Loadings exist for the rated lines,
+switches and transformers alone: the summary gives each network's rated lines and transformers
+against all of them (`rated lines 0/12, transformers 3/3`; `rated_elements` in `stats.json`).
 
 With OPF labels (`opf/opf_meta` present), it also prints, per network, the scenarios by
-`opf_status` and `opf_class`, how many were verified in OpenDSS, how many have a lower voltage, upper
-voltage or rating bound active, the PV and wind curtailment of the labelled scenarios (total, largest, and how many curtail
+`opf_status` and `opf_class`, how many were verified in OpenDSS, with regulators or switched
+capacitors how many keep their taps and steps at the solved dispatch (`controls_hold true/total`),
+how many labels (`Solve_Succeeded` or `fixed_feasible`, and verified) have a lower voltage, upper
+voltage or rating bound active, the PV and wind curtailment of the labels (total, largest, and how many curtail
 more than 1 W: `curtailment_w` has a round-off of about 1e-3 W) and the median and 95th percentile
 of Ipopt's solve time; `stats/stats.json` holds them in a top-level `opf` map (network id to summary), for
 every network with OPF rows. It reads `opf/opf_meta` only, so it works without the `opf` extra.
@@ -313,11 +317,11 @@ every row of the split table must name one scenario of the dataset by its key an
 renumbered its networks is refused. The predictions name scenarios by `scenario_id` alone, so those
 made on another dataset, such as an input of a merge, are not recognised: predict on the dataset
 that is scored. A scored scenario must have a label of the task (a converged power flow; an OPF
-label, `Solve_Succeeded` or `fixed_feasible`), and its rows must name each of its nodes (each of its
-units) once. A scenario without PV, wind or dispatchable units has no `opf/opf_der` rows: it is
-scored, at its stored set-points, only when a split selects it. Every scenario is scored at the
-model of its network state, against the dataset's `networks.voltage_limits`; an OPF dispatch is
-feasible within 1e-6 pu.
+label, `Solve_Succeeded` or `fixed_feasible` and verified), and its rows must name each of its
+nodes (each of its units) once. A scenario without PV, wind or dispatchable units has no
+`opf/opf_der` rows: it is scored, at its stored set-points, only when a split selects it. Every
+scenario is scored at the model of its network state, against the dataset's
+`networks.voltage_limits`; an OPF dispatch is feasible within 1e-6 pu.
 
 ```bash
 gridfm_datakit_distr splits data/ieee13_small --out data/ieee13_small/splits/in_distribution.parquet

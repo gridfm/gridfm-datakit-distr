@@ -43,6 +43,7 @@ from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionP
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, scenario_e
+from gridfm_datakit_distr.opf.support import is_opf_label
 
 VARIANTS = "variants/variants"
 VARIANT_TABLES = (VARIANTS, NODES, ELEMENTS, TERMINALS, YPRIM)
@@ -123,8 +124,10 @@ class ScenarioData:
 class OPFData:
     """A scenario's OPF label: its ``opf/opf_meta`` row (these columns), the dispatch of its
     controllable DER units (``opf/opf_der``) and its node voltages (``opf/opf_node_results``).
-    Without a label (``opf_status`` neither ``Solve_Succeeded`` nor ``fixed_feasible``) the
-    ``der_`` arrays are empty and :attr:`v` is None."""
+    Without a label (:func:`~gridfm_datakit_distr.opf.support.is_opf_label`: ``opf_status``
+    ``Solve_Succeeded`` or ``fixed_feasible`` and ``verified``) the ``der_`` arrays are empty and
+    :attr:`v` is None, also on a dataset of an earlier version that stored an unverified
+    dispatch."""
 
     scenario_id: int
     opf_status: str
@@ -419,8 +422,9 @@ class DatasetReader:
 
     def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
         """The OPF tables of scenarios ``ids`` (a dataset with ``opf``):
-        ``opf/opf_meta`` for each, ``opf/opf_der`` and ``opf/opf_node_results`` for the solved
-        ones; per scenario as arrays: :meth:`opf_scenarios`."""
+        ``opf/opf_meta`` for each, ``opf/opf_der`` and ``opf/opf_node_results`` for the labels
+        (verified; earlier versions also stored unverified dispatches there); per scenario as
+        arrays: :meth:`opf_scenarios`."""
         return {name: self.rows(name, ids) for name in OPF_TABLES}
 
     def scenarios(self, ids: Sequence[int]) -> Iterator[ScenarioData]:
@@ -477,7 +481,9 @@ class DatasetReader:
                                for c in OPF_DER_COLUMNS[1:])  # fmt: skip
         stored = _voltages(self.rows("opf/opf_node_results", ids, NODE_COLUMNS))
         for sid in ids:
-            n, span = row[sid], spans.get(sid, slice(0, 0))
+            n = row[sid]
+            label = is_opf_label(meta["opf_status"][n], meta["verified"][n])
+            span = spans.get(sid, slice(0, 0)) if label else slice(0, 0)
             yield OPFData(
                 scenario_id=sid,
                 **{c: meta[c][n] for c in OPF_META_COLUMNS[1:]},
@@ -487,7 +493,7 @@ class DatasetReader:
                 der_q_max_var=q_max[span],
                 der_c1=c1[span],
                 der_c2=c2[span],
-                v=stored.get(sid),
+                v=stored.get(sid) if label else None,
             )
 
 

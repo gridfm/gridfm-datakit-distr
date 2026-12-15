@@ -52,7 +52,7 @@ from gridfm_datakit_distr.model.ids import (
     VARIANT_BITS,
     split_scenario_id,
 )
-from gridfm_datakit_distr.opf.support import LABEL_STATUSES
+from gridfm_datakit_distr.opf.support import LABEL_STATUSES, opf_label_mask
 
 SplitRegime = Literal[
     "in_distribution",
@@ -68,7 +68,8 @@ DEFAULT_FRACTIONS = (0.70, 0.15, 0.15)
 DEFAULT_VAL_FRACTION = 0.15 / (0.70 + 0.15)
 """Share of val among the scenarios outside a held-out test set: the default fractions' ratio."""
 OPF_LABEL_STATUSES = LABEL_STATUSES
-"""``opf/opf_meta.opf_status`` values that carry an OPF label."""
+"""``opf/opf_meta.opf_status`` values that carry an OPF label when ``verified`` is True
+(:func:`~gridfm_datakit_distr.opf.support.opf_label_mask`)."""
 PF_LABEL_STATUS = "converged"
 
 _FIELDS: list[pa.Field[Any]] = [
@@ -111,20 +112,31 @@ def make_splits(
     val_by: Literal["network", "variant"] = "network",
     task: Literal["pf", "opf"] = "pf",
     only_labelled: bool = True,
+    require_controls_hold: bool = False,
 ) -> pa.Table:
     """The split of every scenario of ``dataset`` under ``regime`` (:data:`SPLIT_SCHEMA`, sorted
     by key). ``fractions`` (train, val, test) cut the first three regimes, ``val_fraction`` the
     scenarios outside the test set of the other three. With ``only_labelled``, only the
-    scenarios with a label of ``task``: a converged power flow (``pf``), an OPF label
-    (``opf``, :data:`OPF_LABEL_STATUSES`). ``ValueError`` on an invalid argument."""
+    scenarios with a label of ``task``: a converged power flow (``pf``), a verified OPF label
+    (``opf``, :func:`~gridfm_datakit_distr.opf.support.opf_label_mask`). With
+    ``require_controls_hold`` (``opf`` only), not the scenarios whose ``opf_meta.controls_hold``
+    is False: those without controls (null) and those whose controls hold stay. Dropping
+    scenarios never moves the others. ``ValueError`` on an invalid argument."""
     _check(regime, fractions, test_wiring, test_der_min, test_der_max, val_fraction, val_by, task)
+    if require_controls_hold and task != "opf":
+        raise ValueError("require_controls_hold applies to task 'opf' alone")
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
     meta = read_table(dataset / "scenarios" / "scenario_meta", columns=columns)
     if only_labelled and task == "pf":
         meta = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
-    elif only_labelled:
-        opf = read_table(dataset / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
-        opf = opf.filter(pc.is_in(opf["opf_status"], pa.array(sorted(OPF_LABEL_STATUSES))))
+    elif task == "opf" and (only_labelled or require_controls_hold):
+        columns = ["scenario_id", "opf_status", "verified", "controls_hold"]
+        opf = read_table(dataset / "opf" / "opf_meta", columns=columns)
+        if only_labelled:
+            opf = opf.filter(opf_label_mask(opf))
+        if require_controls_hold:  # null: no controls, nothing to hold
+            hold = opf["controls_hold"]
+            opf = opf.filter(pc.or_kleene(pc.is_null(hold), hold))
         meta = meta.filter(pc.is_in(meta["scenario_id"], opf["scenario_id"].combine_chunks()))
     tested: set[str] = set()
     if regime in ("held_out_source", "wiring"):

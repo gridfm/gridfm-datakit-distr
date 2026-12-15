@@ -64,7 +64,7 @@ interrupted run loses nothing. A changed config or version is refused unless you
 ```text
 data/ieee13_small/
   manifest.json     resolved config, its hash, versions, every work unit's status
-  README.md         dataset card: networks, licences, counts by status
+  README.md         dataset card: networks, licences, rated lines, counts by status
   catalog/          the networks (provenance, licence, citation, size)
   variants/         per variant: nodes, elements, terminals, admittances, source
   states/           per network state (taps, capacitor steps): the admittances it changes
@@ -324,8 +324,9 @@ uv run --extra opf gridfm_datakit_distr generate scripts/config/opf_small.yaml -
 ### Status and class of every scenario
 
 `opf/opf_meta` has one row per scenario, solved or not: its `opf_status` (Ipopt's, or why the
-scenario was not solved), its class, and `curtailment_w`, the active power the OPF takes off the PV
-units against the power flow. Only `Solve_Succeeded` and `fixed_feasible` rows are labels. Here all
+scenario was not solved), its class, and `curtailment_w`, the active power the OPF leaves unused of
+what the PV inverters could inject. Only `Solve_Succeeded` and `fixed_feasible` rows whose dispatch
+OpenDSS verified are labels. Here all
 ten are labels: two class-`A` night scenarios have nothing to dispatch, so their power flow is the
 label (`fixed_feasible`, no solve); in both class-`B` scenarios the OPF curtails PV.
 

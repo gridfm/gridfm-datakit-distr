@@ -708,6 +708,124 @@ def test_an_opf_dataset_reads_for_either_task(opf_root: Path, opf: FactorGraphDa
     assert set(test.scenario_ids) == set(rows.column("scenario_id").to_pylist())
 
 
+def with_opf_meta(root: Path, out: Path, edit: Any) -> Path:
+    """A copy of the dataset ``root`` whose ``opf/opf_meta`` rows ``edit`` changed in place (by
+    scenario id, each part rewritten where it was); every other table, ``opf_der`` and
+    ``opf_node_results`` included, as is."""
+    import shutil
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.io import schema
+
+    shutil.copytree(root, out)
+    for part in sorted((out / "opf" / "opf_meta").glob("part-*.parquet")):
+        rows = {r["scenario_id"]: r for r in pq.read_table(part).to_pylist()}
+        edit(rows)
+        pq.write_table(pa.Table.from_pylist(list(rows.values()), schema=schema.OPF_META), part)
+    return out
+
+
+def test_only_verified_labels_are_read(opf_root: Path, tmp_path: Path) -> None:
+    """A labelled status whose dispatch is not verified is no label to any reader, even with its
+    dispatch still stored (as datasets of earlier versions stored it): the splits, the factor
+    graphs, the OPF specs, the evaluation, the reader and the statistics leave it out.
+    ``controls_hold`` reaches the targets, the specs and the metrics, and
+    ``require_controls_hold`` leaves out only the labels whose controls would move."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.evaluation import evaluate_predictions
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.opf.support import is_opf_label
+    from gridfm_datakit_distr.stats.compute import ACTIVE_COUNTS, summary
+
+    meta = read_table(opf_root / "scenarios" / "scenario_meta").to_pylist()
+    network = {r["scenario_id"]: r["network_id"] for r in meta}
+    opf = {r["scenario_id"]: r for r in read_table(opf_root / "opf" / "opf_meta").to_pylist()}
+    labels = sorted(sid for sid, r in opf.items() if is_opf_label(r["opf_status"], r["verified"]))
+    # the label the statistics would count most: its curtailment and active limits stay stored
+    unverified = max(labels, key=lambda sid: abs(opf[sid]["curtailment_w"]))
+    assert abs(opf[unverified]["curtailment_w"]) > 1.0
+    reg = [sid for sid in labels if network[sid] == "t/reg" and sid != unverified]
+    free = [sid for sid in labels if network[sid] == "t/dg" and sid != unverified]  # no controls
+    assert len(reg) >= 2
+    assert free
+    moved = reg[0]
+    hold = dict.fromkeys(reg, True) | {moved: False} | dict.fromkeys(free)
+
+    def edit(rows: dict[int, dict[str, Any]]) -> None:
+        if unverified in rows:  # its curtailment, n_*_active and dispatch kept
+            rows[unverified] |= {"verified": False, "verify_reason": "forced"}
+        for sid, value in hold.items():
+            if sid in rows:
+                rows[sid]["controls_hold"] = value
+
+    root = with_opf_meta(opf_root, tmp_path / "copy", edit)
+    kept = sorted(set(labels) - {unverified})
+    held = sorted(set(kept) - {moved})
+    # splits
+    assert set(make_splits(root, task="opf").column("scenario_id").to_pylist()) == set(kept)
+    chosen = make_splits(root, task="opf", require_controls_hold=True)
+    assert set(chosen.column("scenario_id").to_pylist()) == set(held)
+    # factor graphs
+    graphs = FactorGraphDataset(root, task="opf")
+    assert graphs.scenario_ids.tolist() == kept
+    with pytest.raises(ValueError, match="without a opf label"):
+        FactorGraphDataset(root, task="opf", scenario_ids=[unverified])
+    assert (
+        FactorGraphDataset(root, task="opf", require_controls_hold=True).scenario_ids.tolist()
+        == held
+    )
+    by_split = FactorGraphDataset(root, task="opf", splits=chosen, require_controls_hold=True)
+    assert by_split.scenario_ids.tolist() == held
+    with pytest.raises(ValueError, match="require_controls_hold"):
+        FactorGraphDataset(root, require_controls_hold=True)
+    other = next(sid for sid in held if network[sid] == "t/reg")
+    for g in graphs.load([moved, other, free[0]]):
+        assert g.opf is not None
+        assert g.opf.controls_hold is hold[g.scenario_id]
+    # specs, reader
+    reader = DatasetReader(root)
+    with pytest.raises(ValueError, match="no OPF label"):
+        OPFScenarioSpec.from_dataset(reader, [unverified])
+    specs = OPFScenarioSpec.from_dataset(reader, [moved, other, free[0]])
+    assert {sid: spec.controls_hold for sid, spec in specs.items()} == {
+        sid: hold[sid] for sid in specs
+    }
+    stored, label = reader.opf_scenarios([unverified, other])
+    assert reader.rows("opf/opf_der", [unverified]).num_rows > 0  # stored, not read
+    assert (stored.verified, stored.der_p_w.size, stored.v) == (False, 0, None)
+    assert label.der_p_w.size > 0
+    assert label.v is not None
+    # evaluation of the stored dispatches as predictions
+    predictions = tmp_path / "predictions.parquet"
+    pq.write_table(read_table(root / "opf" / "opf_der"), predictions)
+    with pytest.raises(ValueError, match=f"no opf label for scenarios \\[{unverified}\\]"):
+        evaluate_predictions(root, predictions, "opf")
+    rows = read_table(root / "opf" / "opf_der")
+    pq.write_table(rows.filter(pc.is_in(rows["scenario_id"], pa.array(held))), predictions)
+    metrics = evaluate_predictions(root, predictions, "opf").metrics
+    assert metrics.n_scenarios == len(held)
+    assert (metrics.controls_hold_true, metrics.controls_hold_false) == (len(reg) - 1, 0)
+    pq.write_table(rows.filter(pc.is_in(rows["scenario_id"], pa.array(kept))), predictions)
+    metrics = evaluate_predictions(root, predictions, "opf").metrics
+    assert (metrics.controls_hold_true, metrics.controls_hold_false) == (len(reg) - 1, 1)
+    # statistics: the labels' curtailment and active limits alone
+    found = summary(root).opf
+    mine = network[unverified]
+    counted = [opf[sid] for sid in labels if network[sid] == mine and sid != unverified]
+    total = sum(r["curtailment_w"] for r in counted)
+    assert found[mine].curtailment_total_w == pytest.approx(total, abs=1e-2)
+    assert found[mine].active_constraints == {
+        k: sum(r[c] > 0 for r in counted) for k, c in ACTIVE_COUNTS.items()
+    }
+    assert found[mine].verified_false == 1
+    o = found["t/reg"]
+    assert (o.controls_hold_true, o.controls_hold_false) == (len(reg) - 1, 1)
+
+
 # ---------------------------------------------------------------------- PyTorch Geometric
 
 

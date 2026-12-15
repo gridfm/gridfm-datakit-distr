@@ -8,11 +8,18 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from gridfm_datakit_distr.config.value_spec import parse_spec
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
+from gridfm_datakit_distr.model.classes import LINE_CLASSES
+from gridfm_datakit_distr.model.ids import split_variant_id
+
+RATED_KEYS = ("n_lines_rated", "n_lines_total", "n_transformers_rated", "n_transformers_total")
+RatedCounts = dict[str, int]
+"""A network's :data:`RATED_KEYS` (:func:`rated_elements`)."""
 
 
 def networks_table(
@@ -38,9 +45,11 @@ def dataset_card(
     networks: Sequence[Mapping[str, Any]],
     statuses: Counter[str],
     opf_statuses: Counter[str] | None = None,
+    rated: Mapping[str, RatedCounts] | None = None,
 ) -> str:
     """The dataset's ``README.md`` from its manifest and its ``catalog/networks`` rows;
-    ``opf_statuses`` with OPF labels."""
+    ``opf_statuses`` with OPF labels; ``rated``, each network's rated lines and transformers
+    (:func:`rated_elements`), in the table of networks and the known limitations."""
     config = manifest.config
     name = config["dataset_name"]
     units = Counter(u.status for u in manifest.units.values())
@@ -54,14 +63,24 @@ def dataset_card(
         "",
         "## Networks",
         "",
-        "| Network | Source | Licence | Nodes | Neutral |",
-        "|---|---|---|---|---|",
+        "| Network | Source | Licence | Nodes | Neutral |"
+        + (" Rated lines and switches | Rated transformers |" if rated is not None else ""),
+        "|---|---|---|---|---|" + ("---|---|" if rated is not None else ""),
     ]
     for n in networks:
-        lines.append(
+        row = (
             f"| `{n['network_id']}` | {n['source']} | {n['license']} | {n['n_nodes']} | "
             f"{n['neutral_representation']} |"
         )
+        if rated is not None:
+            c = rated.get(n["network_id"])
+            row += (
+                " - | - |"
+                if c is None
+                else f" {c['n_lines_rated']} of {c['n_lines_total']} | "
+                f"{c['n_transformers_rated']} of {c['n_transformers_total']} |"
+            )
+        lines.append(row)
     total = sum(statuses.values())
     lines += [
         "",
@@ -99,7 +118,7 @@ def dataset_card(
         "",
         "## Known limitations",
         "",
-        *(f"- {limitation}" for limitation in known_limitations(manifest, networks)),
+        *(f"- {limitation}" for limitation in known_limitations(manifest, networks, rated)),
         "",
         "## Citation",
         "",
@@ -109,10 +128,15 @@ def dataset_card(
     return "\n".join(lines) + "\n"
 
 
-def known_limitations(manifest: Manifest, networks: Sequence[Mapping[str, Any]]) -> list[str]:
-    """The known limitations of the dataset, one sentence each, from its resolved config and its
-    ``catalog/networks`` rows: the dataset card's and ``rai:dataLimitations`` of its Croissant
-    metadata. A key the config of an earlier version lacks counts as its default then."""
+def known_limitations(
+    manifest: Manifest,
+    networks: Sequence[Mapping[str, Any]],
+    rated: Mapping[str, RatedCounts] | None = None,
+) -> list[str]:
+    """The known limitations of the dataset, one sentence each, from its resolved config, its
+    ``catalog/networks`` rows and, if given, its networks' rated elements (:func:`rated_elements`):
+    the dataset card's and ``rai:dataLimitations`` of its Croissant metadata. A key the config of
+    an earlier version lacks counts as its default then."""
     config = manifest.config
     pv = config.get("pv") or {}
     reactive = pv.get("reactive") or {}
@@ -152,6 +176,18 @@ def known_limitations(manifest: Manifest, networks: Sequence[Mapping[str, Any]])
             "OPF labels are local optima (Ipopt) at each scenario's regulator taps and capacitor "
             "steps, which stay fixed."
         )
+    total = Counter[str]()
+    for counts in (rated or {}).values():
+        total.update(counts)
+    lines, transformers = total["n_lines_total"], total["n_transformers_total"]
+    if total["n_lines_rated"] < lines or total["n_transformers_rated"] < transformers:
+        bound = " and no bound in the OPF" if config.get("opf") is not None else ""
+        limitations.append(
+            f"Only {total['n_lines_rated']} of {lines} lines and switches and "
+            f"{total['n_transformers_rated']} of {transformers} transformers have a rating "
+            "declared in their OpenDSS source; the others have no loading in the statistics"
+            f"{bound} (OpenDSS's default 400 A ampacity is never taken as a declared one)."
+        )
     if any(n["source"] == "local" for n in networks):
         limitations.append(
             "Custom networks (source `local`) are users' own OpenDSS circuits, not published "
@@ -160,6 +196,35 @@ def known_limitations(manifest: Manifest, networks: Sequence[Mapping[str, Any]])
             "(loadshapes, bus coordinates)."
         )
     return limitations
+
+
+def rated_elements(root: Path) -> dict[str, RatedCounts]:
+    """Per network of the dataset in ``root``: its lines and switches, and those with a declared
+    ampacity (``rating_a`` above 0), its transformers, and those with a rating (``rating_va``
+    above 0), as the OPF and the statistics bound them
+    (:func:`~gridfm_datakit_distr.opf.support.rated_lines`,
+    :func:`~gridfm_datakit_distr.opf.support.rated_transformers`). Elements enabled in any of
+    the network's variants (``variants/elements``), each counted once; empty without the
+    table."""
+    columns = ["variant_id", "name", "element_class", "enabled", "rating_a", "rating_va"]
+    table = read_table_or_none(root / "variants" / "elements", columns=columns)
+    if table is None:
+        return {}
+    kept = pc.is_in(table["element_class"], pa.array(sorted({*LINE_CLASSES, "transformer"})))
+    rows = table.filter(pc.and_(kept, table["enabled"])).to_pydict()  # loads, units: most rows
+    rated: dict[tuple[str, str], tuple[bool, bool]] = {}  # (network, name) -> (line, rated)
+    order = ("variant_id", "name", "element_class", "rating_a", "rating_va")
+    for vid, name, cls, amps, va in zip(*(rows[k] for k in order), strict=True):
+        line = cls in LINE_CLASSES
+        rating = amps if line else va
+        rated[split_variant_id(vid)[0], name] = (line, rating is not None and rating > 0)
+    out: dict[str, RatedCounts] = {}
+    for (network, _), (line, ok) in sorted(rated.items()):
+        c = out.setdefault(network, dict.fromkeys(RATED_KEYS, 0))
+        kind = "lines" if line else "transformers"
+        c[f"n_{kind}_total"] += 1
+        c[f"n_{kind}_rated"] += ok
+    return out
 
 
 def can_be_positive(spec: object) -> bool:
@@ -179,7 +244,8 @@ def write_card(root: Path, manifest: Manifest) -> None:
         None if opf is None else Counter(str(s) for s in opf.column("opf_status").to_pylist())
     )
     networks = read_table(root / "catalog" / "networks").to_pylist()
-    atomic_write_text(root / "README.md", dataset_card(manifest, networks, statuses, opf_statuses))
+    card = dataset_card(manifest, networks, statuses, opf_statuses, rated_elements(root))
+    atomic_write_text(root / "README.md", card)
 
 
 def _dg(network: Mapping[str, Any]) -> str:

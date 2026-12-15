@@ -36,9 +36,12 @@ representation are never the test set of `wiring`. A held-out regime on a few ne
 a split empty: check `split_counts`.
 
 `task="pf"` (the default) keeps the scenarios with a converged power flow, `task="opf"` those
-with an OPF label (`opf/opf_meta.opf_status` `Solve_Succeeded` or `fixed_feasible`), and
-`only_labelled=False` keeps every scenario. The filter removes scenarios but never moves one to
-another split, so the OPF splits are the PF splits restricted to the OPF labels.
+with an OPF label (`opf/opf_meta.opf_status` `Solve_Succeeded` or `fixed_feasible`, and
+`verified`: an unverified dispatch is no label), and `only_labelled=False` keeps every scenario.
+With `task="opf"`, `require_controls_hold=True` also leaves out the scenarios whose
+`opf_meta.controls_hold` is False (the controls would move the taps or steps at the label's
+dispatch) and keeps those without controls (null). The filters remove scenarios but never move one
+to another split, so the OPF splits are the PF splits restricted to the OPF labels.
 
 ```python
 from pathlib import Path
@@ -152,7 +155,8 @@ base of the label's NLP: the power of ten at or below a tenth of the customers' 
 `|S|`, at least 1 kVA (`opf.problem.power_base`, [OPF labels](opf.md)).
 
 `OPFScenarioSpec.from_dataset(reader, scenario_ids)` reads the specs of scenarios with an OPF
-label (`Solve_Succeeded` or `fixed_feasible`; `ValueError` for any other) from a
+label (`Solve_Succeeded` or `fixed_feasible`, and `verified`; `ValueError` for any other, an
+unverified one included), with the label's `controls_hold` (None without controls), from a
 `DatasetReader`, with the bounds of the manifest's `networks.voltage_limits`. The dataset does
 not store the NLP's power base: `s_base_va` is None (set it with `dataclasses.replace`). Nor
 can it be recovered from the tables: the customers' nominal loads it comes from are not stored
@@ -173,8 +177,9 @@ unrounded value a stiff source delivers about 1 W more or less (up to 50 W behin
 `verified`, `controls_hold`, `objective`, `source_p_w`, `source_c1`, `source_c2`,
 `curtailment_w`), the dispatch of the units as arrays in stored order (the PV units, the wind
 units, then the generators: `der_element_idx`, `der_p_w`, `der_q_var`, `der_q_max_var`, `der_c1`, `der_c2`) and
-the OPF's node voltages `v` (complex, V, in node order). Without a label the arrays are empty and
-`v` is None. Like the rest of `io.reader`, it imports neither OpenDSS nor CasADi.
+the OPF's node voltages `v` (complex, V, in node order). Without a label (unverified included,
+also where a dataset of an earlier version stored its dispatch) the arrays are empty and `v` is
+None. Like the rest of `io.reader`, it imports neither OpenDSS nor CasADi.
 
 ```python
 test_opf = opf_splits.filter(pc.equal(opf_splits["split"], "test"))["scenario_id"].to_pylist()
@@ -230,8 +235,10 @@ Per scenario (`OPFScenarioEvaluation`):
 the excesses and objective gaps over the scenarios where they are defined, the relative gap over
 the feasible scenarios alone (`feasible_objective_gap_rel`: an infeasible dispatch can undercut
 the label's objective), and the distribution over scenarios of each dispatch error (NaN when a
-prediction is not finite; `p_rel_l1` over the scenarios where it is defined). Score OPF
-predictions on the splits made with `task="opf"`.
+prediction is not finite; `p_rel_l1` over the scenarios where it is defined), and
+`controls_hold_true`, `controls_hold_false`: the scenarios whose label's controls hold or would
+move (`OPFScenarioEvaluation.controls_hold`, the label's, not the prediction's; the others have no
+controls). Score OPF predictions on the splits made with `task="opf"`.
 
 The excesses are summarised as the power-flow errors are (`count`, `mae`, `rmse`, `p99`, `max`
 of their absolute values). The objective gaps and the dispatch errors are per-scenario values

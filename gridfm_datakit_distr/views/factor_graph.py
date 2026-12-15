@@ -88,7 +88,7 @@ from gridfm_datakit_distr.model.units import (
     WIND_PREFIX,
     generator_name,
 )
-from gridfm_datakit_distr.opf.support import LABEL_STATUSES, vpn_bounds
+from gridfm_datakit_distr.opf.support import is_opf_label, opf_label_mask, vpn_bounds
 from gridfm_datakit_distr.views.stored import PosSeqSettings
 
 FloatArray = NDArray[np.float64]
@@ -322,6 +322,9 @@ class OPFTargets:
     q_pu: FloatArray
     v_pu: FloatArray
     """``(N, 2)``: the OPF's node voltages (re, im)."""
+    controls_hold: bool | None = None
+    """``opf_meta.controls_hold``: whether the regulators and switched capacitors would keep the
+    scenario's taps and steps at the label's dispatch; None without controls."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -825,8 +828,8 @@ class _Rows:
 
 class FactorGraphDataset:
     """The scenarios of a dataset as :class:`FactorGraph`, those with a label of ``task``
-    (``pf``: a converged power flow; ``opf``: ``opf_status`` in ``LABEL_STATUSES``, with the PF
-    label too).
+    (``pf``: a converged power flow; ``opf``: a verified OPF label,
+    :func:`~gridfm_datakit_distr.opf.support.is_opf_label`, with the PF label too).
 
     Selection: ``scenario_ids`` (``ValueError`` with ``split`` or ``splits``); else the rows of
     ``splits`` (a :data:`~gridfm_datakit_distr.evaluation.splits.SPLIT_SCHEMA` table or the path of
@@ -834,8 +837,11 @@ class FactorGraphDataset:
     with ``split`` alone, that split of ``make_splits(root, task=task)`` (``in_distribution``);
     else every labelled scenario. ``ValueError`` if a selected scenario has no label of ``task``,
     or ``splits`` has a row that names no scenario of the dataset or a scenario in two splits
-    (:func:`~gridfm_datakit_distr.evaluation.splits.select_scenarios`).
-    Scenarios are held in ``scenario_id`` order, which groups them by network, variant and chunk.
+    (:func:`~gridfm_datakit_distr.evaluation.splits.select_scenarios`). With
+    ``require_controls_hold`` (``opf`` only), the selected scenarios whose
+    ``opf_meta.controls_hold`` is False are left out: those without controls (None) and those
+    whose controls hold stay. Scenarios are held in ``scenario_id`` order, which groups them by
+    network, variant and chunk.
 
     ``s_base_va`` overrides the power base of every network. The arrays of the
     ``cache_size`` most recent ``(variant_id, state_id)`` are kept."""
@@ -850,9 +856,12 @@ class FactorGraphDataset:
         scenario_ids: Sequence[int] | None = None,
         s_base_va: float | None = None,
         cache_size: int = DEFAULT_CACHE_SIZE,
+        require_controls_hold: bool = False,
     ) -> None:
         if task not in ("pf", "opf"):
             raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
+        if require_controls_hold and task != "opf":
+            raise ValueError("require_controls_hold applies to task 'opf' alone")
         if s_base_va is not None and not s_base_va > 0:
             raise ValueError(f"s_base_va must be positive, got {s_base_va}")
         self.root, self.task = root, task
@@ -869,6 +878,13 @@ class FactorGraphDataset:
         self._meta_order = np.argsort(sids, kind="stable")
         self._meta_sids = sids[self._meta_order]
         self.scenario_ids: IntArray = self._select(split, splits, scenario_ids)
+        if require_controls_hold:  # after the label check: a left-out scenario is labelled
+            columns = ["scenario_id", "controls_hold"]
+            hold = read_table(self.root / "opf" / "opf_meta", columns=columns)
+            moved = hold.filter(pc.equal(hold["controls_hold"], pa.scalar(False)))
+            self.scenario_ids = np.setdiff1d(
+                self.scenario_ids, np.asarray(moved["scenario_id"].to_numpy(), dtype=np.int64)
+            )
         self._variants: BoundedCache[str, _VariantArrays] = BoundedCache(cache_size)
         self._states: BoundedCache[tuple[str, str], FactorGraphStatic] = BoundedCache(cache_size)
 
@@ -878,10 +894,11 @@ class FactorGraphDataset:
             done = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
             return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
         try:
-            opf = read_table(self.root / "opf" / "opf_meta", columns=["scenario_id", "opf_status"])
+            opf = read_table(self.root / "opf" / "opf_meta",
+                             columns=["scenario_id", "opf_status", "verified"])  # fmt: skip
         except FileNotFoundError:
             raise ValueError(f"{self.root}: no OPF labels (no opf/opf_meta)") from None
-        done = opf.filter(pc.is_in(opf["opf_status"], pa.array(sorted(LABEL_STATUSES))))
+        done = opf.filter(opf_label_mask(opf))
         return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
 
     def _select(
@@ -1011,8 +1028,8 @@ class FactorGraphDataset:
         der = _Rows(reader.rows("scenarios/der", ids, [*unit, "p_avail_w", "s_rated_va"]))
         nodes = _Rows(reader.rows("scenarios/node_results", ids, NODE_COLUMNS))
         if opf:
-            columns = ["scenario_id", "opf_status", "objective", "source_p_w", "source_c1",
-                       "source_c2"]  # fmt: skip
+            columns = ["scenario_id", "opf_status", "verified", "controls_hold", "objective",
+                       "source_p_w", "source_c1", "source_c2"]  # fmt: skip
             opf_meta = reader.rows("opf/opf_meta", ids, columns).to_pydict()
             opf_row = {sid: n for n, sid in enumerate(opf_meta["scenario_id"])}
             opf_der = _Rows(reader.rows("opf/opf_der", ids))
@@ -1062,8 +1079,9 @@ class FactorGraphDataset:
     ) -> OPFTargets:
         n = row.get(sid)
         status = None if n is None else meta["opf_status"][n]
-        if n is None or status not in LABEL_STATUSES:
-            raise ValueError(f"scenario {sid} has no OPF label ({status})")
+        if n is None or not is_opf_label(str(status), meta["verified"][n]):
+            verified = None if n is None else meta["verified"][n]
+            raise ValueError(f"scenario {sid} has no OPF label ({status}, verified {verified})")
         s_base, dev = st.s_base_va, st.devices
         unit = _devices_of(dev, opf_der.of(sid, "element_idx"), sid)
         bad = [dev.names[d] for d in unit if DEVICE_KINDS[dev.kind[d]] not in OPF_KINDS]
@@ -1095,6 +1113,7 @@ class FactorGraphDataset:
             p_pu=column("p_w") / s_base,
             q_pu=column("q_var") / s_base,
             v_pu=_pairs(_voltages(nodes, sid, st) / st.base_v),
+            controls_hold=meta["controls_hold"][n],
         )
 
     # --------------------------------------------------------------- evaluation

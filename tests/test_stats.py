@@ -345,7 +345,8 @@ OPF_ROWS = {  # per network, in scenario order
     "verified": [True, True, True, False, True, True, None, None, None, None],
     "controls_hold": [True, False, True, None, True, True, None, None, None, None],
     "t_solve_s": [0.1, 0.2, 0.3, 0.4, 0.01, 0.01, None, None, 5.0, 5.0],
-    # round-off at 6.4e-4 W; the infeasible rows' iterates are no label: not counted
+    # round-off at 6.4e-4 W; the unverified dispatch and the infeasible rows' iterates are no
+    # label: not counted (a dataset of an earlier version stored them)
     "curtailment_w": [0.0, 1500.0, 6.4e-4, 2500.0, 0.0, 0.0, None, None, 9000.0, 3000.0],
     "n_vmin_active": [0, 1, 0, 0, 0, 0, None, None, None, None],
     "n_vmax_active": [2, 0, 1, 3, 0, 0, None, None, None, None],
@@ -360,13 +361,13 @@ OPF_SUMMARY = {
     "verified": {"true": 5, "false": 1},
     "controls_hold": {"true": 4, "false": 1},
     "solve_ms": {"median": pytest.approx(250.0), "p95": pytest.approx(385.0)},
-    "curtailment": {"n_scenarios": 2, "total_w": pytest.approx(4000.0), "max_w": 2500.0},
-    "active_constraints": {"vmin": 1, "vmax": 3, "rating": 1},
+    "curtailment": {"n_scenarios": 1, "total_w": pytest.approx(1500.0), "max_w": 1500.0},
+    "active_constraints": {"vmin": 1, "vmax": 2, "rating": 0},  # of the labels alone
 }  # fmt: skip
 OPF_LINE = (
     "Infeasible_Problem_Detected 2, Solve_Succeeded 4, fixed_feasible 2, no_free_variable 2; "
-    "class A 4, B 6; verified 5 true, 1 false; active vmin 1, vmax 3, rating 1; curtailed 2 "
-    "(4.0 kW total, 2.5 kW max); solve 250.0 ms median, 385.0 ms p95"
+    "class A 4, B 6; verified 5 true, 1 false; controls_hold 4/5; active vmin 1, vmax 2, "
+    "rating 0; curtailed 1 (1.5 kW total, 1.5 kW max); solve 250.0 ms median, 385.0 ms p95"
 )
 
 
@@ -520,3 +521,51 @@ def test_the_opf_summary_of_a_generated_dataset(tmp_path: Path) -> None:
     for network_id, o in report["opf"].items():  # Ipopt's times, when it solved
         assert (o["solve_ms"] is None) == ("Solve_Succeeded" not in o["statuses"]), network_id
     assert any(o["solve_ms"] is not None for o in report["opf"].values())
+
+
+def test_the_rated_elements_of_each_network(dataset: Path, tmp_path: Path) -> None:
+    """Each network's rated lines and transformers, from ``variants/elements``, are those the OPF
+    bounds on the models the reader rebuilds (no ampacity declared on these feeders: none of
+    their lines is rated), in the summary's text and in ``stats.json``."""
+    import shutil
+
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.model.classes import LINE_CLASSES
+    from gridfm_datakit_distr.opf.support import rated_lines, rated_transformers
+    from gridfm_datakit_distr.stats.compute import summary, summary_text
+
+    reader = DatasetReader(dataset)
+    found: dict[str, dict[str, set[str]]] = {}
+    for vid in sorted(set(reader.meta.column("variant_id").to_pylist())):
+        model = reader.variant(vid).model
+        sets = found.setdefault(vid.rsplit("/", 1)[0], {k: set() for k in ("l", "lr", "t", "tr")})
+        sets["l"] |= {e.name for e in model.elements
+                      if e.enabled and e.element_class in LINE_CLASSES}  # fmt: skip
+        sets["lr"] |= {e.name for e in rated_lines(model)}
+        sets["t"] |= {e.name for e in model.elements
+                      if e.enabled and e.element_class == "transformer"}  # fmt: skip
+        sets["tr"] |= {e.name for e in rated_transformers(model)}
+    expected = {
+        nid: {"n_lines_rated": len(c["lr"]), "n_lines_total": len(c["l"]),
+              "n_transformers_rated": len(c["tr"]), "n_transformers_total": len(c["t"])}
+        for nid, c in found.items()
+    }  # fmt: skip
+    s = summary(dataset)
+    assert s.rated == expected
+    assert all(c["n_lines_total"] > c["n_lines_rated"] == 0 for c in s.rated.values())
+    assert s.rated["t/reg"]["n_transformers_total"] > 0
+    lines = summary_text(s).splitlines()
+    for nid, c in expected.items():
+        (line,) = [x for x in lines if x.startswith(f"  {nid}: converged")]
+        transformers = f"{c['n_transformers_rated']}/{c['n_transformers_total']}"
+        assert line.endswith(f"; rated lines 0/{c['n_lines_total']}, transformers {transformers}")
+    out = tmp_path / "copy"
+    shutil.copytree(dataset, out)
+    result = CliRunner().invoke(app, ["stats", str(out)])
+    assert result.exit_code == 0, result.output
+    report = json.loads((out / "stats" / "stats.json").read_text(encoding="utf-8"))
+    assert report["rated_elements"] == expected
+    assert set(report["networks"]) == set(expected)  # as before: the additions are their own key

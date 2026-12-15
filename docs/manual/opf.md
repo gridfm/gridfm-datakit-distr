@@ -45,6 +45,8 @@ The problem is the unbalanced AC OPF in current-voltage form with an explicit ne
 
 **Verification.** A solved dispatch is set on the PV units, wind units and dispatchable generators in OpenDSS, with the storage units still at their set-points, and the power flow is solved with the controls off. The label is `verified` when every load and generator delivers its set point, every node voltage equals the OPF's within 1e-6 per unit of its base, no phase-to-neutral voltage exceeds its bounds by more than 1e-6 per unit, no coil of a transformer the OPF bounds carries more than its share of the rating, no conductor of a line or switch the OPF bounds carries more than its ampacity, and no PV or wind unit delivers more apparent power than its inverter rating, either by more than 1e-6 of it. Ipopt runs with its bounds unrelaxed (`bound_relax_factor` 0): its default relaxes every bound by 1e-8 of its size (at least 1), which would let an inverter far below the power base exceed its rating by a relative 1e-8 (s_base/S)². On a network with regulators or switched capacitors, the label is the optimum at the scenario's taps and steps; one more solve with the controls on tells whether they would hold that state at the solved dispatch (`opf_meta.controls_hold`). The limits active at the solution are counted (`n_vmin_active`, `n_vmax_active`, `n_rating_active`).
 
+**Labels.** A row is an OPF label when its status is `Solve_Succeeded` or `fixed_feasible` and its dispatch is `verified`. Only labels have rows in `opf/opf_der` and `opf/opf_node_results`, a curtailment and active-limit counts; a solve whose dispatch fails the verification keeps its `opf_meta` row with its diagnostics (`verify_reason`, `verify_max_dv_pu`, `verify_max_bound_excess_pu`, `objective`, `source_p_w`, `iterations`, `t_solve_s`, `opf_start`). The splits, the evaluation, the factor-graph view and the statistics read the labels alone (`is_opf_label` and `opf_label_mask` in `gridfm_datakit_distr.opf.support`). The renewable curtailment of a label is `curtailment_w = Σ (min(p_avail, s_rated) − p_opf)` over its PV and wind units: the active power the OPF leaves unused of what each inverter could inject. With an inverter rated below its panels (`pv.inverter_kva_per_kwp` below 1), the power clipped at the rating is the hardware's and is not curtailment; a unit without available power counts 0, so a `fixed_feasible` label curtails nothing. The power flow injects `min(p_avail, s_rated)` too, as trips and voltage controls cannot be set with the OPF ([Configuration](config.md#pv)), so the curtailment is also the power flow's dispatch minus the OPF's.
+
 ## Scope
 
 The generator inventory comes from the variant. A generator already present in the input circuit
@@ -73,7 +75,7 @@ Every class-B scenario left `Infeasible_Problem_Detected` at the default limits,
 
 | Status | Meaning |
 |---|---|
-| `Solve_Succeeded` | solved: the label (check `verified` too) |
+| `Solve_Succeeded` | solved: a label when `verified` |
 | `fixed_feasible` | class A with every PV and wind unit fixed (none placed, or no available power and no reactive range) and no dispatchable generator in service: nothing can move, the NLP's equations are the power flow's and its solution meets every bound, so the power flow is the label (every unit at 0, the power flow's voltages), verified in OpenDSS; not solved (`iterations` 0, `opf_start` null), e.g. at night without dispatchable generators |
 | another Ipopt status | e.g. `Infeasible_Problem_Detected` (no dispatch meets the limits: a violation the PV and wind units and dispatchable generators cannot remove), `Maximum_WallTime_Exceeded` (`opf.time_limit_s`), `Solved_To_Acceptable_Level`: not a label |
 | `not_supported` | the network is outside the scope above |
@@ -84,7 +86,8 @@ Every class-B scenario left `Infeasible_Problem_Detected` at the default limits,
 `opf_class` says what the OPF had to do: `A` when the uncontrolled power flow already keeps the voltages within the limits, every coil of the transformers within its share of the rating and every conductor of the rated lines and switches within its ampacity (with `economic` the OPF then keeps the PV and wind units at their available power and moves the reactive power to reduce the losses), `B` when it does not, `C` without a power-flow label.
 
 [`stats`](cli.md#stats) summarises `opf_meta` per network: statuses, classes, verification,
-active bounds, curtailment and solve times, printed and in `stats/stats.json` (`opf`).
+whether the controls hold, the labels' active bounds and curtailment, and solve times, printed and
+in `stats/stats.json` (`opf`).
 
 A class-A scenario has a feasible point by construction (its power flow), yet a few end unsolved:
 in the campaign on the default configuration (before generator 0.3.0.dev3, with the load scale
@@ -111,7 +114,7 @@ can end with a different status. Before the source rows were written in impedanc
 `Infeasible_Problem_Detected` or `Solved_To_Acceptable_Level` on the other; since, the EDP rural
 scenarios of that comparison end `Solve_Succeeded` on both, though not always from the same start
 or in the same number of iterations: the solver's path still depends on the machine. Rows that do
-not end `Solve_Succeeded` are recorded with their status and never become labels, so a regenerated
+not end `Solve_Succeeded` and verified are recorded with their status and never become labels, so a regenerated
 dataset can differ from the original in which of such borderline scenarios carry OPF labels.
 
 `opf.time_limit_s` is a wall-clock limit, so a solve that ends with

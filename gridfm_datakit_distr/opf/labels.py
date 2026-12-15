@@ -5,7 +5,7 @@ label it builds the :class:`OPFProblem` of the scenario's network state (kept fo
 states), solves it from a flat start and, if solved, verifies the dispatch in OpenDSS in the
 runner's context, which still holds the scenario. Every scenario gets a row (outputs.md §8):
 
-- the Ipopt status of the solve (``Solve_Succeeded`` is a label);
+- the Ipopt status of the solve (``Solve_Succeeded`` is a label once verified);
 - ``fixed_feasible`` for a class-A scenario with nothing free: its power flow is the label, already
   solved and checked in OpenDSS, with no NLP built or solved and no second solve;
 - ``not_supported`` with the reason, for a network outside the OPF's scope (opf.md);
@@ -49,10 +49,10 @@ from gridfm_datakit_distr.opf.problem import (
 )
 from gridfm_datakit_distr.opf.support import (
     FIXED_FEASIBLE,
-    LABEL_STATUSES,
     NO_FREE_VARIABLE,
     OPFBounds,
     build_bounds,
+    is_opf_label,
     line_loading,
     live_source,
     rated_lines,
@@ -60,6 +60,7 @@ from gridfm_datakit_distr.opf.support import (
     transformer_loading,
     unsupported_reason,
 )
+from gridfm_datakit_distr.opf.support import LABEL_STATUSES as LABEL_STATUSES  # re-exported
 from gridfm_datakit_distr.opf.verify import Verification, controls_hold, verify
 from gridfm_datakit_distr.scenarios.controls import has_controls
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner
@@ -91,8 +92,9 @@ class OPFRow:
     result: OPFResult | None = None
     verification: Verification | None = None
     curtailment_w: float | None = None
-    """``sum(p_pf - p_opf)`` over the PV and wind units (W), against the uncontrolled dispatch:
-    the renewable curtailment."""
+    """The renewable curtailment of a label (:func:`is_opf_label`), ``sum(min(p_avail, s_rated)
+    - p_opf)`` over the PV and wind units (W): the power the OPF leaves unused of what each
+    inverter could inject; None without a label."""
     costs: Costs | None = None
     """The scenario's cost coefficients (source first, then the PV units, the wind units, the
     DG)."""
@@ -100,8 +102,9 @@ class OPFRow:
     """The largest |q| each PV unit, then each wind unit could dispatch (var), then each DG's
     capacity."""
     active: tuple[int, int, int] | None = None
-    """Limits active at the solution: voltages at their lower and upper bounds, transformers and
-    rated lines or switches at their rating (within :data:`ACTIVE_REL` of the bound)."""
+    """Limits active at a label's solution: voltages at their lower and upper bounds,
+    transformers and rated lines or switches at their rating (within :data:`ACTIVE_REL` of the
+    bound); None without a label."""
     start: str | None = None
     """``flat``, or ``power_flow`` when the flat start did not solve and the label comes from a
     second solve started at the scenario's power flow."""
@@ -221,13 +224,13 @@ class OPFLabeller:
             first = str(exc).splitlines()[0] if str(exc) else ""
             message = f"{type(exc).__name__}: {first}"
             return OPFRow(o.scenario_id, "error", opf_class, message, costs=costs)
-        p_pf = np.r_[  # PV and wind: the renewable curtailment
-            o.pv_p_w if o.pv_p_w is not None else np.zeros(0),
-            o.wind_p_w if o.wind_p_w is not None else np.zeros(0),
-        ]
-        curtailment = float(np.sum(p_pf - np.r_[result.pv_p_w, result.wind_p_w]))
-        active = None
-        if result.solved:
+        curtailment: float | None = None
+        active: tuple[int, int, int] | None = None
+        if is_opf_label(result.status, None if check is None else check.verified):
+            # what each inverter can inject: its available power, clipped at its rating
+            rated = np.r_[self.s_rated_va, self.wind_s_rated_va]
+            p_max = np.minimum(np.r_[p_avail, w_avail], rated)
+            curtailment = float(np.sum(p_max - np.r_[result.pv_p_w, result.wind_p_w]))
             active = self._active(problem.bounds, result.v, model)
         q_max = np.r_[q_max, w_q_max, dg_max]
         return OPFRow(
@@ -351,8 +354,7 @@ class OPFLabeller:
 
     def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:
         """``opf/opf_meta`` for every row; ``opf/opf_der`` (the PV units, the wind units, then
-        the DG) and
-        ``opf/opf_node_results`` for the labelled scenarios (:data:`LABEL_STATUSES`)."""
+        the DG) and ``opf/opf_node_results`` for the labels (:func:`is_opf_label`: verified)."""
         meta = [
             {
                 "scenario_id": r.scenario_id,
@@ -384,11 +386,15 @@ class OPFLabeller:
         out = {"opf/opf_meta": pa.Table.from_pylist(meta, schema=schema.OPF_META)}
         der_idx = np.r_[self.pv_idx, self.wind_idx, self.dg_idx].astype(np.int32)
         n_nodes = self.runner.model.n_nodes
-        # one table per output, of the labelled scenarios' arrays concatenated
+        # one table per output, of the labels' arrays concatenated
         sids: list[int] = []
         p, q, q_max, c1, c2, v = [], [], [], [], [], []
         for r in rows:
-            if r.result is None or r.status not in LABEL_STATUSES:
+            if (
+                r.result is None
+                or r.verification is None
+                or not is_opf_label(r.status, r.verification.verified)
+            ):
                 continue
             assert r.costs is not None
             assert r.q_max_var is not None

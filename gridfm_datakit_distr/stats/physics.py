@@ -404,11 +404,13 @@ def write_report(
     vmax: float,
     *,
     opf: Mapping[str, OPFSummary] | None = None,
+    rated: Mapping[str, Mapping[str, int]] | None = None,
 ) -> Path:
     """``stats/stats.json`` (per network: violation rates, distribution summaries and the
     histograms' counts in :data:`STORED_BINS` bins; with ``opf``, a top-level ``opf`` map:
-    network -> its OPF summary, for every network with OPF rows, converged or not); returns its
-    path."""
+    network -> its OPF summary, for every network with OPF rows, converged or not; with
+    ``rated``, a top-level ``rated_elements`` map: network -> its rated lines and transformers,
+    :func:`~gridfm_datakit_distr.io.card.rated_elements`); returns its path."""
     data: dict[str, Any] = {
         "voltage_limits_pu": [vmin, vmax],
         "ranges": {k: [lo, hi, STORED_BINS] for k, (lo, hi, _) in RANGES.items()},
@@ -422,6 +424,8 @@ def write_report(
     }
     if opf:
         data["opf"] = {nid: o.to_dict() for nid, o in sorted(opf.items())}
+    if rated:
+        data["rated_elements"] = {nid: dict(c) for nid, c in sorted(rated.items())}
     path = root / "stats" / "stats.json"
     atomic_write_text(path, _json(data) + "\n")
     return path

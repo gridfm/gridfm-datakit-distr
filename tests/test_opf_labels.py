@@ -30,6 +30,7 @@ from gridfm_datakit_distr.opf.labels import (
     OPFRow,
 )
 from gridfm_datakit_distr.opf.problem import SOLVED
+from gridfm_datakit_distr.opf.support import is_opf_label
 from gridfm_datakit_distr.opf.verify import Verification
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
@@ -752,6 +753,71 @@ def test_controls_hold_is_reported_on_a_regulated_network(tmp_path: Path) -> Non
     assert solved
     assert all(r["verified"] for r in solved)
     assert all(isinstance(r["controls_hold"], bool) for r in solved)
+
+
+def test_curtailment_leaves_out_what_the_inverters_clip(tmp_path: Path) -> None:
+    """``curtailment_w`` of a label is ``sum(min(p_avail, s_rated) - p_opf)`` over its PV units:
+    with inverters rated below their panels the power clipped at the rating is the hardware's,
+    not the OPF's; never below the round-off; null without a label. Without trips and voltage
+    controls (barred with the OPF) the power flow injects ``min(p_avail, s_rated)`` too."""
+    out = tmp_path / "out"
+    data = config(**{"networks.include": ["t/lv"], "pv.inverter_kva_per_kwp": 0.5,
+                     "scenarios.n_scenarios_per_variant": 12})  # fmt: skip
+    generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
+    der = [r for r in read(out, "scenarios/der").to_pylist() if r["der_type"] in ("pv", "wind")]
+    units = {(r["scenario_id"], r["element_idx"]): r for r in der}
+    p_opf = {(r["scenario_id"], r["element_idx"]): r["p_w"]
+             for r in read(out, "opf/opf_der").to_pylist()}  # fmt: skip
+    clipped = 0
+    for r in read(out, "opf/opf_meta").to_pylist():
+        if not is_opf_label(r["opf_status"], r["verified"]):
+            assert r["curtailment_w"] is None
+            continue
+        mine = [units[k] | {"p_opf": p_opf[k]} for k in units if k[0] == r["scenario_id"]]
+        expected = sum(min(u["p_avail_w"], u["s_rated_va"]) - u["p_opf"] for u in mine)
+        assert r["curtailment_w"] == pytest.approx(expected, abs=0.05)  # float32 values
+        assert r["curtailment_w"] >= -0.05
+        assert sum(u["p_w"] - u["p_opf"] for u in mine) == pytest.approx(expected, abs=0.05)
+        unclipped = sum(u["p_avail_w"] - u["p_opf"] for u in mine)  # against the panels' power
+        clipped += unclipped - expected > 1.0
+    assert clipped  # some label's panels deliver more than their inverters can
+
+
+def test_an_unverified_solve_is_no_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve whose dispatch fails the OpenDSS verification keeps its ``opf_meta`` row and its
+    diagnostics, but is no label: no curtailment, no active-limit counts, no rows in ``opf_der``
+    or ``opf_node_results``, and no OPF split or statistic counts it."""
+    from gridfm_datakit_distr.evaluation import make_splits
+    from gridfm_datakit_distr.opf import labels as module
+    from gridfm_datakit_distr.stats.compute import summary
+
+    def failed(*args: Any) -> Verification:
+        return Verification(False, "set points: forced", True, 1.0, 0.5, None)
+
+    monkeypatch.setattr(module, "verify", failed)
+    out = tmp_path / "out"
+    generate(config(**{"networks.include": ["t/lv"]}), out, catalog=catalog(tmp_path),
+             root=tmp_path)  # fmt: skip
+    opf = read(out, "opf/opf_meta").to_pylist()
+    solved = [r for r in opf if r["opf_status"] == SOLVED]
+    fixed = {r["scenario_id"] for r in opf if r["opf_status"] == FIXED_FEASIBLE}  # no verify call
+    assert solved
+    assert fixed
+    for r in solved:
+        assert (r["verified"], r["verify_reason"]) == (False, "set points: forced")
+        assert (r["verify_max_dv_pu"], r["verify_max_bound_excess_pu"]) == (1.0, 0.5)
+        assert r["objective"] is not None
+        assert r["source_p_w"] is not None
+        assert r["iterations"] > 0
+        assert r["opf_start"] == "flat"
+        assert r["curtailment_w"] is None
+        assert (r["n_vmin_active"], r["n_vmax_active"], r["n_rating_active"]) == (None,) * 3
+    for name in ("opf/opf_der", "opf/opf_node_results"):
+        assert set(read(out, name).column("scenario_id").to_pylist()) == fixed, name
+    assert set(make_splits(out, task="opf").column("scenario_id").to_pylist()) == fixed
+    o = summary(out).opf["t/lv"]
+    assert (o.verified_true, o.verified_false) == (len(fixed), len(solved))
+    assert (o.n_curtailed, o.curtailment_total_w) == (0, 0.0)  # fixed labels curtail nothing
 
 
 def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

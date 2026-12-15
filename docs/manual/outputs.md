@@ -79,13 +79,20 @@ This document is the contract between the generator and its consumers (models, b
 bin count (200) of each quantity's histogram; `networks`, per network with converged scenarios: their
 number, the violation rates and, per quantity, a summary (`n`, `mean`, `min`, `max`, `p01`, `p05`,
 `p50`, `p95`, `p99`; the quantiles from 4000 or 5000 bins over the same range) and the histogram's
-counts (the bins, then below and above the range); with
+counts (the bins, then below and above the range); `rated_elements`, per network: its lines and
+switches with a declared ampacity above 0 and its transformers with a rating above 0, the ones the
+OPF bounds and the statistics load, against all of them (`n_lines_rated`, `n_lines_total`,
+`n_transformers_rated`, `n_transformers_total`; elements enabled in any of its variants, from
+`variants/elements`); with
 OPF labels, `opf`, per network with rows in `opf/opf_meta`: scenarios by `statuses` and
-`classes`, `verified` and `controls_hold` (`true`/`false` counts), `solve_ms` (median and 95th
+`classes`, `verified` and `controls_hold` (`true`/`false` counts; null, without controls, not
+counted), `solve_ms` (median and 95th
 percentile of `t_solve_s` with `Solve_Succeeded`, null without), `curtailment` (scenarios above
-1 W, total and largest `curtailment_w`, of the scenarios with a label: `Solve_Succeeded` or
-`fixed_feasible`) and `active_constraints` (scenarios with `vmin`, `vmax`
-or `rating` bounds active). `--plots` adds PNG figures.
+1 W, total and largest `curtailment_w`, of the labels: `Solve_Succeeded` or
+`fixed_feasible`, and `verified`) and `active_constraints` (labels with `vmin`, `vmax`
+or `rating` bounds active). The printed summary adds each network's rated lines and transformers
+(`rated lines 0/12, transformers 3/3`) and, with controls, `controls_hold true/total`. `--plots`
+adds PNG figures.
 
 ---
 
@@ -449,19 +456,19 @@ One row per scenario of the dataset.
 | `source_p_w` | float64, nullable | the active power the source delivers at the returned point (W), the `p` of its cost: with `opf_der` it reproduces `objective`; null without a solve, but with `fixed_feasible` (at the power flow) |
 | `iterations` | int32, nullable | Ipopt iterations; 0 with `fixed_feasible` |
 | `t_solve_s` | float32, nullable | wall time of the Ipopt solve (s); with `fixed_feasible`, of the evaluation at the power flow |
-| `curtailment_w` | float32, nullable | `Σ (p_pf - p_opf)` over the PV and wind units (W), the renewable power the OPF takes off, against the power-flow dispatch (`scenarios/der.p_w`); round-off of the order of 1e-3 W either side |
-| `verified` | bool, nullable | the dispatch passes the OpenDSS verification; null unless `Solve_Succeeded` or `fixed_feasible` |
+| `curtailment_w` | float32, nullable | `Σ (min(p_avail, s_rated) - p_opf)` over the PV and wind units (W), the renewable power the OPF leaves unused of what each inverter could inject (`scenarios/der.p_avail_w` clipped at `s_rated_va`: the power an inverter rated below its panels clips is no curtailment); equal to the power-flow dispatch (`scenarios/der.p_w`) minus the OPF's, as trips and voltage controls cannot be set with the OPF; round-off of the order of 1e-3 W either side; null unless a label (`Solve_Succeeded` or `fixed_feasible`, and `verified`): an unsolved or unverified dispatch is none |
+| `verified` | bool, nullable | the dispatch passes the OpenDSS verification; null unless `Solve_Succeeded` or `fixed_feasible`. Only a verified row is a label, with rows in `opf_der` and `opf_node_results` |
 | `verify_reason` | string, nullable | the failed checks: power flow not converged, set points, voltages, voltage bounds, transformer ratings, line ampacities, inverter ratings |
 | `verify_max_dv_pu` | float64, nullable | largest `\|V_opendss - V_opf\|` per unit of the node's line-to-neutral base (in a `ground_by_convention` zone, of the voltages relative to the zone's first node); verified only up to 1e-6 |
 | `verify_max_bound_excess_pu` | float64, nullable | largest excess of a bounded voltage over its bounds in the OpenDSS solution, per unit of its nominal voltage (phase to phase: √3 times the line-to-neutral one); at most 1e-6 when verified |
 | `controls_hold` | bool, nullable | on a network with regulators or switched capacitors: whether a solve with the controls on (`ControlMode=STATIC`) at the solved dispatch keeps the scenario's taps and steps; null without controls or without a verification. Not part of `verified`: the label is the optimum at the frozen state |
-| `n_vmin_active`, `n_vmax_active` | int32, nullable | bounded voltages (phase to neutral, or phase to phase in a `ground_by_convention` zone) at their lower and upper bounds at the solution (within 1e-6 relative); null unless `Solve_Succeeded` or `fixed_feasible` |
-| `n_rating_active` | int32, nullable | transformers with a coil at its share of the rating, and lines and switches with a conductor at their declared ampacity, at the solution (within 1e-6 relative); null unless `Solve_Succeeded` or `fixed_feasible` |
+| `n_vmin_active`, `n_vmax_active` | int32, nullable | bounded voltages (phase to neutral, or phase to phase in a `ground_by_convention` zone) at their lower and upper bounds at the solution (within 1e-6 relative); null unless a label (`Solve_Succeeded` or `fixed_feasible`, and `verified`) |
+| `n_rating_active` | int32, nullable | transformers with a coil at its share of the rating, and lines and switches with a conductor at their declared ampacity, at the solution (within 1e-6 relative); null unless a label (`Solve_Succeeded` or `fixed_feasible`, and `verified`) |
 | `opf_start` | string, nullable | `flat`, or `power_flow` when the flat start did not end `Solve_Succeeded` (nor `Maximum_WallTime_Exceeded`, never retried) and the row comes from a second solve started at the scenario's power-flow solution (`t_solve_s` then counts both, `iterations` the second); null without a solve (`fixed_feasible` included) |
 
 ### `opf/opf_der`
 
-The dispatch of every PV unit, then of every wind unit, then of every dispatchable generator (the order of `scenarios/der` without storage), for the scenarios with `opf_status` `Solve_Succeeded` or `fixed_feasible` (every unit at 0). Storage units have no rows: the OPF keeps them at their set-points, stored in `scenarios/der`.
+The dispatch of every PV unit, then of every wind unit, then of every dispatchable generator (the order of `scenarios/der` without storage), for the labels: the scenarios with `opf_status` `Solve_Succeeded` or `fixed_feasible` (every unit at 0) and `verified` (datasets of earlier versions also hold the unverified dispatches here; the readers of this package leave them out). Storage units have no rows: the OPF keeps them at their set-points, stored in `scenarios/der`.
 
 | Column | Type | Description |
 |---|---|---|
@@ -473,7 +480,7 @@ The dispatch of every PV unit, then of every wind unit, then of every dispatchab
 
 ### `opf/opf_node_results`
 
-Node voltages of the OPF solution, for the scenarios with `opf_status` `Solve_Succeeded` or `fixed_feasible` (the power flow's voltages).
+Node voltages of the OPF solution, for the labels, as `opf/opf_der`: `opf_status` `Solve_Succeeded` or `fixed_feasible` (the power flow's voltages) and `verified`.
 
 | Column | Type | Description |
 |---|---|---|

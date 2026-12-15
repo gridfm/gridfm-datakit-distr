@@ -44,8 +44,33 @@ All notable changes to this project are documented in this file. The format is b
 - PyPI & GitHub Release workflow (`.github/workflows/release.yml`): builds and smoke-tests wheel
   and sdist, verifies `CHANGELOG.md` and tracked sdist contents, checks metadata with `twine`, and
   publishes via OIDC Trusted Publishing on `v*` tags (with optional TestPyPI dry-run dispatch).
+- `controls_hold` beyond `opf_meta`: `FactorGraphDataset(..., require_controls_hold=True)` and
+  `make_splits(..., task="opf", require_controls_hold=True)` leave out the OPF labels whose
+  regulators or switched capacitors would move at the label's dispatch (`controls_hold` False;
+  null, without controls, stays); `OPFTargets.controls_hold`, `OPFScenarioSpec.controls_hold`,
+  `OPFScenarioEvaluation.controls_hold` and `OPFMetrics.controls_hold_true`/`controls_hold_false`
+  carry it; `stats` prints `controls_hold true/total` per network with controls.
+- Rated-element coverage: `io.card.rated_elements` counts each network's lines and switches with a
+  declared ampacity and transformers with a rating (as the OPF and the statistics bound them)
+  against all of them; `stats` prints them per network and writes `rated_elements` in
+  `stats/stats.json`; the dataset card's table of networks shows them, and its known limitations
+  (and Croissant's `rai:dataLimitations`) say how many are unrated. OpenDSS's default 400 A is
+  still never taken as a declared ampacity.
 
 ### Changed
+
+- OPF labels are the verified ones (no schema change): `opf/opf_der` and `opf/opf_node_results`
+  hold rows only for `Solve_Succeeded` or `fixed_feasible` scenarios whose dispatch passed the
+  OpenDSS verification (`opf_meta.verified`); an unverified solve keeps its `opf_meta` row and
+  diagnostics with null `curtailment_w` and `n_*_active`. `opf.support.is_opf_label` and
+  `opf_label_mask` are the one test of a label, used by `make_splits`, `evaluate_predictions`,
+  `OPFScenarioSpec.from_dataset`, `FactorGraphDataset`, `DatasetReader.opf_scenarios` and
+  `stats` (curtailment and active constraints of the labels alone), so a dataset of an earlier
+  version that stored unverified dispatches reads the same way.
+- `opf_meta.curtailment_w` is `Σ (min(p_avail, s_rated) − p_opf)` over the PV and wind units: the
+  power an inverter rated below its panels clips is not curtailment. With trips and voltage
+  controls barred with the OPF, this equals the previous `Σ (p_pf − p_opf)` on every label; it is
+  now null on a row that is no label instead of the curtailment of a failed Ipopt iterate.
 
 - Dataset card `Known limitations` (`io/card.py`, `known_limitations`) is derived dynamically from
   the resolved config and networks (covering snapshots, loadshapes, PV clear-sky, inverter

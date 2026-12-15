@@ -25,6 +25,7 @@ from gridfm_datakit_distr.evaluation import (
 from gridfm_datakit_distr.evaluation.splits import REGIMES, bucket
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.model.ids import scenario_id
+from gridfm_datakit_distr.opf.support import is_opf_label
 
 NETWORKS = {  # network_id -> (source, neutral_representation)
     "csiro_enwl/n1_f1": ("csiro_enwl", "explicit"),
@@ -41,6 +42,10 @@ SHARES = (0.0, 1 / 3, 0.5, 0.75, 1.0, 0.25)
 """PV share of variant k (float32 once stored): both bounds of the default bin included."""
 N_VARIANTS, N_SCENARIOS = 6, 20
 OPF_STATUSES = ("Solve_Succeeded", "fixed_feasible", "Infeasible_Problem_Detected")
+OPF_COLUMNS = pa.schema([("scenario_id", pa.int64()), ("opf_status", pa.string()),
+                         ("verified", pa.bool_()), ("controls_hold", pa.bool_())])  # fmt: skip
+REGULATED = ("ieee13", "ieee34", "ieee123")
+"""Networks with controls: ``controls_hold`` True or False where verified, None elsewhere."""
 EXTRA = ("edp/suburban", ("edp", "explicit"))
 
 
@@ -48,8 +53,9 @@ def write_dataset(
     root: Path, networks: dict[str, tuple[str, str]], n_scenarios: int = N_SCENARIOS
 ) -> Path:
     """The tables the splits read, for ``networks`` (indexed in id order, as the generator does):
-    every 7th scenario without a power-flow label, OPF statuses cycling over labelled and not; and
-    a manifest, for the command line."""
+    every 7th scenario without a power-flow label, OPF statuses cycling over labelled and not, a
+    ``Solve_Succeeded`` row unverified every 12th scenario, and ``controls_hold`` False every
+    5th scenario of :data:`REGULATED`; and a manifest, for the command line."""
     ids = sorted(networks)
     catalog = pa.table(
         {
@@ -61,7 +67,8 @@ def write_dataset(
     )
     meta: dict[str, Any] = {k: [] for k in ("scenario_id", "network_id", "pf_status")}
     shares: list[float] = []
-    opf: dict[str, list[Any]] = {"scenario_id": [], "opf_status": []}
+    opf: dict[str, list[Any]] = {k: [] for k in ("scenario_id", "opf_status", "verified",
+                                                 "controls_hold")}  # fmt: skip
     for i, nid in enumerate(ids):
         for k in range(N_VARIANTS):
             for s in range(n_scenarios):
@@ -71,14 +78,18 @@ def write_dataset(
                 meta["network_id"].append(nid)
                 meta["pf_status"].append("converged" if converged else "failed")
                 shares.append(SHARES[k])
+                status = OPF_STATUSES[s % 3] if converged else "no_pf_label"
+                checked = status in OPF_LABEL_STATUSES  # a dispatch to verify
                 opf["scenario_id"].append(sid)
-                opf["opf_status"].append(OPF_STATUSES[s % 3] if converged else "no_pf_label")
+                opf["opf_status"].append(status)
+                opf["verified"].append(s % 12 != 0 if checked else None)
+                opf["controls_hold"].append(s % 5 != 0 if checked and nid in REGULATED else None)
     (root / "catalog").mkdir(parents=True)
     pq.write_table(catalog, root / "catalog" / "networks.parquet")
     meta["der_penetration"] = pa.array(shares, pa.float32())
     for name, table in (
         ("scenarios/scenario_meta", pa.table(meta)),
-        ("opf/opf_meta", pa.table(opf)),
+        ("opf/opf_meta", pa.table(opf, OPF_COLUMNS)),
     ):
         (root / name).mkdir(parents=True)
         pq.write_table(table, root / name / "part-0.parquet")
@@ -212,13 +223,14 @@ def test_der_bin_tests_every_variant_in_the_bin(dataset: Path, lo: float, hi: fl
 
 def test_the_task_selects_the_labelled_scenarios(dataset: Path) -> None:
     meta = pq.read_table(dataset / "scenarios" / "scenario_meta").to_pylist()
-    opf = {
-        r["scenario_id"]: r["opf_status"]
-        for r in pq.read_table(dataset / "opf" / "opf_meta").to_pylist()
-    }
+    opf = {r["scenario_id"]: r for r in pq.read_table(dataset / "opf" / "opf_meta").to_pylist()}
     converged = {r["scenario_id"] for r in meta if r["pf_status"] == "converged"}
-    labelled = {sid for sid, status in opf.items() if status in OPF_LABEL_STATUSES}
+    labelled = {sid for sid, r in opf.items() if is_opf_label(r["opf_status"], r["verified"])}
+    unverified = {sid for sid, r in opf.items()
+                  if r["opf_status"] in OPF_LABEL_STATUSES and r["verified"] is False}  # fmt: skip
     assert labelled < converged
+    assert unverified
+    assert not unverified & labelled  # a solve whose dispatch failed: no label
     pf = make_splits(dataset)
     assert set(pf.column("scenario_id").to_pylist()) == converged
     opf_table = make_splits(dataset, task="opf")
@@ -229,6 +241,25 @@ def test_the_task_selects_the_labelled_scenarios(dataset: Path) -> None:
     # filtering never moves a scenario
     full = assignment(make_splits(dataset, only_labelled=False))
     assert all(full[key] == split for key, split in assignment(opf_table).items())
+
+
+def test_require_controls_hold_drops_the_labels_whose_controls_move(dataset: Path) -> None:
+    """``require_controls_hold`` keeps the labels whose controls hold and those of networks
+    without controls (null), leaves out those whose controls would move (False), and moves no
+    other scenario; it applies to ``opf`` alone."""
+    opf = {r["scenario_id"]: r for r in pq.read_table(dataset / "opf" / "opf_meta").to_pylist()}
+    labels = make_splits(dataset, task="opf")
+    held = make_splits(dataset, task="opf", require_controls_hold=True)
+    kept = set(held.column("scenario_id").to_pylist())
+    dropped = set(labels.column("scenario_id").to_pylist()) - kept
+    assert dropped
+    assert {opf[sid]["controls_hold"] for sid in dropped} == {False}
+    assert {opf[sid]["controls_hold"] for sid in kept} == {True, None}
+    assert all(assignment(labels)[key] == split for key, split in assignment(held).items())
+    every = make_splits(dataset, task="opf", only_labelled=False, require_controls_hold=True)
+    assert every.num_rows == len(opf) - sum(r["controls_hold"] is False for r in opf.values())
+    with pytest.raises(ValueError, match="require_controls_hold"):
+        make_splits(dataset, require_controls_hold=True)
 
 
 def test_opf_splits_need_the_opf_tables(tmp_path: Path) -> None:
