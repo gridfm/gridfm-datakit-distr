@@ -15,9 +15,11 @@ import casadi as ca
 
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
 from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
+from gridfm_datakit_distr.opf import problem as opf_problem
 from gridfm_datakit_distr.opf import support as opf_support
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
@@ -25,7 +27,9 @@ from gridfm_datakit_distr.opf.problem import (
     OPFProblem,
     OPFResult,
     PowerFlowStart,
+    _closed_switches,
     _impedance_rows,
+    _shunts_only,
     _zone_rows,
     economic,
 )
@@ -39,6 +43,7 @@ from tests.circuits import (
     OPF_DEVICES,
     OPF_FEEDER,
     OPF_LOADS,
+    closed_switch,
     rated_line,
     write_circuit,
 )
@@ -62,9 +67,10 @@ def case(tmp_path_factory: pytest.TempPathFactory) -> Case:
     return make_case(tmp_path_factory.mktemp("opf"))
 
 
-def make_case(root: Path) -> Case:
-    """The inline feeder prepared, its source and its OPF problem."""
-    write_circuit(root / "src", OPF_FEEDER)
+def make_case(root: Path, circuit: dict[str, str] = OPF_FEEDER) -> Case:
+    """The inline feeder (or ``circuit``, the same feeder changed) prepared, its source and its
+    OPF problem."""
+    write_circuit(root / "src", circuit)
     prepared = prepare_network(Network(id="t/opf", source="src", master="master.dss"), root=root)
     source = read_source(prepared.ctx, prepared.model)
     problem = OPFProblem(prepared.model, source, VMIN_PU, VMAX_PU)
@@ -369,6 +375,93 @@ def test_a_milliohm_grounding_reactor_stays_an_admittance(tmp_path: Path) -> Non
     assert solve(c, pv_kw=10.0, kva_per_kwp=1.1).solved
 
 
+SWITCHED = closed_switch(OPF_FEEDER)
+
+
+def test_a_closed_switch_is_written_in_impedance_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A closed switch leaves ``Y_state`` for a current per conductor and a row
+    ``V_a - V_b - Z_e I_e = 0``: the split adds up to the admittance, its rows hold at the
+    engine's power flow, and the optimum is the one of the switch kept as an admittance, whatever
+    the power base (the switch is chosen by its class, not by its per-unit admittance)."""
+    sw = make_case(tmp_path / "sw", SWITCHED)
+    model, problem = sw.prepared.model, sw.problem
+    assert [e.name for e in problem._switches] == ["Line.sw"]
+    n, ne, s = problem._n, problem._ne, problem.s_base_va
+    assert ne == 4
+    scale = sp.diags(problem._vb)
+    full = scale @ model.ybus() @ scale / s
+    rest = scale @ _shunts_only(model, problem._switches).ybus() @ scale / s
+    c_e = problem._c_e
+    back = (rest + c_e @ problem._y_e @ c_e.T - full).toarray()
+    assert np.abs(back).max() <= 1e-12 * abs(full).max()
+    ctx = sw.prepared.ctx
+    assert ctx.solve().converged  # PV units at their compiled 2 kW, 0 kvar
+    v = ctx.ynode_voltages()[sw.to_model]
+    load = np.array([complex(c.p_w, c.q_var) for c in customers_of(sw.prepared)], np.complex128)
+    load /= s
+    g = nlp_rows(sw, problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load))
+    assert np.abs(g[: 2 * n]).max() <= 1e-9  # Kirchhoff
+    assert np.abs(g[2 * n : 2 * n + 2 * ne]).max() <= 1e-12  # the switch's rows
+    a = solve(sw, pv_kw=10.0, kva_per_kwp=1.1)
+    big = OPFProblem(model, sw.source, VMIN_PU, VMAX_PU, s_base_va=1e5)
+    assert big._switches == problem._switches
+    b = solve(replace(sw, problem=big), pv_kw=10.0, kva_per_kwp=1.1)
+    monkeypatch.setattr(opf_problem, "_closed_switches", lambda model: [])
+    kept = make_case(tmp_path / "kept", SWITCHED)
+    assert kept.problem._ne == 0
+    c = solve(kept, pv_kw=10.0, kva_per_kwp=1.1)
+    assert a.solved
+    for other in (b, c):
+        assert other.solved
+        assert a.objective == pytest.approx(other.objective, rel=REL_TOL)
+        np.testing.assert_allclose(a.v, other.v, rtol=0, atol=1e-6 * np.abs(a.v).max())
+
+
+def test_only_closed_reciprocal_switches_off_ground_take_the_impedance_form() -> None:
+    """Of the switches below only those closed, with two terminals off ground and
+    ``Yprim_ab = Yprim_ba`` of full rank take the impedance form, a nonsymmetric one too; an open
+    switch, one with an open conductor, one with ``Yprim_ab != Yprim_ba``, one with a conductor at
+    ground and a line of the same admittance stay admittances. For those taken, the shunts and
+    the series stamps add up to the admittance exactly."""
+    y = np.array([[2 - 4j, 0.5 - 1j], [0.3 - 0.8j, 2.5 - 4j]])  # a nonsymmetric series block
+    sh = np.diag([1e-6j, 2e-6j])
+
+    def yprim(y_ab: np.ndarray, y_ba: np.ndarray) -> np.ndarray:
+        return np.block([[sh - y_ab, y_ab], [y_ba, sh - y_ba]])
+
+    sym = (y + y.T) / 2
+    closed, skew = yprim(-sym, -sym), yprim(-y, -y)
+    half = yprim(-np.diag([2 - 4j, 0]), -np.diag([2 - 4j, 0]))  # conductor 2 open
+    nodes = [Node(i, f"b{i // 2}", "ab"[i % 2], f"b{i // 2}.{i % 2 + 1}", 0.23) for i in range(8)]
+    specs = [
+        ("Line.sw_closed", "switch", [[0, 1], [2, 3]], closed),
+        ("Line.sw_skew", "switch", [[2, 3], [4, 5]], skew),
+        ("Line.sw_open", "switch", [[4, 5], [6, 7]], yprim(0 * y, 0 * y)),
+        ("Line.sw_half", "switch", [[4, 5], [6, 7]], half),
+        ("Line.sw_turned", "switch", [[4, 5], [6, 7]], yprim(-y, -y.T)),
+        ("Line.sw_ground", "switch", [[4, 5], [6, GROUND]], closed),
+        ("Line.l", "line", [[4, 5], [6, 7]], closed),
+    ]
+    elements = [
+        Element(k, name, cls, True, terminals, yp.astype(np.complex128))
+        for k, (name, cls, terminals, yp) in enumerate(specs)
+    ]
+    model = ElectricalModel("t/sw", "t/sw/v0000", nodes, elements)
+    found = _closed_switches(model)
+    assert [e.name for e in found] == ["Line.sw_closed", "Line.sw_skew"]
+    rest = _shunts_only(model, found).ybus().toarray()
+    for e in found:
+        assert e.yprim is not None
+        (a0, a1), (b0, b1) = e.terminals
+        c = np.zeros((8, 2))
+        c[[a0, a1], [0, 1]], c[[b0, b1], [0, 1]] = 1.0, -1.0
+        rest += c @ -e.yprim[:2, 2:] @ c.T
+    full = model.ybus().toarray()
+    np.testing.assert_allclose(rest, full, rtol=0, atol=1e-15 * np.abs(full).max())
+
+
 # Every block of the NLP: the device network (a rated transformer, PV units) with its MV line
 # rated and charged (current rows at both ends), an LV line rated without shunt (rows at one end),
 # a rated switch open at one end (purely capacitive rows), a DG, a storage unit and an ideal
@@ -389,7 +482,9 @@ EVERY_BLOCK = {
 
 
 @pytest.mark.parametrize(
-    "circuit", [EVERY_BLOCK, OPF_FEEDER, OPF_LOADS], ids=["every_block", "feeder", "no_units"]
+    "circuit",
+    [EVERY_BLOCK, OPF_FEEDER, OPF_LOADS, closed_switch(OPF_FEEDER, amps=60.0)],
+    ids=["every_block", "feeder", "no_units", "rated_closed_switch"],
 )
 def test_the_derivatives_given_to_ipopt_are_exact(tmp_path: Path, circuit: dict[str, str]) -> None:
     """The constraint Jacobian and the Hessian of the Lagrangian Ipopt receives equal CasADi's
@@ -403,6 +498,7 @@ def test_the_derivatives_given_to_ipopt_are_exact(tmp_path: Path, circuit: dict[
     if circuit is EVERY_BLOCK:
         assert all((problem._nl_lim, problem._nt, problem._grounded.size))
         assert all((problem.pv_names, problem.dg_names, problem.bess_names))
+    assert (problem._ne > 0) == ("Line.sw " in circuit["master.dss"])  # rows from I_e
     rng = np.random.default_rng(0)
     nc = 1 + len(problem.pv_names) + len(problem.dg_names)
     par = problem.parameters(1.02, 0.02, 2.2, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc))

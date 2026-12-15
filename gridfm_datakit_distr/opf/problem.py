@@ -1,15 +1,17 @@
 """The OPF problem of one network state: a nodal current-voltage NLP solved with Ipopt (CasADi).
 
 Unknowns: the node voltages in rectangular coordinates, one current per branch of every load,
-storage unit, PV unit, wind unit and dispatchable generator (DG), and the active and reactive power
-of each PV unit, wind unit and DG (the controls, in that order: the inverters first). A storage
-unit is fixed at its set-point: a load of minus its power. Constraints:
+storage unit, PV unit, wind unit and dispatchable generator (DG), the active and reactive power
+of each PV unit, wind unit and DG (the controls, in that order: the inverters first), and the
+current ``I_e`` through each conductor of every closed switch. A storage unit is fixed at its
+set-point: a load of minus its power. Constraints:
 
 - Kirchhoff's current law at every node but an ideal ground
   (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0),
-  ``(Y_state + Y_s) V - Y_s E = C_g I_g - C_l I_l``, linear, entered as one constant sparse
-  matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines, switches, transformers at their
-  taps, capacitors, reactors), ``Y_s`` and ``E`` the source's
+  ``(Y_state + Y_s) V - Y_s E + C_e I_e = C_g I_g - C_l I_l``, linear, entered as one constant
+  sparse matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines, switches, transformers at
+  their taps, capacitors, reactors) without the series part of the closed switches, ``C_e``
+  places each ``I_e`` at its two ends, ``Y_s`` and ``E`` the source's
   admittance and ideal voltages (:class:`Source`). The rows of the source nodes are multiplied by
   ``Z_s = Y_s^-1`` (:func:`_impedance_rows`): ``E - V - Z_s I = 0``, the same equations with
   coefficients of order 1, where a stiff ``Y_s`` would turn a power-flow solution's rounding into
@@ -17,6 +19,13 @@ unit is fixed at its set-point: a load of minus its power. Constraints:
   shunts (:func:`~gridfm_datakit_distr.model.ground.capacitive_zones`, IEEE 37 behind its
   delta-delta substation) one row is the zone's net current (:func:`_zone_rows`), so that its
   weakly held common-mode voltage meets the tolerance too;
+- each closed switch (:func:`_closed_switches`) in impedance form,
+  ``V_a - V_b - Z_e I_e = 0`` with ``Z_e = Y_e^-1``, ``Y_e`` its series admittance, as
+  PowerModelsDistribution's IVR formulation writes a branch; its shunt part stays in ``Y_state``.
+  A switch is a line of near-zero impedance (OpenDSS's default 1.4 milliohm, 1 microohm on
+  IEEE 123): its admittance in a Kirchhoff row (5.8e7 per unit on IEEE 123) leaves a rounding
+  floor of about 1e-8 there, and Ipopt, which scales such a row down to a largest gradient of
+  100, accepts residuals in it that move the voltages beyond the verification's tolerance;
 - each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
   wye or delta on one to three phases):
   ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
@@ -35,7 +44,8 @@ unit is fixed at its set-point: a load of minus its power. Constraints:
   is only a lower bound of the loading, phases cancel;
 - ``|I_k| <= rating_a`` on every conductor, phases and neutral, at both ends of every line and
   switch with a declared ampacity (:func:`~gridfm_datakit_distr.opf.support.rated_lines`),
-  ``I = Y_prim V`` (:func:`_line_current_matrix`).
+  ``I = Y_prim V`` (:func:`_line_current_matrix`); through a closed switch ``±I_e`` plus its
+  shunt's current.
 
 Objective: ``sum_k (c2_k p_k^2 + c1_k p_k)`` over the source, the PV units, the wind units and the
 DG (:class:`Costs`),
@@ -58,7 +68,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import casadi as ca
@@ -70,6 +80,7 @@ from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Eleme
 from gridfm_datakit_distr.model.ground import capacitive_zones
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, negative_sequence
+from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.opf.support import (
     SOLVED,
     build_bounds,
@@ -181,6 +192,7 @@ class OPFProblem:
         self.bounds = build_bounds(model, vmin_pu, vmax_pu, s_base_va)
         """The bounds the verification of a dispatch and the labels read."""
         pv_share = self._set_devices(model)
+        self._set_switches(model)
         n, vb = self._n, self._vb
         cl, cg = _incidence(n, self._lb, vb), _incidence(n, self._gb, vb)
         scaled = self._scaled_source(model, source)
@@ -277,6 +289,29 @@ class OPFProblem:
         self._grounded = ideal_grounds(model)
         return _shares(gb, ng)
 
+    def _set_switches(self, model: ElectricalModel) -> None:
+        """The closed switches in impedance form (:func:`_closed_switches`): the two nodes of each
+        of their conductors, ``C_e`` placing each current ``I_e`` (per unit of its first node's
+        base) at them, and the series admittances ``Y_e`` and impedances ``Z_e = Y_e^-1`` per
+        unit, block diagonal."""
+        self._switches = _closed_switches(model)
+        vb, ends, y_e = self._vb, [], []
+        for e in self._switches:
+            assert e.yprim is not None  # pd_elements checked it
+            m = e.n_conductors
+            a, b = (np.array(t, dtype=np.int64) for t in e.terminals)
+            ends.append(np.c_[a, b])
+            y_e.append(-vb[a][:, None] * e.yprim[:m, m:] * vb[a][None, :] / self.s_base_va)
+        self._ends = np.concatenate(ends) if ends else np.zeros((0, 2), dtype=np.int64)
+        self._ne = len(self._ends)
+        self._c_e = _incidence(model.n_nodes, self._ends, vb)
+        self._y_e, self._z_e = (
+            sp.block_diag(blocks, format="csr", dtype=np.complex128)
+            if blocks
+            else sp.csr_matrix(np.zeros((0, 0), dtype=np.complex128))
+            for blocks in (y_e, [np.linalg.inv(y) for y in y_e])
+        )
+
     def _scaled_source(self, model: ElectricalModel, source: Source) -> _ScaledSource:
         """The source the NLP sees (:func:`live_source`) per unit, and the flat start."""
         vb = self._vb
@@ -306,7 +341,7 @@ class OPFProblem:
         # Device rows, bounds and objective in SX; KCL and the line currents as sparse constants
         # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
         # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
-        nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng
+        nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng + 2 * self._ne  # the switch currents last
         nz = self._zip.size
         x = ca.SX.sym("x", nx)
         par = ca.SX.sym("p", 3 + 2 * (1 + ng) + 2 * nz)
@@ -358,16 +393,17 @@ class OPFProblem:
     def _kcl(
         self, model: ElectricalModel, s: _ScaledSource, cl: sp.csc_matrix, cg: sp.csc_matrix
     ) -> tuple[sp.csr_matrix, FloatArray]:
-        """The KCL rows of every node but an ideal ground in real form, ``A x = v_pu b_0 + wr b_1
-        + wi b_2``: ``A`` with the per-unit network and source admittances, the devices' branch
-        currents and the source rows in impedance form (:func:`_impedance_rows`), ``b`` the three
-        right-hand sides (rows)."""
-        n, ng, vb = self._n, self._ng, self._vb
+        """The KCL rows of every node but an ideal ground in real form, then the closed switches'
+        rows, ``A x = v_pu b_0 + wr b_1 + wi b_2``: ``A`` with the per-unit network and source
+        admittances, the devices' branch currents, the switch currents and the source rows in
+        impedance form (:func:`_impedance_rows`), ``b`` the three right-hand sides (rows)."""
+        n, ng, vb, ne = self._n, self._ng, self._vb, self._ne
         src, ys, e, en = s.nodes, s.ys, s.e, s.en
         k = len(src)
         ys_nodes = sp.csr_matrix((ys.ravel(), (np.repeat(src, k), np.tile(src, k))), shape=(n, n))
         scale = sp.diags(vb)
-        y = (scale @ sp.csr_matrix(model.ybus()) @ scale / self.s_base_va + ys_nodes).tocsc()
+        y_state = _shunts_only(model, self._switches).ybus()
+        y = (scale @ sp.csr_matrix(y_state) @ scale / self.s_base_va + ys_nodes).tocsc()
         # Right-hand sides of the source rows, already in impedance form (Z_s Y_s E = E), real
         # parts then imaginary parts; zero elsewhere. The negative sequence enters times
         # w = wr + j wi: wr [re; im] + wi [-im; re].
@@ -377,15 +413,22 @@ class OPFProblem:
         b_wr[src], b_wr[n + src] = en.real, en.imag
         b_wi[src], b_wi[n + src] = -en.imag, en.real
         zero = sp.csc_matrix((n, 2 * ng))
-        a_kcl = sp.bmat(
+        c_e = sp.block_diag((self._c_e, self._c_e))  # I_e leaves its first node, enters its second
+        a_kcl = sp.hstack([sp.bmat(
             [[y.real, -y.imag, cl, None, -cg, None, zero],
              [y.imag, y.real, None, cl, None, -cg, None]]
-        )  # fmt: skip
+        ), c_e])  # fmt: skip
         a_kcl = _impedance_rows(a_kcl.tocsr(), src, ys, n)
         # b stays: a floating zone holds no source node, so its rows of b are zero
         a_kcl = _zone_rows(a_kcl, capacitive_zones(model), vb, n)
+        # the closed switches' rows (V_a - V_b) / vb_a - Z_e I_e = 0, right-hand side 0
+        z = self._z_e
+        z_e = sp.vstack([sp.hstack([z.real, -z.imag]), sp.hstack([z.imag, z.real])])
+        middle = sp.csr_matrix((2 * ne, a_kcl.shape[1] - 2 * n - 2 * ne))
+        a_kcl = sp.csr_matrix(sp.vstack([a_kcl, sp.hstack([c_e.T, middle, -z_e])]))
+        b = np.hstack([b, np.zeros((3, 2 * ne))])
         grounded = self._grounded
-        keep = np.setdiff1d(np.arange(2 * n), np.r_[grounded, n + grounded])  # no ground rows
+        keep = np.setdiff1d(np.arange(2 * n + 2 * ne), np.r_[grounded, n + grounded])  # no ground
         return a_kcl[keep], b[:, keep]
 
     def _nlp(
@@ -401,8 +444,10 @@ class OPFProblem:
     ) -> ca.Function:
         """The Ipopt solver of the NLP in MX: the KCL rows (:meth:`_kcl`) and the line currents
         as sparse constants, the device rows of :meth:`_device_rows`."""
-        n, nx = self._n, x.numel()
-        m_line = _line_current_matrix(lines, self._vb, n)
+        n, nx, ne = self._n, x.numel(), self._ne
+        first = np.cumsum([0] + [e.n_conductors for e in self._switches])[:-1]
+        series = {e.name: int(o) for e, o in zip(self._switches, first, strict=True)}
+        m_line = _line_current_matrix(lines, self._vb, n, series, self.s_base_va, ne)
         self._nl_lim = m_line.shape[0]
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
@@ -422,19 +467,16 @@ class OPFProblem:
         sig_m, lam_m = ca.MX.sym("sig"), ca.MX.sym("lam_g", r_line + self._nl_lim)
         jac = ca.vertcat(a_keep, jac_h(xm, pm))
         hess = hess_h(xm, pm, sig_m, lam_m[r_h:r_line])
-        if self._nl_lim:  # (|I_k| / rating_a)^2 = (A v)^2 + (B v)^2, v = [vr; vi]
-            vrm, vim = xm[:n], xm[n : 2 * n]
-            mr, mi = _dm(m_line.real), _dm(m_line.imag)
-            irm = ca.mtimes(mr, vrm) - ca.mtimes(mi, vim)
-            iim = ca.mtimes(mi, vrm) + ca.mtimes(mr, vim)
+        if self._nl_lim:  # (|I_k| / rating_a)^2 = (A x)^2 + (B x)^2, from V and I_e
+            mv, me = m_line[:, :n], m_line[:, n:]
+            pad = sp.csc_matrix((self._nl_lim, nx - 2 * n - 2 * ne))
+            a = _dm(sp.hstack([mv.real, -mv.imag, pad, me.real, -me.imag]))
+            b = _dm(sp.hstack([mv.imag, mv.real, pad, me.imag, me.real]))
+            irm, iim = ca.mtimes(a, xm), ca.mtimes(b, xm)
             g = ca.vertcat(g, irm**2 + iim**2)
-            a = _dm(sp.hstack([m_line.real, -m_line.imag]))
-            b = _dm(sp.hstack([m_line.imag, m_line.real]))
-            j_line = 2 * (ca.mtimes(ca.diag(irm), a) + ca.mtimes(ca.diag(iim), b))
-            jac = ca.vertcat(jac, ca.horzcat(j_line, ca.MX(self._nl_lim, nx - 2 * n)))
+            jac = ca.vertcat(jac, 2 * (ca.mtimes(ca.diag(irm), a) + ca.mtimes(ca.diag(iim), b)))
             lam = ca.diag(lam_m[r_line:])
-            h_line = 2 * (ca.mtimes([a.T, lam, a]) + ca.mtimes([b.T, lam, b]))
-            hess += ca.diagcat(ca.triu(h_line), ca.MX(nx - 2 * n, nx - 2 * n))
+            hess += ca.triu(2 * (ca.mtimes([a.T, lam, a]) + ca.mtimes([b.T, lam, b])))
         opts: dict[str, Any] = {"print_time": False, "error_on_fail": False}
         opts["jac_g"] = ca.Function("jac_g", [xm, pm], [g, jac])
         opts["hess_lag"] = ca.Function("hess_lag", [xm, pm, sig_m, lam_m], [hess])
@@ -482,8 +524,9 @@ class OPFProblem:
         ]
         g = (p + 1j * q) / self.s_base_va
         ig = _branch_currents(v, self._vb, self._gb, g)
+        i_e = self._y_e @ (self._c_e.T @ v)  # Y_e (V_a - V_b), per unit of a's base
         parts = [v.real, v.imag, il.real, il.imag, ig.real, ig.imag, g.real, g.imag]
-        return np.asarray(np.concatenate(parts), dtype=np.float64)
+        return np.asarray(np.concatenate([*parts, i_e.real, i_e.imag]), dtype=np.float64)
 
     def solve(
         self,
@@ -538,22 +581,24 @@ class OPFProblem:
         q_lo, q_hi = np.r_[-q_inv, np.zeros(nd)], np.r_[q_inv, p_max]
         c1, c2 = _vector(costs.c1, 1 + ng, "c1"), _vector(costs.c2, 1 + ng, "c2") * s
         free = np.full(2 * n + 2 * self._nlb + 2 * self._ngb, np.inf)
+        free_e = np.full(2 * self._ne, np.inf)  # I_e
         plb, qlb = self._load_share @ pl, self._load_share @ ql
         zip_pu = plb[self._zip] + 1j * qlb[self._zip]
         plb[self._zip] = qlb[self._zip] = 0.0  # a ZIP branch's row: its power minus f(u) P_0
         lo, hi = self._vpn2
-        zeros = np.zeros(2 * n - 2 * self._grounded.size)
+        zeros = np.zeros(2 * n - 2 * self._grounded.size + 2 * self._ne)  # KCL, switch rows
         pv_rows = np.zeros(2 * self._ngb)
         n_rated = self._nt + self._nl_lim  # transformer coils, then line conductors
         bounds = {
-            "lbx": np.r_[-free, np.zeros(ng), q_lo],
-            "ubx": np.r_[free, p_avail, q_hi],
+            "lbx": np.r_[-free, np.zeros(ng), q_lo, -free_e],
+            "ubx": np.r_[free, p_avail, q_hi, free_e],
             "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(ninv + n_rated, -np.inf)],
             "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, s_rated**2, np.ones(n_rated)],
         }
-        if start is None:
+        if start is None:  # I_e = 0: a switch's ends start at the same voltage
             v0 = source_v_pu * self._e_node
             x0 = np.r_[v0.real, v0.imag, np.zeros(2 * self._nlb + 2 * self._ngb + 2 * ng)]
+            x0 = np.r_[x0, np.zeros(free_e.size)]
         else:
             x0 = self._start_from(start, pl + 1j * ql)
         tied = np.r_[self._grounded, n + self._grounded]
@@ -575,7 +620,7 @@ class OPFProblem:
             pv_q_var=x[o + ng : o + ng + npv] * s,
             source_p_w=float(self._p_source(x, par)) * s,
             dg_p_w=x[o + ninv : o + ng] * s,
-            dg_q_var=x[o + ng + ninv :] * s,
+            dg_q_var=x[o + ng + ninv : o + 2 * ng] * s,
             pv_s_rated_va=pv_rated * s,
             wind_p_w=x[o + npv : o + ninv] * s,
             wind_q_var=x[o + ng + npv : o + ng + ninv] * s,
@@ -745,23 +790,83 @@ def _phase_loadings2(element: Element, vb: FloatArray, vr: ca.SX, vi: ca.SX) -> 
     return rows
 
 
-def _line_current_matrix(lines: Sequence[Element], vb: FloatArray, n: int) -> sp.csc_matrix:
-    """``(m, n)``, complex: the conductor currents of ``lines`` per unit of their ampacity,
-    ``I / rating_a``, from the node voltages per unit of their bases ``vb``. One row per conductor
-    at both ends; at one end only for a two-terminal element without shunt admittance (its ends
-    carry opposite currents: the same constraint twice would leave the constraint Jacobian
-    rank-deficient where it binds); no row where the current is zero (no coupling to a node)."""
+def _closed_switches(model: ElectricalModel) -> list[Element]:
+    """The switches written in impedance form, in element order: every enabled ``switch``
+    (OpenDSS's ``Switch=yes`` lines, whatever their impedance) that is closed (not
+    :func:`~gridfm_datakit_distr.model.topology.is_open`), with two terminals, no conductor at
+    ground and a series block ``Y_e = -Yprim_ab = -Yprim_ba`` of full rank, so that
+    ``Z_e = Y_e^-1`` exists and the impedance form is the same element. Any other switch stays an
+    admittance, as every other element: exact too, only stiffer."""
+    found = []
+    for e in model.pd_elements():
+        if e.element_class != "switch" or e.n_terminals != 2 or is_open(e):
+            continue
+        assert e.yprim is not None  # pd_elements checked it
+        m, y = e.n_conductors, e.yprim
+        if GROUND in e.local_nodes() or not np.array_equal(y[:m, m:], y[m:, :m]):
+            continue
+        if np.linalg.matrix_rank(y[:m, m:]) == m:
+            found.append(e)
+    return found
+
+
+def _shunt_yprim(element: Element) -> NDArray[np.complex128]:
+    """The Yprim of a two-terminal element without its series part ``-Yprim_ab``: its shunts
+    ``Yprim_aa + Yprim_ab`` and ``Yprim_bb + Yprim_ba`` (zero for a switch without capacitance),
+    with ``Yprim_ab = Yprim_ba``; no series term is subtracted, none is left by rounding."""
+    assert element.yprim is not None
+    m, y = element.n_conductors, element.yprim
+    shunt = np.zeros_like(y)
+    shunt[:m, :m] = y[:m, :m] + y[:m, m:]
+    shunt[m:, m:] = y[m:, m:] + y[m:, :m]
+    return shunt
+
+
+def _shunts_only(model: ElectricalModel, elements: Sequence[Element]) -> ElectricalModel:
+    """``model`` with each of ``elements`` reduced to its shunts (:func:`_shunt_yprim`)."""
+    if not elements:
+        return model
+    names = {e.name for e in elements}
+    return replace(
+        model,
+        elements=[replace(e, yprim=_shunt_yprim(e)) if e.name in names else e
+                  for e in model.elements],
+    )  # fmt: skip
+
+
+def _line_current_matrix(
+    lines: Sequence[Element],
+    vb: FloatArray,
+    n: int,
+    series: dict[str, int],
+    s_base_va: float,
+    n_e: int,
+) -> sp.csc_matrix:
+    """``(m, n + n_e)``, complex: the conductor currents of ``lines`` per unit of their ampacity,
+    ``I / rating_a``, from the node voltages per unit of their bases ``vb`` and the ``n_e``
+    switch currents ``I_e`` per unit of their first nodes' bases (power base ``s_base_va``): a
+    closed switch in impedance form (its first conductor at ``series[name]``) carries ``±I_e``
+    plus its shunt's current, any other element ``Yprim V``. One row per conductor at both ends;
+    at one end only for a two-terminal element without shunt admittance (its ends carry opposite
+    currents: the same constraint twice would leave the constraint Jacobian rank-deficient where
+    it binds); no row where the current is zero (no coupling to a node)."""
     rows, cols, vals = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0, complex)]
     m = 0
     for e in lines:
         assert e.yprim is not None
         assert e.rating_a
+        first = series.get(e.name)
+        y = e.yprim if first is None else _shunt_yprim(e)
         loc = np.array(e.local_nodes(), dtype=np.int64)
         keep = loc >= 0  # ground: no voltage
         nodes = loc[keep]
-        ym = e.yprim[:, keep] * (vb[nodes][None, :] / e.rating_a)
+        ym = y[:, keep] * (vb[nodes][None, :] / e.rating_a)
         c = e.n_conductors
-        if e.n_terminals == 2 and np.array_equal(e.yprim[:c], -e.yprim[c:]):
+        if first is not None:  # +I_e at the first end, -I_e at the second (A per pu: s / vb_a)
+            amps = np.diag(s_base_va / vb[loc[:c]] / e.rating_a)
+            ym = np.hstack([ym, np.vstack([amps, -amps])])
+            nodes = np.r_[nodes, n + first + np.arange(c)]
+        if e.n_terminals == 2 and np.array_equal(y[:c], -y[c:]):
             ym = ym[:c]
         ym = ym[np.any(ym != 0, axis=1)]
         k = len(nodes)
@@ -770,7 +875,7 @@ def _line_current_matrix(lines: Sequence[Element], vb: FloatArray, n: int) -> sp
         vals.append(ym.ravel())
         m += len(ym)
     data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
-    return sp.csc_matrix(data, shape=(m, n))
+    return sp.csc_matrix(data, shape=(m, n + n_e))
 
 
 def _incidence(n: int, ends: NDArray[np.int64], vb: FloatArray) -> sp.csc_matrix:

@@ -21,7 +21,7 @@ from gridfm_datakit_distr.opf.problem import SOLVED, OPFProblem, OPFResult, econ
 from gridfm_datakit_distr.opf.support import line_loading, rated_lines
 from gridfm_datakit_distr.opf.verify import verify
 from gridfm_datakit_distr.solve.executor import generate
-from tests.circuits import OPF_FEEDER, line_catalog, rated_line, write_circuit
+from tests.circuits import OPF_FEEDER, closed_switch, line_catalog, rated_line, write_circuit
 from tests.test_opf_devices import WIDE, Case
 from tests.test_opf_labels import config, read
 
@@ -65,6 +65,10 @@ OPEN_SWITCH = {
         "Open Line.tie 1\nNew Load.h1",
     )
 }
+
+
+# A rated closed switch between b1 and Line.l2, in impedance form: its rows read its current I_e.
+CLOSED_SWITCH = closed_switch(OPF_FEEDER, amps=AMPS)
 
 
 def build(root: Path, circuit: dict[str, str], limits: tuple[float, float] = LIMITS) -> Case:
@@ -171,6 +175,20 @@ def test_an_open_rated_switch_constrains_nothing(tmp_path: Path) -> None:
     assert line_loading(line(case, "Line.l2"), result.v) == pytest.approx(1.0, rel=1e-6)
     check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.verified, check.reason
+
+
+def test_a_closed_rated_switch_is_bounded_through_its_branch_current(tmp_path: Path) -> None:
+    """The switch in impedance form carries ``I_e`` plus its tiny shunt's current: bounded by its
+    ampacity as ``Line.l2`` is (curtailing the PV to it), and OpenDSS reads it at its rating."""
+    case = build(tmp_path, CLOSED_SWITCH)
+    assert [e.name for e in case.problem._switches] == ["Line.sw"]
+    assert case.problem.line_names == ("Line.sw",)
+    result = solve(case, [30e3, 30e3])
+    assert result.status == SOLVED
+    assert result.pv_p_w.sum() < 40e3  # curtailed
+    check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
+    assert check.verified, check.reason
+    assert engine_loading(case, result, "Line.sw") == pytest.approx(1.0, rel=1e-6)
 
 
 def test_a_dispatch_over_a_line_ampacity_is_not_verified(tmp_path: Path) -> None:

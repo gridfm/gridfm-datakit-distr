@@ -1,5 +1,6 @@
-"""The OPF problem on a CSIRO four-wire feeder with PV large enough to curtail, and on IEEE 37,
-whose feeder floats behind its delta-delta substation, tied to ground by its cables only."""
+"""The OPF problem on a CSIRO four-wire feeder with PV large enough to curtail, on IEEE 37,
+whose feeder floats behind its delta-delta substation, tied to ground by its cables only, and on
+IEEE 123, whose closed switches are written in impedance form."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 
 pytest.importorskip("casadi")
 
@@ -31,6 +33,7 @@ from gridfm_datakit_distr.opf.problem import (
 )
 from gridfm_datakit_distr.opf.support import LABEL_STATUSES, unsupported_reason
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, verify
+from gridfm_datakit_distr.solve import executor
 from gridfm_datakit_distr.solve.executor import generate
 from tests.test_opf_devices import ipopt_sees
 
@@ -174,3 +177,69 @@ def test_ieee37_opf_labels_verify_and_evaluate(
         e = evaluate_opf_scenario(sc, spec, spec.label_dispatch,
                                   model_at_state=reader.state_model(sc))  # fmt: skip
         assert e.feasible, (sc.scenario_id, e)
+
+
+# ----------------------------------------------- IEEE 123: closed switches in impedance form
+
+DEFAULT_YAML = Path(__file__).resolve().parents[1] / "scripts" / "config" / "default.yaml"
+
+
+class _Spy:
+    """An Ipopt solver that keeps its last inputs and solution."""
+
+    def __init__(self, solver: Any) -> None:
+        self.solver, self.seen = solver, dict[str, Any]()
+
+    def __call__(self, **kwargs: Any) -> Any:
+        solution = self.solver(**kwargs)
+        self.seen = {**kwargs, **solution}
+        return solution
+
+    def stats(self) -> Any:
+        return self.solver.stats()
+
+
+def test_ieee123_switch_rows_hold_without_a_rounding_floor(
+    network_master: Callable[[str], Path],
+) -> None:
+    """IEEE 123's eight closed switches (1 microohm, 5.8e7 per unit at its 100 kVA power base) in
+    impedance form. Scenarios 74 and 77 of variant 0 (the default config, seed 42) have nothing
+    free at night: labelled from their power flow (``fixed_feasible``), the NLP still solves them
+    as any scenario's. At its solution every constraint row holds to 1e-9 unscaled, where the
+    switches in Kirchhoff rows left a rounding floor of 1.6e-8 and 6.3e-8 (a tolerance of 1e-9 on
+    it ended both at ``Solved_To_Acceptable_Level``), and the dispatch verifies in OpenDSS."""
+    network_master("ieee123")
+    data = yaml.safe_load(DEFAULT_YAML.read_text(encoding="utf-8"))
+    data["networks"]["include"] = ["ieee123"]
+    data["opf"] = {}
+    data["settings"]["num_processes"] = 1
+    config = GenerationConfig.model_validate(data)
+    (job,) = executor.jobs_of(config, load_catalog())
+    try:
+        slot = executor._slot(job, 0, config, None, "")
+        runner, labeller = slot.runner, slot.opf
+        assert runner is not None
+        assert labeller is not None
+        for s in (74, 77):
+            o = runner.run(s)
+            assert o.v is not None
+            assert o.pv_p_avail_w is not None
+            assert o.pv_q_max_var is not None
+            problem = labeller._problem(str(o.state_id))
+            assert len(problem._switches) == 8
+            spy = _Spy(problem._solver)
+            problem._solver = spy  # type: ignore[assignment]
+            result = problem.solve(
+                source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
+                pv_p_avail_w=o.pv_p_avail_w, pv_s_rated_va=labeller.s_rated_va,
+                costs=labeller.costs_of(o.scenario_id), pv_q_max_var=o.pv_q_max_var,
+            )  # fmt: skip
+            problem._solver = spy.solver
+            assert result.solved, (s, result.status)
+            g = np.asarray(spy.seen["g"], dtype=np.float64).ravel()
+            excess = np.maximum(spy.seen["lbg"] - g, g - spy.seen["ubg"])
+            assert np.max(excess) <= 1e-9, s
+            check = verify(runner.ctx, runner.state_model(str(o.state_id)), problem.bounds, result)
+            assert check.verified, (s, check.reason)
+    finally:
+        executor._init_worker(None)

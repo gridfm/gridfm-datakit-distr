@@ -414,6 +414,20 @@ def rated_line(circuit: dict[str, str], line: str, amps: float) -> dict[str, str
     return {**circuit, "master.dss": "\n".join(rated) + "\n"}
 
 
+def closed_switch(circuit: dict[str, str], amps: float | None = None) -> dict[str, str]:
+    """``circuit`` (:data:`OPF_FEEDER`) with a closed four-wire switch of OpenDSS's defaults
+    (1.4 milliohm, a tiny charging) between ``b1`` and ``Line.l2``, declaring an ampacity of
+    ``amps`` (A) if given."""
+    old = "New Line.l2 bus1=b1.1.2.3.4 bus2=b2.1.2.3.4"
+    assert old in circuit["master.dss"]
+    rating = "" if amps is None else f" normamps={amps:g}"
+    new = (
+        f"New Line.sw bus1=b1.1.2.3.4 bus2=b1s.1.2.3.4 phases=4 switch=yes{rating}\n"
+        "New Line.l2 bus1=b1s.1.2.3.4 bus2=b2.1.2.3.4"
+    )
+    return {**circuit, "master.dss": circuit["master.dss"].replace(old, new)}
+
+
 def line_catalog(root: Path, amps: float) -> Catalog:
     """A catalog of one network under ``root/src``: ``t/lv``, :data:`OPF_LOADS` with ``Line.l2``
     rated at ``amps`` (A)."""

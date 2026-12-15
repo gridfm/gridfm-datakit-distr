@@ -83,6 +83,22 @@ All notable changes to this project are documented in this file. The format is b
 - A new dataset's `manifest.json` is written once its networks load and pass their checks. A run
   stopped there leaves nothing behind, so a corrected config runs in the same place without
   `--overwrite`; before, the stale manifest made it refuse.
+- OPF: closed switches are written in impedance form (`opf/problem.py`): a current per conductor
+  and the row `V_a - V_b - Z_e I_e = 0`, their shunt part staying in `Y_state`, as
+  PowerModelsDistribution's IVR formulation writes a branch. A switch is chosen by its class
+  (OpenDSS `Switch=yes`, closed, neither end at ground), not by a per-unit threshold. In a
+  current-law row its near-zero impedance (5.8e7 per unit on IEEE 123) left a rounding floor of
+  about 1e-8 and residuals the solver's row scaling does not see. On IEEE 123 (default config,
+  variant 0, scenarios 0-399) 5 of 188 class-A labels needed the second start from the power flow
+  and 30 took more than 100 iterations (up to 2 980); now all 188 solve from the flat start in at
+  most 36. The 193 NLPs without a free variable, labelled from their power flow, solve in at most
+  22 iterations, where 14 ended unsolved, and the labels' largest voltage gap to OpenDSS drops from
+  1.4e-8 to 5.1e-10 pu. On IEEE 13 (1e7 S switch) the 139 class-A labels take a median of 22
+  iterations instead of 98 (67 took more than 100, up to 1 830), none needs the power-flow start
+  (3 did), all 130 NLPs without a free variable solve (12 did not), and the largest voltage gap
+  drops from 9.2e-7 to 6.2e-9 pu. Labels of networks with switches (IEEE 13, 123, 8500, EDP) can
+  change within the solver's accuracy, and borderline scenarios can change status
+  ([OPF](docs/manual/opf.md)).
 
 ### Migration from schema 2.1.0 to 2.2.0
 
