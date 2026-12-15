@@ -190,9 +190,10 @@ gridfm_datakit_distr merge data/feeders_a data/feeders_b --out data/feeders
 ## `stats`
 
 `stats DATASET [--plots]` prints the summary of `generate` and, per network, the share of
-scenarios with a voltage or thermal violation and percentiles of the phase voltages (phase to
-neutral, to ground at a bus without neutral, phase to phase where the voltage to ground is a
-numerical convention: the voltages the OPF bounds; pu of the nominal line-to-neutral voltage,
+scenarios with a voltage (of a voltage the OPF bounds, [OPF labels](opf.md#the-problem)) or
+thermal violation and percentiles of the phase voltages (phase to neutral, to ground at a bus
+without neutral, phase to phase where the voltage to ground is a numerical convention; pu of the
+nominal line-to-neutral voltage,
 √3 times it between phases), of the neutral voltage to ground, of the voltage unbalance factor and of the
 loadings. It writes them to `<dataset>/stats/stats.json`; `--plots` (needs the `plots` extra) also
 writes one PNG per quantity to `<dataset>/stats/`. Voltage limits are the dataset's

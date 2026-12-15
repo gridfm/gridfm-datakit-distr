@@ -25,7 +25,7 @@ A scenario is a graph of three node types and seven edge types.
 | `(conductor, branch_q, device)` | the same branch: its second node | `is_ground` |
 | `(conductor, y_state, conductor)` | nonzero entry of `Y_state`, diagonal included | `g`, `b` |
 | `(conductor, y_source, conductor)` | nonzero entry of the source admittance `Y_s` | `g`, `b` |
-| `(conductor, bounded_pair, conductor)` | pair with voltage limits: a phase and its neutral or ground, or two phases of a `ground_by_convention` zone | `is_ground`, `vmin_pu`, `vmax_pu` |
+| `(conductor, bounded_pair, conductor)` | pair with voltage limits ([OPF labels](opf.md#the-problem)): a phase and its neutral or ground; two phases at a bus without neutral in a zone without a ground reference; the two ends of a delta or split-phase device's branch; with `networks.voltage_limits.v_nev_max_v`, a capped neutral and ground (`is_ground` 1, `vmin_pu` 0, `vmax_pu` the cap over the node's base) | `is_ground`, `vmin_pu`, `vmax_pu` |
 
 A device draws its power through its branches (`model.pairs.unit_branches`): `wye_g` (each phase
 to ground), `wye_n` (each phase to a neutral node, the `is_reference` node), `delta` (`ab`, `bc`,
@@ -106,7 +106,7 @@ are kept.
 
 | Node type | Features |
 |---|---|
-| `conductor` | conductor class (one-hot), `kv_base_ln`, `nominal_ratio` (`kv_nominal_ln / kv_base_ln`), `is_source`, `is_grounded`, `ground_by_convention`, `vmin_pu`, `vmax_pu` (0 on a neutral and on a `ground_by_convention` node, off `v_limit_mask`), the scenario's ideal source voltage `e_s` and the diagonal of `Y_s` (0 off the source) |
+| `conductor` | conductor class (one-hot), `kv_base_ln`, `nominal_ratio` (`kv_nominal_ln / kv_base_ln`), `is_source`, `is_grounded`, `ground_by_convention`, `vmin_pu`, `vmax_pu` (0 off `v_limit_mask`: on a neutral, and on a phase node bounded phase to phase instead), the scenario's ideal source voltage `e_s` and the diagonal of `Y_s` (0 off the source) |
 | `pd_element` | class (one-hot), `n_terminals`, `n_conductors`, `is_tap_dependent`, `rating_a_pu` and `rating_va_pu` with their masks `has_rating_a`, `has_rating_va` |
 | `device` | kind (`load`, `pv`, `wind`, `bess`, `dg`, `generator`, `vsource`; one-hot), connection (one-hot), `n_branches`, `p0_pu`, `q0_pu`, the ZIP weights `z_p, i_p, p_p, z_q, i_q, p_q` (`0, 0, 1, 0, 0, 1` for constant power), `v_rated_pu` |
 
@@ -114,10 +114,15 @@ A device's kind `pv`, `wind`, `bess` or `dg` marks a unit the variant placed, as
 `variants/variants.perturbation` records it. A generator of the network's own files is `generator`,
 whatever its name.
 
-Voltage limits apply to a phase node's voltage to its neutral. On a `ground_by_convention` node
-(for example bus 610 of IEEE 123, behind a delta-delta transformer) the voltage to ground is a
-convention, not a quantity to bound, so `vmin_pu = vmax_pu = 0` there and `v_limit_mask` is off. The
-zone's limits are on its phase-to-phase `bounded_pair` edges.
+Voltage limits apply to a phase node's voltage to its neutral, or to ground at a bus without
+neutral. In a zone without a ground reference (fed through a delta or ungrounded winding: bus 610
+of IEEE 123, whose voltage to ground is a convention, `ground_by_convention`; IEEE 37's feeder
+behind its delta-delta substation, whose voltage to ground only line capacitance holds) a bus
+without neutral is bounded phase to phase instead, so `vmin_pu = vmax_pu = 0` there and
+`v_limit_mask` is off; the limits are on its phase-to-phase `bounded_pair` edges. The node limits
+are the variant's, read at its first network state: taps and capacitor steps leave the zones as
+they are, unless a switched grounded capacitor is all that ties one to ground (in no catalog
+network); the `bounded_pair` edges are each state's.
 
 `p0_pu`, `q0_pu` are the powers a device draws at its set-point, as `ScenarioData.s_drawn`: a
 load's positive, a generator's negative, the source's 0. A ZIP load's are at its rated voltage

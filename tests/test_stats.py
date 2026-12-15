@@ -157,6 +157,29 @@ def test_a_zone_grounded_by_convention_has_no_false_voltage_violations(tmp_path:
     assert stats.violations["voltage"] == 0
 
 
+def test_an_ungrounded_zone_counts_its_violations_phase_to_phase(tmp_path: Path) -> None:
+    """Behind a delta-delta transformer a cable with capacitance on phase a alone pulls the
+    zone's common mode to a: b and c stand at √3 times their nominal to ground, the labels the
+    histograms keep. The violations, the statistics' and the power-flow metrics', are read on
+    the pairs the OPF bounds, phase to phase there: none."""
+    from gridfm_datakit_distr.evaluation import evaluate_pf_scenario
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from tests.circuits import DELTA_DELTA_ASYMMETRIC
+
+    out = _one_network(tmp_path, DELTA_DELTA_ASYMMETRIC)
+    stats = physics(out, 0.9, 1.1)["t/net"]
+    assert max(stats.histograms[f"vm_{c}"].maximum for c in "bc") > 1.7
+    assert stats.histograms["vm_a"].minimum < 0.01
+    assert stats.violations["voltage"] == 0
+    reader = DatasetReader(out)
+    ids = [r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged"]
+    assert ids
+    for sc in reader.scenarios(ids):
+        assert sc.v is not None
+        e = evaluate_pf_scenario(sc, sc.v, 0.9, 1.1, model_at_state=reader.state_model(sc))
+        assert e.actual["voltage"] is False
+
+
 def test_a_dead_bus_has_no_unbalance_factor(tmp_path: Path) -> None:
     """A three-phase bus at 0 V (here written into the stored voltages) has no positive
     sequence: no VUF, no division by zero."""

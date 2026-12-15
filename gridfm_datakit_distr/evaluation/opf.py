@@ -9,7 +9,10 @@ or set on a stored scenario and solved on its tables without OpenDSS
 (:mod:`gridfm_datakit_distr.opf.problem`), each as an excess per unit (0 within the bound):
 
 - voltage: ``|V_p - V_n|`` outside ``[vmin_pu, vmax_pu]`` of the pair's nominal voltage
-  (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`), per unit of that voltage;
+  (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`: phase to phase in a zone without a
+  ground reference and across a delta or phase-to-phase unit), per unit of that voltage; with a
+  neutral-to-earth cap (``networks.voltage_limits.v_nev_max_v``), a neutral's ``|V_n|`` above it,
+  per unit of the neutral node's nominal line-to-neutral voltage;
 - transformers: the largest coil loading above 1
   (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`) of every enabled rated
   transformer;
@@ -47,6 +50,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, to_plain
 from gridfm_datakit_distr.io.reader import ScenarioData, rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -148,6 +152,9 @@ class OPFScenarioSpec:
     """``opf_meta.controls_hold`` of the label: whether the network's regulators and switched
     capacitors would keep the scenario's taps and steps at the label's dispatch; None without
     controls. The label, and the evaluation, are at those taps and steps either way."""
+    v_nev_max_v: float | None = None
+    """The cap (V) on each neutral's voltage to earth, None for none
+    (``networks.voltage_limits.v_nev_max_v``)."""
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -201,6 +208,7 @@ class OPFScenarioSpec:
         wanted = pc.is_in(reader.meta["scenario_id"], pa.array(ids, pa.int64()))
         meta = {r["scenario_id"]: r for r in reader.meta.filter(wanted).to_pylist()}
         limits = reader.manifest.config["networks"]["voltage_limits"]
+        v_nev = resolve_v_nev_max_v(limits.get("v_nev_max_v"))  # absent before it existed
         out: dict[int, OPFScenarioSpec] = {}
         for sid in ids:
             m, label = meta[sid], labels[sid]
@@ -244,6 +252,7 @@ class OPFScenarioSpec:
                 wind_s_rated_va=_column(wind_units, "s_rated_va"),
                 wind_q_max_var=_column(wind, "q_max_var"),
                 controls_hold=label["controls_hold"],
+                v_nev_max_v=v_nev,
             )
         return out
 
@@ -471,7 +480,8 @@ def _score(
             False, False, False, nan, nan, nan, inverter, control, nan, nan, nan, dispatch,
             spec.controls_hold,
         )  # fmt: skip
-    voltage = voltage_excess(model, v, *vpn_bounds(model, spec.vmin_pu, spec.vmax_pu))
+    bounds = vpn_bounds(model, spec.vmin_pu, spec.vmax_pu, spec.v_nev_max_v)
+    voltage = voltage_excess(model, v, *bounds)
     transformers = [transformer_loading(e, v) for e in rated_transformers(model)]
     transformer = max(max(transformers, default=0.0) - 1.0, 0.0)
     line = max(max((line_loading(e, v) for e in rated_lines(model)), default=0.0) - 1.0, 0.0)

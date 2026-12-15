@@ -56,6 +56,11 @@ All notable changes to this project are documented in this file. The format is b
   `stats/stats.json`; the dataset card's table of networks shows them, and its known limitations
   (and Croissant's `rai:dataLimitations`) say how many are unrated. OpenDSS's default 400 A is
   still never taken as a declared ampacity.
+- `networks.voltage_limits.v_nev_max_v` (null by default; volts, or the presets `iec_touch_dry`
+  50 V, `iec_touch_wet` 25 V, `ieee1695_stray` 10 V): an upper bound on the voltage to ground of
+  every explicit neutral node but ideal grounds and `ground_by_convention` nodes, in the OPF, its
+  verification and class, `evaluate_opf_scenario` (`OPFScenarioSpec.v_nev_max_v`) and the factor
+  graph's `bounded_pair` edges ([OPF labels](docs/manual/opf.md#the-problem)).
 
 ### Changed
 
@@ -81,6 +86,24 @@ All notable changes to this project are documented in this file. The format is b
   circuits keep their plain SHA-256), and `master_stop_before` cuts local masters in a temporary
   directory using `Set DataPath` instead of writing `.prefix.dss` into the user's folder
   ([Networks](docs/manual/networks.md#custom-networks)).
+- OPF voltage bounds (no schema change; `model.pairs.voltage_bound_pairs`): a bus without neutral
+  in any zone without a ground reference, also one that line capacitance alone ties to ground
+  (IEEE 37 behind its delta-delta substation), is bounded phase to phase instead of to ground, at
+  the same per-unit limits of its nominal phase-to-phase voltage; and every delta or split-phase
+  load or generator adds its phase-to-phase branches, on grounded buses too. The OPF, its
+  verification, `opf_class`, `n_vmin_active`/`n_vmax_active`, `evaluate_opf_scenario`, the PF
+  `voltage` violation of `evaluate_pf_scenario`, the `stats` violation counts and the factor
+  graph's `bounded_pair` edges and `v_limit_mask` use these pairs; the voltage errors and
+  percentiles keep the phase-to-neutral pairs. On IEEE 37 (300 scenarios per limit set), class A
+  rises from 146 to 191 at the default limits and from 71 to 144 at ANSI A, and the labelled
+  scenarios from 273 to 292 and from 163 to 237, all verified
+  ([OPF labels](docs/manual/opf.md#scope)). Datasets regenerated with an OPF section can differ
+  in `opf_class`, statuses and labels on networks with such zones or units. Labels made under
+  the former bounds are evaluated against the new pairs: of those IEEE 37 labels, 62 of 273 at
+  the default limits and 89 of 163 at ANSI A are infeasible, phase-to-phase overvoltages of up to
+  0.021 pu at their delta loads; regenerate such datasets. The changed config dump (a
+  `v_nev_max_v` key) changes `config_hash`, so a dataset of an earlier generator neither resumes
+  nor merges with a new one.
 
 ### Fixed
 

@@ -107,7 +107,11 @@ those of the dataset statistics (`stats/stats.json`):
   `VUF = |V2| / |V1|` (dimensionless).
 - **Violation detection**: per scenario, whether the predicted and the true voltages show a
   violation; `TP`, `FP`, `FN`, `TN`, precision, recall and F1 over the scenarios. `voltage`: a pair
-  outside `[vmin_pu, vmax_pu]` of its nominal voltage (pass `networks.voltage_limits`); `thermal`:
+  the OPF bounds outside `[vmin_pu, vmax_pu]` of its nominal voltage (pass
+  `networks.voltage_limits`): the pairs of the voltage errors above, but phase to phase at a bus
+  without neutral in any zone without a ground reference (also IEEE 37's, which line capacitance
+  ties to ground), and the phase-to-phase branches of delta and split-phase loads and generators
+  ([OPF labels](opf.md#the-problem)); `thermal`:
   a rated transformer above its rating (largest coil loading) or a phase conductor of a line or
   switch with a declared ampacity above it; `neutral`: a neutral conductor of such a line above its
   ampacity; `any`: one of them. Currents are `Yprim · V`. `thermal` and `neutral` count only in the
@@ -215,7 +219,9 @@ Per scenario (`OPFScenarioEvaluation`):
 - `converged`, `setpoints_ok` (every load and generator at its set-point) and `feasible`
   (converged, set-points met and every excess below `tol_pu`, default 1e-6);
 - the size of each violation, an excess per unit, 0 within the bound: voltage
-  (`|V_p - V_n|` beyond its bounds, per unit of the pair's nominal voltage), transformers
+  (`|V_p - V_n|` beyond its bounds, per unit of the pair's nominal voltage, over the pairs the
+  OPF bounds; with the dataset's `v_nev_max_v`, also each capped neutral's `|V_n|` above the cap,
+  per unit of the neutral's nominal line-to-neutral voltage: `OPFScenarioSpec.v_nev_max_v`, None for none), transformers
   (largest coil loading above 1), lines and switches with a declared ampacity (largest conductor
   current above it, per unit of it), inverters (`|p + jq|` above the rating, per unit of it), and
   control bounds (`0 ≤ p ≤ p_avail`, `|q| ≤ q_max` of a PV or wind unit per unit of its rating;

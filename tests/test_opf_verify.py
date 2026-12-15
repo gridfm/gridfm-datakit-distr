@@ -12,11 +12,14 @@ pytest.importorskip("casadi")
 
 from pathlib import Path
 
+from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
 from gridfm_datakit_distr.evaluation import OPFDispatch, OPFScenarioSpec, evaluate_opf_dispatch
 from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
-from gridfm_datakit_distr.opf.problem import S_BASE_VA, OPFProblem, OPFResult, economic
+from gridfm_datakit_distr.opf.problem import S_BASE_VA, SOLVED, OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, Verification, verify
 from gridfm_datakit_distr.scenarios.controls import model_at_state, read_state, settle
 from tests.circuits import CONTROLLED, write_circuit
@@ -59,6 +62,48 @@ def test_the_opf_dispatch_verifies(case: Case, pv_kw: float, kva_per_kwp: float)
     assert check.converged
     assert check.max_dv_pu <= TOLERANCE_PU
     assert check.max_bound_excess_pu <= TOLERANCE_PU
+
+
+NEV_CAP_V = resolve_v_nev_max_v("ieee1695_stray")
+
+
+def test_a_neutral_to_earth_cap_curtails_to_the_cap_and_verifies(case: Case) -> None:
+    """15 kW of single-phase PV on b2's phases b and c lift its neutral to 14 V to earth with
+    every phase voltage within its bounds; the uncapped OPF, trading active for reactive power
+    to cut the losses, still leaves it at 12 V. Capped at IEEE 1695's 10 V, each neutral's row is
+    bounded above only (inactive at the flat start's V_n = 0, where its gradient vanishes): the
+    OPF curtails more, until b2's neutral sits at the cap, no phase bound active, and the
+    dispatch verifies in OpenDSS within it."""
+    assert NEV_CAP_V == 10.0
+    v_pf = uncontrolled(case, 15.0)
+    model = case.prepared.model
+    problem = OPFProblem(model, case.source, VMIN_PU, VMAX_PU, v_nev_max_v=NEV_CAP_V)
+    capped = problem.vpn_lo_v == 0
+    nev = problem.pairs[capped, 0]
+    assert sorted(model.nodes[i].bus for i in nev) == ["b1", "b2", "src"]
+    assert {model.nodes[i].conductor for i in nev} == {"n"}
+    assert (problem.pairs[capped, 1] == GROUND).all()
+    assert np.isneginf(problem._vpn2[0][capped]).all()
+    np.testing.assert_allclose(problem.vpn_hi_v[capped], NEV_CAP_V, rtol=0)
+    phase, lo, hi = problem.pairs[~capped], problem.vpn_lo_v[~capped], problem.vpn_hi_v[~capped]
+    vpn = np.abs(pair_voltages(v_pf, phase))
+    assert np.all((lo < vpn) & (vpn < hi))  # class A but for the neutral
+    assert np.abs(v_pf[nev]).max() > 1.4 * NEV_CAP_V
+    try:
+        free = solve(case, pv_kw=15.0, kva_per_kwp=1.0)
+        assert free.solved
+        assert np.abs(free.v[nev]).max() > 1.2 * NEV_CAP_V
+        result = solve(replace(case, problem=problem), pv_kw=15.0, kva_per_kwp=1.0)
+        assert result.status == SOLVED
+        assert np.sum(free.pv_p_w - result.pv_p_w) > 100.0  # W: curtailed for the cap
+        assert np.abs(result.v[nev]).max() == pytest.approx(NEV_CAP_V, rel=1e-6)
+        vpn = np.abs(pair_voltages(result.v, phase))
+        assert np.all((lo * (1 + 1e-3) < vpn) & (vpn < hi * (1 - 1e-3)))
+        check = verify(case.prepared.ctx, model, problem.bounds, result)
+        assert check.verified, check.reason
+        assert check.max_bound_excess_pu <= TOLERANCE_PU
+    finally:
+        uncontrolled(case, 2.0)  # the circuit's own outputs, for the tests after
 
 
 def test_a_dispatch_altered_by_hand_fails_on_the_voltages(case: Case) -> None:

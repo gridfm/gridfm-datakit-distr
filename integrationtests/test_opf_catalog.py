@@ -19,6 +19,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
+from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.ground import capacitive_zones, conventional_zones
 from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.networks.compile import compile_network
@@ -131,7 +132,8 @@ def test_ieee37_is_covered_and_holds_its_common_mode(
     network_master: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Behind the delta-delta substation the cables' capacitance ties 37 buses to ground: covered,
-    its voltages to ground labels. With the zone's net-current row Ipopt sees its common-mode
+    its voltages to ground labels, its buses bounded phase to phase (no load or winding of the zone
+    sees a voltage to ground). With the zone's net-current row Ipopt sees its common-mode
     error from 1e-9 pu; with the KCL rows alone only from 2.6e-6 pu (rows of series admittances
     up to 7.8e4 pu, scaled down to 100), above the verification's 1e-6."""
     network_master("ieee37")
@@ -145,6 +147,9 @@ def test_ieee37_is_covered_and_holds_its_common_mode(
     s_base = power_base([abs(complex(c.p_w, c.q_var)) for c in customers_of(prepared)])
     source = read_source(prepared.ctx, model)
     problem = OPFProblem(model, source, VMIN_PU, VMAX_PU, s_base_va=s_base)
+    inside = set(zone)
+    assert not inside & {int(p) for p, q in problem.pairs if q == GROUND}
+    assert {model.nodes[int(p)].bus for p, _ in problem.pairs if p in inside} >= {"799", "741"}
     assert ipopt_sees(problem, zone) <= np.sqrt(2.0) * 1e-9
     monkeypatch.setattr(opf_problem, "_zone_rows", lambda a, *_: a)
     plain = OPFProblem(model, source, VMIN_PU, VMAX_PU, s_base_va=s_base)
@@ -155,8 +160,8 @@ def test_ieee37_opf_labels_verify_and_evaluate(
     network_master: Callable[[str], Path], tmp_path: Path
 ) -> None:
     """Every class-A scenario gets a label, class B too unless no dispatch lifts the phase-to-
-    ground voltages of bus 799 (the open-delta regulators' primary, in the zone: physical, not a
-    DER's to move); every label verifies in OpenDSS, voltages to ground within 1e-6 pu, and
+    phase voltages of bus 799 (the open-delta regulators' primary, behind the substation's drop)
+    or those downstream; every label verifies in OpenDSS, voltages to ground within 1e-6 pu, and
     is feasible in the closed-loop evaluation from the stored tables."""
     network_master("ieee37")
     out = tmp_path / "out"

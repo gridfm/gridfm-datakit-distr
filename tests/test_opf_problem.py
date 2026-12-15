@@ -505,6 +505,17 @@ def test_the_derivatives_given_to_ipopt_are_exact(tmp_path: Path, circuit: dict[
     assert_exact_derivatives(problem, par, rng)
 
 
+def test_the_derivatives_with_a_neutral_to_earth_cap_are_exact(case: Case) -> None:
+    """The rows ``|V_n|^2`` of a neutral-to-earth cap, one per neutral node, enter the same
+    exact derivatives."""
+    problem = OPFProblem(case.prepared.model, case.source, VMIN_PU, VMAX_PU, v_nev_max_v=10.0)
+    assert np.count_nonzero(problem.vpn_lo_v == 0) == 3  # the neutrals of src, b1 and b2
+    rng = np.random.default_rng(1)
+    nc = 1 + len(problem.pv_names)
+    par = problem.parameters(1.0, 0.0, None, rng.uniform(0, 1, nc), rng.uniform(0.1, 1, nc))
+    assert_exact_derivatives(problem, par, rng)
+
+
 def assert_exact_derivatives(
     problem: OPFProblem, par: np.ndarray, rng: np.random.Generator
 ) -> None:

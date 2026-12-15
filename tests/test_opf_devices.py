@@ -16,9 +16,11 @@ pytest.importorskip("casadi")
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.ground import capacitive_zones
+from gridfm_datakit_distr.model.pairs import pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf import problem as opf_problem
+from gridfm_datakit_distr.opf import support as opf_support
 from gridfm_datakit_distr.opf.problem import (
     SOLVED,
     OPFProblem,
@@ -29,7 +31,14 @@ from gridfm_datakit_distr.opf.problem import (
 )
 from gridfm_datakit_distr.opf.support import transformer_loading, unsupported_reason
 from gridfm_datakit_distr.opf.verify import TOLERANCE_PU, verify, voltage_gap
-from tests.circuits import DELTA_DELTA, LATERAL, OPF_DEVICES, write_circuit
+from tests.circuits import (
+    DELTA_DELTA,
+    DELTA_DELTA_ASYMMETRIC,
+    DELTA_DELTA_CABLE,
+    LATERAL,
+    OPF_DEVICES,
+    write_circuit,
+)
 
 WIDE = (0.5, 1.5)
 """Voltage limits that never bind here: the solution is the power flow at the dispatch."""
@@ -206,19 +215,6 @@ def test_a_zone_grounded_by_convention_is_bounded_and_verified_phase_to_phase(
     assert check.verified, check.reason
 
 
-CABLE = (
-    "New Line.cab bus1=x.1.2.3 bus2=y.1.2.3 phases=3 r1=0.1 x1=0.08 r0=0.4 x0=0.3 c1=250 c0=150\n"
-    "~ length=0.1 units=km\n"
-)
-DELTA_DELTA_CABLE = {
-    "master.dss": DELTA_DELTA["master.dss"]
-    .replace("New Load.x bus1=x.", CABLE + "New Load.x bus1=y.")
-    .replace("New Generator.pv_x bus1=x.", "New Generator.pv_x bus1=y.")
-}
-"""IEEE 37 in small: behind the delta-delta transformer a 100 m cable feeds the load and the PV
-unit, and its capacitance, not a convention, ties the zone to ground."""
-
-
 def ipopt_sees(problem: OPFProblem, zone: list[int]) -> float:
     """The smallest common-mode shift of ``zone`` (pu) that Ipopt's convergence test sees in the
     KCL rows: its tolerance 1e-9 over the largest change of a row per unit shift, each row
@@ -235,13 +231,14 @@ def ipopt_sees(problem: OPFProblem, zone: list[int]) -> float:
     return 1e-9 / float(seen.max())
 
 
-def test_a_capacitive_zone_is_bounded_and_verified_to_ground(
+def test_a_capacitive_zone_is_bounded_phase_to_phase_and_verified_to_ground(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """In a zone the cable's capacitance ties to ground the voltages to ground are labels: bounded
-    phase to ground and verified as they are. Its net-current row lets Ipopt see a common-mode
-    error of 1e-9 pu; its KCL rows alone, scaled by their series admittances, see none below
-    1e-5 pu, ten times the verification's tolerance."""
+    """In a zone the cable's capacitance ties to ground the voltages to ground are labels,
+    verified as they are; with no ground reference they hang on that weak shunt, so the bounds
+    are on the phase-to-phase voltages, the ones its delta loads see. Its net-current row lets
+    Ipopt see a common-mode error of 1e-9 pu; its KCL rows alone, scaled by their series
+    admittances, see none below 1e-5 pu, ten times the verification's tolerance."""
     case = build(tmp_path / "rows", DELTA_DELTA_CABLE)
     model = case.prepared.model
     zone = sorted(n.idx for n in model.nodes if n.bus in ("x", "y"))
@@ -249,7 +246,8 @@ def test_a_capacitive_zone_is_bounded_and_verified_to_ground(
     assert capacitive_zones(model) == [zone]
     assert case.problem.conventional == []  # no common mode removed in the verification
     at_zone = np.isin(case.problem.pairs[:, 0], zone)
-    assert np.all(case.problem.pairs[at_zone, 1] == GROUND)
+    assert np.isin(case.problem.pairs[at_zone, 1], zone).all()  # phase to phase, in the zone
+    assert at_zone.sum() == 6  # each bus's ring; the delta units' branches are on it
     assert ipopt_sees(case.problem, zone) <= np.sqrt(2.0) * 1e-9  # real and imaginary rows
     result = solve(case, [20e3])
     assert result.status == SOLVED
@@ -259,6 +257,37 @@ def test_a_capacitive_zone_is_bounded_and_verified_to_ground(
     monkeypatch.setattr(opf_problem, "_zone_rows", lambda a, *_: a)
     plain = build(tmp_path / "plain", DELTA_DELTA_CABLE)
     assert ipopt_sees(plain.problem, zone) > 1e-5
+
+
+def test_an_ungrounded_zone_is_feasible_phase_to_phase_where_to_ground_it_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the cable's capacitance on phase a alone, the zone's common mode follows a: its
+    voltage to ground is about 0, b's and c's about √3 times their nominal, outside any bound a
+    dispatch could meet, while the phase-to-phase voltages are at 0.99 pu. Bounded phase to
+    phase, the dispatch solves and verifies in OpenDSS (voltages to ground as they are); bounded
+    phase to ground, as before such zones were read so, the same NLP is infeasible."""
+    case = build(tmp_path / "pp", DELTA_DELTA_ASYMMETRIC)
+    model = case.prepared.model
+    zone = sorted(n.idx for n in model.nodes if n.bus in ("x", "y"))
+    assert capacitive_zones(model) == [zone]
+    ctx = case.prepared.ctx
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    to_ground = np.abs(v[zone]) / np.array([model.nodes[i].nominal_v_ln for i in zone])
+    assert to_ground.min() < 0.01
+    assert to_ground.max() > np.sqrt(3.0) * 0.98 > WIDE[1]
+    at_zone = np.isin(case.problem.pairs[:, 0], zone)
+    pp = np.abs(pair_voltages(v, case.problem.pairs[at_zone])) / case.problem.vpn_hi_v[at_zone]
+    assert np.all(pp * WIDE[1] > 0.98)  # about 1 pu of √3 times the nominal
+    result = solve(case, [20e3])
+    assert result.status == SOLVED
+    check = verify(ctx, model, case.problem.bounds, result)
+    assert check.verified, check.reason
+    assert check.max_dv_pu <= TOLERANCE_PU
+    monkeypatch.setattr(opf_support, "voltage_bound_pairs", lambda m: phase_neutral_pairs(m))
+    to_ground_bounds = build(tmp_path / "pg", DELTA_DELTA_ASYMMETRIC)
+    assert np.all(to_ground_bounds.problem.pairs[:, 1] == GROUND)
+    assert solve(to_ground_bounds, [20e3]).status != SOLVED
 
 
 def test_the_gap_ignores_a_common_mode_shift_only() -> None:

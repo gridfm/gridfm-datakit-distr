@@ -12,10 +12,12 @@ runner's context, which still holds the scenario. Every scenario gets a row (out
 - ``no_pf_label`` for a scenario without a power-flow label (not solved);
 - ``error`` with the exception, if building, solving or verifying raised.
 
-``opf_class``: ``A`` if the uncontrolled power flow keeps every phase-to-neutral voltage within the
-OPF's bounds, every rated transformer within its rating and every conductor of every rated line
+``opf_class``: ``A`` if the uncontrolled power flow keeps every bounded voltage within the OPF's
+bounds, every rated transformer within its rating and every conductor of every rated line
 or switch within its ampacity, ``B`` if not, ``C`` without a power-flow label. The bounds are
-``networks.voltage_limits`` in per unit of each phase node's nominal line-to-neutral voltage.
+``networks.voltage_limits`` in per unit of each pair's nominal voltage
+(:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`), and its ``v_nev_max_v`` on each
+neutral's voltage to earth.
 """
 
 from __future__ import annotations
@@ -136,10 +138,12 @@ class OPFLabeller:
         self.dg_idx = np.array([index[u.generator] for u in self.dg_units], dtype=np.int32)
         limits = config.networks.voltage_limits
         self.limits_pu = (limits.vmin_pu, limits.vmax_pu)
+        self.v_nev_max_v = limits.resolved_v_nev_max_v()
+        """The cap (V) on each neutral's voltage to earth; None: none."""
         self.source = None if self.reason is not None else read_source(runner.ctx, model)
         self.s_base_va = power_base([abs(complex(c.p_w, c.q_var)) for c in runner.customers])
         """Power base of the NLP's scaling, from the customers' nominal loads."""
-        self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va)
+        self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va, self.v_nev_max_v)
         """The OPF's bounds on the variant: each scenario's class, the check of a fixed one."""
         self._problems: BoundedCache[str, OPFProblem] = BoundedCache(MAX_CACHED_PROBLEMS)
         self._live_source: Source | None = None
@@ -283,7 +287,8 @@ class OPFLabeller:
         """Counts of the voltage bounds and of the ratings of transformers, lines and switches
         in ``bounds`` active at the voltages ``v`` of the state ``model``."""
         vpn = np.abs(pair_voltages(v, bounds.pairs))
-        low = int(np.sum(vpn <= bounds.vpn_lo_v * (1 + ACTIVE_REL)))
+        # a lower bound of 0 (a capped neutral) is none, as in the NLP
+        low = int(np.sum((bounds.vpn_lo_v > 0) & (vpn <= bounds.vpn_lo_v * (1 + ACTIVE_REL))))
         high = int(np.sum(vpn >= bounds.vpn_hi_v * (1 - ACTIVE_REL)))
         names, lines = set(bounds.transformer_names), set(bounds.line_names)
         at_rating = sum(
@@ -324,7 +329,8 @@ class OPFLabeller:
     def _new_problem(self, state_id: str) -> OPFProblem:
         assert self.source is not None
         model = self.runner.state_model(state_id)
-        problem = OPFProblem(model, self.source, *self.limits_pu, self.time_limit_s, self.s_base_va)
+        problem = OPFProblem(model, self.source, *self.limits_pu, self.time_limit_s, self.s_base_va,
+                             self.v_nev_max_v)  # fmt: skip
         runner = self.runner
         loads = runner.load_elements
         pv = tuple(u.generator for u in (runner.pv.units if runner.pv is not None else ()))

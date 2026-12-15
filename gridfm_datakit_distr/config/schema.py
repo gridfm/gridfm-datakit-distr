@@ -118,14 +118,62 @@ class _Config(BaseModel):
 # ------------------------------------------------------------------------------------ networks
 
 
+NEV_PRESETS_V: dict[str, float] = {
+    "iec_touch_dry": 50.0,
+    "iec_touch_wet": 25.0,
+    "ieee1695_stray": 10.0,
+}
+"""Neutral-to-earth caps by name (V): the conventional touch-voltage limits of IEC 60364-4-41
+in dry and in wet conditions, and the stray-voltage screening level of IEEE Std 1695-2016."""
+
+
+def _v_nev(value: object) -> str | float | None:
+    if value is None or (isinstance(value, str) and value in NEV_PRESETS_V):
+        return value
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return float(value)
+    raise ValueError(f"must be null, a number > 0 (V) or one of {sorted(NEV_PRESETS_V)}, "
+                     f"got {value!r}")  # fmt: skip
+
+
+NevCap = Annotated[
+    Literal["iec_touch_dry", "iec_touch_wet", "ieee1695_stray"] | float | None,
+    DocType("null, a number > 0 (V), `iec_touch_dry`, `iec_touch_wet` or `ieee1695_stray`"),
+    PlainValidator(_v_nev),
+]
+
+
+def resolve_v_nev_max_v(value: str | float | None) -> float | None:
+    """A ``v_nev_max_v`` as written (a config's or a manifest's) in volts, None for no cap."""
+    return NEV_PRESETS_V[value] if isinstance(value, str) else value
+
+
 class VoltageLimits(_Config):
     """Voltage limits, per unit of each bus's nominal line-to-neutral voltage
     (`variants/nodes.kv_nominal_ln`). They bound the OPF, count the violations in `stats` and
     set `export-posseq`'s limits; the power-flow labels do not depend on them. Defaults: UK ESQCR
-    (230 V +10 %/-6 %); ANSI C84.1 Range A is 0.95 to 1.05."""
+    (230 V +10 %/-6 %); ANSI C84.1 Range A is 0.95 to 1.05. A phase-to-phase pair is bounded
+    at the same per-unit limits of its nominal voltage ([OPF labels](opf.md))."""
 
     vmin_pu: float = Field(default=0.94, gt=0, description="Lower limit; below `vmax_pu`.")
     vmax_pu: float = Field(default=1.10, gt=0, description="Upper limit.")
+    v_nev_max_v: NevCap = Field(
+        default=None,
+        description="Cap (V) on the voltage to earth of every explicit neutral node (but ideal "
+        "grounds and `ground_by_convention` nodes) in the OPF, its verification and its "
+        "evaluation; null: none, as in OpenDSS and "
+        "PowerModelsDistribution. Presets: `iec_touch_dry` 50 V, `iec_touch_wet` 25 V "
+        "(IEC 60364-4-41 touch voltage), `ieee1695_stray` 10 V (IEEE Std 1695-2016).",
+    )
+
+    def resolved_v_nev_max_v(self) -> float | None:
+        """:attr:`v_nev_max_v` in volts (a preset's value), None without a cap."""
+        return resolve_v_nev_max_v(self.v_nev_max_v)
 
     @model_validator(mode="after")
     def _ordered(self) -> VoltageLimits:

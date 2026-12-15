@@ -18,8 +18,10 @@ Per network, over the converged scenarios:
 - ``transformer_loading``: the largest coil over its share of the rating,
   ``n |V_coil| |I_coil| / rating`` (the OPF's bound,
   :func:`~gridfm_datakit_distr.opf.support.transformer_loading`);
-- violation counts per scenario: a phase node outside ``networks.voltage_limits``, a line or
-  transformer above 1, a neutral conductor above its line's ampacity.
+- violation counts per scenario: a pair the OPF bounds outside ``networks.voltage_limits`` of its
+  nominal voltage (``model.pairs.voltage_bound_pairs``: also phase to phase in a zone without a
+  ground reference and across a delta or phase-to-phase unit), a line or transformer above 1, a
+  neutral conductor above its line's ampacity.
 
 Distributions are fixed-bin histograms (quantiles to within one bin; exact count, minimum, maximum
 and mean), so a dataset of any size is read in one pass with bounded memory. ``stats.json`` stores
@@ -47,7 +49,12 @@ from gridfm_datakit_distr.io.writer import parse_part_key, part_key
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import ExtractionPlan
-from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
+from gridfm_datakit_distr.model.pairs import (
+    pair_nominal_v,
+    pair_voltages,
+    phase_neutral_pairs,
+    voltage_bound_pairs,
+)
 from gridfm_datakit_distr.model.units import ALPHA, PHASE_LABELS
 from gridfm_datakit_distr.opf.support import coils, rated_transformers
 from gridfm_datakit_distr.stats.compute import OPFSummary
@@ -190,6 +197,11 @@ class _Variant:
     states: StatePlanCache
     rows: _Rows | None = None
     """Row layout of the extraction plan, the same at every state (set at the first)."""
+    bound: tuple[NDArray[np.int64], NDArray[np.float64]] | None = None
+    """The pairs the voltage violations are read on (:func:`voltage_bound_pairs`) and their
+    nominal voltages, set at the first state read: its Yprims tell which zones have no ground
+    reference. Taps and capacitor steps leave the zones as they are, unless a switched grounded
+    capacitor is all that ties one to ground."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,19 +349,23 @@ def _add_chunk(
     n_scen = sids.size
     vm = np.abs(pair_voltages(v, m.pairs)) / m.pair_nominal
     s.scenarios += n_scen
-    out_of_band = np.zeros(n_scen, dtype=bool)
     for c, cols in m.phase.items():
         if cols.size:
             s.histogram(f"vm_{c}").add(vm[:, cols])
-            out_of_band |= ((vm[:, cols] < vmin) | (vm[:, cols] > vmax)).any(axis=1)
-    s.violations["voltage"] += int(out_of_band.sum())
+    states = np.array([str(state_of[int(sid)]) for sid in sids])
+    if m.bound is None:
+        # shortcut: one state's zones; per state if a switched capacitor alone grounds a zone
+        model, _ = m.states.at_state(str(states[0]))
+        pairs = voltage_bound_pairs(model)
+        m.bound = (pairs, pair_nominal_v(model, pairs))
+    bound = np.abs(pair_voltages(v, m.bound[0])) / m.bound[1]
+    s.violations["voltage"] += int(((bound < vmin) | (bound > vmax)).any(axis=1).sum())
     if m.neutral.size:
         s.histogram("neutral_v").add(np.abs(v[:, m.neutral]) / m.nominal_v[m.neutral])
     if m.abc.size:
         s.histogram("vuf").add(vuf(v[:, m.abc]))  # NaN (no positive sequence) not counted
     thermal = np.zeros(n_scen, dtype=bool)
     rated = False
-    states = np.array([str(state_of[int(sid)]) for sid in sids])
     for state in np.unique(states).tolist():
         mine = np.flatnonzero(states == state)
         plan, layout = _plan(m, state)

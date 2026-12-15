@@ -125,12 +125,14 @@ it is normalised ([Networks](networks.md)).
 Voltage limits, per unit of each bus's nominal line-to-neutral voltage
 (`variants/nodes.kv_nominal_ln`). They bound the OPF, count the violations in `stats` and
 set `export-posseq`'s limits; the power-flow labels do not depend on them. Defaults: UK ESQCR
-(230 V +10 %/-6 %); ANSI C84.1 Range A is 0.95 to 1.05.
+(230 V +10 %/-6 %); ANSI C84.1 Range A is 0.95 to 1.05. A phase-to-phase pair is bounded
+at the same per-unit limits of its nominal voltage ([OPF labels](opf.md)).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `networks.voltage_limits.vmin_pu` | number > 0 | `0.94` | Lower limit; below `vmax_pu`. |
 | `networks.voltage_limits.vmax_pu` | number > 0 | `1.1` | Upper limit. |
+| `networks.voltage_limits.v_nev_max_v` | null, a number > 0 (V), `iec_touch_dry`, `iec_touch_wet` or `ieee1695_stray` | null | Cap (V) on the voltage to earth of every explicit neutral node (but ideal grounds and `ground_by_convention` nodes) in the OPF, its verification and its evaluation; null: none, as in OpenDSS and PowerModelsDistribution. Presets: `iec_touch_dry` 50 V, `iec_touch_wet` 25 V (IEC 60364-4-41 touch voltage), `ieee1695_stray` 10 V (IEEE Std 1695-2016). |
 
 ### `networks.custom[]`
 

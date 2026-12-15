@@ -34,8 +34,8 @@ from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones
 from gridfm_datakit_distr.model.pairs import (
     pair_nominal_v,
     pair_voltages,
-    phase_neutral_pairs,
     unit_branches,
+    voltage_bound_pairs,
 )
 from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.model.units import BESS_PREFIX, DG_PREFIX, PV_PREFIX, WIND_PREFIX
@@ -139,13 +139,29 @@ def _reason(model: ElectricalModel, element: Element, placed: set[str] | None) -
 
 
 def vpn_bounds(
-    model: ElectricalModel, vmin_pu: float, vmax_pu: float
+    model: ElectricalModel, vmin_pu: float, vmax_pu: float, v_nev_max_v: float | None = None
 ) -> tuple[NDArray[np.int64], FloatArray, FloatArray]:
-    """:func:`phase_neutral_pairs` and the bounds (V) of their voltage magnitudes: ``vmin_pu``
-    and ``vmax_pu`` times the pair's nominal voltage (:func:`pair_nominal_v`)."""
-    pairs = phase_neutral_pairs(model)
+    """:func:`~gridfm_datakit_distr.model.pairs.voltage_bound_pairs` and the bounds (V) of their
+    voltage magnitudes: ``vmin_pu`` and ``vmax_pu`` times the pair's nominal voltage
+    (:func:`pair_nominal_v`). With ``v_nev_max_v`` (V), then each :func:`nev_nodes` node to
+    :data:`GROUND`, bounded by 0 and ``v_nev_max_v``: its neutral-to-earth voltage."""
+    pairs = voltage_bound_pairs(model)
     nominal = pair_nominal_v(model, pairs)
-    return pairs, vmin_pu * nominal, vmax_pu * nominal
+    lo, hi = vmin_pu * nominal, vmax_pu * nominal
+    if v_nev_max_v is None:
+        return pairs, lo, hi
+    nev = nev_nodes(model)
+    pairs = np.r_[pairs, np.c_[nev, np.full(nev.size, GROUND)]].astype(np.int64)
+    return pairs, np.r_[lo, np.zeros(nev.size)], np.r_[hi, np.full(nev.size, v_nev_max_v)]
+
+
+def nev_nodes(model: ElectricalModel) -> NDArray[np.int64]:
+    """The neutral nodes whose voltage to earth a neutral-to-earth cap bounds: every neutral
+    but an ideal ground (:func:`ideal_grounds`, at 0 V) and a node of a zone whose voltage to
+    ground is a numerical convention (:func:`conventional_zones`)."""
+    skip = {i for z in conventional_zones(model) for i in z} | set(ideal_grounds(model).tolist())
+    nodes = [n.idx for n in model.nodes if n.conductor == "n" and n.idx not in skip]
+    return np.array(nodes, dtype=np.int64)
 
 
 def voltage_excess(
@@ -302,9 +318,10 @@ class OPFBounds:
     dg_names: tuple[str, ...]
     """Dispatchable generators by name, the controls after the PV and wind units."""
     pairs: NDArray[np.int64]
-    """Phase and neutral node (or second phase) of every bounded voltage (:func:`vpn_bounds`)."""
+    """Phase and neutral node (or second phase) of every bounded voltage, then, with a
+    neutral-to-earth cap, each capped neutral and :data:`GROUND` (:func:`vpn_bounds`)."""
     vpn_lo_v: FloatArray
-    """Lower bound of each pair's voltage magnitude (V)."""
+    """Lower bound of each pair's voltage magnitude (V); 0 on a capped neutral."""
     vpn_hi_v: FloatArray
     """Upper bound of each pair's voltage magnitude (V)."""
     conventional: list[NDArray[np.int64]]
@@ -332,12 +349,17 @@ class OPFBounds:
 
 
 def build_bounds(
-    model: ElectricalModel, vmin_pu: float, vmax_pu: float, s_base_va: float
+    model: ElectricalModel,
+    vmin_pu: float,
+    vmax_pu: float,
+    s_base_va: float,
+    v_nev_max_v: float | None = None,
 ) -> OPFBounds:
-    """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu``
-    (:func:`vpn_bounds`) and power base ``s_base_va`` (VA)."""
+    """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu`` and the
+    neutral-to-earth cap ``v_nev_max_v`` (V; None: none) (:func:`vpn_bounds`), and power base
+    ``s_base_va`` (VA)."""
     pvs, winds, _, dgs = generator_units(model)
-    pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu)
+    pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu, v_nev_max_v)
     return OPFBounds(
         pv_names=tuple(e.name for e in pvs),
         wind_names=tuple(e.name for e in winds),

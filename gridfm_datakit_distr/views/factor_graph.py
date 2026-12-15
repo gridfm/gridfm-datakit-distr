@@ -60,6 +60,7 @@ import pyarrow.parquet as pq
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
 from gridfm_datakit_distr.evaluation.metrics import PFScenarioEvaluation, evaluate_pf_scenario
 from gridfm_datakit_distr.evaluation.opf import (
     OPFDispatch,
@@ -80,6 +81,7 @@ from gridfm_datakit_distr.io.reader import (
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
+from gridfm_datakit_distr.model.pairs import voltage_bound_pairs
 from gridfm_datakit_distr.model.source import scenario_e, vsource_of
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
@@ -121,9 +123,10 @@ CONDUCTOR_FEATURES = (
 )  # fmt: skip
 """Columns of :func:`node_features` ``["conductor"]``: ``nominal_ratio`` is
 ``kv_nominal_ln / kv_base_ln``; ``vmin_pu``, ``vmax_pu`` the voltage limits of a phase node to its
-neutral in per unit of its base (0 on a neutral and on a ``ground_by_convention`` node:
-:attr:`Conductors.v_limit_mask`); ``e_s`` the scenario's ideal source voltage and ``y_s`` the
-diagonal of the source admittance (0 off the source)."""
+neutral or to ground in per unit of its base (0 on a neutral and on a phase node bounded phase to
+phase instead, in a zone without a ground reference: :attr:`Conductors.v_limit_mask`); ``e_s`` the
+scenario's ideal source voltage and ``y_s`` the diagonal of the source admittance (0 off the
+source)."""
 PD_ELEMENT_FEATURES = (
     *(f"is_{c}" for c in PD_ELEMENT_CLASSES),
     "n_terminals", "n_conductors", "is_tap_dependent", "has_rating_a", "rating_a_pu",
@@ -179,24 +182,21 @@ class Conductors:
     ground_by_convention: NDArray[np.bool_]
     """The node's voltage to ground is not a label (outputs.md §4): only differences inside its
     zone are."""
+    v_limit_mask: NDArray[np.bool_]
+    """The nodes :attr:`vmin_pu`, :attr:`vmax_pu` bound: phase nodes bounded to their neutral or
+    to ground (:attr:`FactorGraphStatic.bounded_pairs`). Off on a neutral and on a phase node of
+    a bus without neutral in a zone without a ground reference (every
+    :attr:`ground_by_convention` node, and IEEE 37's feeder behind its delta-delta substation):
+    its bus's phase-to-phase pairs are bounded instead."""
     vmin_pu: FloatArray
     vmax_pu: FloatArray
-    """``networks.voltage_limits`` of a phase node to its neutral, per unit of its base
-    (``limit · kv_nominal_ln / kv_base_ln``); 0 off :attr:`v_limit_mask` (a neutral, or a node
-    whose voltage to ground is a convention: its zone's limits are on
-    :attr:`FactorGraphStatic.bounded_pairs`)."""
+    """``networks.voltage_limits`` of a phase node to its neutral or to ground, per unit of its
+    base (``limit · kv_nominal_ln / kv_base_ln``); 0 off :attr:`v_limit_mask`."""
 
     @property
     def v_label_mask(self) -> NDArray[np.bool_]:
         """The nodes whose voltage to ground is a label: not :attr:`ground_by_convention`."""
         return ~self.ground_by_convention
-
-    @property
-    def v_limit_mask(self) -> NDArray[np.bool_]:
-        """The nodes :attr:`vmin_pu`, :attr:`vmax_pu` bound: phase nodes (every conductor but
-        ``n``) not :attr:`ground_by_convention`."""
-        phase = self.conductor != CONDUCTOR_CLASSES.index("n")
-        return np.asarray(phase & ~self.ground_by_convention, dtype=bool)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -285,10 +285,13 @@ class FactorGraphStatic:
     bounded_pairs: IntArray
     """``(K, 2)``: the pairs whose voltage the OPF and the metrics bound
     (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`): phase to neutral, to ground, or phase
-    to phase in a ``ground_by_convention`` zone."""
+    to phase in a zone without a ground reference; then the phase-to-phase branches of delta and
+    phase-to-phase units; then, with a neutral-to-earth cap
+    (``networks.voltage_limits.v_nev_max_v``), each capped neutral to ground."""
     pair_vmin_pu: FloatArray
     pair_vmax_pu: FloatArray
-    """Their bounds on ``|v_p - v_q|``, per unit of the base of their first node."""
+    """Their bounds on ``|v_p - v_q|``, per unit of the base of their first node (a capped
+    neutral's: 0 and the cap)."""
 
     @property
     def n_nodes(self) -> int:
@@ -581,7 +584,11 @@ def _one_hot(index: IntArray, n: int) -> FloatArray:
 
 
 def _conductors(
-    model: ElectricalModel, convention: NDArray[np.bool_], vmin_pu: float, vmax_pu: float
+    model: ElectricalModel,
+    convention: NDArray[np.bool_],
+    bounded: NDArray[np.bool_],
+    vmin_pu: float,
+    vmax_pu: float,
 ) -> Conductors:
     buses: dict[str, int] = {}
     bus_idx = np.array([buses.setdefault(n.bus, len(buses)) for n in model.nodes], dtype=np.int64)
@@ -591,7 +598,6 @@ def _conductors(
     conductor = np.array([CONDUCTOR_CLASSES.index(n.conductor) for n in model.nodes], np.int64)
     kv = np.array([n.kv_base_ln for n in model.nodes], dtype=np.float64)
     ratio = np.array([n.nominal_v_ln / n.base_v_ln for n in model.nodes], dtype=np.float64)
-    bounded = (conductor != CONDUCTOR_CLASSES.index("n")) & ~convention
     return Conductors(
         bus_idx=bus_idx,
         bus_names=tuple(buses),
@@ -601,6 +607,7 @@ def _conductors(
         is_source=np.array([n.is_source for n in model.nodes], dtype=bool),
         is_grounded=np.array([n.is_grounded for n in model.nodes], dtype=bool),
         ground_by_convention=convention,
+        v_limit_mask=bounded,
         vmin_pu=np.where(bounded, vmin_pu * ratio, 0.0),
         vmax_pu=np.where(bounded, vmax_pu * ratio, 0.0),
     )
@@ -869,6 +876,9 @@ class FactorGraphDataset:
         settings = PosSeqSettings.from_manifest(reader.manifest.config)
         self.vmin_pu, self.vmax_pu = settings.vmin_pu, settings.vmax_pu
         """``networks.voltage_limits``, per unit of each bus's nominal voltage."""
+        limits = reader.manifest.config.get("networks", {}).get("voltage_limits", {})
+        self.v_nev_max_v = resolve_v_nev_max_v(limits.get("v_nev_max_v"))
+        """``networks.voltage_limits.v_nev_max_v`` (V), None without a cap."""
         self._s_base = s_base_va if s_base_va is not None else settings.s_base_va
         catalog = pq.read_table(root / "catalog" / "networks.parquet",
                                 columns=["network_id", "s_base_va"]).to_pydict()  # fmt: skip
@@ -954,7 +964,11 @@ class FactorGraphDataset:
             (variant_id, state_id), lambda: self._build(variant_id, state_id)
         )
 
-    def _variant_arrays(self, variant_id: str) -> _VariantArrays:
+    def _variant_arrays(self, variant_id: str, state_id: str) -> _VariantArrays:
+        """The variant's conductors and devices; the conductors' limits from its bounded pairs
+        at ``state_id``, the first state read (its Yprims tell which zones have no ground
+        reference; taps and capacitor steps leave the zones as they are, unless a switched
+        grounded capacitor is all that ties one to ground)."""
         variant = self.reader.variant(variant_id)
         convention = pq.read_table(
             self.root / NODES / f"part-{variant.part_key}.parquet",
@@ -967,21 +981,30 @@ class FactorGraphDataset:
         row = pq.read_table(self.root / VARIANTS / f"part-{variant.part_key}.parquet",
                             columns=["variant_id", "perturbation"]).to_pydict()  # fmt: skip
         perturbation = dict(zip(row["variant_id"], row["perturbation"], strict=True))[variant_id]
+        model = self.reader.model_at(variant_id, state_id)
+        pairs = voltage_bound_pairs(model)
+        conductor = np.array([n.conductor for n in model.nodes])
+        q = pairs[:, 1]
+        to_reference = pairs[(q == GROUND) | (conductor[np.maximum(q, 0)] == "n"), 0]
+        bounded = np.zeros(model.n_nodes, dtype=bool)
+        bounded[to_reference] = True
         return _VariantArrays(
             variant=variant,
-            conductors=_conductors(variant.model, gbc, self.vmin_pu, self.vmax_pu),
+            conductors=_conductors(variant.model, gbc, bounded, self.vmin_pu, self.vmax_pu),
             devices=_devices(variant, placed_units(perturbation)),
         )
 
     def _build(self, variant_id: str, state_id: str) -> FactorGraphStatic:
-        arrays = self._variants.get_or_set(variant_id, lambda: self._variant_arrays(variant_id))
+        arrays = self._variants.get_or_set(
+            variant_id, lambda: self._variant_arrays(variant_id, state_id)
+        )
         variant = arrays.variant
         network_id, _ = split_variant_id(variant_id)
         s_base = self.s_base_va(network_id)
         model = self.reader.model_at(variant_id, state_id)
         base = variant.base_v
         pd = _pd_elements(model, base, s_base)
-        pairs, lo, hi = vpn_bounds(model, self.vmin_pu, self.vmax_pu)
+        pairs, lo, hi = vpn_bounds(model, self.vmin_pu, self.vmax_pu, self.v_nev_max_v)
         b_s = base[variant.source_nodes]
         return FactorGraphStatic(
             network_id=network_id,

@@ -1,6 +1,7 @@
 """Node pairs whose voltage differences the labels, bounds and checks read: the branches a unit
 draws its power through, each phase to its neutral (or phase to phase where the voltage to ground
-is a numerical convention), and their nominal voltages."""
+is a numerical convention), the pairs the OPF bounds (phase to phase also where nothing grounds a
+zone, and across every delta or phase-to-phase unit), and their nominal voltages."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
-from gridfm_datakit_distr.model.ground import conventional_zones
+from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_fed
 from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
 
 
@@ -98,6 +99,47 @@ def phase_neutral_pairs(
             pairs += ring if len(phases) > 2 else ring[:1] if len(phases) == 2 else []
         else:
             pairs += [(idx, nodes.get("n", GROUND)) for idx in phases]
+    return np.array(pairs, dtype=np.int64).reshape(-1, 2)
+
+
+def ungrounded_nodes(model: ElectricalModel) -> set[int]:
+    """The nodes of every fed zone without a ground reference (:func:`floating_zones` with a
+    transformer winding in it, :func:`is_fed`): conventional and capacitive zones alike.
+    ``ValueError`` if an enabled power-delivery element has no Yprim (the grounding a
+    regulator's winding gives is known only at a network state)."""
+    missing = [e.name for e in model.elements if e.enabled and e.is_pd and e.yprim is None]
+    if missing:
+        raise ValueError(
+            f"{model.variant_id}: no Yprim for {', '.join(missing[:3])}: the zones without a "
+            "ground reference need the model at a network state"
+        )
+    return {i for z in floating_zones(model) if is_fed(model, z) for i in z}
+
+
+def voltage_bound_pairs(
+    model: ElectricalModel, ungrounded: Collection[int] | None = None
+) -> NDArray[np.int64]:
+    """``(m, 2)``: the pairs whose voltage magnitude the OPF bounds, verifies and evaluates.
+    :func:`phase_neutral_pairs` with every zone without a ground reference read as
+    :func:`conventional_zones` are (the node indices ``ungrounded``, else
+    :func:`ungrounded_nodes`): at a bus without neutral there, the bus's phase-to-phase pairs,
+    the voltages its delta loads see; to ground they hang on a weak shunt, or on none. Then every
+    phase-to-phase branch of an enabled load or generator (:func:`unit_branches`: delta, open
+    delta, a two-phase or split-phase ``s1``-``s2`` unit) not among them, as an unordered pair,
+    first phase first in :data:`PHASE_LABELS` order."""
+    if ungrounded is None:
+        ungrounded = ungrounded_nodes(model)
+    pairs = [(int(p), int(q)) for p, q in phase_neutral_pairs(model, ungrounded)]
+    seen = {frozenset(pair) for pair in pairs}
+    rank = {label: k for k, label in enumerate(PHASE_LABELS)}
+    for e in model.elements:
+        if not (e.enabled and e.element_class in ("load", "generator")):
+            continue
+        for p, q in unit_branches(model, e) or []:
+            ends = (model.nodes[p].conductor, model.nodes[q].conductor) if q != GROUND else ()
+            if len(ends) == 2 and all(c in rank for c in ends) and frozenset((p, q)) not in seen:
+                seen.add(frozenset((p, q)))
+                pairs.append((p, q) if rank[ends[0]] < rank[ends[1]] else (q, p))
     return np.array(pairs, dtype=np.int64).reshape(-1, 2)
 
 

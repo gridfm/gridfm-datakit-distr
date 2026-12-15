@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -851,3 +852,80 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
     assert sizes
     assert max(sizes) == 1
     same_dataset(tmp_path / "a", tmp_path / "b")
+
+
+NEV_CAP_V = 5.0
+"""A neutral-to-earth cap the uncontrolled 15 kWp units cross on one scenario (7.2 V), every
+phase voltage within its bounds there."""
+
+
+def test_a_neutral_to_earth_cap_is_labelled_evaluated_and_exported(tmp_path: Path) -> None:
+    """``networks.voltage_limits.v_nev_max_v``: a scenario whose power flow keeps every phase
+    within its bounds but lifts a neutral above the cap is class B by its neutral alone; the OPF
+    curtails until the neutral sits at the cap, an active upper bound, and the label verifies.
+    The evaluation reads the cap from the manifest: the uncontrolled dispatch violates it by the
+    neutral's excess, which uncapped it would not. The factor graph adds each capped neutral as a
+    bounded pair to ground, from 0 to the cap; uncapped there is none."""
+    from gridfm_datakit_distr.evaluation import OPFDispatch, OPFScenarioSpec, evaluate_opf_scenario
+    from gridfm_datakit_distr.io.reader import DatasetReader
+    from gridfm_datakit_distr.model.electrical import GROUND
+    from gridfm_datakit_distr.opf.support import TOLERANCE_PU, nev_nodes
+    from gridfm_datakit_distr.views import factor_graph as fg
+    from gridfm_datakit_distr.views.factor_graph import BOUNDED_PAIR, FactorGraphDataset
+
+    def run(name: str, cap: float | None) -> Path:
+        limits = {"vmin_pu": 0.94, "vmax_pu": 1.10, "v_nev_max_v": cap}
+        changes = {"networks.include": ["t/lv"], "pv.kwp": 15.0, "networks.voltage_limits": limits}
+        generate(config(**changes), tmp_path / name, catalog=catalog(tmp_path), root=tmp_path)
+        return tmp_path / name
+
+    free, capped = run("free", None), run("capped", NEV_CAP_V)
+    before = {r["scenario_id"]: r for r in read(free, "opf/opf_meta").to_pylist()}
+    after = {r["scenario_id"]: r for r in read(capped, "opf/opf_meta").to_pylist()}
+    moved = [s for s in after if (before[s]["opf_class"], after[s]["opf_class"]) == ("A", "B")]
+    assert len(moved) == 1
+    (sid,) = moved
+    assert {s for s in after if after[s]["opf_class"] == "B"} == {sid}
+    r = after[sid]
+    assert r["opf_status"] == SOLVED
+    assert r["verified"]
+    assert r["verify_max_bound_excess_pu"] <= TOLERANCE_PU
+    assert (before[sid]["n_vmax_active"], r["n_vmax_active"]) == (0, 1)
+    assert r["n_vmin_active"] == before[sid]["n_vmin_active"]  # a capped neutral has no lower bound
+    assert all(after[s]["verified"] for s in after if after[s]["opf_status"] in LABEL_STATUSES)
+    reader = DatasetReader(capped)
+    sc = next(iter(reader.scenarios([sid])))
+    model = reader.state_model(sc)
+    nev = nev_nodes(model)
+    assert sc.v is not None
+    assert np.abs(sc.v[nev]).max() > 1.4 * NEV_CAP_V
+    nodes = read(capped, "opf/opf_node_results").to_pylist()
+    v = {n["node_idx"]: complex(n["v_re"], n["v_im"]) for n in nodes if n["scenario_id"] == sid}
+    assert max(abs(v[int(i)]) for i in nev) == pytest.approx(NEV_CAP_V, rel=1e-6)
+    spec = OPFScenarioSpec.from_dataset(reader, [sid])[sid]
+    assert spec.v_nev_max_v == NEV_CAP_V
+    assert evaluate_opf_scenario(sc, spec, spec.label_dispatch, model_at_state=model).feasible
+    n_pv = len(spec.pv_names)
+    uncontrolled = OPFDispatch(spec.pv_p_avail_w, np.zeros(n_pv))
+    e = evaluate_opf_scenario(sc, spec, uncontrolled, model_at_state=model)
+    nominal = model.nodes[int(nev[0])].nominal_v_ln
+    excess = (np.abs(sc.v[nev]).max() - NEV_CAP_V) / nominal
+    assert not e.feasible
+    assert e.voltage_excess_pu == pytest.approx(excess, rel=1e-3)  # the stored scenario's v
+    uncapped = replace(spec, v_nev_max_v=None)
+    assert evaluate_opf_scenario(sc, uncapped, uncontrolled, model_at_state=model).feasible
+    for root, cap in ((free, None), (capped, NEV_CAP_V)):
+        ds = FactorGraphDataset(root, task="opf")
+        assert ds.v_nev_max_v == cap
+        g = ds[0]
+        st = g.static
+        index, attr = fg.edges(g)[BOUNDED_PAIR]
+        on_neutral = st.conductors.conductor[index[0]] == fg.CONDUCTOR_CLASSES.index("n")
+        if cap is None:
+            assert not on_neutral.any()
+            continue
+        assert np.array_equal(np.sort(index[0, on_neutral]), np.sort(nev))
+        assert np.array_equal(index[0, on_neutral], index[1, on_neutral])  # to ground
+        assert (st.bounded_pairs[on_neutral, 1] == GROUND).all()
+        np.testing.assert_array_equal(attr[on_neutral, :2], [[1.0, 0.0]] * on_neutral.sum())
+        np.testing.assert_allclose(attr[on_neutral, 2], cap / st.base_v[index[0, on_neutral]])

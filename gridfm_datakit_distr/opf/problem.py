@@ -38,7 +38,15 @@ set-point: a load of minus its power. Constraints:
   Claeys and Deconinck, PSCC 2022); ``p_max`` is the scenario's available capacity ``a · P^max``
   (0: out of service, fixed at zero as a PV unit at night);
 - ``v_min <= |V_p - V_n| <= v_max`` at every phase node of every bus (``|V_p|`` where the bus
-  has no neutral node), per unit of the node's nominal voltage;
+  has no neutral node; in a zone without a ground reference, the bus's phase-to-phase voltages
+  instead), and on every phase-to-phase branch of a load or DER unit (delta, open delta,
+  split-phase), per unit of the pair's nominal voltage
+  (:func:`~gridfm_datakit_distr.model.pairs.voltage_bound_pairs`);
+- with a neutral-to-earth cap ``v_nev`` (V), ``|V_n| <= v_nev`` at every explicit neutral node
+  but an ideal ground and a node grounded by convention
+  (:func:`~gridfm_datakit_distr.opf.support.nev_nodes`): its row's lower bound is minus
+  infinity, not 0, so that the constraint is inactive at ``V_n = 0``, where its gradient
+  vanishes;
 - ``n |V_coil| |I_coil| <= rating`` on every coil of a transformer with a rating, ``n`` the
   phases of a winding (:func:`~gridfm_datakit_distr.opf.support.coils`): ``|S|`` into a winding
   is only a lower bound of the loading, phases cancel;
@@ -179,17 +187,19 @@ class OPFProblem:
         vmax_pu: float,
         time_limit_s: float = 300.0,
         s_base_va: float = S_BASE_VA,
+        v_nev_max_v: float | None = None,
     ) -> None:
         """``vmin_pu``, ``vmax_pu``: bounds of the phase-to-neutral voltage magnitudes, per unit
         of each phase node's nominal line-to-neutral voltage, and of the phase-to-phase ones in a
-        zone whose voltage to ground is a numerical convention
+        zone without a ground reference and across a delta or phase-to-phase unit
         (:func:`~gridfm_datakit_distr.opf.support.vpn_bounds`);
         ``time_limit_s``: wall-clock limit of one solve (s); ``s_base_va``: power base of the NLP's
-        scaling (:func:`power_base`), with no effect on the problem itself."""
+        scaling (:func:`power_base`), with no effect on the problem itself; ``v_nev_max_v``: the
+        cap (V) on each neutral's voltage to earth, None for none."""
         reason = unsupported_reason(model)
         if reason is not None:
             raise ValueError(f"{model.variant_id} is outside the OPF's scope: {reason}")
-        self.bounds = build_bounds(model, vmin_pu, vmax_pu, s_base_va)
+        self.bounds = build_bounds(model, vmin_pu, vmax_pu, s_base_va, v_nev_max_v)
         """The bounds the verification of a dispatch and the labels read."""
         pv_share = self._set_devices(model)
         self._set_switches(model)
@@ -200,7 +210,9 @@ class OPFProblem:
         a_kcl, b_kcl = self._kcl(model, scaled, cl, cg)
         self._solver = self._nlp(x, par, f, h, a_kcl, b_kcl, rated_lines(model), time_limit_s)
         base_p = vb[self.pairs[:, 0]]
-        self._vpn2 = ((self.vpn_lo_v / base_p) ** 2, (self.vpn_hi_v / base_p) ** 2)
+        # a lower bound of 0 (a capped neutral) is none: active at V = 0, where the gradient is 0
+        lo = np.where(self.vpn_lo_v > 0, (self.vpn_lo_v / base_p) ** 2, -np.inf)
+        self._vpn2 = (lo, (self.vpn_hi_v / base_p) ** 2)
 
     @property
     def pv_names(self) -> tuple[str, ...]:
@@ -382,7 +394,7 @@ class OPFProblem:
             p_l, q_l,  # load branch P, Q
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
             ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
-            dvr**2 + dvi**2,  # |V_p - V_n|^2
+            dvr**2 + dvi**2,  # |V_p - V_n|^2, then a capped neutral's |V_n|^2
             gp[: self._n_inv] ** 2 + gq[: self._n_inv] ** 2,  # inverter ratings (DG: none)
             *phases,  # (n |V_coil| |I_coil| / rating)^2
         )  # fmt: skip

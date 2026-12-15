@@ -296,6 +296,33 @@ def test_s_base() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("value", "volts"),
+    [(None, None), (10, 10.0), (12.5, 12.5), ("iec_touch_dry", 50.0), ("iec_touch_wet", 25.0),
+     ("ieee1695_stray", 10.0)],
+)  # fmt: skip
+def test_a_neutral_to_earth_cap_is_null_volts_or_a_preset(value: Any, volts: float | None) -> None:
+    """Off by default; a number of volts or a named limit, kept as written through YAML and the
+    resolved config, read in volts."""
+    assert validate_config(MINIMAL).networks.voltage_limits.v_nev_max_v is None
+    data = with_("networks.voltage_limits", {"v_nev_max_v": value})
+    limits = validate_config(yaml.safe_load(yaml.safe_dump(data))).networks.voltage_limits
+    assert limits.resolved_v_nev_max_v() == volts
+    dumped = limits.model_dump(mode="json")
+    assert dumped["v_nev_max_v"] == (value if isinstance(value, str | None) else volts)
+    assert type(limits).model_validate(dumped) == limits
+
+
+@pytest.mark.parametrize("value", [0, -1.0, math.nan, math.inf, True, "iec", [10]])
+def test_a_neutral_to_earth_cap_is_positive_and_finite(value: Any) -> None:
+    one_issue(
+        with_("networks.voltage_limits", {"v_nev_max_v": value}),
+        "networks.voltage_limits.v_nev_max_v",
+        r"must be null, a number > 0 \(V\) or one of \['iec_touch_dry', 'iec_touch_wet', "
+        r"'ieee1695_stray'\], got ",
+    )
+
+
 def test_a_spec_object_meets_the_same_bounds_as_its_config_form() -> None:
     """From the Python API a spec object is checked as YAML's number or mapping is."""
     with pytest.raises(ValidationError, match="every value must be > 0"):

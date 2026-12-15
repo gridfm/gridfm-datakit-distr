@@ -241,6 +241,27 @@ Set VoltageBases=[4.16 0.48]
 CalcVoltageBases
 """,
 }
+_CABLE = (
+    "New Line.cab bus1=x.1.2.3 bus2=y.1.2.3 phases=3 r1=0.1 x1=0.08 r0=0.4 x0=0.3 c1=250 c0=150\n"
+    "~ length=0.1 units=km\n"
+)
+DELTA_DELTA_CABLE = {
+    "master.dss": DELTA_DELTA["master.dss"]
+    .replace("New Load.x bus1=x.", _CABLE + "New Load.x bus1=y.")
+    .replace("New Generator.pv_x bus1=x.", "New Generator.pv_x bus1=y.")
+}
+"""IEEE 37 in small: behind the delta-delta transformer a 100 m cable feeds the load and the PV
+unit, and its capacitance, not a convention, ties the zone to ground."""
+DELTA_DELTA_ASYMMETRIC = {
+    "master.dss": DELTA_DELTA_CABLE["master.dss"].replace(
+        "r1=0.1 x1=0.08 r0=0.4 x0=0.3 c1=250 c0=150",
+        "rmatrix=(0.2 | 0.05 0.2 | 0.05 0.05 0.2) xmatrix=(0.1 | 0.03 0.1 | 0.03 0.03 0.1)\n"
+        "~ cmatrix=(3000 | 0 10 | 0 0 10)",
+    )
+}
+"""The same with the cable's capacitance to ground on phase a alone: the zone's common mode
+follows a, whose voltage to ground falls to about 0 while b's and c's rise to √3 times their
+nominal; the phase-to-phase voltages stay at about 1 pu."""
 # A wye load grounded on the MV side (Kron pattern) plus an explicit LV neutral: mixed.
 MV_LV_MIXED = mv_lv(
     "Rneut=5 Xneut=0.01", "New Load.mvload bus1=mv2.1.2.3 phases=3 kV=22 kW=100 kvar=30 model=1"

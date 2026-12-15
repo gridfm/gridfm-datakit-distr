@@ -13,8 +13,10 @@ The quantities are those of :mod:`gridfm_datakit_distr.stats.physics`:
   ground, per unit of its nominal line-to-neutral voltage (none on a three-wire network);
 - VUF ``|V2| / |V1|`` of every bus with phases a, b and c
   (:func:`~gridfm_datakit_distr.stats.physics.vuf`): ``|VUF_pred - VUF_true|`` (a ratio);
-- violation detection, predicted against actual, per scenario: ``voltage`` (a pair outside
-  ``[vmin_pu, vmax_pu]`` of its nominal voltage), ``thermal`` (a rated transformer above 1,
+- violation detection, predicted against actual, per scenario: ``voltage`` (a pair the OPF
+  bounds, :func:`~gridfm_datakit_distr.model.pairs.voltage_bound_pairs`, outside
+  ``[vmin_pu, vmax_pu]`` of its nominal voltage: phase to phase also in a zone without a ground
+  reference and across a delta or phase-to-phase unit), ``thermal`` (a rated transformer above 1,
   :func:`~gridfm_datakit_distr.opf.support.transformer_loading`, or a phase conductor of a rated
   line or switch above its ampacity), ``neutral`` (a neutral conductor of a rated line or switch
   above its ampacity) and ``any``. Currents are ``Yprim · V``. ``thermal`` and ``neutral`` are
@@ -42,7 +44,12 @@ from gridfm_datakit_distr.io.reader import ScenarioData
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
-from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
+from gridfm_datakit_distr.model.pairs import (
+    pair_nominal_v,
+    pair_voltages,
+    phase_neutral_pairs,
+    voltage_bound_pairs,
+)
 from gridfm_datakit_distr.model.units import PHASE_LABELS, PHASES
 from gridfm_datakit_distr.opf.support import rated_lines, rated_transformers, transformer_loading
 from gridfm_datakit_distr.stats.physics import vuf
@@ -219,10 +226,14 @@ class _Layout:
     transformers: list[Element]
     lines: list[tuple[Element, NDArray[np.bool_], NDArray[np.bool_]]]
     """Rated lines and switches with their phase and neutral conductor positions."""
+    bound_pairs: NDArray[np.int64]
+    """The pairs the voltage violations are read on (:func:`voltage_bound_pairs`)."""
+    bound_nominal: FloatArray
 
 
 def _layout(model: ElectricalModel) -> _Layout:
     pairs = phase_neutral_pairs(model)
+    bound = voltage_bound_pairs(model)
     conductor = np.array([n.conductor for n in model.nodes])
     customers = {
         n
@@ -251,6 +262,8 @@ def _layout(model: ElectricalModel) -> _Layout:
         abc=np.array(abc, dtype=np.intp).reshape(-1, 3),
         transformers=rated_transformers(model),
         lines=lines,
+        bound_pairs=bound,
+        bound_nominal=pair_nominal_v(model, bound),
     )
 
 
@@ -278,7 +291,7 @@ def _violations(
     layout: _Layout, v: NDArray[np.complex128], vmin_pu: float, vmax_pu: float
 ) -> dict[str, bool | None]:
     # within: a NaN (a non-finite prediction) is within no limit and no rating
-    vm = np.abs(pair_voltages(v, layout.pairs)) / layout.nominal
+    vm = np.abs(pair_voltages(v, layout.bound_pairs)) / layout.bound_nominal
     found: dict[str, bool | None] = {"voltage": bool(np.any(~((vm >= vmin_pu) & (vm <= vmax_pu))))}
     thermal = any(not transformer_loading(e, v) <= 1.0 for e in layout.transformers)
     neutral = False
