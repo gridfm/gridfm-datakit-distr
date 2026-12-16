@@ -136,6 +136,8 @@ electrodes, as it ignores the neutral; the positive-sequence export counts their
   networks, all feeders summed as at their substation, is negative at its 10th percentile over
   scenarios, against 0.7 % of the substations Electricity North West monitors (SP Electricity
   North West open data, LV load duration curves).
+- **Latitude.** `pv.latitude`, drawn once per variant (stored as `pv_latitude_deg`), places the
+  whole variant for the clear sky ([Scenarios](scenarios.md#clear-sky)).
 - **Unit.** An OpenDSS generator `Generator.pv_<load>` on its customer's nodes (after any phase
   move), with the customer's phases, voltage and wye or delta connection; constant P and Q within
   the load voltage window ([`networks.load_vminpu`, `load_vmaxpu`](config.md#networks)).

@@ -130,9 +130,10 @@ data, LV load duration curves).
   `G_on cos θ_z (0.271 − 0.294 τ_b)` on the horizontal (Liu and Jordan 1960), transposed to the
   plane with Liu and Jordan's isotropic sky and a ground reflectance of 0.2. Zero when the sun is
   below the horizon; no beam when it is behind the plane (diffuse light only);
-- every plane faces the equator at a tilt of 30°, the tilt Killinger et al. (Solar Energy 173,
-  2018) assume for a rooftop system without metadata, within the national means they measured on
-  2.8 million systems;
+- every plane faces the equator at a tilt of 30°, the tilt Killinger et al. (ISES Solar World
+  Congress 2017) assume for a rooftop system without metadata; their later survey of about
+  2.8 million systems (Solar Energy 173, 2018) reports national mean tilts of 16–36° (from its
+  abstract);
 - `φ`, the latitude (`pv.latitude`), drawn per variant (stored as `pv_latitude_deg` in
   `variants/variants.perturbation`): uniform on 25–55° N by default, from southern Florida (the
   IEEE feeders are in the United States, place unknown) through Portugal (EDP, 38–42° N) to
@@ -235,9 +236,10 @@ so the curtailment of a unit is `min(p_avail_w, s_rated_va) − p_w`. With `powe
 curtails, as in the other modes and in the OPF's feasible set, and volt-watt's cut frees room on
 the circle for volt-var. IEEE 1547-2018 asks for the opposite, reactive power priority (active
 power must not constrain reactive power), which curtails `p` to deliver `q`. The two differ only
-where the circle binds: at the default sizing (1.1 kVA per kWp, `p ≤` kWp, `q_max` 0.484 kWp)
-above `p` = 0.988 kWp, where this gives up to 5.3 % of `q_max` and reactive priority would curtail
-up to 1.2 % of `p`; with an undersized inverter (`inverter_kva_per_kwp` below 1.093) the gap grows.
+where the circle binds: at the default sizing (1.1 kVA per kWp, `q_max` 0.484 kWp) above `p` =
+0.988 kWp. The clear sky on the tilted plane reaches 1.03 kWp at the default latitudes (1.06 at
+any latitude), where this gives up to 20 % (38 %) of `q_max` and reactive priority would curtail
+up to 4.1 % (6.7 %) of `p`; with a smaller `inverter_kva_per_kwp` the gap grows.
 
 **What a unit measures.** The mean magnitude of the voltages across its own terminals, each per
 unit of its nominal: phase to neutral on the four-wire feeders, phase to ground where the neutral

@@ -103,8 +103,8 @@ SOLAR_CONSTANT = 1367.0
 """W/m² (Duffie and Beckman, 4th ed., §1.2)."""
 TILT_DEG = 30.0
 """Tilt of every PV unit (degrees from horizontal), equator-facing: the tilt Killinger et al.
-(Solar Energy 173, 2018; ISES SWC 2017) assume for a rooftop system without metadata, within the
-national means they measured on 2.8 million systems."""
+(ISES SWC 2017) assume for a rooftop system without metadata; national mean tilts of 16-36 deg
+over about 2.8 million systems (Killinger et al., Solar Energy 173, 2018, abstract)."""
 GROUND_REFLECTANCE = 0.2
 """Albedo of the ground in front of the plane (Liu and Jordan's isotropic model)."""
 STC_IRRADIANCE = 1000.0
