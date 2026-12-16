@@ -198,7 +198,7 @@ print(f"no current injected at the {(~injecting).sum()} nodes where nothing conn
 Output:
 
 ```text
-source 3032.0 kW = loads 2959.2 kW + losses 72.8 kW
+source 3032.8 kW = loads 2959.9 kW + losses 72.9 kW
 no current injected at the 19 nodes where nothing connects
 ```
 
@@ -229,11 +229,11 @@ Output:
 
 ```text
 line                 kVA in   loss kW
-Line.650632            3082     36.44
+Line.650632            3083     36.46
 Line.632670            2419      9.46
 Line.670671            2207     16.89
 Line.692675             882      3.69
-Line.671684             341      0.74
+Line.671684             342      0.74
 ```
 
 ### The power flow without OpenDSS
@@ -327,7 +327,7 @@ uv run --extra opf gridfm_datakit_distr generate scripts/config/opf_small.yaml -
 scenario was not solved), its class, and `curtailment_w`, the active power the OPF leaves unused of
 what the PV inverters could inject. Only `Solve_Succeeded` and `fixed_feasible` rows whose dispatch
 OpenDSS verified are labels. Here all
-ten are labels: two class-`A` night scenarios have nothing to dispatch, so their power flow is the
+ten are labels: three class-`A` night scenarios have nothing to dispatch, so their power flow is the
 label (`fixed_feasible`, no solve); in both class-`B` scenarios the OPF curtails PV.
 
 ```python
@@ -355,9 +355,9 @@ Output:
 
 ```text
 status             class scenarios curtailed
-Solve_Succeeded    A             6         0
+Solve_Succeeded    A             5         0
 Solve_Succeeded    B             2         2
-fixed_feasible     A             2         0
+fixed_feasible     A             3         0
 ```
 
 ### Voltages: power flow against OPF
@@ -409,9 +409,9 @@ Output:
 
 ```text
 scenario 6                    power flow     OPF   limit
-highest phase-to-neutral (V)        287.3   253.0   253.0
+highest phase-to-neutral (V)        284.8   253.0   253.0
 lowest phase-to-neutral (V)         249.1   248.1   216.2
-phases above the limit                730       0
+phases above the limit                719       0
 ```
 
 ### Dispatch: power flow against OPF
@@ -457,14 +457,14 @@ Output:
 
 ```text
 PV unit               P pf  P OPF  Q OPF  |Q| max   (kW, kvar)
-Generator.pv_load22  18.97   0.00  -9.68     9.68
-Generator.pv_load19  18.97   0.01  -9.68     9.68
-Generator.pv_load18  18.97   3.42  -9.68     9.68
-Generator.pv_load16  18.97   4.08  -9.68     9.68
-Generator.pv_load14  18.97   5.54  -9.68     9.68
-all 23 units         436.2  210.7 -222.6
-curtailed 225.5 kW
-source: -386.9 kW (power flow), -176.8 kW (OPF)
+Generator.pv_load22  17.70   0.00  -9.68     9.68
+Generator.pv_load19  17.70   0.01  -9.68     9.68
+Generator.pv_load18  17.70   3.43  -9.68     9.68
+Generator.pv_load16  17.70   4.10  -9.68     9.68
+Generator.pv_load14  17.70   5.54  -9.68     9.68
+all 23 units         407.1  210.4 -222.6
+curtailed 196.7 kW
+source: -362.0 kW (power flow), -176.6 kW (OPF)
 ```
 
 The larger slice of five feeders is `scripts/config/opf_slice.yaml` (500 scenarios, about 22 minutes
