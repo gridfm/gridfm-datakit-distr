@@ -136,7 +136,7 @@ adds PNG figures.
 | `source_element_idx` | int32 | the voltage source (Vsource) element |
 | `source_positions` | list of int8 | 0-based conductor position of each conductor of its first terminal |
 | `source_node_idx` | list of int32 | node of each of those conductors, in the order of `source_positions` |
-| `source_e_re`, `source_e_im` | list of float64 | ideal source voltage at 1 pu of each conductor (V): `BasekV` line-to-neutral, at `AngleDeg - 120°·position` |
+| `source_e_re`, `source_e_im` | list of float64 | ideal source voltage at 1 pu of each conductor (V), as OpenDSS builds it: on `n` phases `BasekV / (2 sin(180°/n))` (`BasekV` on one phase; line-to-neutral on three), at `360° + AngleDeg - 360°·position/n`, turned into radians by OpenDSS's factor 57.29577951 |
 | `source_yprim_row`, `source_yprim_col` | list of int16 | the non-zero entries of `Y_s`, the block of the Vsource's Yprim at its first terminal: their `source_positions` values |
 | `source_yprim_g`, `source_yprim_b` | list of float64 | their admittance (S) |
 

@@ -43,8 +43,9 @@ CalcVoltageBases
 """,
 }
 READBACK_REL = 1e-9
-"""The engine realises a phase angle to about 1.1e-10 rad per 120 degrees (its Vsource as its
-Isource): the floor of every readback of the source."""
+"""The engine realises an Isource's phase angle to about 1.1e-10 rad per 120 degrees (its
+degree factor 57.29577951, which ``read_source`` mirrors for the Vsource alone): the floor of a
+readback of the negative sequence and of the drawn ratio and angle."""
 
 
 def sequences(v: np.ndarray) -> tuple[complex, complex, complex]:
@@ -92,6 +93,23 @@ def test_the_negative_sequence_has_the_drawn_ratio_and_angle() -> None:
     n = negative_sequence(e_v)
     np.testing.assert_allclose(np.abs(n), np.abs(e_v), rtol=1e-15)
     assert n[0] == e_v[0]
+
+
+@pytest.mark.parametrize("circuit", [FOUR_WIRE, SINGLE_PHASE], ids=["three_phase", "one_phase"])
+def test_the_source_s_ideal_voltages_are_the_engine_s(
+    tmp_path: Path, circuit: dict[str, str]
+) -> None:
+    """``read_source``'s ``E`` is the engine's own, read back as ``V_s + Z_s I_s`` from a solved
+    state, to round-off: OpenDSS turns degrees into radians by 57.29577951, not 180/pi, which
+    alone would leave up to 3.4e-10 rad."""
+    write_circuit(tmp_path / "src", circuit)
+    prepared = prepare_network(Network(id="t/src", source="src", master="master.dss"),
+                               root=tmp_path)  # fmt: skip
+    ctx, model = prepared.ctx, prepared.model
+    assert ctx.solve().converged
+    source = read_source(ctx, model)
+    got = thevenin(ctx, model, source)
+    assert np.abs(got - source.e_v).max() <= 1e-13 * np.abs(source.e_v).max()
 
 
 def test_a_negative_sequence_needs_three_phases() -> None:
