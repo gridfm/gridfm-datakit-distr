@@ -148,7 +148,8 @@ print(json.dumps(aggregate_pf(evaluations).to_dict(), indent=1))
 
 A predicted dispatch (`OPFDispatch`: active and reactive power of each PV unit, wind unit,
 storage unit and dispatchable generator, W and var; a storage unit's active power is its
-set-point) is checked by a power flow: in OpenDSS, as the labels are
+set-point; a custom network's own units are no part of it and stay at their stored output) is
+checked by a power flow: in OpenDSS, as the labels are
 ([OPF labels](opf.md)), or on the stored tables. `evaluate_opf_dispatch` sets the dispatch on an engine context that holds
 the scenario (loads and source voltage set, controls frozen, the label
 tolerance), solves with the controls off, measures the solution, and gives the generators back

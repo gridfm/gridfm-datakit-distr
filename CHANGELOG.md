@@ -26,6 +26,18 @@ under 2.4.0: the generator version and the schema version differ.
   or real property, and its `kW + j kvar`); `extract.extract_electrical.unit_models` (each own
   generator's, PV system's and storage unit's OpenDSS `model` and `balanced`);
   `model.classes.UNIT_CLASSES`.
+- The OPF covers a custom network's own generators, PV systems and storage units: each is a
+  fixed constant-power injection at the power it delivers in the scenario's power flow (its
+  `scenarios/der` row; in class C, at the state `settle_no_der` reaches), split equally over its
+  branches, never a control, cost or `opf/opf_der` row, and its output stays untouched in
+  OpenDSS. Its current enters the source's, so it moves `source_p_w` at `terminal` and `ideal`
+  alike (checked against OpenDSS to 4e-11 with own units at the source bus). With only own units
+  a scenario is `fixed_feasible` (class A) or `no_free_variable` (B, C). No column is added.
+  [OPF labels](docs/manual/opf.md#scope).
+- `OPFProblem(..., fixed_der=...)` (names of the own units held fixed; default every enabled one,
+  `opf.support.own_units`) and `OPFProblem.solve(..., p_fixed_w=..., q_fixed_var=...)` (their
+  output, W and var; default none). `generator_units` and `build_bounds` take the names to leave
+  out of the controls (`fixed`).
 
 ### Changed
 
@@ -41,8 +53,16 @@ under 2.4.0: the generator version and the schema version differ.
   connections alone).
 - `model.pairs.voltage_bound_pairs` also takes the phase-to-phase branches of PV systems and
   storage units, so the OPF bounds, `stats` and evaluation read the voltage a delta one sees.
-- The OPF refuses a scenario with an own PV system or storage unit (`opf_not_supported`, the
-  reason naming them), as before.
+- The OPF refuses a network only for an own generator at an OpenDSS `model` other than 1
+  (`opf_not_supported`, naming it and its `model`): at `model=2` or `model=3` its output is no
+  constant power. A generator at `model=1` ignores `balanced` (measured on an unbalanced
+  four-wire bus: within 3.9e-10 of its set point either way). A PV system or storage unit is
+  covered at the `model=1 balanced=no` that `generate` already requires.
+- `opf.support.unsupported_reason(model, *, unit_models=None)` takes each own unit's OpenDSS
+  `model` and `balanced` (`unit_models`) in place of `placed_generators`: without them it does not
+  check the models.
+- `VariantRunner.native_outputs()`, formerly the private `_natives`, gives the own units' output after the last
+  solve, also after `settle_no_der`.
 - `__version__` is 2.4.0.dev1.
 
 ### Migration from schema 2.3.0 to 2.4.0

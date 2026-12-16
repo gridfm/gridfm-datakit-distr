@@ -155,7 +155,9 @@ their set-points. At the label it is `g.opf.objective` up to the stored float32 
 source voltage (below).
 
 The OPF's dispatch is injected and the device set-points are drawn: `g.opf_device_power()` gives
-the drawn `(p, q)` per device at the label, the controls at `-p_pu`, `-q_pu`.
+the drawn `(p, q)` per device at the label, the controls at `-p_pu`, `-q_pu`; a network's own
+units (`generator`, `pvsystem`, `storage`) are no controls and stay at `p0_pu`, `q0_pu`, the output
+the OPF held them at.
 
 ## 5. Kirchhoff's law and the way back
 

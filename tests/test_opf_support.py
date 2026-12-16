@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
+from gridfm_datakit_distr.extract.extract_electrical import unit_models
 from gridfm_datakit_distr.io.model_parquet import variant_level_tables
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import (
@@ -54,12 +55,28 @@ def test_transformers_and_delta_loads_are_covered(tmp_path: Path) -> None:
     assert unsupported_reason(model_of(tmp_path / "delta", FOUR_WIRE)) is None
 
 
-def test_pv_systems_storage_and_other_generators_are_not_covered(tmp_path: Path) -> None:
-    reason = unsupported_reason(model_of(tmp_path, ALL_CLASSES))
-    assert reason is not None
-    assert "generator that is not a PV, wind, storage or DG unit: Generator.g" in reason
-    assert "pvsystem not covered by the OPF yet: PVSystem.pv" in reason
-    assert "storage not covered by the OPF yet: Storage.st" in reason
+def test_a_networks_own_units_are_covered_at_constant_power(tmp_path: Path) -> None:
+    """Its own generators, PV systems and storage units are covered, as fixed injections, at
+    OpenDSS ``model=1``; given the compiled circuit's models, any other model is refused with
+    the unit's name, and so is ``balanced=yes`` on a PV system or storage unit (a generator reads
+    it only at ``model=7``)."""
+    assert unsupported_reason(model_of(tmp_path / "all", ALL_CLASSES)) is None
+    write_circuit(tmp_path / "src", ALL_CLASSES)
+    prepared = prepare_network(Network(id="t/opf", source="src", master="master.dss"),
+                               root=tmp_path)  # fmt: skip
+    models = unit_models(prepared.ctx)
+    assert set(models.values()) == {(1, False)}
+    assert unsupported_reason(prepared.model, unit_models=models) is None
+    found = {"generator.g": (2, False), "pvsystem.pv": (1, True), "storage.st": (3, True)}
+    reason = unsupported_reason(prepared.model, unit_models={**models, **found})
+    assert reason == (
+        "generator of OpenDSS model=2, not the constant power (model=1) the OPF holds it at: "
+        "Generator.g; pvsystem of OpenDSS model=1 balanced=yes, not the constant power (model=1 "
+        "balanced=no) the OPF holds it at: PVSystem.pv; storage of OpenDSS model=3 balanced=yes, "
+        "not the constant power (model=1 balanced=no) the OPF holds it at: Storage.st"
+    )
+    balanced = {**models, "generator.g": (1, True)}
+    assert unsupported_reason(prepared.model, unit_models=balanced) is None
 
 
 def test_dispatchable_generators_are_covered(tmp_path: Path) -> None:

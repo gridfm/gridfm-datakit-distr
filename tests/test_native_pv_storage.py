@@ -324,26 +324,3 @@ def test_a_dataset_whose_own_units_lost_their_connection_is_refused(
         ValueError, match=r"has no phases and connection in a dataset of schema 2\.4\.0"
     ):
         list(reader.scenarios(reader.meta["scenario_id"].to_pylist()[:1]))
-
-
-def test_a_network_with_its_own_pv_or_storage_has_no_opf_labels(tmp_path: Path) -> None:
-    """The OPF does not cover them yet: the network's reason names them and every scenario's
-    ``opf_status`` is ``not_supported``; its power flow is labelled as without ``opf``."""
-    pytest.importorskip("casadi")
-    master = write_circuit(tmp_path / "circuit", FOUR_WIRE)
-    master.write_text(
-        master.read_text().replace("Set VoltageBases", OWN_UNITS + "Set VoltageBases")
-    )
-    out = tmp_path / "out"
-    raw = config(master, opf={})
-    raw["variants"]["n_variants"] = 1
-    generate(validate_config(raw), out)
-    from gridfm_datakit_distr.io.manifest import Manifest
-
-    reason = Manifest.load(out).networks[0]["opf_not_supported"]
-    assert "pvsystem not covered by the OPF yet: PVSystem.pv_w1, " in reason  # element order
-    assert "storage not covered by the OPF yet: Storage.st_dis, " in reason
-    assert {r["opf_status"] for r in read_table(out / "opf" / "opf_meta").to_pylist()} == {
-        "not_supported"
-    }
-    assert set(DatasetReader(out).meta["pf_status"].to_pylist()) == {"converged"}

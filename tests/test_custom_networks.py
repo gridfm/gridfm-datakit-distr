@@ -36,6 +36,7 @@ from gridfm_datakit_distr.networks.catalog import (
     local_network,
 )
 from gridfm_datakit_distr.networks.compile import compile_network
+from gridfm_datakit_distr.opf.support import NO_FREE_VARIABLE, is_opf_label
 from gridfm_datakit_distr.solve.executor import GenerationError, generate
 from tests.circuits import FOUR_WIRE, LATERAL, PROFILED, TWO_BUS, write_circuit
 from tests.test_config import issues
@@ -552,8 +553,9 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
     """The enabled generators of the network's own files, whatever their names, are stored in
     ``scenarios/der`` after the placed units (``der_type`` ``generator``, OpenDSS's ``kW``,
     ``kvar`` and ``kVA``), with or without placed units: the stored voltages replay and the factor
-    graph meets KCL. The placed units keep their rows, and the network stays outside the OPF
-    (checked only with the ``opf`` extra)."""
+    graph meets KCL. The placed units keep their rows. With the ``opf`` extra the OPF holds them
+    at that output (OpenDSS ``model=1``): every scenario is labelled, or without a placed unit
+    may have nothing free to move."""
     from gridfm_datakit_distr.io.manifest import Manifest
     from gridfm_datakit_distr.validate.closed_loop import closed_loop
     from gridfm_datakit_distr.views.factor_graph import DEVICE_KINDS, FactorGraphDataset
@@ -589,9 +591,42 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
                 complex(p, q)
             )
     if has_opf:
-        reason = Manifest.load(out).networks[0]["opf_not_supported"]
-        assert "generator not placed by the variant" in reason
-        assert "Generator.pv_native" in reason
+        assert Manifest.load(out).networks[0]["opf_not_supported"] is None
+        meta = read_table(out / "opf/opf_meta").to_pylist()
+        labels = [is_opf_label(r["opf_status"], r["verified"]) for r in meta]
+        assert all(
+            ok or r["opf_status"] == NO_FREE_VARIABLE for ok, r in zip(labels, meta, strict=True)
+        )
+        assert any(labels)
+
+
+@pytest.mark.parametrize("model", [2, 3])
+def test_a_generator_not_at_constant_power_keeps_the_network_outside_the_opf(
+    tmp_path: Path, model: int
+) -> None:
+    """A network's own generator at OpenDSS ``model=2`` (constant impedance) or ``model=3``
+    (regulating its voltage) does not deliver the constant power the OPF would hold it at: the
+    manifest's reason and every scenario name it, and the power flow is labelled as without
+    ``opf``."""
+    pytest.importorskip("casadi")
+    from gridfm_datakit_distr.io.manifest import Manifest
+
+    master = write_circuit(tmp_path / "circuit", TWO_BUS)
+    master.write_text(
+        master.read_text() + OWN_GENERATORS.replace("kVA=5 model=1", f"kVA=5 model={model}")
+    )
+    raw = data({"id": "own/a", "master": str(master)})
+    raw["opf"] = {}
+    out = tmp_path / "out"
+    generate(validate_config(raw), out)
+    reason = (
+        f"generator of OpenDSS model={model}, not the constant power (model=1) the OPF holds it "
+        "at: Generator.pv_native"
+    )
+    assert Manifest.load(out).networks[0]["opf_not_supported"] == reason
+    meta = read_table(out / "opf/opf_meta").to_pylist()
+    assert {(r["opf_status"], r["opf_message"]) for r in meta} == {("not_supported", reason)}
+    assert len(DatasetReader(out).meta["pf_status"]) == len(meta)
 
 
 CANNOT_STORE = ") has a branch the dataset cannot store"

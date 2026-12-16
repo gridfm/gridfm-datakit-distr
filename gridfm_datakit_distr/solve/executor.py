@@ -367,7 +367,7 @@ def _network_tables(
             from gridfm_datakit_distr.opf.support import unsupported_reason
 
             manifest.networks[j]["opf_not_supported"] = unsupported_reason(
-                loaded.model, placed_generators=()
+                loaded.model, unit_models=unit_models(loaded.ctx)
             )
         if config.dg is not None:
             dg = dg_capacity(targets, customers_of(loaded), config.dg.capacity_scale)

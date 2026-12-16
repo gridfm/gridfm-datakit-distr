@@ -164,7 +164,8 @@ def test_a_network_outside_the_scope_keeps_its_power_flow_labels(dataset: Path) 
     rows = [r for r in opf if r["scenario_id"] in ids]
     assert len(rows) == len(ids)
     assert {r["opf_status"] for r in rows} == {"not_supported"}
-    assert all("pvsystem not covered by the OPF yet" in r["opf_message"] for r in rows)
+    refusal = "generator of OpenDSS model=7, not the constant power (model=1) the OPF holds it at"
+    assert all(f"{refusal}: Generator.g" == r["opf_message"] for r in rows)
     assert all(r["objective"] is None and r["verified"] is None for r in rows)
     counts = Counter(r["opf_status"] for r in opf)
     card = (dataset / "README.md").read_text(encoding="utf-8")
@@ -173,7 +174,7 @@ def test_a_network_outside_the_scope_keeps_its_power_flow_labels(dataset: Path) 
     networks = {n["network_id"]: n for n in Manifest.load(dataset).networks}
     assert networks["t/lv"]["opf_not_supported"] is None
     assert networks["t/mvlv"]["opf_not_supported"] is None
-    assert "PVSystem.pv" in networks["t/other"]["opf_not_supported"]
+    assert networks["t/other"]["opf_not_supported"] == f"{refusal}: Generator.g"
 
 
 def local_config(root: Path, master: str, **changes: Any) -> GenerationConfig:
@@ -193,15 +194,19 @@ def local_config(root: Path, master: str, **changes: Any) -> GenerationConfig:
 
 @pytest.mark.parametrize("name", ["inverter", "pv_native", "wind_x", "bess_x", "dg_x"])
 def test_native_generators_do_not_become_placed_units(tmp_path: Path, name: str) -> None:
+    """A network's own generator, whatever its name, is held at its power-flow output: no
+    control, no ``opf_der`` row; with nothing placed each scenario is ``fixed_feasible``, its
+    power flow the label."""
     native = f"New Generator.{name} bus1=load.1.2.3 phases=3 kV=0.4 kW=6 kvar=0 model=1\n"
     master = TWO_BUS["master.dss"].replace("Set VoltageBases", native + "Set VoltageBases")
     out = tmp_path / "out"
     manifest = generate(local_config(tmp_path, master), out)
     assert set(read(out, "scenarios/scenario_meta")["pf_status"].to_pylist()) == {"converged"}
-    assert name in manifest.networks[0]["opf_not_supported"]
+    assert manifest.networks[0]["opf_not_supported"] is None
     opf = read(out, "opf/opf_meta")
-    assert opf["opf_status"].to_pylist() == ["not_supported"] * 2
-    assert opf["verified"].null_count == 2
+    assert opf["opf_status"].to_pylist() == [FIXED_FEASIBLE] * 2
+    assert all(opf["verified"].to_pylist())
+    assert read(out, "opf/opf_der").num_rows == 0
 
 
 @pytest.mark.parametrize("kind", ["pv", "wind"])

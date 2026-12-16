@@ -1,11 +1,14 @@
 """The OPF problem of one network state: a nodal current-voltage NLP solved with Ipopt (CasADi).
 
-Unknowns: the node voltages in rectangular coordinates, one current per branch of every load,
-PV unit, wind unit, storage unit and dispatchable generator (DG), the active and reactive
-power of each PV unit, wind unit, storage unit and DG (the controls, in that order), and the
-current ``I_e`` through each conductor of every closed switch, then, when the source's cost
-splits, its import and export. A storage unit's active power is fixed at its set-point by equal
-bounds. Constraints:
+Unknowns: the node voltages in rectangular coordinates, one current per branch of every load, unit
+of the network's own (:func:`~gridfm_datakit_distr.opf.support.own_units`: its generators, PV
+systems and storage units), PV unit, wind unit, storage unit and dispatchable generator (DG), the
+active and reactive power of each PV unit, wind unit, storage unit and DG (the controls, in that
+order), and the current ``I_e`` through each conductor of every closed switch, then, when the
+source's cost splits, its import and export. A storage unit's active power is fixed at its set-point
+by equal bounds. The network's own units are held at the power they deliver in the scenario's power
+flow: each enters as a load of constant power drawing minus its output, never a ZIP load, and none
+is a control. Constraints:
 
 - Kirchhoff's current law at every node but an ideal ground
   (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0),
@@ -27,12 +30,11 @@ bounds. Constraints:
   IEEE 123): its admittance in a Kirchhoff row (5.8e7 per unit on IEEE 123) leaves a rounding
   floor of about 1e-8 there, and Ipopt, which scales such a row down to a largest gradient of
   100, accepts residuals in it that move the voltages beyond the verification's tolerance;
-- each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`:
-  wye or delta on one to three phases):
-  ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
-  constant power, the control's ``p + jq``; a ZIP load's
-  (``Element.zip``) ``(P f_p(u) + jQ f_q(u)) / n_branches`` with ``f(u) = z u^2 + i u + p`` at
-  ``u = |V_i - V_j| / V_0``, its share ``(P + jQ) / n_branches`` a parameter;
+- each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`: wye or
+  delta on one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
+  constant power, the control's ``p + jq``, minus the output of a unit of the network's own; a ZIP
+  load's (``Element.zip``) ``(P f_p(u) + jQ f_q(u)) / n_branches`` with ``f(u) = z u^2 + i u + p``
+  at ``u = |V_i - V_j| / V_0``, its share ``(P + jQ) / n_branches`` a parameter;
 - PV and wind units (inverters): ``0 <= p <= p_avail``, ``p^2 + q^2 <= s_rated^2``,
   ``|q| <= q_max`` (the unit's reactive limit);
 - DG: ``0 <= p <= p_max``, ``|q| <= q_max`` and ``p^2 + q^2 <= s^2``; ``p_max`` is the
@@ -123,6 +125,7 @@ from gridfm_datakit_distr.opf.support import (
     generator_units,
     ideal_grounds,
     live_source,
+    own_units,
     rated_lines,
     rated_transformers,
     thermal_rows,
@@ -261,6 +264,7 @@ class OPFProblem:
         source_power_at: SourcePowerAt = "terminal",
         trafo_thermal_mode: TrafoThermalMode = "current",
         export_split: bool = False,
+        fixed_der: Sequence[str] | None = None,
     ) -> None:
         """``vmin_pu``, ``vmax_pu``: bounds of the phase-to-neutral voltage magnitudes, per unit
         of each phase node's nominal line-to-neutral voltage, and of the phase-to-phase ones in a
@@ -272,18 +276,22 @@ class OPFProblem:
         ``source_power_at``: the objective; ``trafo_thermal_mode``: the transformers' thermal
         rows; ``export_split``: the source's power apart into import and export, for costs
         whose :attr:`Costs.export_split` is true, the only ones :meth:`solve` takes then
-        (module docstring)."""
+        (module docstring); ``fixed_der``: the network's own generators, PV systems and storage
+        units by name, held at the powers :meth:`solve` is given (None:
+        :func:`~gridfm_datakit_distr.opf.support.own_units`, by the naming convention). Their
+        OpenDSS ``model=1`` is the caller's to check
+        (:func:`~gridfm_datakit_distr.opf.support.unsupported_reason`)."""
         reason = unsupported_reason(model)
         if reason is not None:
             raise ValueError(f"{model.variant_id} is outside the OPF's scope: {reason}")
-        self.bounds = build_bounds(
-            model, vmin_pu, vmax_pu, s_base_va, v_nev_max_v, trafo_thermal_mode
-        )
+        fixed = own_units(model) if fixed_der is None else _own_units(model, fixed_der)
+        self.bounds = build_bounds(model, vmin_pu, vmax_pu, s_base_va, v_nev_max_v,
+                                   trafo_thermal_mode, {e.name for e in fixed})  # fmt: skip
         """The bounds the verification of a dispatch and the labels read."""
         self.zip_objective = zip_objective
         self.source_power_at = source_power_at
         self.export_split = export_split
-        pv_share = self._set_devices(model)
+        pv_share = self._set_devices(model, fixed)
         self._set_switches(model)
         n, vb = self._n, self._vb
         cl, cg = _incidence(n, self._lb, vb), _incidence(n, self._gb, vb)
@@ -373,14 +381,19 @@ class OPFProblem:
         """Power base of the NLP's scaling (VA)."""
         return self.bounds.s_base_va
 
-    def _set_devices(self, model: ElectricalModel) -> sp.csr_matrix:
-        """The loads and the controls (PV units, wind units, storage units, then DG) with their
-        branches, the node bases and the ideal grounds; returns the controls'
-        ``(branches, controls)`` shares (:func:`_shares`)."""
-        pvs, winds, bess, dgs = generator_units(model)
+    def _set_devices(self, model: ElectricalModel, fixed: list[Element]) -> sp.csr_matrix:
+        """The loads, then the network's own units ``fixed``, and the controls (PV units, wind
+        units, storage units, then DG) with their branches, the node bases and the ideal grounds;
+        returns the controls' ``(branches, controls)`` shares (:func:`_shares`)."""
+        pvs, winds, bess, dgs = generator_units(model, {e.name for e in fixed})
         loads = enabled_by_name(model, "load")
         self.load_names = tuple(e.name for e in loads)
         """Load elements by name: the order of the scenario's customers."""
+        self.fixed_names = tuple(e.name for e in fixed)
+        """The network's own generators, PV systems and storage units, held at fixed powers:
+        constant-power loads after the loads, drawing minus their output."""
+        self._n_loads = len(loads)
+        loads = loads + fixed
         self._vb = model.base_v()
         self._n_pv = len(pvs)
         self._n_inv = len(pvs) + len(winds)
@@ -391,14 +404,15 @@ class OPFProblem:
         self._circle = np.r_[np.arange(self._n_inv), np.arange(self._n_inv + len(bess), n_ctl)]
         """The controls bounded by a circle row: all but the storage units, whose box lies
         within theirs."""
-        n, nl, ng = model.n_nodes, len(loads), len(controls)
+        n, nl, ng = model.n_nodes, len(loads), len(controls)  # nl: the loads and own units
         lb, gb = _branches(model, loads), _branches(model, controls)
         self._lb, self._gb = lb, gb
         self._n, self._nl, self._ng = n, nl, ng
         self._nlb, self._ngb = len(lb), len(gb)
         self._load_share = _shares(lb, nl)  # (branches, loads): 1 / n_branches
         # Per unit on each node's own base voltage and s_base: Y_pu = D Y D / s_base, D the
-        # diagonal of the bases; a device's current is per unit of its first node's base.
+        # diagonal of the bases; a device's current is per unit of its first node's base. Only a
+        # load has a ZIP (Element.zip): an own unit's branches draw constant power.
         zips = [(k, loads[j].zip) for k, (_, _, j) in enumerate(lb.tolist()) if loads[j].zip]
         self._zip = np.array([k for k, _ in zips], dtype=np.int64)
         """The load branches of ZIP loads (none: the NLP of constant powers alone)."""
@@ -673,9 +687,9 @@ class OPFProblem:
     def _start_from(
         self, start: PowerFlowStart, load_pu: NDArray[np.complex128], bess_pu: FloatArray
     ) -> FloatArray:
-        """The NLP's variables at a power-flow solution, per unit as the problem scales them; the
-        storage units at their set-points ``bess_pu`` and no reactive power, as in the power
-        flow."""
+        """The NLP's variables at a power-flow solution, per unit as the problem scales them
+        (``load_pu``: the loads' and own units' drawn powers); the storage units at their
+        set-points ``bess_pu`` and no reactive power, as in the power flow."""
         v = start.v / self._vb
         il = _branch_currents(
             v, self._vb, self._lb, load_pu, self._zip_powers if self._zip.size else None
@@ -713,6 +727,8 @@ class OPFProblem:
         dg_s_rated_va: ArrayLike | None = None,
         dg_q_max_var: ArrayLike | None = None,
         bess_q_max_var: ArrayLike | None = None,
+        p_fixed_w: ArrayLike = (),
+        q_fixed_var: ArrayLike = (),
     ) -> OPFResult:
         """Solve one scenario from a flat start (source voltages ``source_v_pu · E``, neutral 0),
         or from ``start``, a power-flow solution of the same scenario. The source's ideal
@@ -727,17 +743,20 @@ class OPFProblem:
         ``|q|`` (default: 0, no reactive power); ``dg_p_max_w``: the DG's available capacities in
         :attr:`dg_names` order (W), the bound of ``p``, ``dg_s_rated_va`` their capability
         circles (default: ``dg_p_max_w``), ``dg_q_max_var`` the bound of ``|q|`` (default: the
-        circle alone). The status is returned, never raised; ``ValueError`` on costs whose
+        circle alone); ``p_fixed_w``, ``q_fixed_var``: the output of the network's own units in
+        :attr:`fixed_names` order (W, var, generation positive), their power in the scenario's
+        power flow. The status is returned, never raised; ``ValueError`` on costs whose
         :attr:`Costs.export_split` is not the problem's ``export_split``.
         """
         if costs.export_split != self.export_split:
             raise ValueError(f"costs with export_split={costs.export_split} on a problem built "
                              f"with export_split={self.export_split}")  # fmt: skip
-        n, nc, ng, s = self._n, self._nl, self._ng, self.s_base_va
+        n, nc, ng, s = self._n, self._n_loads, self._ng, self.s_base_va
         nb, npv, ninv = self._n_bess, self._n_pv, self._n_inv
-        nw, nd = ninv - npv, ng - ninv - nb
-        pl = _vector(load_p_w, nc, "load_p_w") / s
-        ql = _vector(load_q_var, nc, "load_q_var") / s
+        nw, nd, nf = ninv - npv, ng - ninv - nb, self._nl - nc
+        p_own, q_own = _vector(p_fixed_w, nf, "p_fixed_w"), _vector(q_fixed_var, nf, "q_fixed_var")
+        pl = np.r_[_vector(load_p_w, nc, "load_p_w"), -p_own] / s  # an own unit draws -output
+        ql = np.r_[_vector(load_q_var, nc, "load_q_var"), -q_own] / s
         p_bess = _vector(bess_p_w, nb, "bess_p_w") / s
         q_bess = np.zeros(nb) if bess_q_max_var is None else _vector(
             bess_q_max_var, nb, "bess_q_max_var") / s  # fmt: skip
@@ -892,6 +911,18 @@ def _branch_currents(
     if at_voltage is not None:
         at_voltage(share, dv)
     return np.asarray(np.conj(share / dv), dtype=np.complex128)
+
+
+def _own_units(model: ElectricalModel, names: Sequence[str]) -> list[Element]:
+    """The enabled generators, PV systems and storage units ``names``, in that order;
+    ``ValueError`` on any other name."""
+    units = {e.name: e for e in model.elements
+             if e.enabled and e.element_class in ("generator", "pvsystem", "storage")}  # fmt: skip
+    unknown = [name for name in names if name not in units]
+    if unknown:
+        raise ValueError(f"fixed_der: {', '.join(unknown[:3])} not an enabled generator, PV "
+                         "system or storage unit")  # fmt: skip
+    return [units[name] for name in names]
 
 
 def _branches(model: ElectricalModel, devices: list[Element]) -> NDArray[np.int64]:

@@ -132,7 +132,9 @@ networks:
   (discharging, charging, idling at its idling losses). They are fixed power-flow injections,
   stored in `scenarios/der` with `der_type` `generator`, `pvsystem`, `storage`
   ([Outputs](outputs.md#scenariosder)), never dispatched; their phases and connection are stored
-  as a load's. A network with one has no OPF labels (`opf_not_supported`). A PV system or storage
+  as a load's. The OPF holds them at that output, not dispatched, and refuses a network with a
+  generator at a `model` other than 1 (`opf_not_supported`, [OPF labels](opf.md#scope)). A PV
+  system or storage
   unit must be `model=1` and `balanced=no`, OpenDSS's defaults: only then does its power divide
   equally over its branches, as the dataset stores it (measured within 4e-10 on every connection;
   `balanced=yes` or `model=2` moved a three-phase wye's currents by 8 % and 23 %). `generate` and

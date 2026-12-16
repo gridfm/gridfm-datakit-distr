@@ -39,7 +39,7 @@ from gridfm_datakit_distr.solve.pf_batch import (
     negative_sequence_current,
 )
 from tests.circuits import (
-    ALL_CLASSES,
+    FOUR_WIRE,
     OPF_DEVICES,
     OPF_FEEDER,
     OPF_LOADS,
@@ -165,11 +165,15 @@ def test_an_infeasible_scenario_returns_its_status(case: Case) -> None:
 
 
 def test_a_network_outside_the_scope_is_refused(tmp_path: Path) -> None:
-    write_circuit(tmp_path / "src", ALL_CLASSES)
+    dead = ("New Line.sw bus1=b1.1.2.3.4 bus2=b2.1.2.3.4 phases=4 r1=0.1 x1=0.1 r0=0.1 x0=0.1 "
+            "c1=0 c0=0 length=0.01 units=km\nOpen Line.sw 1\nSet VoltageBases")  # fmt: skip
+    write_circuit(
+        tmp_path / "src", {"master.dss": FOUR_WIRE["master.dss"].replace("Set VoltageBases", dead)}
+    )
     prepared = prepare_network(
         Network(id="t/other", source="src", master="master.dss"), root=tmp_path
     )
-    with pytest.raises(ValueError, match="pvsystem not covered"):
+    with pytest.raises(ValueError, match="buses no source reaches"):
         OPFProblem(prepared.model, read_source(prepared.ctx, prepared.model), VMIN_PU, VMAX_PU)
 
 

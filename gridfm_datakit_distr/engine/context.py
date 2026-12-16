@@ -285,13 +285,17 @@ class DssContext:
     def enabled_ints(self, cls: str, prop: str) -> NDArray[np.int32]:
         """The int32 property ``prop`` (``phases``, ``conn``, ``model``, ``balanced``, ...) of
         every enabled element of class ``cls``, in the order of its ``First``/``Next`` walk: one
-        batch call. OpenDSS's ``conn`` is 0 for wye, 1 for delta; a true ``balanced`` is -1."""
+        batch call. OpenDSS's ``conn`` is 0 for wye, 1 for delta; a true ``balanced`` is -1.
+        ``ValueError`` where the class has no such property."""
         util = self._dss._api_util
         with self._enabled_batch(cls) as (batch, n):
             values = util.get_int32_array(
                 util.lib_unpatched.Batch_GetInt32S, batch, n, prop.encode()
             )
-        return np.asarray(values, dtype=np.int32).reshape(-1)
+        found = np.asarray(values, dtype=np.int32).reshape(-1)
+        if found.size != n:
+            raise ValueError(f"{cls}: no int property {prop!r} ({found.size} values for {n})")
+        return found
 
     def enabled_floats(self, cls: str, prop: str) -> NDArray[np.float64]:
         """The float64 property ``prop`` of every enabled element of class ``cls``, in

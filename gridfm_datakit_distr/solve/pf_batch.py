@@ -432,9 +432,10 @@ class VariantRunner:
         )
         """The source, when the circuit holds its negative-sequence current source."""
 
-    def _natives(self) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+    def native_outputs(self) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
         """The network's own units' ``kW`` and ``kvar`` as the engine holds them now (W, var;
-        :attr:`native_units` order); None, None without such units."""
+        :attr:`native_units` order): after a scenario's last solve, or after
+        :meth:`settle_no_der`, the OPF's fixed injections; None, None without such units."""
         if not self.native_units:
             return None, None
         api, p, q = self.ctx.api, [], []
@@ -540,7 +541,8 @@ class VariantRunner:
     def settle_no_der(self, s: int, o: ScenarioOutcome) -> tuple[NetworkState, ElectricalModel]:
         """The state scenario ``s`` (outcome ``o``, whose draws it reuses) reaches with every PV,
         wind and DG unit at ``p = q = 0``, and the model at it: loads, storage set-points and the
-        source as drawn, the controls settled as :meth:`run` settles them, the initial state
+        source as drawn, the network's own units as they are (never set, :meth:`native_outputs`
+        reads them), the controls settled as :meth:`run` settles them, the initial state
         where they do not settle. The context is left solved at that state, controls frozen,
         holding those set-points, and the state is registered (:meth:`new_states`): the state of
         the OPF of a class-C scenario that reached none (``opf_meta.opf_state_id``)."""
@@ -724,7 +726,7 @@ class VariantRunner:
         if draws is None:  # failed before its draws: none recorded
             draws = _NO_DRAWS
         pv, wind = draws.pv, draws.wind
-        native_p, native_q = self._natives()  # after the scenario's last solve
+        native_p, native_q = self.native_outputs()  # after the scenario's last solve
         return ScenarioOutcome(
             scenario_id=scenario_id(self.i, self.k, s),
             network_id=self.network_id,

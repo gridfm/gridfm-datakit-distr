@@ -7,13 +7,16 @@ the network state, with one voltage source grounded at its second terminal, load
 units (``Generator.bess_<load>``, active power fixed at their set-point) connected wye (phases to a
 neutral node
 or to ground) or delta (one to three phases)
-(:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), and dispatchable generators
-(``Generator.dg_<load>``). Other generators, PV systems and ``Storage`` elements are not covered
-yet. Also the OPF's bounds (:class:`OPFBounds`), evaluated at given voltages
-(:func:`vpn_bounds`, :func:`voltage_excess`, :func:`transformer_loading`, :func:`line_loading`)
-and on a unit's output (:func:`relative_excess`), which the capacity of the dispatchable
-generators, the verification of a dispatch and its evaluation use without the OPF, the statuses
-of an OPF row (:data:`LABEL_STATUSES`) with the test of a label (:func:`is_opf_label`,
+(:func:`~gridfm_datakit_distr.model.pairs.unit_branches`), dispatchable generators
+(``Generator.dg_<load>``) and the network's own generators, PV systems and ``Storage`` elements
+(:func:`own_units`), held at the power they deliver in the scenario's power flow: covered at
+OpenDSS ``model=1`` (constant power; a PV system or storage unit also ``balanced=no``), where
+their power splits equally over their branches, when the compiled circuit is given to check it
+(:func:`unsupported_reason`). Also the OPF's bounds (:class:`OPFBounds`), evaluated at given
+voltages (:func:`vpn_bounds`, :func:`voltage_excess`, :func:`transformer_loading`,
+:func:`line_loading`) and on a unit's output (:func:`relative_excess`), which the capacity of the
+dispatchable generators, the verification of a dispatch and its evaluation use without the OPF, the
+statuses of an OPF row (:data:`LABEL_STATUSES`) with the test of a label (:func:`is_opf_label`,
 :func:`opf_label_mask`), and the terms of the objective the labels, the evaluation and the factor
 graph share (:func:`tiebreak`, :func:`source_cost`, :func:`zip_deviation_w`,
 :class:`ObjectiveSettings`). No CasADi here: the check runs without the ``opf`` extra.
@@ -32,7 +35,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import ArrayLike, NDArray
 
-from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES
+from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES, UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_fed
 from gridfm_datakit_distr.model.pairs import (
@@ -93,15 +96,20 @@ def opf_label_mask(table: pa.Table) -> pa.ChunkedArray[pa.BooleanScalar]:
 
 
 def unsupported_reason(
-    model: ElectricalModel, *, placed_generators: Collection[str] | None = None
+    model: ElectricalModel, *, unit_models: Mapping[str, tuple[int, bool]] | None = None
 ) -> str | None:
-    """Why the OPF cannot cover ``model``, or None. Generation supplies the variant's exact
-    generator names (empty for the base network). Standalone models use the naming convention."""
-    placed = None if placed_generators is None else set(placed_generators)
+    """Why the OPF cannot cover ``model``, or None. ``unit_models``: the OpenDSS ``model`` and
+    ``balanced`` of every enabled generator, PV system and storage unit by lower-case full name
+    (:func:`~gridfm_datakit_distr.extract.extract_electrical.unit_models` of the compiled
+    circuit), which must be ``model=1`` (and ``balanced=no`` on a PV system or storage unit): the
+    OPF holds such a unit at constant power, split equally over its branches. A generator reads
+    ``balanced`` only at ``model=7``: at ``model=1`` its terminal currents with ``balanced=yes``
+    are those with ``balanced=no`` (measured on wye and delta units under unbalanced voltages).
+    None: the connections alone."""
     reasons: dict[str, list[str]] = {}
     for element in model.elements:
         if element.enabled:
-            why = _reason(model, element, placed)
+            why = _reason(model, element, unit_models)
             if why is not None:
                 reasons.setdefault(why, []).append(element.name)
     sources = sum(e.enabled and e.element_class == "vsource" for e in model.elements)
@@ -123,23 +131,27 @@ def _listed(why: str, names: list[str]) -> str:
     return f"{why}: {', '.join(names[:MAX_NAMES])}{more}"
 
 
-def _reason(model: ElectricalModel, element: Element, placed: set[str] | None) -> str | None:
+def _reason(
+    model: ElectricalModel, element: Element, models: Mapping[str, tuple[int, bool]] | None
+) -> str | None:
     cls = element.element_class
     if cls in MODEL_PD_CLASSES:  # they enter through their admittances at the network state
         return None
     if cls == "vsource":
         grounded = all(n == GROUND for terminal in element.terminals[1:] for n in terminal)
         return None if grounded else "voltage source not grounded at its second terminal"
-    if cls == "generator":
-        if placed is not None:
-            if element.name not in placed:
-                return "generator not placed by the variant"
-        elif not element.name.lower().startswith((PV_UNIT, WIND_UNIT, BESS_UNIT, DG_UNIT)):
-            return "generator that is not a PV, wind, storage or DG unit"
-    if cls in ("load", "generator"):
-        covered = unit_branches(model, element) is not None
-        return None if covered else f"{cls} with a connection not covered by the OPF"
-    return f"{cls} not covered by the OPF yet"
+    if cls not in UNIT_CLASSES:
+        return f"{cls} not covered by the OPF yet"
+    if unit_branches(model, element) is None:
+        return f"{cls} with a connection not covered by the OPF"
+    if models is None or cls == "load":
+        return None
+    number, balanced = models[element.name.lower()]
+    if number == 1 and not (balanced and cls != "generator"):
+        return None
+    needs = "model=1" if cls == "generator" else "model=1 balanced=no"
+    return (f"{cls} of OpenDSS model={number}{' balanced=yes' if balanced else ''}, not the "
+            f"constant power ({needs}) the OPF holds it at")  # fmt: skip
 
 
 def vpn_bounds(
@@ -370,12 +382,24 @@ def enabled_by_name(model: ElectricalModel, element_class: str) -> list[Element]
     return sorted(found, key=lambda e: e.name)
 
 
+def own_units(model: ElectricalModel) -> list[Element]:
+    """The network's own enabled units, which the OPF holds at fixed powers, by the naming
+    convention: its generators not named as the variants name their units (:data:`PV_UNIT`,
+    :data:`WIND_UNIT`, :data:`BESS_UNIT`, :data:`DG_UNIT`), then its PV systems, then its storage
+    units, each by name (the order of ``scenarios/der``). Generation knows the variant's units
+    and passes the network's own ones by name instead."""
+    placed = (PV_UNIT, WIND_UNIT, BESS_UNIT, DG_UNIT)
+    own = [e for e in enabled_by_name(model, "generator") if not e.name.lower().startswith(placed)]
+    return own + enabled_by_name(model, "pvsystem") + enabled_by_name(model, "storage")
+
+
 def generator_units(
-    model: ElectricalModel,
+    model: ElectricalModel, fixed: Collection[str] = ()
 ) -> tuple[list[Element], list[Element], list[Element], list[Element]]:
-    """The enabled generators by name, split by their name's prefix: PV units (every other
-    generator), wind units, storage units and dispatchable generators."""
-    generators = enabled_by_name(model, "generator")
+    """The enabled generators by name but those of ``fixed`` (the network's own, held at fixed
+    powers), split by their name's prefix: PV units (every other generator), wind units, storage
+    units and dispatchable generators."""
+    generators = [e for e in enabled_by_name(model, "generator") if e.name not in fixed]
 
     def prefixed(prefix: str) -> list[Element]:
         return [e for e in generators if e.name.lower().startswith(prefix)]
@@ -497,11 +521,13 @@ def build_bounds(
     s_base_va: float,
     v_nev_max_v: float | None = None,
     trafo_thermal_mode: TrafoThermalMode = "current",
+    fixed: Collection[str] = (),
 ) -> OPFBounds:
     """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu`` and the
     neutral-to-earth cap ``v_nev_max_v`` (V; None: none) (:func:`vpn_bounds`), power base
-    ``s_base_va`` (VA) and the transformers' ``trafo_thermal_mode``."""
-    pvs, winds, bess, dgs = generator_units(model)
+    ``s_base_va`` (VA) and the transformers' ``trafo_thermal_mode``; ``fixed``: the network's own
+    generators, held at fixed powers, no controls (:func:`generator_units`)."""
+    pvs, winds, bess, dgs = generator_units(model, fixed)
     pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu, v_nev_max_v)
     return OPFBounds(
         pv_names=tuple(e.name for e in pvs),

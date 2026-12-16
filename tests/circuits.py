@@ -461,13 +461,20 @@ def line_catalog(root: Path, amps: float) -> Catalog:
     return Catalog(sources={"src": source}, networks=networks)
 
 
+OPF_OTHER = {"master.dss": ALL_CLASSES["master.dss"].replace("kvar=20 model=1", "kvar=20 model=7")}
+""":data:`ALL_CLASSES` with its generator at ``model=7`` (constant power within its voltage
+window, current-limited below it): outside the OPF, which holds a network's own unit at
+``model=1``."""
+
+
 def opf_catalog(root: Path) -> Catalog:
     """A catalog of three networks under ``root/src``: ``t/lv`` (:data:`OPF_LOADS`) and ``t/mvlv``
     (:data:`MV_LV_RNEUT`, with a transformer) inside the OPF's scope, ``t/other``
-    (:data:`ALL_CLASSES`, with a PV system, storage and a generator) outside it."""
+    (:data:`ALL_CLASSES`, with a PV system, storage and a generator, the generator of OpenDSS
+    ``model=7``) outside it."""
     write_circuit(root / "src" / "lv", OPF_LOADS)
     write_circuit(root / "src" / "mvlv", MV_LV_RNEUT)
-    write_circuit(root / "src" / "other", ALL_CLASSES)
+    write_circuit(root / "src" / "other", OPF_OTHER)
     source = ArchivesSource(
         kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
         citation="-", archives={},

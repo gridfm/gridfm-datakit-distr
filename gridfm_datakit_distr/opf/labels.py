@@ -8,7 +8,10 @@ drawn but gave no label (``off_setpoint``, ``not_converged``) is solved too, fro
 alone (no power flow to start from), at the state its power flow reached, or, when its controls
 did not settle, at the state they reach with every PV, wind and DG unit at zero
 (:meth:`~gridfm_datakit_distr.solve.pf_batch.VariantRunner.settle_no_der`): its OPF's network
-state, ``opf_meta.opf_state_id``. Every scenario gets a row (outputs.md §8):
+state, ``opf_meta.opf_state_id``. The network's own generators, PV systems and storage units
+(:attr:`~gridfm_datakit_distr.solve.pf_batch.VariantRunner.native_units`) stay at the power
+OpenDSS gives them after the scenario's last solve (after ``settle_no_der`` in its place): fixed
+injections of the OPF, no controls, never set. Every scenario gets a row (outputs.md §8):
 
 - the Ipopt status of the solve (``Solve_Succeeded`` is a label once verified);
 - ``fixed_feasible`` for a class-A scenario with nothing free: its power flow is the label, already
@@ -39,6 +42,7 @@ import pyarrow as pa
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import EconomicCosts, GenerationConfig
+from gridfm_datakit_distr.extract.extract_electrical import unit_models
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.model.cache import BoundedCache
@@ -141,7 +145,7 @@ class OPFLabeller:
         self.source_power_at = opf.source_power_at
         self.trafo_thermal_mode = config.networks.trafo_thermal_mode
         model = runner.model
-        self.reason = unsupported_reason(model, placed_generators=runner.der_generators)
+        self.reason = unsupported_reason(model, unit_models=unit_models(runner.ctx))
         """Why the network is outside the OPF's scope; None inside."""
         units = runner.pv.units if runner.pv is not None else ()
         self.units = units
@@ -173,7 +177,7 @@ class OPFLabeller:
         self.s_base_va = power_base([abs(complex(c.p_w, c.q_var)) for c in runner.customers])
         """Power base of the NLP's scaling, from the customers' nominal loads."""
         self.bounds = build_bounds(model, *self.limits_pu, self.s_base_va, self.v_nev_max_v,
-                                   self.trafo_thermal_mode)  # fmt: skip
+                                   self.trafo_thermal_mode, runner.native_units)  # fmt: skip
         """The OPF's bounds on the variant: each scenario's class, the check of a fixed one."""
         self._problems: BoundedCache[tuple[str, bool], OPFProblem] = BoundedCache(
             MAX_CACHED_PROBLEMS
@@ -206,7 +210,9 @@ class OPFLabeller:
         q_max = o.pv_q_max_var if o.pv_q_max_var is not None else np.zeros(0)
         w_avail = o.wind_p_avail_w if o.wind_p_avail_w is not None else np.zeros(0)
         w_q_max = o.wind_q_max_var if o.wind_q_max_var is not None else np.zeros(0)
-        free = (
+        own_p = o.native_p_w if o.native_p_w is not None else np.zeros(0)
+        own_q = o.native_q_var if o.native_q_var is not None else np.zeros(0)
+        free = (  # the placed units alone: the network's own are fixed
             np.any((p_avail > 0) | (q_max > 0))
             or np.any((w_avail > 0) | (w_q_max > 0))
             or np.any(dg_max > 0)
@@ -229,6 +235,9 @@ class OPFLabeller:
                 if state_id is None:
                     state, model = self._settle_no_der(o)
                     state_id = state.state_id
+                    settled_p, settled_q = self.runner.native_outputs()  # None: no own units
+                    if settled_p is not None and settled_q is not None:
+                        own_p, own_q = settled_p, settled_q
                 else:
                     model = self.runner.state_model(state_id)
             elif not free and idle:
@@ -244,7 +253,7 @@ class OPFLabeller:
                     source_u2=o.source_u2, source_u2_angle_rad=o.source_u2_angle_rad,
                     wind_p_avail_w=w_avail, wind_s_rated_va=self.wind_s_rated_va,
                     wind_q_max_var=w_q_max, dg_s_rated_va=dg_s, dg_q_max_var=dg_q,
-                    bess_q_max_var=bess_q,
+                    bess_q_max_var=bess_q, p_fixed_w=own_p, q_fixed_var=own_q,
                 )  # fmt: skip
 
             result = solve()
@@ -415,7 +424,7 @@ class OPFLabeller:
                              self.v_nev_max_v, zip_objective=self.zip_objective,
                              source_power_at=self.source_power_at,
                              trafo_thermal_mode=self.trafo_thermal_mode,
-                             export_split=split)  # fmt: skip
+                             export_split=split, fixed_der=self.runner.native_units)  # fmt: skip
         runner = self.runner
         loads = runner.load_elements
         pv = tuple(u.generator for u in (runner.pv.units if runner.pv is not None else ()))
@@ -423,8 +432,8 @@ class OPFLabeller:
         bess = tuple(u.generator for u in self.bess_units)
         dg = tuple(u.generator for u in self.dg_units)
         names = (problem.load_names, problem.pv_names, problem.wind_names, problem.bess_names,
-                 problem.dg_names)  # fmt: skip
-        if names != (loads, pv, wind, bess, dg):
+                 problem.dg_names, problem.fixed_names)  # fmt: skip
+        if names != (loads, pv, wind, bess, dg, runner.native_units):
             raise ValueError("the OPF's loads or DER units differ from the scenario's")
         return problem
 

@@ -385,7 +385,8 @@ class FactorGraph:
 
     def opf_device_power(self) -> tuple[FloatArray, FloatArray]:
         """``(p, q)`` drawn per device at the OPF label: the set-points with the controls at their
-        dispatch (storage at its stored active power, loads as stored)."""
+        dispatch (storage at its stored active power, loads and the network's own units as
+        stored)."""
         if self.opf is None:
             raise ValueError(f"scenario {self.scenario_id} has no OPF targets (task 'pf')")
         p, q = self.p0_pu.copy(), self.q0_pu.copy()
