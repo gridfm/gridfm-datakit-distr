@@ -129,6 +129,13 @@ and `is_delta` for enabled PV systems and storage units too, and `scenarios/der`
   unchanged; `variants/variants.perturbation` gains `pv_latitude_deg` (degrees north) whenever
   the config has `pv`. The day of the year is not stored: it is drawn again from the scenario's
   seed. Readers need no change; models trained on 2.3.0 PV outputs see a different distribution.
+- `variants/source.source_e_re`, `source_e_im` are OpenDSS's own phasors (see Fixed): the
+  column, its type and unit are unchanged, the angles move by up to 5e-10 rad, and a two-phase
+  Vsource's values change outright. A dataset of 2.3.0 or earlier keeps its stored `E`, and
+  evaluating it (`evaluate_opf_dispatch`, the factor graph) still sees the old source power,
+  about 0.02 W off through a stiff source. To rebuild `E` of an older dataset, take the
+  Vsource's `BasekV`, `AngleDeg` and `Phases` from its network and apply the formula of
+  `source_e_*` in the data contract.
 
 ## [2.3.0] - 2026-12-16
 

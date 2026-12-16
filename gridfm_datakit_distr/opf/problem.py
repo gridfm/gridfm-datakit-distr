@@ -11,7 +11,8 @@ flow: each enters as a load of constant power drawing minus its output, never a 
 is a control. Constraints:
 
 - Kirchhoff's current law at every node but an ideal ground
-  (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0),
+  (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0 in the NLP; the result sets
+  it from its own row on ``Y_state``, ``OPFProblem._grounded_voltages``),
   ``(Y_state + Y_s) V - Y_s E + C_e I_e = C_g I_g - C_l I_l``, linear, entered as one constant
   sparse matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines, switches, transformers at
   their taps, capacitors, reactors) without the series part of the closed switches, ``C_e``
@@ -320,7 +321,9 @@ class OPFProblem:
         g = self._grounded
         if g.size:  # an ideal ground's KCL row on the full Y_state (switches included), per unit
             # shortcut: a source node at an ideal ground keeps no Y_s coupling here, as in the
-            # NLP (none in the catalog); add it if a network ties its Vsource to one
+            # NLP, and only the ground's rows are solved, so a closed switch at an ideal ground
+            # leaves its other end off by Y_sw dV, about (Y_sw / Y_gg) of the ground current
+            # (none in the catalog); solve those nodes too if a network has either
             y_full = (scale @ sp.csr_matrix(model.ybus()) @ scale / self.s_base_va).tocsr()
             self._ground_rows = (y_full[g], cl[g], cg[g])
         base_p = vb[self.pairs[:, 0]]

@@ -58,7 +58,7 @@ CONFIG: dict[str, Any] = {
     # The fixed latitude is an explicit choice of strong-PV states (at 10° N the clear sky near
     # noon stays close to kWp all year): the content assertions below (a class-B scenario with
     # curtailment, curtailing limits, one scenario moved by the neutral cap) need them at this
-    # seed. No precision check depends on it.
+    # seed. The precision checks pass at seeds 0-10 with it.
     "pv": {
         "penetration": 1.0,
         "kwp": 30.0,

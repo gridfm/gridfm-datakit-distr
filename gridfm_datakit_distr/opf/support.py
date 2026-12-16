@@ -440,10 +440,10 @@ def line_loading(element: Element, v: NDArray[np.complex128]) -> float:
 def ideal_grounds(model: ElectricalModel) -> NDArray[np.int64]:
     """Nodes tied to ground by a one-conductor, two-terminal element of at most
     :data:`GROUND_OHM`, such as the near-zero reactor OpenDSS needs to ground an explicit neutral.
-    Each becomes an ideal ground, as OpenDSS's node 0: its voltage is 0, it has no KCL row (ground
-    takes whatever flows in) and the element itself, whose admittance enters only that row,
-    drops out. A stiff admittance in a KCL row turns rounding into residuals far above the
-    solver's tolerance."""
+    Each becomes an ideal ground in the NLP, as OpenDSS's node 0: its voltage is 0, it has no KCL
+    row (ground takes whatever flows in) and the element itself, whose admittance enters only that
+    row, drops out; the OPF's result then sets its voltage from its row on ``Y_state``. A stiff
+    admittance in a KCL row turns rounding into residuals far above the solver's tolerance."""
     nodes = []
     for e in model.pd_elements():
         if e.n_terminals == 2 and e.n_conductors == 1 and e.yprim is not None:

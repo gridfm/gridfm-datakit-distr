@@ -115,7 +115,8 @@ def test_opf_labels_of_catalog_networks(
         # The two paths differ by the per-unit round trip of the dispatch alone (1e-16 relative),
         # but the source's power is read through the stiff Y_s, Re(V_s^H Y_s (E - V_s)): a
         # rounding of eps64 in V_s moves it by up to eps64 ||Y_s|| ||V_s|| (||E|| + ||V_s||),
-        # about 2 eps64 ||Y_s|| ||V_s||^2, times |c1| in cost units. On CSIRO's source (416 S,
+        # about 2 eps64 ||Y_s|| ||V_s||^2, times |c1| in cost units (economic costs: the source's
+        # c2 is 0 and export is priced at import, else add their terms). On CSIRO's source (416 S,
         # three phases at 240 V) ||Y_s|| ||V_s||^2 is 7e7 W: eps64 times it is 1.6e-8 W, a
         # relative 4e-13 of objectives of 4e4 (measured: 1.1e-13). 64 roundings bound it (1e-6 W).
         src = g.static.source_nodes
