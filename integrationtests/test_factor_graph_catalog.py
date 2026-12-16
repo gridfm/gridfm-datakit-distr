@@ -126,5 +126,7 @@ def test_opf_labels_of_catalog_networks(
         assert kcl_residual(g, o.v_pu, *g.opf_device_power()).backward() <= 1e-6
         ps = o.source_p_pu
         objective = o.source_c1_pu * ps + o.source_c2_pu * ps**2 + o.c1_pu @ o.p_pu
-        assert objective + o.c2_pu @ o.p_pu**2 == pytest.approx(o.objective, rel=1e-6)
+        assert o.cq_pu is not None  # the reactive tie-break: economic's
+        objective += o.c2_pu @ o.p_pu**2 + o.cq_pu @ o.q_pu**2
+        assert objective == pytest.approx(o.objective, rel=1e-6)
     assert set(labelled) == set(OPF_NETWORKS), labelled
