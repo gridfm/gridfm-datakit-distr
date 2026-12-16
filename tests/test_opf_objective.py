@@ -364,7 +364,9 @@ def config(**sections: Any) -> dict[str, Any]:
     return {
         "dataset_name": "o", "networks": {"include": ["t/dg"]},
         "variants": {"n_variants": 1, "phase_reallocation_fraction": 0.0},
-        "pv": {"penetration": 1.0, "kwp": 5.0, "cloudiness": 0.0, "latitude": 10},  # as opf_labels
+        # a fixed latitude (10° N, near-noon output close to kWp all year): an explicit choice of
+        # strong-PV states, which the export fixtures (a scenario importing, one exporting) need
+        "pv": {"penetration": 1.0, "kwp": 5.0, "cloudiness": 0.0, "latitude": 10},
         "storage": {"share": 0.5}, "dg": {},
         "scenarios": {"n_scenarios_per_variant": 6, "source_voltage_pu": 1.0},
         "opf": {}, "settings": {"seed": 7, "num_processes": 1}, **sections,
@@ -397,7 +399,8 @@ def parity(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
     root = tmp_path_factory.mktemp(f"parity_{mode}")
     data = labelled(root, dg_catalog(root), config(opf=opf, **extra))
     assert len(data.solved()) >= 4
-    if mode in ("export_price", "sampled_export"):  # both pieces of the source's cost are met
+    # both pieces of the source's cost are met: a content choice of the seed and the latitude
+    if mode in ("export_price", "sampled_export"):
         p = [data.rows[s][0].result.source_p_w for s in data.solved()]
         assert min(p) < 0 < max(p), p
     return data
@@ -409,8 +412,9 @@ def test_the_objective_is_the_same_in_the_nlp_the_spec_and_the_factor_graph(
     """At the label's float64 dispatch and voltages, ``OPFScenarioSpec.objective`` and
     ``opf_objective``, from the stored costs and the manifest's settings (the tie-breaks of the
     stored ``s_rated_va``, the ZIP objective, the source's power at its terminal), give
-    ``opf_meta.objective`` to 1e-10; co-located twins split equally. With ``loss_aware`` the
-    factor graph's own ZIP deviation, of the float32 set-points, differs by their rounding."""
+    ``opf_meta.objective`` to 1e-10; co-located twins of equal costs split equally. With
+    ``loss_aware`` the factor graph's own ZIP deviation, of the float32 set-points, differs by
+    their rounding."""
     reader = parity.reader
     ids = parity.solved()
     columns = ["scenario_id", "objective"]
@@ -448,10 +452,14 @@ def test_the_objective_is_the_same_in_the_nlp_the_spec_and_the_factor_graph(
         else:
             f = opf_objective(g, v_pu, p / s_base, q / s_base)
             assert f == pytest.approx(stored, rel=PARITY_REL)
-        twins = [spec.pv_names.index(f"Generator.pv_h{k}") for k in (7, 10)]
-        np.testing.assert_allclose(r.pv_p_w[twins[0]], r.pv_p_w[twins[1]], rtol=1e-6, atol=1e-3)
-        np.testing.assert_allclose(r.pv_q_var[twins[0]], r.pv_q_var[twins[1]], rtol=1e-6,
-                                   atol=1e-3)  # fmt: skip
+        a, b = (spec.pv_names.index(f"Generator.pv_h{k}") for k in (7, 10))
+        c = row.costs
+        assert c is not None
+        # equal costs alone imply an equal split: `sampled` draws c1, c2 per unit, and with
+        # different costs the twins' optimum is a corner
+        if (c.c1[1 + a], c.c2[1 + a]) == (c.c1[1 + b], c.c2[1 + b]):
+            np.testing.assert_allclose(r.pv_p_w[a], r.pv_p_w[b], rtol=1e-6, atol=1e-3)
+            np.testing.assert_allclose(r.pv_q_var[a], r.pv_q_var[b], rtol=1e-6, atol=1e-3)
 
 
 def test_a_dataset_before_2_3_0_prices_export_at_the_import_price(

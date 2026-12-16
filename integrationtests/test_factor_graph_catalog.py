@@ -31,9 +31,7 @@ CONFIG: dict[str, Any] = {
     "dataset_name": "fg",
     "variants": {"n_variants": 1},
     "loads": {"zip": {}},
-    # a fixed latitude: chosen states (on others the stored labels' float32 KCL residual
-    # exceeds 1e-6, with any PV model)
-    "pv": {"penetration": 0.3, "latitude": 10},
+    "pv": {"penetration": 0.3},
     "scenarios": {
         "n_scenarios_per_variant": 2,
         "source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.01},
@@ -114,7 +112,17 @@ def test_opf_labels_of_catalog_networks(
         stored = evaluate_opf_scenario(
             sc, spec, spec.label_dispatch, model_at_state=ds.reader.state_model(sc)
         )
-        assert e.objective_pred == pytest.approx(stored.objective_pred, rel=1e-13, abs=0)
+        # The two paths differ by the per-unit round trip of the dispatch alone (1e-16 relative),
+        # but the source's power is read through the stiff Y_s, Re(V_s^H Y_s (E - V_s)): a
+        # rounding of eps64 in V_s moves it by up to eps64 ||Y_s|| ||V_s|| (||E|| + ||V_s||),
+        # about 2 eps64 ||Y_s|| ||V_s||^2, times |c1| in cost units. On CSIRO's source (416 S,
+        # three phases at 240 V) ||Y_s|| ||V_s||^2 is 7e7 W: eps64 times it is 1.6e-8 W, a
+        # relative 4e-13 of objectives of 4e4 (measured: 1.1e-13). 64 roundings bound it (1e-6 W).
+        src = g.static.source_nodes
+        v_s = o.v_pu[src, 0] + 1j * o.v_pu[src, 1]
+        y_s = np.linalg.norm(g.static.y_s_pu, 2) * np.linalg.norm(v_s) ** 2
+        bound = 64 * np.finfo(np.float64).eps * y_s * abs(o.source_c1_pu)
+        assert e.objective_pred == pytest.approx(stored.objective_pred, rel=0, abs=bound)
         assert kcl_residual(g, o.v_pu, *g.opf_device_power()).backward() <= 1e-6
         ps = o.source_p_pu
         objective = o.source_c1_pu * ps + o.source_c2_pu * ps**2 + o.c1_pu @ o.p_pu

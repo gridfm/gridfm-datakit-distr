@@ -54,9 +54,11 @@ CONFIG: dict[str, Any] = {
         "global_scale": {"distribution": "uniform", "low": 0.2, "high": 1.2},
         "variant_scale": 1.0,
     },
-    # inverters rated at their kWp: with headroom the reactive power alone clears the overvoltage
-    # at 10° N the clear sky near noon stays close to kWp all year: the strong-PV scenarios
-    # these tests were chosen for
+    # inverters rated at their kWp: with headroom the reactive power alone clears the overvoltage.
+    # The fixed latitude is an explicit choice of strong-PV states (at 10° N the clear sky near
+    # noon stays close to kWp all year): the content assertions below (a class-B scenario with
+    # curtailment, curtailing limits, one scenario moved by the neutral cap) need them at this
+    # seed. No precision check depends on it.
     "pv": {
         "penetration": 1.0,
         "kwp": 30.0,
