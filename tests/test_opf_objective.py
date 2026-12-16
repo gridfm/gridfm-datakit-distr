@@ -363,7 +363,7 @@ def config(**sections: Any) -> dict[str, Any]:
     return {
         "dataset_name": "o", "networks": {"include": ["t/dg"]},
         "variants": {"n_variants": 1, "phase_reallocation_fraction": 0.0},
-        "pv": {"penetration": 1.0, "kwp": 5.0, "cloudiness": 0.0},
+        "pv": {"penetration": 1.0, "kwp": 5.0, "cloudiness": 0.0, "latitude": 10},  # as opf_labels
         "storage": {"share": 0.5}, "dg": {},
         "scenarios": {"n_scenarios_per_variant": 6, "source_voltage_pu": 1.0},
         "opf": {}, "settings": {"seed": 7, "num_processes": 1}, **sections,

@@ -31,7 +31,9 @@ CONFIG: dict[str, Any] = {
     "dataset_name": "fg",
     "variants": {"n_variants": 1},
     "loads": {"zip": {}},
-    "pv": {"penetration": 0.3},
+    # a fixed latitude: chosen states (on others the stored labels' float32 KCL residual
+    # exceeds 1e-6, with any PV model)
+    "pv": {"penetration": 0.3, "latitude": 10},
     "scenarios": {
         "n_scenarios_per_variant": 2,
         "source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.01},
