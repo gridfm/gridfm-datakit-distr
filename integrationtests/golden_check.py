@@ -1,9 +1,10 @@
 """Golden files for check C7, run by ``integrationtests/test_extract_catalog.py``.
 
-A golden file holds derived numbers only: the SHA-256 of the extracted model's
-structure (node names, conductor labels, voltage bases, grounding and source flags; element names,
-classes and terminal maps) and the base-case node voltages in pu of their bus bases, in node
-order (the hash fixes that order; no source identifier is stored). Files are gzip-compressed JSON
+A golden file holds derived numbers only: the SHA-256 of the extracted model's structure (node
+names, conductor labels, voltage bases and nominal voltages, grounding and source flags; element
+names, classes, terminal maps, tap-dependence flags and ratings) and the base-case node voltages
+in pu of their bus bases, in node order (the hash fixes that order; no source identifier is
+stored). Files are gzip-compressed JSON
 with a zero timestamp, so the same content gives the same bytes. C7 passes
 when the structure hash is equal and every voltage is within ``GOLDEN_TOL_PU`` of the golden one.
 The numbers of the Yprims enter through the voltages, so the hash does not depend on round-off.
@@ -31,14 +32,40 @@ GOLDEN_DECIMALS = 12
 """Stored voltages are rounded to 1e-12 pu, three orders below the C7 tolerance."""
 
 
+def _fmt(x: float | None, digits: int) -> str | None:
+    """A float at ``digits`` significant digits, None kept: the hash ignores round-off."""
+    return None if x is None else f"{x:.{digits}g}"
+
+
 def structure_sha256(model: ElectricalModel) -> str:
-    """SHA-256 of the model's structure (no Yprim numbers)."""
+    """SHA-256 of the model's structure (no Yprim numbers).
+
+    Ratings are float32 in the model's tables, but a line's ampacity is float64 until written: 6
+    significant digits (float32's guaranteed decimal precision) hash both the same way.
+    """
     payload = {
         "nodes": [
-            [n.opendss_node, n.conductor, f"{n.kv_base_ln:.9g}", n.is_grounded, n.is_source]
+            [
+                n.opendss_node,
+                n.conductor,
+                _fmt(n.kv_base_ln, 9),
+                n.is_grounded,
+                n.is_source,
+                _fmt(n.kv_nominal_ln, 9),
+            ]
             for n in model.nodes
         ],
-        "elements": [[e.name.lower(), e.element_class, e.terminals] for e in model.elements],
+        "elements": [
+            [
+                e.name.lower(),
+                e.element_class,
+                e.terminals,
+                e.is_tap_dependent,
+                _fmt(e.rating_a, 6),
+                _fmt(e.rating_va, 6),
+            ]
+            for e in model.elements
+        ],
     }
     return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
 
