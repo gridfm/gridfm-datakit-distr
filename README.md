@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/figs/gridfm-datakit-distr-logo.png" alt="gridfm-datakit-distr logo" width="40%"/>
+  <img src="https://raw.githubusercontent.com/gridfm/gridfm-datakit-distr/main/docs/figs/gridfm-datakit-distr-logo.png" alt="gridfm-datakit-distr logo" width="40%"/>
   <br/>
 </p>
 
@@ -11,7 +11,7 @@
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.13-blue)
 ![Data schema](https://img.shields.io/badge/data%20schema-2.3.0-blue)
 [![CI](https://github.com/gridfm/gridfm-datakit-distr/actions/workflows/ci.yml/badge.svg)](https://github.com/gridfm/gridfm-datakit-distr/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](https://github.com/gridfm/gridfm-datakit-distr/blob/main/LICENSE)
 
 ---
 
@@ -23,7 +23,7 @@ including European four-wire LV feeders with an explicit neutral. It is the dist
 counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 
 > Developed by the Energy and Environment department of [Vicomtech](https://www.vicomtech.org),
-> maintained by Carmine Delle Femine ([@cardef](https://github.com/cardef)). Copyright 2026 Vicomtech, released under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE).
+> maintained by Carmine Delle Femine ([@cardef](https://github.com/cardef)). Copyright 2026 Vicomtech, released under the [Apache License 2.0](https://github.com/gridfm/gridfm-datakit-distr/blob/main/LICENSE); see [NOTICE](https://github.com/gridfm/gridfm-datakit-distr/blob/main/NOTICE).
 
 ## Unique Features
 
@@ -57,11 +57,11 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   OpenDSS.
 * **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
-  penetration) and power-flow and OPF metrics ([Evaluation](docs/manual/evaluation.md)).
+  penetration) and power-flow and OPF metrics ([Evaluation](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/evaluation.md)).
 * **Factor-graph view for ML**: `gridfm_datakit_distr.views.factor_graph` reads a split as
   per-unit conductor, element and device arrays with PF and OPF targets, checks Kirchhoff's law
   in NumPy and maps predictions back to the evaluation; an optional PyTorch Geometric wrapper
-  converts it to `HeteroData` ([Factor-graph view](docs/manual/factor_graph.md)).
+  converts it to `HeteroData` ([Factor-graph view](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/factor_graph.md)).
 * **Compact, reproducible outputs**: Parquet tables per variant, network state and scenario, with
   Croissant metadata on demand. On one machine the same config, seed and versions give the same
   tables, whatever the number of processes, but for the measured wall times. 10⁶ snapshots of
@@ -104,11 +104,11 @@ uv sync
 uv run pytest -m "not slow and not julia"
 ```
 
-More in the [installation guide](docs/installation.md): extras, tests, network shares.
+More in the [installation guide](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/installation.md): extras, tests, network shares.
 
 # Getting Started
 
-The [getting started guide](docs/manual/getting_started.md) goes from an empty machine to reading
+The [getting started guide](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/getting_started.md) goes from an empty machine to reading
 voltages, admittances and flows in Python.
 
 ### Fetch Networks
@@ -131,7 +131,7 @@ gridfm_datakit_distr generate scripts/config/ieee13_small.yaml --data-dir data
 Running the same command again resumes an interrupted dataset.
 
 With the `opf` extra, `scripts/config/opf_small.yaml` also labels every scenario with its optimal
-power flow: see [OPF labels](docs/manual/opf.md).
+power flow: see [OPF labels](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/opf.md).
 
 ### Validate Networks
 
@@ -160,8 +160,8 @@ gridfm_datakit_distr export-posseq data/ieee13_small --out data/ieee13_small_pos
 
 ## Configuration Overview
 
-The [configuration reference](docs/manual/config.md) lists every key with its default; see also
-[Variants](docs/manual/variants.md) and [Scenarios](docs/manual/scenarios.md). Sample
+The [configuration reference](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/config.md) lists every key with its default; see also
+[Variants](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/variants.md) and [Scenarios](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/scenarios.md). Sample
 configurations are in `scripts/config`, e.g. `default.yaml`:
 
 ```yaml
@@ -228,7 +228,7 @@ settings:
 ## Output Files
 
 A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and column is in
-[Outputs](docs/manual/outputs.md).
+[Outputs](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/outputs.md).
 
 - **manifest.json**: the resolved config, its hash, the engine versions and the status of every
   work unit (for resume).
