@@ -5,21 +5,23 @@ The power flow runs in OpenDSS through [DSS-Extensions](https://dss-extensions.o
 (OpenDSSDirect.py), installed from PyPI with the package. Networks are downloaded afterwards with
 `fetch` ([Networks](manual/networks.md#sources-and-the-cache)).
 
-## From the repository
+## From PyPI
 
 ```bash
-pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.3.0"
+pip install gridfm-datakit-distr
 gridfm_datakit_distr version
 ```
 
-`@v2.3.0` is the latest release, which this documentation describes; it writes data schema 2.3.0:
-2.1.0 plus the phases and connection of loads and generators (2.2.0), the ratings of each
-transformer winding, the source's export price and the OPF's network state (2.3.0), and it reads
-2.0.0 to 2.2.0 datasets.
+`v2.3.0` is the latest release on PyPI, which this documentation describes; it
+writes data schema 2.3.0: 2.1.0 plus the phases and connection of loads and
+generators (2.2.0), the ratings of each transformer winding, the source's export
+price and the OPF's network state (2.3.0), and it reads 2.0.0 to 2.2.0 datasets.
 
-Releases from v2.3.0 on are to be published on PyPI as well. Once one is there,
-`pip install gridfm-datakit-distr` installs it, and `pip install "gridfm-datakit-distr[opf]"` with
-an extra; until then, install from the repository as above.
+To install an unreleased commit from GitHub instead:
+
+```bash
+pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git"
+```
 
 ## For developers
 
@@ -43,9 +45,9 @@ test fails instead of skipping when its source is not fetched. Lint and types:
 
 | Extra | Install | For |
 |---|---|---|
-| `opf` | `pip install "gridfm-datakit-distr[opf] @ …"` or `uv sync --extra opf` | OPF labels (CasADi with its bundled Ipopt): [OPF labels](manual/opf.md) |
-| `plots` | `pip install "gridfm-datakit-distr[plots] @ …"` | `stats --plots` |
-| `croissant` | `pip install "gridfm-datakit-distr[croissant] @ …"`; for development, in its own environment: its type stubs break the project's type checking | `croissant <dataset> --validate`: validation with mlcroissant |
+| `opf` | `pip install "gridfm-datakit-distr[opf]"` or `uv sync --extra opf` | OPF labels (CasADi with its bundled Ipopt): [OPF labels](manual/opf.md) |
+| `plots` | `pip install "gridfm-datakit-distr[plots]"` | `stats --plots` |
+| `croissant` | `pip install "gridfm-datakit-distr[croissant]"`; for development, in its own environment: its type stubs break the project's type checking | `croissant <dataset> --validate`: validation with mlcroissant |
 | `julia` | in a checkout: `uv sync --extra julia`, then `uv run --extra julia python -m integrationtests.julia_env` (installs and precompiles the Julia environment, prints its versions) | Julia 1.10 and PowerModelsDistribution (about 1 GB), only for the OPF cross-check tests |
 | `docs` | `uv sync --extra docs` | this site: `uv run --extra docs mkdocs serve` |
 

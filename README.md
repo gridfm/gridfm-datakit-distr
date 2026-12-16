@@ -7,9 +7,11 @@
     <b>gridfm-datakit-distr</b>
 </p>
 
+[![PyPI](https://img.shields.io/pypi/v/gridfm-datakit-distr)](https://pypi.org/project/gridfm-datakit-distr/)
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.13-blue)
 ![Data schema](https://img.shields.io/badge/data%20schema-2.3.0-blue)
-![Status](https://img.shields.io/badge/status-2.3.0-brightgreen)
+[![CI](https://github.com/gridfm/gridfm-datakit-distr/actions/workflows/ci.yml/badge.svg)](https://github.com/gridfm/gridfm-datakit-distr/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 ---
 
@@ -76,18 +78,18 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 2. Install gridfm-datakit-distr
 
     ```bash
-    pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.3.0"
+    pip install gridfm-datakit-distr
     ```
 
-    `@v2.3.0` is the latest release, which this documentation describes; it writes data schema
-    2.3.0: 2.1.0 plus the phases and connection of loads and generators (2.2.0), the ratings of
-    each transformer winding, the source's export price and the OPF's network state (2.3.0), and it
-    reads 2.0.0 to 2.2.0 datasets.
+    `v2.3.0` is the latest release on PyPI, which this documentation describes; it writes data
+    schema 2.3.0: 2.1.0 plus the phases and connection of loads and generators (2.2.0), the ratings
+    of each transformer winding, the source's export price and the OPF's network state (2.3.0), and
+    it reads 2.0.0 to 2.2.0 datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 
     ```bash
-    pip install "gridfm-datakit-distr[opf] @ git+https://github.com/gridfm/gridfm-datakit-distr.git@v2.3.0"
+    pip install "gridfm-datakit-distr[opf]"
     ```
 
 ### For Developers
