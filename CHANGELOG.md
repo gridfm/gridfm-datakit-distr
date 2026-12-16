@@ -78,6 +78,33 @@ under 2.4.0: the generator version and the schema version differ.
   solve, also after `settle_no_der`.
 - `__version__` is 2.4.0.dev1.
 
+### Fixed
+
+- OPF labels at an ideal ground (a node tied to ground by a one-conductor element of at most
+  1e-8 ohm, such as the 1e-10 ohm reactor that grounds a CSIRO feeder's source neutral) meet
+  Kirchhoff's law on the stored `Y_state`. The OPF holds such a node at 0 V without a
+  current-law row; its stored voltage stayed 0, so a `Solve_Succeeded` label missed the law
+  there by the whole ground current (backward error 8e-6 to 1.6e-4 on `csiro_enwl/n01_f1`).
+  The voltage is now set from the node's own row after the solve; it moves by the ground
+  current times the element's impedance (at most about 1e-8 V), and nothing else changes.
+  `fixed_feasible` labels, power-flow labels and networks without an ideal ground were not
+  affected. To repair a dataset made before, set at each such node `n` of each `Solve_Succeeded`
+  label `V_n := -(sum over j != n of Y_nj V_j + i_n) / Y_nn`, with `Y` the state's `Y_state`
+  (plus `Y_s` at the source nodes), `V` from `opf/opf_node_results` and `i_n` the current the
+  devices at `n` draw at the label's powers (`kcl_residual` of the factor graph gives the whole
+  row: `V_n -= r_n / Y_nn`).
+- The source's ideal voltages (`variants/source` `source_e_*`, and everything that reads them:
+  the OPF, its evaluation, the factor graph) are the phasors OpenDSS itself builds, which turns
+  degrees into radians by 57.29577951, not 180/π. The phase angles differed by up to 5e-10 rad
+  (3.4e-10, 2.3e-10, 1.1e-10 rad at 0°); through a stiff source admittance that moved the
+  source power of `evaluate_opf_dispatch` by about 0.02 W on a 400 V feeder. A two-phase
+  Vsource, 180° apart in OpenDSS at `BasekV / 2`, had been read 120° apart at `BasekV / √3`.
+- `opf_meta.objective` of a solved label whose source cost splits into import and export (an
+  export price below the import price, or a source `c2`) is the objective function at the label,
+  as documented, with the source's term the cost of `source_p_w`. It was Ipopt's objective,
+  which also counted the interior point's leftover of the inactive import or export (about
+  `(c1 - c1_export) · 1e-7` W).
+
 ### Migration from schema 2.3.0 to 2.4.0
 
 `SCHEMA_VERSION` is 2.4.0. No column is added or removed. `variants/elements` fills `n_phases`
