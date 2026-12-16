@@ -358,21 +358,24 @@ def test_a_near_zero_grounding_reactor_is_an_ideal_ground(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, buses: str, four_wire: bool
 ) -> None:
     """A 1e-10 ohm reactor from the source's neutral to ground, written either way round and
-    with a three- or four-wire source, grounds the neutral ideally: its voltage is 0 and the
-    optimum is the one of the reactor kept as an admittance."""
+    with a three- or four-wire source, grounds the neutral ideally: the NLP holds it at 0 V, the
+    result sets it from its current-law row (the ground current times 1e-10 ohm: nanovolts), and
+    the optimum is the one of the reactor kept as an admittance."""
     reactor = f"New Reactor.grounding phases=1 {buses} R=0 X=1e-10"
     c = grounded_case(tmp_path / "ideal", reactor, four_wire)
     (neutral,) = [n.idx for n in c.prepared.model.nodes if n.bus == "src" and n.conductor == "n"]
     assert c.problem._grounded.tolist() == [neutral]
     ideal = solve(c, pv_kw=10.0, kva_per_kwp=1.1)
     assert ideal.solved
-    assert ideal.v[neutral] == 0
+    assert 0 < abs(ideal.v[neutral]) < 1e-6
     monkeypatch.setattr(opf_support, "GROUND_OHM", 1e-12)  # the reactor stays an admittance
     stiff = grounded_case(tmp_path / "stiff", reactor, four_wire)
     assert stiff.problem._grounded.size == 0
     kept = solve(stiff, pv_kw=10.0, kva_per_kwp=1.1)
     assert kept.solved
     assert ideal.objective == pytest.approx(kept.objective, rel=1e-8)
+    if not four_wire:  # with the neutral a source node its Y_s coupling is left out (nanovolts)
+        assert ideal.v[neutral] == pytest.approx(kept.v[neutral], rel=1e-6)
 
 
 def test_a_milliohm_grounding_reactor_stays_an_admittance(tmp_path: Path) -> None:

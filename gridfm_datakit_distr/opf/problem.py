@@ -314,6 +314,12 @@ class OPFProblem:
             no_e = sp.csc_matrix((current.shape[0], ne), dtype=np.complex128)
             m_rated = sp.vstack([sp.hstack([current, no_e]), m_rated], format="csc")
         self._solver = self._nlp(x, par, f, h, a_kcl, b_kcl, m_rated, time_limit_s)
+        g = self._grounded
+        if g.size:  # an ideal ground's KCL row on the full Y_state (switches included), per unit
+            # shortcut: a source node at an ideal ground keeps no Y_s coupling here, as in the
+            # NLP (none in the catalog); add it if a network ties its Vsource to one
+            y_full = (scale @ sp.csr_matrix(model.ybus()) @ scale / self.s_base_va).tocsr()
+            self._ground_rows = (y_full[g], cl[g], cg[g])
         base_p = vb[self.pairs[:, 0]]
         # a lower bound of 0 (a capped neutral) is none: active at V = 0, where the gradient is 0
         lo = np.where(self.vpn_lo_v > 0, (self.vpn_lo_v / base_p) ** 2, -np.inf)
@@ -832,7 +838,7 @@ class OPFProblem:
             objective=float(sol["f"]) * s,
             iterations=int(stats["iter_count"]),
             t_solve_s=t_solve,
-            v=(x[:n] + 1j * x[n : 2 * n]).astype(np.complex128) * self._vb,
+            v=self._grounded_voltages(x) * self._vb,
             pv_p_w=p[pv],
             pv_q_var=q[pv],
             source_p_w=float(self._p_source(x, par)) * s,
@@ -848,6 +854,24 @@ class OPFProblem:
             bess_q_var=q[bess],
             bess_q_max_var=q_bess * s,
         )
+
+    def _grounded_voltages(self, x: FloatArray) -> NDArray[np.complex128]:
+        """The node voltages (per unit) of the NLP's solution ``x``, each ideal ground's set
+        from its own KCL row on the full ``Y_state`` with the devices' currents of ``x``: the
+        NLP holds it at 0 without a row, the stored ``Y_state`` keeps its grounding element, so
+        at 0 the stored label would miss Kirchhoff's law there by the whole ground current. The
+        voltage moves by that current times the element's impedance (nV)."""
+        n, nlb, ngb, g = self._n, self._nlb, self._ngb, self._grounded
+        v = (x[:n] + 1j * x[n : 2 * n]).astype(np.complex128)
+        if g.size:
+            y, cl, cg = self._ground_rows
+            o = 2 * n
+            il = x[o : o + nlb] + 1j * x[o + nlb : o + 2 * nlb]
+            o += 2 * nlb
+            ig = x[o : o + ngb] + 1j * x[o + ngb : o + 2 * ngb]
+            r = y @ v + cl @ il - cg @ ig
+            v[g] -= np.linalg.solve(y[:, g].toarray(), r)  # the rows are linear in v
+        return v
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -35,7 +35,8 @@ from gridfm_datakit_distr.opf.support import is_opf_label, source_cost
 from gridfm_datakit_distr.opf.verify import Verification
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
-from tests.circuits import TWO_BUS, dg_catalog, write_circuit
+from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset, kcl_residual
+from tests.circuits import OPF_LOADS, TWO_BUS, dg_catalog, write_circuit
 from tests.circuits import opf_catalog as catalog
 from tests.test_executor import same_dataset
 
@@ -429,6 +430,29 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
         assert all(r["source_c2"] > 0 for r in meta)
         drawn = read(out, "scenarios/scenario_meta").column("source_u2").to_numpy()
         assert np.allclose(drawn, 0.02)  # stored as float32
+
+
+def test_a_label_meets_kcl_at_an_ideal_ground(tmp_path: Path) -> None:
+    """The source neutral grounded through 1e-10 ohm, as a CSIRO feeder's, is an ideal ground of
+    the NLP (V = 0, no KCL row), but the stored ``Y_state`` keeps the reactor: each stored label
+    meets Kirchhoff's law at every node, that neutral included, its voltage the ground current
+    times 1e-10 ohm. Storage on every customer leaves its reactive power free in every scenario,
+    night included: each is solved, at any seed."""
+    master = OPF_LOADS["master.dss"].replace("R=0 X=0.01", "R=1e-10 X=0")
+    assert master != OPF_LOADS["master.dss"]
+    out = tmp_path / "out"
+    changes = {"scenarios.n_scenarios_per_variant": 4, "pv.penetration": 1.0,
+               "storage": {"share": 1.0, "kw": 20.0}}  # fmt: skip
+    generate(local_config(tmp_path, master, **changes), out)
+    statuses = read(out, "opf/opf_meta")["opf_status"].to_pylist()
+    assert SOLVED in statuses, statuses
+    ds = FactorGraphDataset(out, task="opf")
+    seen = 0
+    for g in ds:
+        assert g.opf is not None
+        assert kcl_residual(g, g.opf.v_pu, *g.opf_device_power()).backward() <= 1e-6
+        seen += 1
+    assert seen == sum(s in LABEL_STATUSES for s in statuses)
 
 
 def test_storage_keeps_its_setpoint_and_dispatches_reactive_power(tmp_path: Path) -> None:
