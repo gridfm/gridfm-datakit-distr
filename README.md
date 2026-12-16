@@ -37,7 +37,8 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   carries its licence and citation in the catalog, and each is checked by a conformance suite
   (convergence, Kirchhoff residual, admittance consistency, phases, neutral; golden files for a
   reference set of 35): all pass but one CSIRO feeder, `n13_f4`, which does not converge at its
-  nominal loads. Local OpenDSS circuits join them through `networks.custom`.
+  nominal loads. Local OpenDSS circuits join them through `networks.custom` (their own `Generator`,
+  `PVSystem` and `Storage` units are preserved in PF and held as fixed injections in OPF).
 * **Structural variants**: line lengths (per line and per feeder), neutral impedances, earthing
   resistances, multiple earthing of the neutral, source impedances, phases of single-phase
   customers, switching topology (tie-switch swaps, N-1 outages), rooftop PV and small wind
@@ -52,9 +53,10 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   delivers its setpoint; a sample gets the full Kirchhoff residual check; failures are recorded,
   never dropped.
 * **OPF labels**: optionally, the minimum-cost unbalanced AC OPF of every scenario, with the PV
-  and wind units, the dispatchable generators and the storage units' reactive power as controls,
-  solved with Ipopt (through CasADi) on the stored admittances; each dispatch is verified in
-  OpenDSS.
+  and wind units, the dispatchable generators and the storage units' reactive power as controls
+  (native `Generator`, `PVSystem` and `Storage` units in custom circuits stay at their fixed PF
+  injections), solved with Ipopt (through CasADi) on the stored admittances; each dispatch is
+  verified in OpenDSS.
 * **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
   penetration) and power-flow and OPF metrics ([Evaluation](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/evaluation.md)).
@@ -159,6 +161,23 @@ graphkit's `data_path`):
 gridfm_datakit_distr export-posseq data/ieee13_small --out data/ieee13_small_posseq
 ```
 
+### Evaluate Predictions
+
+Score PF or OPF predictions against a dataset's labels (see [CLI reference: `evaluate`](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/cli.md#evaluate)):
+
+```bash
+gridfm_datakit_distr evaluate data/ieee13_small predictions/ \
+    --splits data/ieee13_small/splits/in_distribution.parquet --split test --out metrics.json
+```
+
+### Merge Datasets
+
+Combine datasets generated with the same config into one dataset (see [CLI reference: `merge`](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/cli.md#merge)):
+
+```bash
+gridfm_datakit_distr merge data/feeders_a data/feeders_b --out data/feeders
+```
+
 ## Configuration Overview
 
 The [configuration reference](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/config.md) lists every key with its default; see also
@@ -243,13 +262,14 @@ A dataset is written to `{settings.data_dir}/{dataset_name}`; every table and co
 - **scenarios/**: per scenario, the metadata and status, the node voltages, the load and DER
   setpoints.
 - **opf/**: with an `opf` section, per scenario the OPF status, the dispatch of the PV and wind
-  units and dispatchable generators, and the node voltages.
+  units, dispatchable generators and storage units' reactive power, and the node voltages.
 - **stats/**: the statistics written by `stats`.
 
 # TODO
 
-- [ ] Storage as an OPF control, which needs time sequences of scenarios (storage is now fixed at
-  a set-point per scenario: `storage`).
+- [ ] Storage active-power / state-of-charge dispatch in OPF, which needs time sequences of
+  scenarios (active power is currently fixed per snapshot via `storage`, while storage reactive
+  power is already an OPF control).
 
 # Related Work
 
