@@ -54,7 +54,7 @@ def test_pv_units_deliver_their_sampled_outputs(
 
     r = results[0]
     assert r.perturbation is not None
-    fleet = PVOutputs(pv_units(r.perturbation, SPEC), SPEC)
+    fleet = PVOutputs(pv_units(r.perturbation, SPEC), SPEC, r.perturbation.pv_latitude)
     prepared = prepare_network(network, variant_id=r.variant_id, edits=r.script)
     loads = SyntheticProvider(customers_of(prepared), SyntheticLoads()).draw(11, 0, 0, 0)
     pv = fleet.draw(11, 0, 0, 0, time_s=12 * 3600)

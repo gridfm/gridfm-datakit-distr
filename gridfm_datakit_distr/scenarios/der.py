@@ -4,24 +4,29 @@ per scenario.
 Placement is part of the variant (``variants/perturbation.py``): ``Generator.pv_<load>`` on its
 customer's nodes, ``model=1`` (constant P and Q within the load window).
 
-Output per scenario: ``p_avail = kWp · clear_sky(hour) · cloud_factor(cloudiness) · a``, injected
-up to the inverter rating, ``p = min(p_avail, s_rated)`` with ``s_rated = inverter_kva_per_kwp ·
-kWp`` (clipping; no curtailment in PF labels); ``q = -min(p · tan(acos(pf)), q_lim)`` (the
-inverter absorbs reactive power below unit power factor), ``q_lim = min(q_max_var(p_avail),
-sqrt(s_rated² - p²))`` the OPF's limit and the rating's circle, so that the power flow's operating
-point is one the OPF can take. With ``pv.reactive.mode: uniform`` (power factor 1)
-``q = u · q_lim`` instead, ``u`` uniform on [-1, 1) per unit and scenario from ``"pv_q"``: IEEE
-1547-2018's constant reactive power mode with a setpoint drawn per scenario (it does not follow
-the voltage). The hour is the
-time of day of the load profile when the scenario has one (seconds since the profile start, taken as
-midnight), else drawn uniformly from the scenario's ``"profile_time"`` stream; cloudiness, one per
-scenario for the whole network, from ``"pv_output"``; the availability ``a``, one per unit and
-scenario from ``"pv_availability"`` (a fixed value draws nothing).
+Output per scenario: ``p_avail = kWp · clear_sky(hour, day, latitude) · cloud_factor(cloudiness) ·
+a``, injected up to the inverter rating, ``p = min(p_avail, s_rated)`` with ``s_rated =
+inverter_kva_per_kwp · kWp`` (clipping; no curtailment in PF labels); ``q = -min(p · tan(acos(pf)),
+q_lim)`` (the inverter absorbs reactive power below unit power factor), ``q_lim =
+min(q_max_var(p_avail), sqrt(s_rated² - p²))`` the OPF's limit and the rating's circle, so that the
+power flow's operating point is one the OPF can take. With ``pv.reactive.mode: uniform`` (power
+factor 1) ``q = u · q_lim`` instead, ``u`` uniform on [-1, 1) per unit and scenario from ``"pv_q"``:
+IEEE 1547-2018's constant reactive power mode with a setpoint drawn per scenario (it does not follow
+the voltage).
 
-``clear_sky`` is a synthetic equinox shape, ``max(0, cos(π (h - 12) / 12))``: sunrise 6:00, solar
-noon 12:00, sunset 18:00, no location or date. ``cloud_factor`` is the Kasten-Czeplak relation for
-global irradiance, ``1 - 0.75 · c^3.4`` with ``c`` the cloud cover fraction (Kasten and Czeplak,
-Solar Energy 24, 1980).
+``clear_sky(hour, day, latitude)`` is the clear-sky plane-of-array irradiance over 1000 W/m² on
+an equator-facing plane tilted :data:`TILT_DEG` (textbook solar geometry and a published clear-sky
+model, :func:`clear_sky`). The latitude is the variant's (``pv.latitude``, drawn with its
+perturbation from ``"pv_latitude"``); the hour is the time of day of the load profile when the
+scenario has one (seconds since the profile start, taken as midnight), else drawn uniformly from
+the scenario's ``"profile_time"`` stream, and is used as solar time (no longitude, time zone nor
+daylight saving); the day of the year is drawn uniformly from ``"pv_day"`` (no profile source is
+dated); cloudiness, one per scenario for the whole network, from ``"pv_output"``; the
+availability ``a``, one per unit and scenario from ``"pv_availability"`` (a fixed value draws
+nothing). ``cloud_factor`` is the Kasten-Czeplak relation for global horizontal irradiance,
+``1 - 0.75 · c^3.4`` with ``c`` the cloud cover fraction (Kasten and Czeplak, Solar Energy 24,
+1980), applied here to the plane-of-array irradiance: an approximation, as clouds cut the beam
+more than the diffuse light.
 
 Storage units (``Generator.bess_<load>``, placed with PV customers) are fixed at a set-point per
 scenario, ``p = setpoint · kW``, ``setpoint`` drawn per unit from ``"storage_setpoint"`` (positive:
@@ -66,7 +71,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.config.schema import (
     DG,
@@ -94,14 +99,57 @@ if TYPE_CHECKING:  # variants.perturbation imports the engine (variants.targets)
 DAY_S = 86400
 
 
-def clear_sky(hour: float) -> float:
-    """Synthetic clear-sky output (per unit of kWp) at a time of day (h)."""
-    return math.cos(math.pi * (hour - 12.0) / 12.0) if 6.0 < hour < 18.0 else 0.0
+SOLAR_CONSTANT = 1367.0
+"""W/m² (Duffie and Beckman, 4th ed., §1.2)."""
+TILT_DEG = 30.0
+"""Tilt of every PV unit (degrees from horizontal), equator-facing: the tilt Killinger et al.
+(Solar Energy 173, 2018; ISES SWC 2017) assume for a rooftop system without metadata, within the
+national means they measured on 2.8 million systems."""
+GROUND_REFLECTANCE = 0.2
+"""Albedo of the ground in front of the plane (Liu and Jordan's isotropic model)."""
+STC_IRRADIANCE = 1000.0
+"""W/m²: a module gives its kWp at this plane-of-array irradiance (IEC 61215 STC)."""
 
 
-def cloud_factor(cloudiness: float) -> float:
+def clear_sky(
+    hour: ArrayLike, day: ArrayLike, latitude_deg: ArrayLike, tilt_deg: float = TILT_DEG
+) -> NDArray[np.float64]:
+    """Clear-sky output per kWp: plane-of-array irradiance / 1000 W/m² on an equator-facing plane
+    tilted ``tilt_deg``, at solar time ``hour`` (h) of ``day`` (1-365) at ``latitude_deg``
+    (north positive). 0 when the sun is below the horizon; beam 0 when it is behind the plane.
+
+    Duffie and Beckman, Solar Engineering of Thermal Processes (4th ed., 2013): declination
+    (Cooper 1969, eq. 1.6.1a), extraterrestrial normal irradiance (eq. 1.4.1a), zenith and
+    incidence angles (eqs. 1.6.5, 1.6.7). Beam: Meinel and Meinel (1976), ``G_on · 0.7^(AM^0.678)``
+    with the relative air mass of Kasten and Young (1989) and Meinel's 1353 W/m² replaced by the
+    day's ``G_on``; diffuse on the horizontal: Liu and Jordan (1960), ``τ_d = 0.271 - 0.294 τ_b``
+    (D&B eq. 2.8.6); on the plane: Liu and Jordan's isotropic sky (D&B eq. 2.15.1) with ground
+    reflectance 0.2."""
+    phi, beta = np.radians(latitude_deg), math.radians(tilt_deg)
+    day = np.asarray(day, dtype=np.float64)
+    delta = math.radians(23.45) * np.sin(2 * np.pi * (284 + day) / 365)
+    omega = np.radians(15.0 * (np.asarray(hour, dtype=np.float64) - 12.0))
+    cos_z = np.cos(phi) * np.cos(delta) * np.cos(omega) + np.sin(phi) * np.sin(delta)
+    up = cos_z > 0
+    cos_z = np.where(up, cos_z, 1.0)  # no air mass below the horizon (masked out at the end)
+    zenith_deg = np.degrees(np.arccos(np.minimum(cos_z, 1.0)))
+    air_mass = 1.0 / (cos_z + 0.50572 * (96.07995 - zenith_deg) ** -1.6364)
+    tau_b = 0.7 ** (air_mass**0.678)
+    g_on = SOLAR_CONSTANT * (1 + 0.033 * np.cos(2 * np.pi * day / 365))
+    beam, diffuse = g_on * tau_b, g_on * cos_z * (0.271 - 0.294 * tau_b)
+    phi_t = np.where(phi >= 0, phi - beta, phi + beta)  # equator-facing in either hemisphere
+    cos_i = np.cos(phi_t) * np.cos(delta) * np.cos(omega) + np.sin(phi_t) * np.sin(delta)
+    poa = (
+        beam * np.maximum(cos_i, 0.0)
+        + diffuse * (1 + math.cos(beta)) / 2
+        + GROUND_REFLECTANCE * (beam * cos_z + diffuse) * (1 - math.cos(beta)) / 2
+    )
+    return np.where(up, poa / STC_IRRADIANCE, 0.0)
+
+
+def cloud_factor(cloudiness: ArrayLike) -> NDArray[np.float64]:
     """Share of clear-sky irradiance under a cloud cover fraction (Kasten and Czeplak)."""
-    return 1.0 - 0.75 * cloudiness**3.4
+    return 1.0 - 0.75 * np.asarray(cloudiness, dtype=np.float64) ** 3.4
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,9 +261,14 @@ class PVDraw:
 class PVOutputs:
     """The outputs of a variant's PV units, scenario by scenario."""
 
-    def __init__(self, units: Sequence[PVUnit], spec: PV) -> None:
+    def __init__(
+        self, units: Sequence[PVUnit], spec: PV, latitude_deg: float | None = None
+    ) -> None:
+        """``latitude_deg``: the variant's (``pv_latitude_deg`` of its perturbation); None
+        only to rebuild the setpoints of stored scenarios (their ``p_avail_w``), never to draw."""
         self.units = tuple(units)
         self.spec = spec
+        self.latitude_deg = latitude_deg
         self._kwp = np.array([u.kwp for u in self.units], dtype=np.float64)
         self.rated = np.array([u.s_rated_va for u in self.units], dtype=np.float64)
         self._tan = np.tan(np.arccos([u.power_factor for u in self.units]))
@@ -224,20 +277,31 @@ class PVOutputs:
 
     def draw(self, seed: int, net: int, k: int, s: int, time_s: int | None) -> PVDraw:
         """Setpoints of scenario ``s``; ``time_s``: the load profile's time, if it has one."""
-        if time_s is None:
-            hour = float(scenario_rng(seed, net, k, s, "profile_time").uniform(0, 24))
-        else:
-            hour = (int(time_s) % DAY_S) / 3600.0
         rng = scenario_rng(seed, net, k, s, "pv_output")
         cloudiness = float(self.spec.cloudiness.sample(rng))
         availability = self.availability(seed, net, k, s)
-        p_avail = 1e3 * self._kwp * clear_sky(hour) * cloud_factor(cloudiness) * availability
+        sky = self.sky(seed, net, k, s, time_s) * float(cloud_factor(cloudiness))
+        p_avail = 1e3 * self._kwp * sky * availability
         p = np.minimum(p_avail, self.rated)  # inverter clipping when kVA < kWp
         u = None
         if isinstance(self.spec.reactive, UniformReactive):
             u = scenario_rng(seed, net, k, s, "pv_q").uniform(-1.0, 1.0, len(self.units))
         q_max = self.q_max_var(p_avail, availability)
         return PVDraw(p_avail, p, self.reactive(p, p_avail, u, q_max_var=q_max), u, q_max)
+
+    def sky(self, seed: int, net: int, k: int, s: int, time_s: int | None) -> float:
+        """Clear-sky output per kWp of scenario ``s`` (:func:`clear_sky`) at the variant's
+        latitude: the hour is the profile's time of day (``time_s`` modulo a day, its start taken
+        as midnight), else drawn from ``"profile_time"``; the day of the year, drawn uniformly
+        from ``"pv_day"`` (no profile source is dated)."""
+        if self.latitude_deg is None:
+            raise ValueError("PV outputs without a latitude cannot draw")
+        if time_s is None:
+            hour = float(scenario_rng(seed, net, k, s, "profile_time").uniform(0, 24))
+        else:
+            hour = (int(time_s) % DAY_S) / 3600.0
+        day = int(scenario_rng(seed, net, k, s, "pv_day").integers(1, 366))
+        return float(clear_sky(hour, day, self.latitude_deg))
 
     def availability(self, seed: int, net: int, k: int, s: int) -> float | NDArray[np.float64]:
         """Per-unit availability, drawn again from the same stream for stored scenarios."""

@@ -135,6 +135,7 @@ VARIANT_STREAMS = (
     "load_level",
     "pv_trip",
     "source_impedance",
+    "pv_latitude",
 )
 SCENARIO_STREAMS = (
     "profile_time",
@@ -152,6 +153,7 @@ SCENARIO_STREAMS = (
     "dg_availability",
     "source_unbalance",
     "pv_q",
+    "pv_day",
 )
 
 

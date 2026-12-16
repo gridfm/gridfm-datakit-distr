@@ -329,7 +329,7 @@ class VariantRunner:
         level = variant.perturbation.variant_scale
         self.loads = make_provider(config.loads, self.customers, network, root, level)
         units = pv_units(variant.perturbation, config.pv)
-        self.pv = PVOutputs(units, config.pv) if units else None
+        self.pv = PVOutputs(units, config.pv, variant.perturbation.pv_latitude) if units else None
         wind_spec = config.wind
         wind = wind_units(variant.perturbation, wind_spec) if wind_spec is not None else ()
         self.wind = WindOutputs(wind, wind_spec) if wind and wind_spec else None

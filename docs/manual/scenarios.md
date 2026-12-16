@@ -101,7 +101,8 @@ ZIP weights) therefore determine the voltages ([Outputs](outputs.md#scenariosloa
 ## PV output
 
 For each PV unit ([Variants](variants.md#rooftop-pv)), per scenario, the available power is
-`p_avail = kWp · (output per kWp) · a`, the output per kWp from a synthetic clear sky.
+`p_avail = kWp · (output per kWp) · a`, the output per kWp from a modelled clear sky at the
+variant's latitude, the scenario's day of the year and hour, times a cloud factor.
 
 **Against measured penetration.** The share of customers with PV
 ([`pv.penetration`](variants.md#rooftop-pv)) is drawn per variant uniform on [0, 0.8) by
@@ -116,28 +117,68 @@ its 10th percentile over scenarios,
 against 0.7 % of the substations Electricity North West monitors (SP Electricity North West open
 data, LV load duration curves).
 
-### Synthetic clear sky
+### Clear sky
 
-- available power `p_avail = kWp · clear_sky(h) · (1 − 0.75 c^3.4) · a`;
-- `clear_sky(h) = max(0, cos(π (h − 12) / 12))`: sunrise 6:00, noon peak, sunset 18:00, the same
-  every day, no location or date;
+- available power `p_avail = kWp · clear_sky(h, n, φ) · (1 − 0.75 c^3.4) · a`;
+- `clear_sky`, the clear-sky irradiance on the plane of the panels over 1000 W/m² (the STC
+  irradiance at which a module gives its kWp), from textbook solar geometry (Duffie and Beckman,
+  *Solar Engineering of Thermal Processes*, 4th ed., ch. 1–2): declination (Cooper 1969), hour
+  angle `ω = 15° (h − 12)`, zenith angle `θ_z`, angle of incidence on the plane. The beam is
+  `G_on · τ_b`, `τ_b = 0.7^(AM^0.678)` (Meinel and Meinel 1976, with the day's extraterrestrial
+  irradiance `G_on` in place of Meinel's 1353 W/m²; `AM` the air mass of Kasten and Young 1989),
+  the diffuse
+  `G_on cos θ_z (0.271 − 0.294 τ_b)` on the horizontal (Liu and Jordan 1960), transposed to the
+  plane with Liu and Jordan's isotropic sky and a ground reflectance of 0.2. Zero when the sun is
+  below the horizon; no beam when it is behind the plane (diffuse light only);
+- every plane faces the equator at a tilt of 30°, the tilt Killinger et al. (Solar Energy 173,
+  2018) assume for a rooftop system without metadata, within the national means they measured on
+  2.8 million systems;
+- `φ`, the latitude (`pv.latitude`), drawn per variant (stored as `pv_latitude_deg` in
+  `variants/variants.perturbation`): uniform on 25–55° N by default, from southern Florida (the
+  IEEE feeders are in the United States, place unknown) through Portugal (EDP, 38–42° N) to
+  Cumbria (the ENWL feeders of the CSIRO collection are in Electricity North West's area, about
+  53.5° N). One location for a whole variant;
+- `n`, the day of the year, uniform on 1–365 per scenario: no load profile source is dated, so
+  the day is independent of the loads;
+- `h`, the time of day of the load profile when all customers share one time (the profile's start
+  taken as midnight). Otherwise (`synthetic` loads, or `same_timestamp: false`) `h` is uniform
+  over 24 h, independent of the loads: about half of such scenarios fall at night and have no PV
+  output. `h` is used as solar time: longitude within the time zone, the equation of time and
+  daylight saving are ignored (by the clock, solar noon falls at about 13:10 in Manchester and
+  13:35 in Lisbon in summer);
 - `c`, the cloud cover (`pv.cloudiness`, uniform 0–1), one per scenario for the
-  whole network; `1 − 0.75 c^3.4` is the Kasten–Czeplak relation for global irradiance;
+  whole network; `1 − 0.75 c^3.4` is the Kasten–Czeplak relation for global horizontal
+  irradiance, applied here to the plane's irradiance (an approximation: clouds cut the beam more
+  than the diffuse light);
 - `a`, the unit's availability (`pv.availability`), drawn per unit and scenario
   independently: shading, or 0 for a unit out of service. The default 1 gives every unit of a
   variant the same share of its kWp in a scenario, so their outputs are proportional across
   scenarios; a distribution breaks that, e.g. `{distribution: choice, values: [0, 1], weights:
-  [0.05, 0.95]}` puts one unit in twenty out of service;
-- `h`, the time of day of the load profile when all customers share one time (the profile's start
-  taken as midnight). Otherwise (`synthetic` loads, or `same_timestamp: false`) `h` is uniform
-  over 24 h, independent of the loads: half of such scenarios fall at night and have no PV
-  output.
+  [0.05, 0.95]}` puts one unit in twenty out of service.
 
-**Against measured weather.** The synthetic sky has the sun of an equinox overhead at noon. At
-Manchester (53.48° N; PVGIS 5.3, SARAH-3, 2005–2023, PVGIS's optimal angles, 14 % system loss) a
-1 kWp system gives on average 0.32 kW in the local noon hour and 0.10 kW over all hours, against
-0.83 kW and 0.26 kW here: at that latitude the synthetic provider overstates PV output about
-2.6 times.
+At Manchester (53.48° N) the day lasts from 7.2 h in December to 16.8 h in June (sunrise to
+sunset of the sun's centre, without refraction), and the clear sky at noon gives 0.42 kW per kWp
+at the December solstice, 0.98 at the June one.
+
+**Against measured weather.** PVGIS 5.3 hourly irradiance on a 30° equator-facing plane
+(SARAH-3, 2005–2023, no horizon; UTC converted to solar time), compared, per month and solar
+hour, with the range the model can give over every cloud cover and every day of the month:
+
+| | inside the range (all hours) | of daylight hours | below | above |
+|---|---|---|---|---|
+| Manchester (53.48° N) | 88.8 % | 80.6 % | 8.1 % | 3.0 % |
+| Manchester, equinox shape before 2.4.0 | 73.1 % | 51.6 % | 19.9 % | 7.0 % |
+| Lisbon (38.72° N) | 92.2 % | 86.2 % | 2.3 % | 5.5 % |
+| Lisbon, equinox shape before 2.4.0 | 87.1 % | 75.6 % | 7.3 % | 5.6 % |
+
+The model misses in two ways. Overcast hours darker than a quarter of the clear sky (Manchester:
+about one daytime hour in four with the sun well up; in the December noon hour 44 % of the hours
+are below the model's least, 0.10 kW per kWp, one in twenty below 0.024): the Kasten–Czeplak
+factor is a mean over each cloud amount and never falls below 0.25. Clear hours in clean air
+brighter than the clear-sky model (by a median 28 W/m², at most about 190 W/m²; at Lisbon 40 % of
+the hours from 11 to 13 h solar time): Meinel's beam describes one hazy atmosphere. Averaged over the year, with the default cloudiness the
+model gives 0.19 kW per kWp over all hours and 0.63 kW in the solar noon hour at Manchester
+(PVGIS: 0.12 and 0.39), 0.22 and 0.76 at Lisbon (PVGIS: 0.23 and 0.75).
 
 ### Inverter
 

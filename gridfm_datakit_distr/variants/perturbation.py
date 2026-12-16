@@ -148,6 +148,8 @@ class Perturbation:
     """Factor on the source's impedance (1: not drawn)."""
     variant_scale: float = 1.0
     """Load level ``L``: factor on every nominal load of the variant (1: not drawn)."""
+    pv_latitude: float | None = None
+    """Latitude of the variant's PV units (degrees north); None: no ``pv`` config."""
     pv_trip: tuple[float, float] | None = None
     """Over- and under-voltage trip thresholds of the variant's PV units (pu of nominal);
     None: no trip."""
@@ -200,6 +202,8 @@ class Perturbation:
             data["source_impedance_scale"] = self.source_impedance
         if self.variant_scale != 1.0:
             data["variant_scale"] = self.variant_scale
+        if self.pv_latitude is not None:
+            data["pv_latitude_deg"] = self.pv_latitude
         if self.pv_trip is not None:
             data["pv_trip"] = {"ov_pu": self.pv_trip[0], "uv_pu": self.pv_trip[1]}
         if self.topology_closed or self.topology_opened:
@@ -301,6 +305,11 @@ def sample_perturbation(
     load_level = variant.load_level
     if load_level is not None and load_level != _IDENTITY:
         level = float(load_level.sample(variant_rng(seed, net, k, "load_level", attempt)))
+    latitude = None
+    if variant.pv is not None:
+        latitude = float(
+            variant.pv.latitude.sample(variant_rng(seed, net, k, "pv_latitude", attempt))
+        )
     trip = None
     if variant.pv is not None and variant.pv.trip is not None:
         specs = (variant.pv.trip.ov_pu, variant.pv.trip.uv_pu)  # one child each: a fixed one
@@ -335,6 +344,7 @@ def sample_perturbation(
         dg_reactive_fraction=dg_q,
         source_impedance=source,
         variant_scale=level,
+        pv_latitude=latitude,
         pv_trip=trip,
         topology_closed=closed,
         topology_opened=opened,

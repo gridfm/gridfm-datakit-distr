@@ -8,7 +8,8 @@ All notable changes to this project are documented in this file. The format is b
 ## [Unreleased]
 
 Schema 2.4.0: the network's own OpenDSS `PVSystem` and `Storage` elements are units, as its own
-generators are (migration note below). No column is added. Datasets begun with 2.3.0 do not resume
+generators are (migration note below), and PV output follows the sun's position at a drawn
+latitude and day of the year. No column is added. Datasets begun with 2.3.0 do not resume
 under 2.4.0: the generator version and the schema version differ.
 
 ### Added
@@ -41,6 +42,18 @@ under 2.4.0: the generator version and the schema version differ.
 
 ### Changed
 
+- PV output per kWp is the clear-sky irradiance on an equator-facing plane tilted 30°, over
+  1000 W/m², at the variant's latitude (new `pv.latitude`, drawn per variant, uniform on 25–55° N
+  by default), a day of the year drawn uniformly per scenario and the scenario's hour as solar
+  time: textbook solar geometry (Duffie and Beckman), Meinel's beam with Kasten and Young's air
+  mass, Liu and Jordan's diffuse and isotropic sky; the Kasten–Czeplak cloud factor and the
+  availability are unchanged. It replaces the equinox shape `max(0, cos(π (h − 12) / 12))`
+  (sunrise 6:00, sunset 18:00 every day). Summer evenings at high latitudes now have PV, winter
+  noons less. Against PVGIS hourly irradiance 2005–2023 the share inside the model's range rises
+  from 73 % to 89 % at Manchester and from 87 % to 92 % at Lisbon; overcast hours below a quarter
+  of the clear sky and clean-air hours above it remain outside
+  ([Scenarios](docs/manual/scenarios.md#clear-sky)). Every other draw of a seed is unchanged; PV
+  `p_avail_w`, `p_w`, `q_var` and the states they move differ.
 - `generate` and `generate --dry-run` refuse a PV system or storage unit of a `model` other than 1
   or with `balanced=yes`: its power then does not split equally over its branches, as the dataset
   stores it (measured on a three-phase wye: 8 % off with `balanced=yes`, 23 % with `model=2`;
@@ -83,6 +96,12 @@ and `is_delta` for enabled PV systems and storage units too, and `scenarios/der`
 - A dataset begun with schema 2.3.0 does not resume. Only datasets of the same schema merge.
 - The golden files are under `integrationtests/golden/2.4.0/`, equal to the 2.3.0 files but for
   `schema_version`.
+- `scenarios/der.p_avail_w` of a PV unit is kWp times the clear-sky plane-of-array irradiance
+  over 1000 W/m² at the variant's latitude and the scenario's day and hour, times the cloud factor
+  and the availability (it was kWp times the equinox shape). The column, its type and unit are
+  unchanged; `variants/variants.perturbation` gains `pv_latitude_deg` (degrees north) whenever
+  the config has `pv`. The day of the year is not stored: it is drawn again from the scenario's
+  seed. Readers need no change; models trained on 2.3.0 PV outputs see a different distribution.
 
 ## [2.3.0] - 2026-12-16
 

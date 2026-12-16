@@ -92,7 +92,7 @@ def test_the_rai_fields_this_generator_knows(dataset: Path) -> None:
     expected = (
         "2 variant(s) each and",
         "loads from synthetic profiles;",
-        "rooftop PV on a synthetic clear sky;",
+        "rooftop PV on a clear sky at a drawn latitude and day;",
         "regulator and capacitor controls (static_settle).",
     )
     assert all(text in collection for text in expected), collection

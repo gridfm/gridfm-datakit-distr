@@ -153,7 +153,10 @@ def known_limitations(
         )
     if can_be_positive(pv.get("penetration", 1.0)):
         limitations.append(
-            "PV output uses a synthetic equinox clear-sky shape without location or date."
+            "PV output is a modelled clear sky on an equator-facing 30-degree plane at a drawn "
+            "latitude and day of the year, the hour taken as solar time, times a cloud factor of "
+            "0.25 to 1: no measured weather; overcast hours darker than a quarter of the clear "
+            "sky and clean-air hours brighter than the clear-sky model do not occur."
         )
     voltage_control = pv.get("volt_watt") is not None or pv.get("trip") is not None
     if reactive.get("mode") == "volt_var" or voltage_control:

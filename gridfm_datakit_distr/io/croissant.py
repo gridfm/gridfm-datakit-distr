@@ -152,7 +152,7 @@ def _collection(config: Mapping[str, Any], catalog: Sequence[Mapping[str, Any]])
             *(["voltage trips"] if pv.get("trip") is not None else []),
         ]
         inputs.append(
-            "rooftop PV on a synthetic clear sky"
+            "rooftop PV on a clear sky at a drawn latitude and day"
             + (f" ({', '.join(controls)})" if controls else "")
         )
     wind = config.get("wind")

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ from gridfm_datakit_distr.config.schema import PV, Variants
 from gridfm_datakit_distr.config.value_spec import Fixed
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.model.electrical import GROUND
+from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, prepare_network
 from gridfm_datakit_distr.scenarios.der import (
@@ -154,14 +157,77 @@ def test_a_drawn_reactive_limit_is_used(targets: VariantTargets) -> None:
 # ------------------------------------------------------------------- outputs
 
 
-def test_clear_sky_and_clouds() -> None:
-    assert clear_sky(12.0) == pytest.approx(1.0)
-    assert clear_sky(6.0) == clear_sky(18.0) == 0.0  # not cos(±π/2) = 6e-17: no free PV in the OPF
-    assert clear_sky(0.0) == clear_sky(3.0) == clear_sky(21.0) == 0.0
-    assert clear_sky(9.0) == pytest.approx(math.cos(math.pi / 4))
+def declination(day: float) -> float:
+    """Cooper (1969), radians."""
+    return math.radians(23.45) * math.sin(2 * math.pi * (284 + day) / 365)
+
+
+def sunrise_hour_angle(latitude_deg: float, day: float) -> float:
+    """``ω_s = arccos(-tan φ tan δ)`` (Duffie and Beckman eq. 1.6.10), radians."""
+    return math.acos(-math.tan(math.radians(latitude_deg)) * math.tan(declination(day)))
+
+
+EQUINOX = 81  # Cooper's declination is 0 on day 81
+MANCHESTER = 53.48
+
+
+def test_clear_sky_at_normal_incidence_is_the_clear_sky_model() -> None:
+    # equator, equinox, solar noon, horizontal plane: the sun at the zenith, normal to the plane
+    g_on = 1367 * (1 + 0.033 * math.cos(2 * math.pi * EQUINOX / 365))  # D&B eq. 1.4.1a
+    air_mass = 1 / (1 + 0.50572 * 96.07995**-1.6364)  # Kasten and Young (1989) at zenith 0
+    tau_b = 0.7 ** (air_mass**0.678)  # Meinel and Meinel (1976)
+    normal = g_on * (tau_b + 0.271 - 0.294 * tau_b) / 1000  # beam + Liu-Jordan diffuse
+    assert float(clear_sky(12.0, EQUINOX, 0.0, tilt_deg=0.0)) == pytest.approx(normal, rel=1e-12)
+    assert 0.95 < normal < 1.1
+
+
+def test_the_sun_rises_and_sets_at_the_formula_hour_angle() -> None:
+    for latitude, day in ((MANCHESTER, 172), (MANCHESTER, 355), (38.72, 81), (-30.0, 10)):
+        half_day = math.degrees(sunrise_hour_angle(latitude, day)) / 15  # hours
+        for edge, inside in ((12 - half_day, 1), (12 + half_day, -1)):
+            assert float(clear_sky(edge - inside * 1e-6, day, latitude, tilt_deg=0.0)) == 0.0
+            assert float(clear_sky(edge + inside * 1e-3, day, latitude, tilt_deg=0.0)) > 0.0
+    # day length 2 ω_s / 15 at Manchester: 16.8 h at the June solstice, 7.2 h at the December one
+    # (geometric sunrise: no refraction nor the sun's radius, which add about 20 min a day)
+    hours = np.arange(0, 24, 1 / 600)
+    for day, length in ((172, 16.79), (355, 7.21)):
+        lit = (clear_sky(hours, day, MANCHESTER, tilt_deg=0.0) > 0).sum() / 600
+        assert 2 * math.degrees(sunrise_hour_angle(MANCHESTER, day)) / 15 == pytest.approx(
+            length, abs=0.01
+        )
+        assert lit == pytest.approx(length, abs=0.01)
+
+
+def test_polar_night_and_midnight_sun() -> None:
+    hours = np.arange(0, 24, 1 / 60)
+    for tilt in (0.0, 30.0, 90.0):
+        assert not clear_sky(hours, 355, 70.0, tilt_deg=tilt).any()  # the sun never rises
+    assert float(clear_sky(0.0, 172, 70.0, tilt_deg=0.0)) > 0.0  # nor sets
+    assert not clear_sky(hours, 172, -70.0).any()  # the southern winter
+
+
+def test_clear_sky_output_is_bounded_and_faces_the_equator() -> None:
+    hours, days = np.arange(0, 24, 0.25), np.arange(1, 366)
+    grid_h, grid_d = np.meshgrid(hours, days)
+    for latitude in np.arange(-90.0, 91.0, 7.5):
+        for tilt in (0.0, 30.0, 90.0):
+            out = clear_sky(grid_h, grid_d, latitude, tilt_deg=tilt)
+            assert out.min() >= 0.0
+            assert out.max() <= 1.1
+    # winter noon: an equator-facing plane gets more than a horizontal one, in either hemisphere
+    for latitude, day in ((45.0, 355), (-45.0, 172)):
+        assert clear_sky(12.0, day, latitude) > 1.5 * clear_sky(12.0, day, latitude, tilt_deg=0.0)
+    # sun above the horizon but behind the plane (June, 05:00 at Manchester: in the north-east):
+    # diffuse light only, less than the horizontal plane's
+    assert 0 < clear_sky(5.0, 172, MANCHESTER) < clear_sky(5.0, 172, MANCHESTER, tilt_deg=0.0)
+
+
+def test_clouds() -> None:
     assert cloud_factor(0.0) == 1.0
     assert cloud_factor(1.0) == pytest.approx(0.25)  # Kasten and Czeplak (1980)
     assert cloud_factor(0.5) == pytest.approx(1 - 0.75 * 0.5**3.4)
+    c = np.linspace(0, 1, 1001)
+    assert (np.diff(cloud_factor(c)) <= 0).all()  # never brighter under more cloud
 
 
 def outputs(
@@ -172,7 +238,7 @@ def outputs(
     result = generate_variant(network, targets, VariantSpec(pv=spec), SEED, 0, root=root)
     assert result.perturbation is not None
     units = pv_units(result.perturbation, spec)
-    return PVOutputs(units, spec), result
+    return PVOutputs(units, spec, result.perturbation.pv_latitude), result
 
 
 def test_outputs_follow_the_profile_and_the_rating(
@@ -187,8 +253,8 @@ def test_outputs_follow_the_profile_and_the_rating(
     rated = np.array([u.s_rated_va for u in fleet.units])
     assert rated == pytest.approx(1100 * kwp)  # 1.1 kVA per kWp, the default
     noon = fleet.draw(SEED, 0, 0, 0, time_s=12 * 3600)
-    clouds = noon.p_avail_w / (1000 * kwp)  # clear sky 1: the cloud factor, one per scenario
-    assert np.ptp(clouds) < 1e-15
+    clouds = noon.p_avail_w / (1000 * kwp * fleet.sky(SEED, 0, 0, 0, 12 * 3600))
+    assert np.ptp(clouds) < 1e-15  # the cloud factor, one per scenario
     assert cloud_factor(1.0) <= clouds[0] <= 1.0
     assert np.array_equal(noon.p_w, noon.p_avail_w)
     assert (noon.q_var <= 0).all()  # absorbing below unit power factor
@@ -201,17 +267,50 @@ def test_outputs_follow_the_profile_and_the_rating(
     assert len(set(day)) == len(day)
 
 
+def test_the_latitude_is_drawn_per_variant_and_moves_the_sky_only(
+    base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
+) -> None:
+    fleet, result = outputs(base, targets)
+    latitude = result.perturbation.pv_latitude
+    assert 25.0 <= latitude < 55.0  # the default range
+    assert json.loads(result.perturbation.to_json())["pv_latitude_deg"] == latitude
+    drawn = [
+        sample_perturbation(VariantSpec(UNPERTURBED, pv=fleet.spec), targets, SEED, 0, k)
+        for k in range(20)
+    ]
+    assert len({p.pv_latitude for p in drawn}) == 20
+    fixed = sample_perturbation(
+        VariantSpec(UNPERTURBED, pv=with_(fleet.spec, latitude=40.0)), targets, SEED, 0, 0
+    )
+    assert fixed.pv_latitude == 40.0
+    first = sample_perturbation(VariantSpec(UNPERTURBED, pv=fleet.spec), targets, SEED, 0, 0)
+    assert replace(fixed, pv_latitude=first.pv_latitude) == first  # no other draw moves
+    # another latitude changes the clear sky of a scenario, not its clouds nor availabilities
+    north = PVOutputs(fleet.units, fleet.spec, 55.0)
+    days = set()
+    for s in range(20):
+        a, b = fleet.draw(SEED, 0, 0, s, None), north.draw(SEED, 0, 0, s, None)
+        sky_a, sky_b = fleet.sky(SEED, 0, 0, s, None), north.sky(SEED, 0, 0, s, None)
+        assert (sky_a > 0) == (a.p_avail_w > 0).all()
+        if sky_a > 0 and sky_b > 0:
+            np.testing.assert_allclose(a.p_avail_w / sky_a, b.p_avail_w / sky_b, rtol=1e-12)
+        days.add(int(scenario_rng(SEED, 0, 0, s, "pv_day").integers(1, 366)))
+    assert len(days) > 15  # a day of the year per scenario
+    with pytest.raises(ValueError, match="latitude"):
+        PVOutputs(fleet.units, fleet.spec).draw(SEED, 0, 0, 0, None)
+
+
 def test_the_default_availability_changes_nothing(
     base: tuple[Network, Path, PreparedNetwork], targets: VariantTargets
 ) -> None:
     fleet, _ = outputs(base, targets)
     assert fleet.spec.availability == Fixed(1.0)
-    explicit = PVOutputs(fleet.units, with_(fleet.spec, availability=1.0))
+    explicit = PVOutputs(fleet.units, with_(fleet.spec, availability=1.0), fleet.latitude_deg)
     for s in range(5):
         a = fleet.draw(SEED, 0, 0, s, time_s=11 * 3600)
         b = explicit.draw(SEED, 0, 0, s, time_s=11 * 3600)
         kwp = np.array([u.kwp for u in fleet.units])
-        clouds = a.p_avail_w / (1e3 * kwp * clear_sky(11.0))
+        clouds = a.p_avail_w / (1e3 * kwp * fleet.sky(SEED, 0, 0, s, 11 * 3600))
         assert np.ptp(clouds) < 1e-15  # one cloud factor, no availability share per unit
         assert cloud_factor(1.0) <= clouds[0] <= 1.0
         assert np.array_equal(a.p_avail_w, b.p_avail_w)
@@ -222,7 +321,7 @@ def test_a_drawn_availability_varies_per_unit(
 ) -> None:
     fleet, _ = outputs(base, targets)
     spec = {"distribution": "uniform", "low": 0.5, "high": 1.0}
-    varied = PVOutputs(fleet.units, with_(fleet.spec, availability=spec))
+    varied = PVOutputs(fleet.units, with_(fleet.spec, availability=spec), fleet.latitude_deg)
     shares = []
     for s in range(10):
         draw = varied.draw(SEED, 0, 0, s, time_s=12 * 3600)
@@ -239,7 +338,7 @@ def test_a_unit_out_of_service_injects_nothing(
 ) -> None:
     fleet, _ = outputs(base, targets)
     spec = {"distribution": "choice", "values": [0.0, 1.0], "weights": [0.5, 0.5]}
-    varied = PVOutputs(fleet.units, with_(fleet.spec, availability=spec))
+    varied = PVOutputs(fleet.units, with_(fleet.spec, availability=spec), fleet.latitude_deg)
     draws = [varied.draw(SEED, 0, 0, s, time_s=12 * 3600) for s in range(5)]
     off = np.concatenate([d.p_avail_w == 0 for d in draws])
     assert off.any()
@@ -304,8 +403,10 @@ def test_a_uniform_reactive_mode_draws_q_both_ways_within_its_limits(
         drawn_fleet, _ = outputs(
             base, targets, inverter_kva_per_kwp=kva_per_kwp, reactive={"mode": "uniform"}
         )
-        default = PVOutputs(fleet.units, with_(fleet.spec, **profile))
-        drawn = PVOutputs(drawn_fleet.units, with_(drawn_fleet.spec, **profile))
+        default = PVOutputs(fleet.units, with_(fleet.spec, **profile), fleet.latitude_deg)
+        drawn = PVOutputs(
+            drawn_fleet.units, with_(drawn_fleet.spec, **profile), drawn_fleet.latitude_deg
+        )
         rated = np.array([u.s_rated_va for u in drawn.units])
         for s in range(40):
             a, b = default.draw(SEED, 0, 0, s, time_s), drawn.draw(SEED, 0, 0, s, time_s)

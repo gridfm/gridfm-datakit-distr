@@ -86,6 +86,7 @@ NonNegativeSpec = Annotated[ValueSpec, SpecRange(NON_NEGATIVE)]
 FractionSpec = Annotated[ValueSpec, SpecRange(NON_NEGATIVE, 1.0)]
 PowerFactorSpec = Annotated[ValueSpec, SpecRange(POSITIVE, 1.0)]
 SignedFractionSpec = Annotated[ValueSpec, SpecRange(Floor(-1.0, strict=False), 1.0)]
+LatitudeSpec = Annotated[ValueSpec, SpecRange(Floor(-90.0, strict=False), 90.0)]
 
 
 def _s_base(value: object) -> str | float:
@@ -575,7 +576,8 @@ class PVTrip(_Config):
 
 class PV(_Config):
     """Rooftop PV units: placed and sized per variant on the customers (every enabled load), output
-    per scenario from a synthetic clear sky ([Variants](variants.md#rooftop-pv),
+    per scenario from the clear sky at the variant's latitude, a day of the year and the hour,
+    times a cloud factor ([Variants](variants.md#rooftop-pv),
     [Scenarios](scenarios.md#pv-output))."""
 
     penetration: FractionSpec = Field(
@@ -602,6 +604,11 @@ class PV(_Config):
     reactive: Reactive = Field(
         default=PowerFactorReactive(),
         description="Reactive power of each inverter in the power flow.",
+    )
+    latitude: LatitudeSpec = Field(
+        default=Uniform(25.0, 55.0),
+        description="Latitude (degrees, north positive) of the PV units, drawn per variant; the "
+        "default spans the catalog's regions, from southern Florida to Cumbria.",
     )
     cloudiness: FractionSpec = Field(
         default=Uniform(0.0, 1.0),

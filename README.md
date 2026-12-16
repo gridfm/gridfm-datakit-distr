@@ -45,8 +45,8 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   placement and size, battery storage and dispatchable generators (the feeder factor, the
   earthing, the topology, wind, storage and generators off by default).
 * **Operating scenarios**: synthetic or measured load profiles, constant-power or
-  voltage-dependent (ZIP) loads, PV output from time of day and
-  cloud cover, wind output from a capacity factor shared by the feeder, PV inverters on IEEE
+  voltage-dependent (ZIP) loads, PV output from solar geometry (latitude, day of the year, time
+  of day) and cloud cover, wind output from a capacity factor shared by the feeder, PV inverters on IEEE
   1547-2018 volt-var and volt-watt curves (optional), source voltage, regulator taps and capacitor
   states settled per scenario from jittered starting taps.
 * **Physics-checked labels**: a power flow counts as converged only if every load and generator
@@ -216,6 +216,7 @@ pv:
   penetration: {distribution: uniform, low: 0.0, high: 0.8} # share of customers with PV, per variant
   kwp: {distribution: uniform, low: 0.5, high: 10.0} # peak power of each system (kW)
   reactive: {mode: power_factor, power_factor: 1.0} # or {mode: uniform} (q drawn per scenario) or {mode: volt_var}
+  latitude: {distribution: uniform, low: 25.0, high: 55.0} # degrees north, per variant: the clear sky's location
   cloudiness: {distribution: uniform, low: 0.0, high: 1.0} # one cloud cover per scenario
   availability: 1.0 # factor per unit and scenario; a distribution makes units differ
   trip: null # {} : inverters trip on over/under-voltage (thresholds drawn per variant)

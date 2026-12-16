@@ -269,8 +269,10 @@ def test_overvoltage_absorbs_reactive_power_and_curtails(tmp_path: Path) -> None
         assert b.v is not None
         assert np.array_equal(a.pv_p_avail_w, b.pv_p_avail_w)  # type: ignore[arg-type]
         assert on.control.residual(b.v, label(b), start(b, on)).max() <= DROOP_TOL
+        assert b.pv_p_avail_w is not None
+        if not b.pv_p_avail_w.any():
+            assert b.droop_iterations == 0  # night: nothing to control
         if not sunny(b):
-            assert b.droop_iterations == 0
             continue
         n_sunny += 1
         v_off, v_on = on.control.measured_pu(a.v), on.control.measured_pu(b.v)

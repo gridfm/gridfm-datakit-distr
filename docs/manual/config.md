@@ -240,7 +240,8 @@ fewer are switched (none on a radial network without tie switches). Optional: of
 ## `pv`
 
 Rooftop PV units: placed and sized per variant on the customers (every enabled load), output
-per scenario from a synthetic clear sky ([Variants](variants.md#rooftop-pv),
+per scenario from the clear sky at the variant's latitude, a day of the year and the hour,
+times a cloud factor ([Variants](variants.md#rooftop-pv),
 [Scenarios](scenarios.md#pv-output)).
 
 | Key | Type | Default | Description |
@@ -250,6 +251,7 @@ per scenario from a synthetic clear sky ([Variants](variants.md#rooftop-pv),
 | `pv.inverter_kva_per_kwp` | number > 0 | `1.1` | Inverter rating (kVA) per kWp; active power clips at it. |
 | `pv.reactive_fraction` | value spec, ≥ 0 and ≤ 1 | `0.44` | Reactive limit as a fraction of the rating, in the OPF and the power flow (IEEE 1547 Category B: 0.44); drawn per unit and variant. |
 | `pv.reactive_threshold` | value spec, ≥ 0 and ≤ 1 | `0.05` | Below this fraction of its rating in available power, a unit gives no reactive power (IEEE 1547 Category B: 0.05); drawn per unit and variant. |
+| `pv.latitude` | value spec, ≥ -90 and ≤ 90 | `{distribution: uniform, low: 25.0, high: 55.0}` | Latitude (degrees, north positive) of the PV units, drawn per variant; the default spans the catalog's regions, from southern Florida to Cumbria. |
 | `pv.cloudiness` | value spec, ≥ 0 and ≤ 1 | `{distribution: uniform, low: 0.0, high: 1.0}` | Cloud cover `c`, drawn per scenario: output times `1 - 0.75 c^3.4`. |
 | `pv.availability` | value spec, ≥ 0 and ≤ 1 | `1.0` | Factor on each unit's available power, drawn per unit and scenario (0: out of service). |
 
