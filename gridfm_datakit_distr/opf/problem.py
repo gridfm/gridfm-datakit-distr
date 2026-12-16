@@ -206,7 +206,10 @@ class OPFResult:
     status: str
     """Ipopt's return status as returned; only :data:`SOLVED` counts as solved."""
     objective: float
-    """The objective at the returned point (cost units; W with :func:`economic`)."""
+    """The objective at the returned point (cost units; W with :func:`economic`), the source's
+    term the cost of :attr:`source_p_w` (:func:`~gridfm_datakit_distr.opf.support.source_cost`):
+    with the source's power split, not Ipopt's ``f``, which also counts the barrier's leftover
+    of the inactive import or export (about ``(c1 - c1_export) · 1e-7`` W)."""
     iterations: int
     t_solve_s: float
     v: NDArray[np.complex128]
@@ -555,6 +558,7 @@ class OPFProblem:
         )  # fmt: skip
         self._nt = sum(p.numel() for p in phases)
         self._p_source = ca.Function("p_source", [x, par], [p_src])
+        self._f = ca.Function("f", [x, par], [f])
         return x, par, f, h
 
     def _kcl(
@@ -829,19 +833,25 @@ class OPFProblem:
         t_solve = time.perf_counter() - t0
         stats = self._solver.stats()
         x = np.asarray(sol["x"], dtype=np.float64).ravel()
+        p_src = float(self._p_source(x, par))
+        objective = sol["f"]
+        if self.export_split:  # the source's cost of p alone, without the barrier's slack
+            xf = x.copy()
+            xf[-2:] = max(p_src, 0.0), max(-p_src, 0.0)
+            objective = self._f(xf, par)
         o = 2 * n + 2 * self._nlb + 2 * self._ngb
         p, q = x[o : o + ng] * s, x[o + ng : o + 2 * ng] * s
         kinds = np.cumsum([0, npv, nw, nb, nd])
         pv, wind, bess, dg = (slice(a, b) for a, b in itertools.pairwise(kinds))
         return OPFResult(
             status=str(stats["return_status"]),
-            objective=float(sol["f"]) * s,
+            objective=float(objective) * s,
             iterations=int(stats["iter_count"]),
             t_solve_s=t_solve,
             v=self._grounded_voltages(x) * self._vb,
             pv_p_w=p[pv],
             pv_q_var=q[pv],
-            source_p_w=float(self._p_source(x, par)) * s,
+            source_p_w=p_src * s,
             dg_p_w=p[dg],
             dg_q_var=q[dg],
             pv_s_rated_va=pv_rated * s,

@@ -205,7 +205,8 @@ def test_an_export_price_below_the_generators_cost_stops_their_export(tmp_path: 
     np.testing.assert_allclose(r.pv_p_w, 6e3, rtol=1e-6)
     assert r.source_p_w < -5e3
     expected = source_cost(r.source_p_w, 1.0, 0.0, 0.05, 0.0) + 0.1 * r.dg_p_w[0]
-    assert r.objective == pytest.approx(float(expected), rel=1e-6)
+    # the function itself: not Ipopt's f, which counts the inactive import's leftover too
+    assert r.objective == pytest.approx(float(expected), rel=PARITY_REL)
 
 
 def test_the_source_c2_does_not_penalise_export(tmp_path: Path) -> None:
@@ -219,7 +220,7 @@ def test_the_source_c2_does_not_penalise_export(tmp_path: Path) -> None:
     np.testing.assert_allclose(r.pv_p_w, 6e3, rtol=1e-6)
     assert r.dg_p_w[0] == pytest.approx(3e3, rel=1e-6)
     assert r.source_p_w < -5.5e3
-    assert r.objective == pytest.approx(r.source_p_w + 0.1 * r.dg_p_w[0], rel=1e-6)
+    assert r.objective == pytest.approx(r.source_p_w + 0.1 * r.dg_p_w[0], rel=PARITY_REL)
 
 
 def test_the_export_costs_are_checked() -> None:
