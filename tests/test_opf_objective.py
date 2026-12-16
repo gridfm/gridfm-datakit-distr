@@ -407,7 +407,7 @@ def parity(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
 
 
 def test_the_objective_is_the_same_in_the_nlp_the_spec_and_the_factor_graph(
-    parity: Labelled,
+    parity: Labelled, request: pytest.FixtureRequest
 ) -> None:
     """At the label's float64 dispatch and voltages, ``OPFScenarioSpec.objective`` and
     ``opf_objective``, from the stored costs and the manifest's settings (the tie-breaks of the
@@ -456,8 +456,10 @@ def test_the_objective_is_the_same_in_the_nlp_the_spec_and_the_factor_graph(
         c = row.costs
         assert c is not None
         # equal costs alone imply an equal split: `sampled` draws c1, c2 per unit, and with
-        # different costs the twins' optimum is a corner
-        if (c.c1[1 + a], c.c2[1 + a]) == (c.c1[1 + b], c.c2[1 + b]):
+        # different costs the twins' optimum is a corner; the other modes give twins equal costs
+        equal = (c.c1[1 + a], c.c2[1 + a]) == (c.c1[1 + b], c.c2[1 + b])
+        assert equal or request.node.callspec.params["parity"] == "sampled_export"
+        if equal:
             np.testing.assert_allclose(r.pv_p_w[a], r.pv_p_w[b], rtol=1e-6, atol=1e-3)
             np.testing.assert_allclose(r.pv_q_var[a], r.pv_q_var[b], rtol=1e-6, atol=1e-3)
 
