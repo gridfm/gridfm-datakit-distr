@@ -10,7 +10,7 @@ A scenario is a graph of three kinds of nodes, read from the stored tables alone
   switches, transformers of any number of windings, capacitors, reactors), each with its
   primitive admittance; one ``(conductor, pd_element)`` edge per terminal position on a node
   (``variants/element_terminals``; a position on ground, ``node_idx = -1``, has none);
-- ``device``: every enabled load and generator (the units of
+- ``device``: every enabled load, generator, PV system and storage unit (the units of
   :attr:`~gridfm_datakit_distr.io.reader.VariantData.branches`) and the voltage source, one
   ``(conductor, device)`` edge per node of its terminal. A unit draws its power through its
   branches (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`): ``wye_g`` (each phase to
@@ -110,10 +110,11 @@ G = TypeVar("G", bound=np.generic)
 
 CONDUCTOR_CLASSES = ("a", "b", "c", "n", "s1", "s2")
 PD_ELEMENT_CLASSES = ("line", "switch", "transformer", "capacitor", "reactor")
-DEVICE_KINDS = ("load", "pv", "wind", "bess", "dg", "generator", "vsource")
+DEVICE_KINDS = ("load", "pv", "wind", "bess", "dg", "generator", "pvsystem", "storage", "vsource")
 """``pv``, ``wind``, ``bess``, ``dg``: the units the variant placed (its ``perturbation``,
-:func:`placed_units`); ``generator``: a generator of the network's own files, whatever its name
-(none in the OPF's scope)."""
+:func:`placed_units`); ``generator``, ``pvsystem``, ``storage``: an OpenDSS ``Generator``,
+``PVSystem`` or ``Storage`` of the network's own files, whatever its name (none in the OPF's
+scope)."""
 CONNECTIONS = ("wye_g", "wye_n", "delta", "p2p", "source")
 OPF_KINDS = ("pv", "wind", "bess", "dg")
 """The OPF's controls, in its order (``opf/opf_der``)."""
@@ -244,7 +245,8 @@ class PDElements:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Devices:
-    """The loads, generators and voltage source of a variant, their terminals and branches."""
+    """The units (loads, generators, PV systems, storage units) and voltage source of a variant,
+    their terminals and branches."""
 
     element_idx: IntArray
     names: tuple[str, ...]
@@ -373,7 +375,8 @@ class FactorGraph:
     """The scenario's ideal source voltages at :attr:`FactorGraphStatic.source_nodes`."""
     p0_pu: FloatArray
     """Per device: the power it draws at its set-point (a load's ``P0``, a ZIP load's at its rated
-    voltage; a generator's negative; the source's 0), as ``ScenarioData.s_drawn``."""
+    voltage; a generator's, PV system's or storage unit's negative; the source's 0), as
+    ``ScenarioData.s_drawn``."""
     q0_pu: FloatArray
     v_pf_pu: FloatArray | None
     """``(N, 2)``: the power flow's node voltages (re, im); None without a power-flow label (a
@@ -695,7 +698,7 @@ def placed_units(perturbation: str | None) -> dict[str, str]:
 
 
 def _kind(element_class: str, name: str, placed: dict[str, str]) -> str:
-    if element_class in ("load", "vsource"):
+    if element_class != "generator":  # load, pvsystem, storage, vsource
         return element_class
     return placed.get(name.lower(), "generator")
 

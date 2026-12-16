@@ -112,7 +112,7 @@ def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> 
             q = o.native_q_var if q is None else np.r_[q, o.native_q_var]
         if p is None or q is None:
             continue
-        # storage: its p; DG: its available capacity; the network's own generators: their p
+        # storage: its p; DG: its available capacity; the network's own units: their p
         avail = (o.pv_p_avail_w, o.wind_p_avail_w, o.bess_p_w, o.dg_p_avail_w, o.native_p_w)
         p_avail = [a for a in avail if a is not None]
         der.append((o.scenario_id, p, q, np.concatenate(p_avail)))

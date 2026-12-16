@@ -282,18 +282,63 @@ class DssContext:
             finally:
                 lib.Batch_Dispose(batch)
 
+    def enabled_ints(self, cls: str, prop: str) -> NDArray[np.int32]:
+        """The int32 property ``prop`` (``phases``, ``conn``, ``model``, ``balanced``, ...) of
+        every enabled element of class ``cls``, in the order of its ``First``/``Next`` walk: one
+        batch call. OpenDSS's ``conn`` is 0 for wye, 1 for delta; a true ``balanced`` is -1."""
+        util = self._dss._api_util
+        with self._enabled_batch(cls) as (batch, n):
+            values = util.get_int32_array(
+                util.lib_unpatched.Batch_GetInt32S, batch, n, prop.encode()
+            )
+        return np.asarray(values, dtype=np.int32).reshape(-1)
+
+    def enabled_floats(self, cls: str, prop: str) -> NDArray[np.float64]:
+        """The float64 property ``prop`` of every enabled element of class ``cls``, in
+        :meth:`enabled_ints`'s order: one batch call; ``ValueError`` where the class has no such
+        property (the engine then returns nothing: a PV system's ``kW``)."""
+        util = self._dss._api_util
+        with self._enabled_batch(cls) as (batch, n):
+            values = util.get_float64_array(
+                util.lib_unpatched.Batch_GetFloat64S, batch, n, prop.encode()
+            )
+        found = np.asarray(values, dtype=np.float64).reshape(-1)
+        if found.size != n:
+            raise ValueError(f"{cls}: no float property {prop!r} ({found.size} values for {n})")
+        return found
+
+    def enabled_outputs(self, cls: str) -> NDArray[np.complex128]:
+        """``kW + j kvar`` of every enabled element of class ``cls`` (``Load``, ``Generator``,
+        ``PVSystem``, ``Storage``), in :meth:`enabled_ints`'s order: the properties ``kW`` and
+        ``kvar``, a storage unit's for its state (charging negative, idling its idling losses).
+        A PV system has no ``kW`` property: its output is read from the ``PVsystems``
+        interface, ``Pmpp`` and irradiance through its curves, cut-in and cut-out and ``kVA``
+        limit, by name."""
+        if cls == "PVSystem":
+            pv = self._dss.PVsystems
+            names = self.enabled_names(cls)
+            out = np.empty(len(names), dtype=np.complex128)
+            with self.engine_call("PVsystems.kW, kvar"):
+                for j, name in enumerate(names):
+                    pv.Name(name.split(".", 1)[1])
+                    out[j] = complex(float(pv.kW()), float(pv.kvar()))
+            return out
+        kw, kvar = self.enabled_floats(cls, "kW"), self.enabled_floats(cls, "kvar")
+        out = np.empty(kw.size, dtype=np.complex128)
+        out.real, out.imag = kw, kvar
+        return out
+
     def enabled_setpoints(self, cls: str) -> tuple[NDArray[np.complex128], NDArray[np.complex128]]:
-        """``kW + j kvar`` and the power taken (kW + j kvar, ``CktElement.Powers`` summed over
-        the element's conductors) of every enabled element of class ``cls`` (``Load`` or
-        ``Generator``), in the order of its ``First``/``Next`` walk. One batch call of the
-        engine's C-API per quantity, which DSS-Python does not wrap, instead of a few calls per
-        element: the same values, bit for bit, 2 (CSIRO n21_f3) to 5 (EDP rural) times
-        faster."""
+        """``kW + j kvar`` (:meth:`enabled_outputs`) and the power taken (kW + j kvar,
+        ``CktElement.Powers`` summed over the element's conductors) of every enabled element of
+        class ``cls`` (``Load``, ``Generator``, ``PVSystem``, ``Storage``), in the order of its
+        ``First``/``Next`` walk. One batch call of the engine's C-API per quantity, which
+        DSS-Python does not wrap, instead of a few calls per element: the same values, bit for
+        bit, 2 (CSIRO n21_f3) to 5 (EDP rural) times faster."""
         util = self._dss._api_util
         lib = util.lib_unpatched
+        s_set = self.enabled_outputs(cls)
         with self._enabled_batch(cls) as (batch, n):
-            kw = util.get_float64_array(lib.Batch_GetFloat64S, batch, n, b"kW")
-            kvar = util.get_float64_array(lib.Batch_GetFloat64S, batch, n, b"kvar")
             powers = util.get_float64_array(lib.Alt_CEBatch_Get_Powers, batch, n)  # P, Q each
             sizes = np.array(
                 [
@@ -302,8 +347,6 @@ class DssContext:
                 ],
                 dtype=np.intp,
             )
-        s_set = np.empty(n, dtype=np.complex128)
-        s_set.real, s_set.imag = kw, kvar
         taken = np.empty(n, dtype=np.complex128)
         first = np.cumsum(sizes) - sizes
         for size in np.unique(sizes):  # rows of one length, each summed as numpy sums one element
@@ -315,17 +358,16 @@ class DssContext:
     def enabled_load_models(self) -> NDArray[np.int32]:
         """OpenDSS ``model`` of every enabled load, in :meth:`enabled_setpoints`'s order: one
         batch call."""
-        util = self._dss._api_util
-        with self._enabled_batch("Load") as (batch, n):
-            models = util.get_int32_array(util.lib_unpatched.Batch_GetInt32S, batch, n, b"model")
-        return np.asarray(models, dtype=np.int32)
+        return self.enabled_ints("Load", "model")
 
-    def enabled_names(self, cls: str, positions: Iterable[int]) -> list[str]:
+    def enabled_names(self, cls: str, positions: Iterable[int] | None = None) -> list[str]:
         """Full names (``Load.<name>``, in the engine's lower case) of the enabled elements of
-        class ``cls`` at ``positions`` of :meth:`enabled_setpoints`'s order: one C-API call per
-        name, none per other element."""
+        class ``cls`` at ``positions`` of :meth:`enabled_setpoints`'s order (None: all of them):
+        one C-API call per name, none per other element."""
         util = self._dss._api_util
         with self._enabled_batch(cls) as (batch, n):
+            if positions is None:
+                positions = range(n)
             names = []
             for j in positions:
                 if not 0 <= j < n:

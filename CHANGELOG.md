@@ -7,6 +7,63 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+Schema 2.4.0: the network's own OpenDSS `PVSystem` and `Storage` elements are units, as its own
+generators are (migration note below). No column is added. Datasets begun with 2.3.0 do not resume
+under 2.4.0: the generator version and the schema version differ.
+
+### Added
+
+- The network's own PV systems and storage units in the power flow, closed loop, views and
+  factor graph. Each enabled one is a `scenarios/der` row after the own generators (own PV
+  systems, then own storage units, each in name order), `der_type` `pvsystem` or `storage`, with
+  the power OpenDSS gives it (`p_w`, `q_var`: a PV system's output after its efficiency curve,
+  cut-in and `kVA` limit; a storage unit's charge, discharge or idling losses) and its `kVA` as
+  `s_rated_va`. `variants/elements` gives their `n_phases` and `is_delta`, so their branches,
+  `s_drawn` and the closed loop follow them in every connection a load can have. The factor
+  graph gains the device kinds `pvsystem` and `storage`: 9 kinds, 24 `DEVICE_FEATURES` columns.
+  [Networks](docs/manual/networks.md), [Outputs](docs/manual/outputs.md#scenariosder).
+- `DssContext.enabled_ints`, `enabled_floats` and `enabled_outputs` (an enabled class's integer
+  or real property, and its `kW + j kvar`); `extract.extract_electrical.unit_models` (each own
+  generator's, PV system's and storage unit's OpenDSS `model` and `balanced`);
+  `model.classes.UNIT_CLASSES`.
+
+### Changed
+
+- `generate` and `generate --dry-run` refuse a PV system or storage unit of a `model` other than 1
+  or with `balanced=yes`: its power then does not split equally over its branches, as the dataset
+  stores it (measured on a three-phase wye: 8 % off with `balanced=yes`, 23 % with `model=2`;
+  equal shares match OpenDSS to 4e-10 with `model=1 balanced=no`). Nothing in the circuit is
+  changed: set them in its files. `InvControl`, `ExpControl`, `StorageController` and
+  `GenDispatcher` stay refused.
+- `setpoint_report` also checks PV systems and storage units, so one that delivers other than its
+  set-point (outside `vminpu`..`vmaxpu`, or limited by `LimitCurrent=yes`) is `off_setpoint`.
+- `solve.executor.check_units(network_id, model, ctx)` takes the compiled circuit (None checks the
+  connections alone).
+- `model.pairs.voltage_bound_pairs` also takes the phase-to-phase branches of PV systems and
+  storage units, so the OPF bounds, `stats` and evaluation read the voltage a delta one sees.
+- The OPF refuses a scenario with an own PV system or storage unit (`opf_not_supported`, the
+  reason naming them), as before.
+- `__version__` is 2.4.0.dev1.
+
+### Migration from schema 2.3.0 to 2.4.0
+
+`SCHEMA_VERSION` is 2.4.0. No column is added or removed. `variants/elements` fills `n_phases`
+and `is_delta` for enabled PV systems and storage units too, and `scenarios/der` has rows of
+`der_type` `pvsystem` and `storage`.
+
+- `DatasetReader` reads 2.0.0 to 2.3.0 datasets as before: their PV systems and storage units are
+  no units (no branches, no `s_drawn`, no factor-graph device), as those releases wrote them.
+  Their output was not in the dataset, so a dataset of schema 2.3.0 or earlier of a network with
+  its own PV systems or storage units has a closed loop that does not close: generate it again.
+  None of the catalog networks has one. `voltage_bound_pairs` reads such a unit's phase-to-phase
+  branches from its nodes.
+- In a dataset of schema 2.4.0, an enabled PV system or storage unit without `n_phases` and
+  `is_delta` is an error (`ValueError`), as a load or generator is from 2.2.0.
+- `Element` accepts `n_phases` and `is_delta` for a PV system or storage unit of one terminal.
+- A dataset begun with schema 2.3.0 does not resume. Only datasets of the same schema merge.
+- The golden files are under `integrationtests/golden/2.4.0/`, equal to the 2.3.0 files but for
+  `schema_version`.
+
 ## [2.3.0] - 2026-12-16
 
 Schema 2.3.0: 2.1.0 plus the phases and connection of loads and generators (2.2.0) and the

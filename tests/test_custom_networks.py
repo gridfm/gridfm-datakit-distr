@@ -594,19 +594,33 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
         assert "Generator.pv_native" in reason
 
 
+CANNOT_STORE = ") has a branch the dataset cannot store"
+
+
 @pytest.mark.parametrize(
-    "command",
+    ("command", "refusal"),
     [
-        "Edit Load.ld phases=2 conn=wye bus1=load.0.1.2 kV=0.69282",  # ground in a phase's place
-        "New Generator.g bus1=load.1.1.2 phases=2 conn=delta kV=0.4 kW=1",  # a branch a to a
+        # ground in a phase's place
+        ("Edit Load.ld phases=2 conn=wye bus1=load.0.1.2 kV=0.69282", CANNOT_STORE),
+        # a branch a to a
+        ("New Generator.g bus1=load.1.1.2 phases=2 conn=delta kV=0.4 kW=1", CANNOT_STORE),
+        ("New PVSystem.p bus1=load.1.1.2 phases=2 conn=delta kV=0.4 kVA=2 Pmpp=1", CANNOT_STORE),
+        ("New Storage.s bus1=load.0.1.2 phases=2 kV=0.4 kWrated=1 kWhrated=2", CANNOT_STORE),
+        # a PV system or storage unit whose power does not split equally over its branches
+        ("New PVSystem.p bus1=load.1.2.3 phases=3 kV=0.4 kVA=2 Pmpp=1 model=2",
+         "PVSystem.p has model=2 balanced=no: a PV system or storage unit needs model=1"),
+        ("New Storage.s bus1=load.1.2.3 phases=3 kV=0.4 kWrated=1 kWhrated=2 balanced=yes",
+         "Storage.s has model=1 balanced=yes: a PV system or storage unit needs model=1"),
     ],
-)
-def test_generate_refuses_a_unit_the_dataset_cannot_store(tmp_path: Path, command: str) -> None:
-    """A load or generator whose branches the dataset cannot store stops ``generate`` and
-    ``--dry-run`` with its network, name and connection, before anything is written: a new
-    dataset gets nothing, not even a manifest, so the corrected config (another config hash)
-    then generates there without ``--overwrite``; an earlier one stays as it was under
-    ``--overwrite``."""
+)  # fmt: skip
+def test_generate_refuses_a_unit_the_dataset_cannot_store(
+    tmp_path: Path, command: str, refusal: str
+) -> None:
+    """A unit whose branches the dataset cannot store, or a PV system or storage unit whose
+    power does not split equally over them, stops ``generate`` and ``--dry-run`` with its
+    network, name and connection or model, before anything is written: a new dataset gets
+    nothing, not even a manifest, so the corrected config (another config hash) then generates
+    there without ``--overwrite``; an earlier one stays as it was under ``--overwrite``."""
     master = write_circuit(tmp_path / "circuit", TWO_BUS)
     raw = data({"id": "own/a", "master": str(master)})
     raw["networks"]["load_vminpu"] = 0.5
@@ -622,7 +636,7 @@ def test_generate_refuses_a_unit_the_dataset_cannot_store(tmp_path: Path, comman
         result = CliRunner().invoke(app, [*args, "--data-dir", str(tmp_path / data_dir), *extra])
         assert result.exit_code == 1, result.output
         assert "error: own/a: " in result.output
-        assert ") has a branch the dataset cannot store" in result.output
+        assert refusal in " ".join(result.output.split())  # the console wraps long lines
     assert listing(tmp_path / "data") == before
     assert not (tmp_path / "new" / "own" / "manifest.json").exists()
     raw["networks"]["custom"][0]["extra_commands"] = []  # corrected

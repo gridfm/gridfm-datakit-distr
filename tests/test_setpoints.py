@@ -91,7 +91,7 @@ def test_generator_outside_its_window_is_off(tmp_path: Path) -> None:
 def test_generator_setpoint_sign(tmp_path: Path) -> None:
     report = setpoint_report(solved(tmp_path, ALL_CLASSES, normalise=0.6))
     assert report.passes()
-    assert report.n_checked == 5  # 4 loads and the generator; PV and storage are not checked
+    assert report.n_checked == 7  # 4 loads, the generator, the PV system and the storage unit
 
 
 def test_preconditions(tmp_path: Path) -> None:
@@ -107,3 +107,48 @@ def test_preconditions(tmp_path: Path) -> None:
     ctx.command("Set Mode=Daily")
     with pytest.raises(ValueError, match="Snapshot"):
         setpoint_report(ctx)
+
+
+PV_AND_STORAGE = """\
+New PVSystem.pv bus1={bus} phases=3 kV=0.4 kVA=10 Pmpp=10 irradiance=1 {extra}
+New Storage.dis bus1={bus} phases=3 kV=0.4 kWrated=10 kWhrated=40 %stored=50 State=DISCHARGING
+~ %Discharge=100 {extra}
+New Storage.chg bus1={bus} phases=3 kV=0.4 kWrated=10 kWhrated=40 %stored=50 State=CHARGING
+~ %Charge=60 conn=delta {extra}
+New Storage.idl bus1={bus} phases=3 kV=0.4 kWrated=10 kWhrated=40 %stored=50 State=IDLING {extra}
+"""
+"""A PV system at its rating and storage units discharging at theirs, charging and idling."""
+
+
+def test_pv_and_storage_meet_their_setpoints_in_their_window(tmp_path: Path) -> None:
+    """Their setpoint is minus their ``kW + j kvar``: a PV system's output, a storage unit's for
+    its state (idling, its idling losses: 1 % of ``kWrated`` drawn)."""
+    ctx = solved(tmp_path, HEAVY, normalise=0.6)
+    ctx.command("Vsource.source.pu=1.05")
+    for line in PV_AND_STORAGE.format(bus="a", extra="").splitlines():
+        ctx.command(line)
+    assert ctx.solve().converged
+    report = setpoint_report(ctx)
+    assert report.passes(), report
+    assert report.n_checked == 5 + 4  # HEAVY's enabled loads, then these
+    assert report.max_rel < 1e-8
+    target = {cls: -ctx.enabled_outputs(cls) for cls in ("PVSystem", "Storage")}
+    assert target["PVSystem"] == pytest.approx([-10.0])
+    assert target["Storage"] == pytest.approx([-10.0, 6.0, 0.1])  # consumed kW
+
+
+@pytest.mark.parametrize("extra", ["", "LimitCurrent=yes"])
+def test_pv_and_storage_off_their_setpoints_are_off(tmp_path: Path, extra: str) -> None:
+    """Below ``vminpu`` (wye on bus b, 0.875 pu on phase 1) they deliver less than their
+    setpoint, constant impedance there, or constant current with ``LimitCurrent=yes`` (the current
+    at ``vminpu``), which the check catches; the delta storage unit sees phase to phase, inside
+    its window. Their ``kW`` stays at the setpoint."""
+    ctx = solved(tmp_path, HEAVY, normalise=0.6)
+    for line in PV_AND_STORAGE.format(bus="b", extra=extra).splitlines():
+        ctx.command(line)
+    assert ctx.solve().converged
+    report = setpoint_report(ctx)
+    off = {name for name in report.off if name.startswith(("PVSystem", "Storage"))}
+    assert off == {"PVSystem.pv", "Storage.dis", "Storage.idl"}
+    assert -ctx.enabled_outputs("PVSystem") == pytest.approx([-10.0])
+    assert -ctx.enabled_outputs("Storage") == pytest.approx([-10.0, 6.0, 0.1])

@@ -48,6 +48,7 @@ from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.cache import BoundedCache
+from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ids import scenario_id
@@ -97,6 +98,8 @@ from gridfm_datakit_distr.variants.generate import VariantResult
 
 PFStatus = Literal["converged", "off_setpoint", "not_converged", "error"]
 RETRY_FACTOR = 5
+NATIVE_CLASSES = tuple(c for c in UNIT_CLASSES if c != "load")
+"""The classes of the network's own units stored in ``scenarios/der``, in their order there."""
 RAMP_STEPS = 10
 """Load-ramp fallback (``VariantRunner._ramp``): setpoints raised in this many equal steps."""
 NEG_SEQUENCE_SOURCE = "source_neg_seq"
@@ -214,13 +217,14 @@ class ChunkLayout:
     """Element index of each load, in :attr:`VariantRunner.load_elements` order."""
     der_idx: NDArray[np.int32]
     """Element index of each DER generator, in :attr:`VariantRunner.der_generators` order, then
-    of each of :attr:`VariantRunner.native_generators`."""
+    of each of :attr:`VariantRunner.native_units`."""
     der_type: tuple[str, ...]
-    """``pv``, ``wind``, ``bess`` or ``dg`` per DER generator, then ``generator`` per generator
-    of the network's own (:attr:`VariantRunner.native_generators`)."""
+    """``pv``, ``wind``, ``bess`` or ``dg`` per DER generator, then the class of each of the
+    network's own units (:attr:`VariantRunner.native_units`): ``generator``, ``pvsystem`` or
+    ``storage``."""
     rated: NDArray[np.float64]
     """Apparent-power rating per DER generator (VA): an inverter's (PV, wind, storage), a DG's at
-    availability 1, a network's own generator's OpenDSS ``kVA``."""
+    availability 1, a network's own unit's OpenDSS ``kVA``."""
     n_pv: int
     """PV units: the first ``n_pv`` DER generators."""
 
@@ -280,9 +284,10 @@ class ScenarioOutcome:
     wind_q_max_var: NDArray[np.float64] | None = None
     """Reactive bounds (var) at the drawn availability, before any control or curtailment."""
     native_p_w: NDArray[np.float64] | None = None
-    """The network's own generators (:attr:`VariantRunner.native_generators`): OpenDSS's ``kW``
-    and ``kvar`` after the scenario's last solve, the setpoints the setpoint check holds them to
-    (W, var; generation positive); None without such generators."""
+    """The network's own units (:attr:`VariantRunner.native_units`): OpenDSS's ``kW`` and
+    ``kvar`` after the scenario's last solve, the setpoints the setpoint check holds them to (W,
+    var; generation positive, a charging storage unit's ``kW`` negative); None without such
+    units."""
     native_q_var: NDArray[np.float64] | None = None
 
 
@@ -339,15 +344,21 @@ class VariantRunner:
         """The DER generators: PV units, wind units, storage units, then DG (the rows of
         ``scenarios/der``)."""
         placed = {g.lower() for g in names}
-        self.native_generators = tuple(
-            sorted(
+        own = {
+            cls: sorted(
                 e.name
                 for e in self.model.elements
-                if e.element_class == "generator" and e.enabled and e.name.lower() not in placed
+                if e.element_class == cls and e.enabled and e.name.lower() not in placed
             )
-        )
+            for cls in NATIVE_CLASSES
+        }
+        self.native_generators = tuple(own["generator"])
         """The network's own enabled generators (every enabled generator the variant did not
-        place), in name order: never set here, stored after the DER generators."""
+        place), in name order: never set here."""
+        self.native_units = tuple(name for cls in NATIVE_CLASSES for name in own[cls])
+        """The network's own units: its generators, then its enabled PV systems, then its
+        enabled storage units, each in name order: never set here, stored after the DER
+        generators."""
         api = self.ctx.api
         generators = api.Generators.AllNames()  # read once: the natives' and the DER's indices
         self._native_idx = engine_indices(generators, self.native_generators)
@@ -356,16 +367,25 @@ class VariantRunner:
         for j in self._native_idx:
             api.Generators.Idx(j)
             native_rated.append(1e3 * float(api.Generators.kVARated()))
+        self._native_at: list[tuple[str, NDArray[np.intp]]] = []
+        """The OpenDSS class of the own PV systems and storage units and their places in its
+        enabled elements' order (:meth:`DssContext.enabled_outputs`)."""
+        for cls, engine_cls in (("pvsystem", "PVSystem"), ("storage", "Storage")):
+            if own[cls]:
+                place = {n.lower(): j for j, n in enumerate(self.ctx.enabled_names(engine_cls))}
+                at = np.array([place[n.lower()] for n in own[cls]], dtype=np.intp)
+                self._native_at.append((engine_cls, at))
+                native_rated += (1e3 * self.ctx.enabled_floats(engine_cls, "kVA")[at]).tolist()
         index = {e.name: e.idx for e in self.model.elements}
         kinds = (("pv", units), ("wind", wind), ("bess", bess), ("dg", dg))
         self.layout = ChunkLayout(
             load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
             der_idx=np.array(
-                [index[g] for g in (*self.der_generators, *self.native_generators)], dtype=np.int32
+                [index[g] for g in (*self.der_generators, *self.native_units)], dtype=np.int32
             ),
             der_type=(
                 *(kind for kind, placed in kinds for _ in placed),
-                *("generator" for _ in self.native_generators),
+                *(cls for cls in NATIVE_CLASSES for _ in own[cls]),
             ),
             rated=np.r_[
                 [u.s_rated_va for u in units],
@@ -413,15 +433,19 @@ class VariantRunner:
         """The source, when the circuit holds its negative-sequence current source."""
 
     def _natives(self) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
-        """The network's own generators' ``kW`` and ``kvar`` as the engine holds them now (W,
-        var); None, None without such generators."""
-        if not self._native_idx:
+        """The network's own units' ``kW`` and ``kvar`` as the engine holds them now (W, var;
+        :attr:`native_units` order); None, None without such units."""
+        if not self.native_units:
             return None, None
         api, p, q = self.ctx.api, [], []
         for j in self._native_idx:
             api.Generators.Idx(j)
             p.append(1e3 * float(api.Generators.kW()))
             q.append(1e3 * float(api.Generators.kvar()))
+        for cls, at in self._native_at:
+            s = 1e3 * self.ctx.enabled_outputs(cls)[at]
+            p += s.real.tolist()
+            q += s.imag.tolist()
         return np.array(p), np.array(q)
 
     @property

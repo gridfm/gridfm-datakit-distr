@@ -261,16 +261,19 @@ def rewrite_elements(root: Path, change: Any) -> None:
         ("2.0.0", (*schema.ZIP_COLUMNS, *schema.CONNECTION_COLUMNS, *schema.WINDING_COLUMNS)),
         ("2.1.0", (*schema.CONNECTION_COLUMNS, *schema.WINDING_COLUMNS)),
         ("2.2.0", schema.WINDING_COLUMNS),
+        ("2.3.0", ()),
     ],
 )
 def test_a_dataset_of_an_earlier_minor_schema_reads(
     dataset: Path, tmp_path: Path, version: str, dropped: tuple[str, ...]
 ) -> None:
     """Schema 2.1.0 added nullable ZIP columns to ``variants/elements``, 2.2.0 the phases and
-    connection of loads and generators, 2.3.0 the ratings of each transformer winding. An earlier
-    dataset, without them, opens with every load at constant power (2.0.0), its units' branches
-    read from their nodes, as before, every winding of a transformer at its ``rating_va`` with
-    the rated current that gives at the nominal voltage, and passes the closed loop."""
+    connection of loads and generators, 2.3.0 the ratings of each transformer winding, 2.4.0 the
+    phases and connection of PV systems and storage units (no column: none in these networks).
+    An earlier dataset, without them, opens with every load at constant power (2.0.0), its
+    units' branches read from their nodes, as before, every winding of a transformer at its
+    ``rating_va`` with the rated current that gives at the nominal voltage, and passes the closed
+    loop."""
     copy = tmp_path / "d"
     shutil.copytree(dataset, copy)
     rewrite_elements(copy, lambda t: t.drop_columns(list(dropped)))
@@ -280,7 +283,7 @@ def test_a_dataset_of_an_earlier_minor_schema_reads(
     ids = [r["scenario_id"] for r in meta if r["pf_status"] == "converged"]
     assert len(ids) >= len(meta) // 2
     for sc, now in zip(reader.scenarios(ids), current.scenarios(ids), strict=True):
-        if version != "2.2.0":
+        if version in ("2.0.0", "2.1.0"):
             assert all(e.n_phases is None and e.is_delta is None for e in sc.variant.model.elements)
         rated = [(e, n) for e, n in zip(sc.variant.model.elements, now.variant.model.elements,
                                         strict=True) if e.element_class == "transformer"

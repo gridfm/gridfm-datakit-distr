@@ -43,12 +43,14 @@ from gridfm_datakit_distr import __version__
 from gridfm_datakit_distr.config.load import ConfigError, network_catalog, select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
+from gridfm_datakit_distr.extract.extract_electrical import unit_models
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.reader import UNIT_CLASSES, read_table_or_none
+from gridfm_datakit_distr.io.reader import read_table_or_none
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
+from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.networks import cache
@@ -357,7 +359,7 @@ def _network_tables(
             ready.append(job)
             continue
         loaded = load_network(job.network, options, root)
-        check_units(job.network.id, loaded.model)
+        check_units(job.network.id, loaded.model, loaded.ctx)
         records.append(network_record(loaded, source))
         targets = collect_targets(loaded)
         job = replace(job, targets=targets)  # once, not per worker
@@ -375,9 +377,14 @@ def _network_tables(
     return ready, networks_table(records, manifest.networks)
 
 
-def check_units(network_id: str, model: ElectricalModel) -> None:
-    """``GenerationError`` for the first enabled load or generator whose branches the dataset
-    cannot store (``unit_branches`` None), which the reader would refuse in every scenario."""
+def check_units(network_id: str, model: ElectricalModel, ctx: DssContext | None) -> None:
+    """``GenerationError`` for the first enabled unit (load, generator, PV system, storage unit)
+    whose branches the dataset cannot store (``unit_branches`` None), which the reader would
+    refuse in every scenario; then, given the compiled circuit ``ctx`` of ``model`` (None: the
+    connections alone), for the first enabled PV system or storage unit of an OpenDSS ``model``
+    other than 1 or with ``balanced=yes`` (:func:`unit_models`): its power then does not split
+    equally over its branches, so the stored set-point would not determine its currents. Nothing
+    in the circuit is changed: set ``model=1 balanced=no`` in its files."""
     for e in model.elements:
         if e.enabled and e.element_class in UNIT_CLASSES and unit_branches(model, e) is None:
             on = [model.nodes[k] for k in e.terminals[0] if k != GROUND]
@@ -389,6 +396,19 @@ def check_units(network_id: str, model: ElectricalModel) -> None:
                 f"conn={'delta' if e.is_delta else 'wye'} bus1={bus1}) has a branch the dataset "
                 "cannot store: a wye phase on a neutral or ground, a branch between two of them "
                 "or from a node to itself"
+            )
+    if ctx is None:
+        return
+    found = unit_models(ctx)
+    for e in model.elements:
+        if not (e.enabled and e.element_class in ("pvsystem", "storage")):
+            continue
+        number, balanced = found[e.name.lower()]
+        if number != 1 or balanced:
+            raise GenerationError(
+                f"{network_id}: {e.name} has model={number} balanced={'yes' if balanced else 'no'}"
+                ": a PV system or storage unit needs model=1 balanced=no, whose power splits "
+                "equally over its branches as the dataset stores it; set them in its files"
             )
 
 

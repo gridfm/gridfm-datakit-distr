@@ -1,18 +1,21 @@
 """Setpoint check of a solved operating point.
 
-OpenDSS changes the model of a load or generator outside its voltage window and still reports
-convergence. A solution is accepted only if every enabled load and
-generator delivers its setpoint:
+OpenDSS changes the model of a load, generator, PV system or storage unit outside its voltage
+window and still reports convergence. A solution is accepted only if every enabled one delivers
+its setpoint:
 
     |S_delivered - S_set| <= rel_tol * max(|S_set|, 1 VA),   rel_tol = 1e-6,
 
 with ``S_delivered`` the sum of ``CktElement.Powers()`` over the element's conductors (consumed
-power; a generator's setpoint is minus its kW + j kvar). A load of model ``ZIPV`` (8) has the
+power; a generator's, PV system's or storage unit's setpoint is minus its kW + j kvar,
+:meth:`~gridfm_datakit_distr.engine.context.DssContext.enabled_outputs`: a PV system's output after
+its curves, cut-in and cut-out and ``kVA`` limit, a storage unit's for its state, idling its
+idling losses). Below ``vminpu``, above ``vmaxpu`` or held by ``LimitCurrent=yes`` they deliver
+less than that, and the check catches it. A load of model ``ZIPV`` (8) has the
 setpoint its own ``ZIPV`` gives at its solved terminal voltages (:func:`zip_setpoints`): within
 its voltage window OpenDSS follows that polynomial, outside it switches to an impedance (confirmed
 by experiment on every connection), which this check catches as for a constant-power load; a pure
-constant-impedance load is that impedance on both sides. PV systems and storage units have no
-single setpoint and are not checked.
+constant-impedance load is that impedance on both sides.
 
 The delivered power lags the setpoint by about the last voltage update of the solver: measured
 0.1 to 1.7 times ``Tolerance``, at most about 3.4 times by a first-order
@@ -38,7 +41,8 @@ ZIP_MODEL = 8
 
 @dataclass(frozen=True, slots=True)
 class SetpointReport:
-    """Delivered power of loads and generators against their setpoints."""
+    """Delivered power of loads, generators, PV systems and storage units against their
+    setpoints."""
 
     n_checked: int
     off: tuple[str, ...]
@@ -75,20 +79,21 @@ def _check_preconditions(ctx: DssContext, rel_tol: float) -> None:
 
 
 def setpoint_report(ctx: DssContext, *, rel_tol: float = 1e-6) -> SetpointReport:
-    """Check that every enabled load and generator of the solved circuit meets its setpoint."""
+    """Check that every enabled load, generator, PV system and storage unit of the solved circuit
+    meets its setpoint."""
     _check_preconditions(ctx, rel_tol)
-    classes = ("Load", "Generator")
-    loads, generators = (ctx.enabled_setpoints(cls) for cls in classes)
+    classes = ("Load", "Generator", "PVSystem", "Storage")
+    loads, *sources = found = [ctx.enabled_setpoints(cls) for cls in classes]
     # (class, place in its First/Next walk) of each element checked
-    where = [(c, j) for c, (s, _) in enumerate((loads, generators)) for j in range(s.size)]
+    where = [(c, j) for c, (s, _) in enumerate(found) for j in range(s.size)]
     if not where:
         return SetpointReport(n_checked=0, off=(), max_rel=0.0, worst="")
     zips = np.flatnonzero(ctx.enabled_load_models() == ZIP_MODEL)
     if zips.size:
         loads = (loads[0].copy(), loads[1])
         loads[0][zips] = zip_setpoints(ctx, zips.tolist())
-    target = np.r_[loads[0], -generators[0]] * 1e3  # consumed VA
-    delivered = np.r_[loads[1], generators[1]] * 1e3
+    target = np.concatenate([loads[0], *(-s for s, _ in sources)]) * 1e3  # consumed VA
+    delivered = np.concatenate([loads[1], *(taken for _, taken in sources)]) * 1e3
     d = delivered - target  # hypot as Python's abs(complex); np.abs differs in the last bit
     rel = np.hypot(d.real, d.imag) / np.maximum(np.hypot(target.real, target.imag), 1.0)
     off = np.flatnonzero(~(rel <= rel_tol))  # NaN is off

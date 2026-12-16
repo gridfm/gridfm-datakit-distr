@@ -340,7 +340,7 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
     ]
     for job in jobs:
         prepared = load_network(job.network, options, cache)
-        check_units(job.network.id, prepared.model)
+        check_units(job.network.id, prepared.model, prepared.ctx)
         lines.append(
             f"  {job.network.id}: {len(prepared.model.nodes)} nodes, "
             f"{len(customers_of(prepared))} customers"

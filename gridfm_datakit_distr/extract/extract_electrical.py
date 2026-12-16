@@ -130,9 +130,11 @@ ZIP_MODEL = 8
 def unit_data(ctx: DssContext) -> tuple[dict[str, ZIP], dict[str, tuple[int, bool]]]:
     """By lower-case full name: the :class:`ZIP` of every enabled load of model ``ZIPV`` (8), its
     first six ``ZIPV`` and OpenDSS's ``VBase`` (:func:`load_v_rated`); and the ``Phases`` and
-    ``IsDelta`` of every enabled load and generator, which with the node order give its branches
-    (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`). A cut-off (``ZIPV[7] > 0``)
-    raises: the model has no counterpart for it."""
+    ``IsDelta`` of every enabled load, generator, PV system and storage unit, which with the node
+    order give its branches (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`; a PV
+    system's or storage unit's ``phases`` and ``conn``, 1 for delta, from the engine's C-API: their
+    interfaces have neither). A cut-off (``ZIPV[7] > 0``) raises: the model has no counterpart for
+    it."""
     api = ctx.api
     zips: dict[str, ZIP] = {}
     connections: dict[str, tuple[int, bool]] = {}
@@ -153,7 +155,27 @@ def unit_data(ctx: DssContext) -> tuple[dict[str, ZIP], dict[str, tuple[int, boo
             name = f"generator.{str(api.Generators.Name()).lower()}"
             connections[name] = (int(api.Generators.Phases()), bool(api.Generators.IsDelta()))
             i = api.Generators.Next()
+    for cls in ("PVSystem", "Storage"):
+        found = zip(ctx.enabled_names(cls), ctx.enabled_ints(cls, "phases"),
+                    ctx.enabled_ints(cls, "conn"), strict=True)  # fmt: skip
+        connections.update({name.lower(): (int(n), int(c) == 1) for name, n, c in found})
     return zips, connections
+
+
+def unit_models(ctx: DssContext) -> dict[str, tuple[int, bool]]:
+    """By lower-case full name: the OpenDSS ``model`` and ``balanced`` of every enabled
+    generator, PV system and storage unit, from the engine's C-API (the ``PVsystems`` and
+    ``Storages`` interfaces lack them). The power a unit draws splits equally over its branches
+    only at ``model=1`` (constant power) and ``balanced=no``: on PV systems and storage units of
+    every connection (``tests/test_unit_connections.py``) the equal shares give the engine's
+    terminal currents within 4e-10; on its three-phase wye PV system ``balanced=yes`` moved them
+    by 8 %, ``model=2`` by 23 %."""
+    models: dict[str, tuple[int, bool]] = {}
+    for cls in ("Generator", "PVSystem", "Storage"):
+        found = zip(ctx.enabled_names(cls), ctx.enabled_ints(cls, "model"),
+                    ctx.enabled_ints(cls, "balanced"), strict=True)  # fmt: skip
+        models.update({name.lower(): (int(m), int(b) != 0) for name, m, b in found})
+    return models
 
 
 def load_zips(ctx: DssContext) -> dict[str, ZIP]:
@@ -318,8 +340,8 @@ def extract_circuit(
     split-phase zones, :func:`conductor_labels`; LN base from
     ``Bus.kVBase``), elements from ``AllElementNames`` with terminal maps from ``NodeOrder``,
     Yprims of enabled PD elements, tap dependence (RegControl transformers, CapControl
-    capacitors), the ZIP of the loads of model 8 and the phases and connection of the loads and
-    generators (:func:`unit_data`), grounded neutrals
+    capacitors), the ZIP of the loads of model 8 and the phases and connection of the loads,
+    generators, PV systems and storage units (:func:`unit_data`), grounded neutrals
     (admittance to ground >= ``GROUNDING_MIN_S``, from the row sums of the network admittance),
     source nodes (Vsource terminal 1). Controllers and
     meters are skipped; disabled elements are left out (their terminal maps are not readable,

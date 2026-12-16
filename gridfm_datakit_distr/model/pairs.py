@@ -10,18 +10,21 @@ from collections.abc import Collection
 import numpy as np
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_fed
 from gridfm_datakit_distr.model.units import PHASE_LABELS, SQRT3
 
 
 def unit_branches(model: ElectricalModel, element: Element) -> list[tuple[int, int]] | None:
-    """The branches (node pairs, :data:`GROUND` allowed in second place) a load or generator
-    draws its power through, each an equal share of it; None for a connection not covered.
+    """The branches (node pairs, :data:`GROUND` allowed in second place) a unit (a load,
+    generator, PV system or storage unit) draws its power through, each an equal share of it;
+    None for a connection not covered.
 
     One terminal of conductors ``x_0 .. x_c-1`` (OpenDSS ``NodeOrder``) and ``n`` phases
     (``element.n_phases``), as OpenDSS connects them (checked in OpenDSS for loads and generators
-    of one to three phases in any node order): wye, ``(x_k, x_n)``; delta, ``(x_k, x_k+1 mod c)``,
+    of one to three phases in any node order, and for PV systems and storage units of
+    ``model=1``, ``balanced=no``): wye, ``(x_k, x_n)``; delta, ``(x_k, x_k+1 mod c)``,
     for ``k < n``. So a three-phase delta is ``(a, b), (b, c), (c, a)``, a two-phase delta on
     ``a, b, c`` the open delta ``(a, b), (b, c)``. A delta's branch from a neutral or ground draws
     the same current turned round, so it ends on it, in its place: a three-phase delta on
@@ -124,16 +127,17 @@ def voltage_bound_pairs(
     :func:`conventional_zones` are (the node indices ``ungrounded``, else
     :func:`ungrounded_nodes`): at a bus without neutral there, the bus's phase-to-phase pairs,
     the voltages its delta loads see; to ground they hang on a weak shunt, or on none. Then every
-    phase-to-phase branch of an enabled load or generator (:func:`unit_branches`: delta, open
-    delta, a two-phase or split-phase ``s1``-``s2`` unit) not among them, as an unordered pair,
-    first phase first in :data:`PHASE_LABELS` order."""
+    phase-to-phase branch of an enabled unit (:data:`~gridfm_datakit_distr.model.classes.
+    UNIT_CLASSES`, :func:`unit_branches`: delta, open delta, a two-phase or split-phase
+    ``s1``-``s2`` unit) not among them, as an unordered pair, first phase first in
+    :data:`PHASE_LABELS` order."""
     if ungrounded is None:
         ungrounded = ungrounded_nodes(model)
     pairs = [(int(p), int(q)) for p, q in phase_neutral_pairs(model, ungrounded)]
     seen = {frozenset(pair) for pair in pairs}
     rank = {label: k for k, label in enumerate(PHASE_LABELS)}
     for e in model.elements:
-        if not (e.enabled and e.element_class in ("load", "generator")):
+        if not (e.enabled and e.element_class in UNIT_CLASSES):
             continue
         for p, q in unit_branches(model, e) or []:
             ends = (model.nodes[p].conductor, model.nodes[q].conductor) if q != GROUND else ()

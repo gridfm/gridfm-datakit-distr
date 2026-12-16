@@ -193,7 +193,8 @@ def test_the_fixture_covers_every_case(pf_graphs: list[FactorGraph]) -> None:
         zips += int((st.devices.zip_weights != fg.CONSTANT_POWER).any(axis=1).sum())
         unbalanced += g.source_u2 > 0
     assert set(connections) == set(CONNECTIONS)
-    assert set(kinds) == set(DEVICE_KINDS) - {"generator"}
+    # the network's own generators, PV systems and storage units: tests/test_native_pv_storage.py
+    assert set(kinds) == set(DEVICE_KINDS) - {"generator", "pvsystem", "storage"}
     assert set(conductors) == set(CONDUCTOR_CLASSES)
     assert {2, 3} <= windings
     assert convention

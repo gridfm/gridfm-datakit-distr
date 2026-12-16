@@ -18,6 +18,10 @@ LINE_CLASSES = frozenset({"line", "switch"})
 """Classes whose declared ampacity (``rating_a``) bounds the current of every conductor."""
 PC_CLASSES = frozenset({"load", "generator", "pvsystem", "storage"})
 """Power conversion: injections, not part of the network admittance."""
+UNIT_CLASSES = ("load", "generator", "pvsystem", "storage")
+"""The power-conversion classes in the order the units are stored: an enabled element of one of
+them draws its power through its branches (:func:`~gridfm_datakit_distr.model.pairs.
+unit_branches`), from its OpenDSS ``Phases`` and ``Conn``."""
 SOURCE_CLASSES = frozenset({"vsource"})
 """The slack."""
 CONTROL_CLASSES = frozenset({"regcontrol", "capcontrol", "energymeter", "monitor", "sensor"})

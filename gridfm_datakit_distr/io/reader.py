@@ -38,6 +38,7 @@ from gridfm_datakit_distr.io.model_parquet import (
 )
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.cache import BoundedCache
+from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import ZIP, ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
 from gridfm_datakit_distr.model.ids import split_scenario_id
@@ -49,7 +50,9 @@ VARIANTS = "variants/variants"
 VARIANT_TABLES = (VARIANTS, NODES, ELEMENTS, TERMINALS, YPRIM)
 """The tables of a variant: its row (with its voltage source) and its model (Yprims of the
 tap-independent elements)."""
-UNIT_CLASSES = ("load", "generator")
+LEGACY_UNIT_CLASSES = ("load", "generator")
+"""The unit classes of a dataset before schema 2.4.0: it stored no output of a network's own PV
+systems and storage units, nor their phases and connection."""
 MAX_CACHED_VARIANTS = 8
 """Variants a reader keeps (the most recently read); network states: ``MAX_CACHED_STATES``."""
 OPF_TABLES = ("opf/opf_meta", "opf/opf_der", "opf/opf_node_results")
@@ -84,8 +87,9 @@ class VariantData:
     e_v: NDArray[np.complex128]
     """Ideal source voltages (V) at 1 pu."""
     branches: dict[int, list[tuple[int, int]]]
-    """Per load or generator element: the node pairs it draws its power through, an equal share
-    each (second node may be ground, -1)."""
+    """Per unit (an enabled element of :func:`unit_classes`: load, generator, PV system, storage
+    unit): the node pairs it draws its power through, an equal share each (second node may be
+    ground, -1)."""
     zip: dict[int, ZIP] = field(default_factory=dict)
     """Per ZIP load element: its voltage dependence (``variants/elements``); a unit not listed
     draws constant power."""
@@ -160,6 +164,17 @@ class OPFData:
     """The OPF's node voltages (V) in node order; None without a label."""
 
 
+def _version(schema_version: str) -> tuple[int, ...]:
+    return tuple(map(int, schema_version.split(".")))
+
+
+def unit_classes(schema_version: str) -> tuple[str, ...]:
+    """The classes whose enabled elements are units in a dataset of ``schema_version``, their
+    set-points in ``scenarios/loads`` and ``scenarios/der``: :data:`UNIT_CLASSES` from schema
+    2.4.0, before it :data:`LEGACY_UNIT_CLASSES`."""
+    return UNIT_CLASSES if _version(schema_version) >= (2, 4) else LEGACY_UNIT_CLASSES
+
+
 def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
     """The rows of each value of ``key`` (one sort, then slices; rows keep their order); integer
     keys as ``int``, any other as ``str``."""
@@ -232,16 +247,18 @@ class VariantTables:
         if self._base is None:
             base = from_tables(self.tables, self.variant_id)
             lost = [
-                e.name
+                e
                 for e in base.elements
                 if e.enabled and e.element_class in UNIT_CLASSES and e.n_phases is None
             ]
             if lost:  # from its nodes only before 2.2.0, where an open delta reads closed
                 version = self.schema_version or Manifest.load(self.root).schema_version
-                if tuple(map(int, version.split("."))) >= (2, 2):
+                classes = unit_classes(version) if _version(version) >= (2, 2) else ()
+                missing = [e.name for e in lost if e.element_class in classes]
+                if missing:
                     raise ValueError(
-                        f"{self.variant_id}: {lost[0]} has no phases and connection in a dataset "
-                        f"of schema {version} (variants/elements is incomplete)"
+                        f"{self.variant_id}: {missing[0]} has no phases and connection in a "
+                        f"dataset of schema {version} (variants/elements is incomplete)"
                     )
             self._base = base
         if state_id is None:
@@ -388,8 +405,9 @@ class DatasetReader:
         model = stored.model()
         source = stored.source()
         branches = {}
+        classes = unit_classes(self.manifest.schema_version)
         for e in model.elements:
-            if e.enabled and e.element_class in UNIT_CLASSES:
+            if e.enabled and e.element_class in classes:
                 found = unit_branches(model, e)
                 if found is None:
                     raise ValueError(f"{variant_id}: {e.name} has a connection the reader omits")

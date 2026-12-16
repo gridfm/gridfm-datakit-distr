@@ -1,15 +1,18 @@
-"""The branches of loads and generators against OpenDSS: each connection, phase count and node
-order of a compiled circuit gives the engine's branches, so that the currents they draw at the
-solved voltages, an equal share of the unit's power each, are the engine's terminal currents."""
+"""The branches of loads, generators, PV systems and storage units against OpenDSS: each
+connection, phase count and node order of a compiled circuit gives the engine's branches, so that
+the currents they draw at the solved voltages, an equal share of the unit's power each, are the
+engine's terminal currents."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from gridfm_datakit_distr.engine.context import complex_from_interleaved
+from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.networks.catalog import Network
@@ -44,6 +47,28 @@ New Load.d2_nab bus1=b1.4.1.2 phases=2 conn=delta kV=0.4 kW=3 kvar=1 model=1
 New Load.d1_na bus1=b1.4.1 phases=1 conn=delta kV=0.23094 kW=2 kvar=1 model=1
 New Generator.g_d3_nbc bus1=b1.4.2.3 phases=3 conn=delta kV=0.4 kW=3 kvar=1 model=1 vminpu=0.5
 New Load.off bus1=b1.1.2.3 phases=2 conn=delta kV=0.4 kW=5 kvar=2 model=1 enabled=no
+New PVSystem.pv_w1_an bus1=b1.1.4 phases=1 kV=0.23094 kVA=5 Pmpp=4 irradiance=1
+New PVSystem.pv_w1_b0 bus1=b1.2 phases=1 kV=0.23094 kVA=5 Pmpp=4 irradiance=0.7 pf=0.9
+New PVSystem.pv_w3 bus1=b1.1.2.3.4 phases=3 kV=0.4 kVA=12 Pmpp=10 irradiance=0.9 EffCurve=eff
+New PVSystem.pv_w3_0 bus1=b1.1.2.3 phases=3 kV=0.4 kVA=9 Pmpp=10 irradiance=1 kvar=4
+New PVSystem.pv_d3 bus1=b1.1.2.3 phases=3 conn=delta kV=0.4 kVA=12 Pmpp=10 irradiance=0.8 pf=-0.95
+New PVSystem.pv_d2 bus1=b1.1.2.3 phases=2 conn=delta kV=0.4 kVA=8 Pmpp=6 irradiance=0.9
+New PVSystem.pv_d1_ca bus1=b1.3.1 phases=1 conn=delta kV=0.4 kVA=4 Pmpp=3 irradiance=1
+New PVSystem.pv_d2_anb bus1=b1.1.4.2 phases=2 conn=delta kV=0.4 kVA=6 Pmpp=5 irradiance=1
+~ vminpu=0.5
+New PVSystem.pv_cut bus1=b1.1.2.3 phases=3 kV=0.4 kVA=6 Pmpp=5 irradiance=0.05 %cutin=10
+~ %cutout=10
+New PVSystem.pv_off bus1=b1.1.2.3 phases=3 kV=0.4 kVA=6 Pmpp=5 irradiance=1 enabled=no
+New Storage.st_w3_dis bus1=b1.1.2.3.4 phases=3 kV=0.4 kWrated=10 kWhrated=40 %stored=50
+~ State=DISCHARGING %Discharge=60 kvar=2
+New Storage.st_d3_chg bus1=b1.1.2.3 phases=3 conn=delta kV=0.4 kWrated=10 kWhrated=40
+~ %stored=50 State=CHARGING %Charge=50
+New Storage.st_d2_idl bus1=b1.3.1.2 phases=2 conn=delta kV=0.4 kWrated=10 kWhrated=40
+~ %stored=50 State=IDLING
+New Storage.st_w1_bn bus1=b1.2.4 phases=1 kV=0.23094 kWrated=4 kWhrated=8 %stored=50
+~ State=DISCHARGING
+New Storage.st_d3_abn bus1=b1.1.2.4 phases=3 conn=delta kV=0.4 kWrated=6 kWhrated=20 %stored=50
+~ State=CHARGING vminpu=0.5
 """
 CIRCUIT = {
     "master.dss": """\
@@ -55,6 +80,7 @@ New Linecode.lc4 nphases=4 units=km
 ~ xmatrix=(0.1 | 0.03 0.1 | 0.03 0.03 0.1 | 0.03 0.03 0.03 0.15)
 ~ cmatrix=(0 | 0 0 | 0 0 0 | 0 0 0 0)
 New Line.l1 bus1=src.1.2.3.4 bus2=b1.1.2.3.4 phases=4 linecode=lc4 length=0.05 units=km
+New XYCurve.eff npts=4 xarray=[0.1 0.2 0.4 1.0] yarray=[0.86 0.9 0.93 0.97]
 """
     + UNITS
     + "Set VoltageBases=[0.4]\nCalcVoltageBases\n"
@@ -85,6 +111,21 @@ EXPECTED = {
     "load.d2_nab": (2, True, [("a", "n"), ("a", "b")]),
     "load.d1_na": (1, True, [("a", "n")]),
     "generator.g_d3_nbc": (3, True, [("b", "n"), ("b", "c"), ("c", "n")]),
+    # PV systems and storage units (model=1, balanced=no) connect as loads do
+    "pvsystem.pv_w1_an": (1, False, [("a", "n")]),
+    "pvsystem.pv_w1_b0": (1, False, [("b", "0")]),
+    "pvsystem.pv_w3": (3, False, [("a", "n"), ("b", "n"), ("c", "n")]),
+    "pvsystem.pv_w3_0": (3, False, [("a", "0"), ("b", "0"), ("c", "0")]),
+    "pvsystem.pv_d3": (3, True, [("a", "b"), ("b", "c"), ("c", "a")]),
+    "pvsystem.pv_d2": (2, True, [("a", "b"), ("b", "c")]),
+    "pvsystem.pv_d1_ca": (1, True, [("c", "a")]),
+    "pvsystem.pv_d2_anb": (2, True, [("a", "n"), ("b", "n")]),
+    "pvsystem.pv_cut": (3, False, [("a", "0"), ("b", "0"), ("c", "0")]),
+    "storage.st_w3_dis": (3, False, [("a", "n"), ("b", "n"), ("c", "n")]),
+    "storage.st_d3_chg": (3, True, [("a", "b"), ("b", "c"), ("c", "a")]),
+    "storage.st_d2_idl": (2, True, [("c", "a"), ("a", "b")]),
+    "storage.st_w1_bn": (1, False, [("b", "n")]),
+    "storage.st_d3_abn": (3, True, [("a", "b"), ("b", "n"), ("a", "n")]),
 }
 MISREAD = {d for d in EXPECTED if d.split(".")[1].startswith(("d2_", "g_d2", "d3_a", "d3_c"))} | {
     "load.w2_abc",
@@ -110,7 +151,7 @@ def label(model: ElectricalModel, node: int) -> str:
 
 
 def units(model: ElectricalModel) -> dict[str, Element]:
-    return {e.name.lower(): e for e in model.elements if e.element_class in ("load", "generator")}
+    return {e.name.lower(): e for e in model.elements if e.element_class in UNIT_CLASSES}
 
 
 def test_the_engine_holds_every_unit_at_its_setpoint(solved: PreparedNetwork) -> None:
@@ -126,7 +167,7 @@ def test_each_unit_keeps_its_phases_and_connection(solved: PreparedNetwork) -> N
         found = unit_branches(model, e)
         assert found is not None, name
         assert [(label(model, p), label(model, q)) for p, q in found] == pairs, name
-    others = [e for e in model.elements if e.element_class not in ("load", "generator")]
+    others = [e for e in model.elements if e.element_class not in UNIT_CLASSES]
     assert others
     assert all(e.n_phases is None and e.is_delta is None for e in others)
 
@@ -155,9 +196,12 @@ def test_equal_shares_of_the_branches_draw_the_engine_currents(solved: PreparedN
 
 def test_the_connection_only_changes_misread_units(solved: PreparedNetwork) -> None:
     """Without the connection (files before schema 2.2.0) the nodes decide: the same branches,
-    in the same order, for every unit but those :data:`MISREAD`."""
+    in the same order, for every load and generator but those :data:`MISREAD` (no PV system or
+    storage unit was a unit then)."""
     model = solved.model
     for name, e in units(model).items():
+        if e.element_class not in ("load", "generator"):
+            continue
         legacy = unit_branches(model, replace(e, n_phases=None, is_delta=None))
         if name in MISREAD:
             assert legacy != unit_branches(model, e), name
@@ -181,8 +225,11 @@ def test_an_inconsistent_connection_is_refused(fields: dict[str, object], match:
 
 
 def test_only_loads_and_generators_have_a_connection() -> None:
-    with pytest.raises(ValueError, match="load or generator"):
+    with pytest.raises(ValueError, match="load, generator, PV system or storage unit"):
         Element(0, "Line.x", "line", True, [[0], [1]], n_phases=1, is_delta=True)
+    for cls in ("pvsystem", "storage"):
+        unit = Element(0, f"{cls}.x", cls, False, [[0, 1, 2]], n_phases=2, is_delta=True)
+        assert (unit.n_phases, unit.is_delta) == (2, True)
     with pytest.raises(ValueError, match="one terminal"):
         Element(0, "Generator.x", "generator", False, [[0], [1]], n_phases=1, is_delta=True)
     unit = Element(0, "Load.x", "load", False, [[0, 1, 2]], n_phases=2, is_delta=True)
@@ -254,11 +301,46 @@ def test_generate_refuses_the_units_the_dataset_cannot_store() -> None:
     ]
     for terminal, n, delta, facts in refused:
         with pytest.raises(GenerationError, match=rf"^t/x: Load\.x \({facts}\) has a branch"):
-            check_units("t/x", model(terminal, n, delta))
-        check_units("t/x", model(terminal, n, delta, enabled=False))
+            check_units("t/x", model(terminal, n, delta), None)
+        check_units("t/x", model(terminal, n, delta, enabled=False), None)
     for terminal, n, delta in (
         ([0, GROUND, 1], 2, True),
         ([3, 0, 1], 3, True),
         ([0, 1, 2], 2, False),
     ):
-        check_units("t/x", model(terminal, n, delta))
+        check_units("t/x", model(terminal, n, delta), None)
+
+
+@pytest.mark.parametrize(
+    ("unit", "found"),
+    [
+        ("PVSystem.p bus1=b1.1.2.3 phases=3 kV=0.4 kVA=5 Pmpp=4 model=2", (2, False)),
+        ("PVSystem.p bus1=b1.1.2.3.4 phases=3 kV=0.4 kVA=5 Pmpp=4 balanced=yes", (1, True)),
+        ("Storage.s bus1=b1.1.2 phases=1 conn=delta kV=0.4 kWrated=5 model=2", (2, False)),
+        ("Storage.s bus1=b1.1.2.3 phases=3 conn=delta kV=0.4 kWrated=5 balanced=yes", (1, True)),
+    ],
+)  # fmt: skip
+def test_generate_refuses_a_pv_system_or_storage_unit_of_another_model(
+    tmp_path: Path, unit: str, found: tuple[int, bool]
+) -> None:
+    """A PV system or storage unit whose power does not split equally over its branches
+    (``model`` other than 1, ``balanced=yes``) is refused with its name, model and balance, and
+    left as it is in the circuit; the connections alone pass, and so does a generator of another
+    model (the setpoint check holds it)."""
+    from gridfm_datakit_distr.extract.extract_electrical import unit_models
+    from gridfm_datakit_distr.networks.prepare import load_network
+    from gridfm_datakit_distr.solve.executor import GenerationError, check_units
+
+    name = unit.split()[0]
+    lines = [f"New {unit}", "New Generator.g bus1=b1.1.2.3 phases=3 kV=0.4 kW=1 model=2"]
+    files = {"master.dss": CIRCUIT["master.dss"].replace(UNITS, "\n".join(lines) + "\n")}
+    write_circuit(tmp_path / "src", files)
+    loaded = load_network(Network(id="t/x", source="src", master="master.dss"), root=tmp_path)
+    balanced = "yes" if found[1] else "no"
+    with pytest.raises(GenerationError, match=rf"^t/x: {name} has model={found[0]} "
+                                              rf"balanced={balanced}: a PV system"):  # fmt: skip
+        check_units("t/x", loaded.model, loaded.ctx)
+    models = unit_models(loaded.ctx)
+    assert models[name.lower()] == found
+    assert models["generator.g"] == (2, False)
+    check_units("t/x", loaded.model, None)

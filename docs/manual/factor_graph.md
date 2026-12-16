@@ -15,7 +15,7 @@ A scenario is a graph of three node types and seven edge types.
 |---|---|---|
 | `conductor` | node `0..N-1` of the variant: a conductor (`a`, `b`, `c`, `n`, `s1`, `s2`) of a bus | `variants/nodes` |
 | `pd_element` | enabled power-delivery element at the scenario's network state: line, switch, transformer, capacitor, reactor | `variants/elements`, `states/yprim_state` or `variants/yprim` |
-| `device` | enabled load or generator (the units of `VariantData.branches`), then the voltage source, last | `variants/elements`, `scenarios/loads`, `scenarios/der` |
+| `device` | enabled load, generator, PV system or storage unit (the units of `VariantData.branches`), then the voltage source, last | `variants/elements`, `scenarios/loads`, `scenarios/der` |
 
 | Edge type | One per | Attributes |
 |---|---|---|
@@ -110,11 +110,13 @@ kept.
 |---|---|
 | `conductor` | conductor class (one-hot), `kv_base_ln`, `nominal_ratio` (`kv_nominal_ln / kv_base_ln`), `is_source`, `is_grounded`, `ground_by_convention`, `vmin_pu`, `vmax_pu` (0 off `v_limit_mask`: on a neutral, and on a phase node bounded phase to phase instead), the scenario's ideal source voltage `e_s` and the diagonal of `Y_s` (0 off the source) |
 | `pd_element` | class (one-hot), `n_terminals`, `n_conductors`, `is_tap_dependent`, `rating_a_pu` and `rating_va_pu` with their masks `has_rating_a`, `has_rating_va` |
-| `device` | kind (`load`, `pv`, `wind`, `bess`, `dg`, `generator`, `vsource`; one-hot), connection (one-hot), `n_branches`, `p0_pu`, `q0_pu`, the ZIP weights `z_p, i_p, p_p, z_q, i_q, p_q` (`0, 0, 1, 0, 0, 1` for constant power), `v_rated_pu` |
+| `device` | kind (`load`, `pv`, `wind`, `bess`, `dg`, `generator`, `pvsystem`, `storage`, `vsource`; nine, one-hot), connection (one-hot), `n_branches`, `p0_pu`, `q0_pu`, the ZIP weights `z_p, i_p, p_p, z_q, i_q, p_q` (`0, 0, 1, 0, 0, 1` for constant power), `v_rated_pu` |
 
 A device's kind `pv`, `wind`, `bess` or `dg` marks a unit the variant placed, as its
 `variants/variants.perturbation` records it. A generator of the network's own files is `generator`,
-whatever its name.
+whatever its name; an OpenDSS `PVSystem` or `Storage` of its own files is `pvsystem` or `storage`
+(a dataset before schema 2.4.0 has none: it stored no output of theirs). `DEVICE_FEATURES` has 24
+columns: the nine kinds, the five connections and the ten values.
 
 Voltage limits apply to a phase node's voltage to its neutral, or to ground at a bus without
 neutral. In a zone without a ground reference (fed through a delta or ungrounded winding: bus 610
@@ -127,7 +129,8 @@ they are, unless a switched grounded capacitor is all that ties one to ground (i
 network); the `bounded_pair` edges are each state's.
 
 `p0_pu`, `q0_pu` are the powers a device draws at its set-point, as `ScenarioData.s_drawn`: a
-load's positive, a generator's negative, the source's 0. A ZIP load's are at its rated voltage
+load's positive, a generator's, PV system's or storage unit's negative (a charging storage unit's
+positive), the source's 0. A ZIP load's are at its rated voltage
 `v_rated_pu`. The full Yprim of each element is in `PDElements.yprim_row`, `yprim_col`,
 `yprim_pu`, indexed by global terminal position (`PDElements.position_*`).
 
@@ -171,9 +174,11 @@ largest are left out, because a relative error there is round-off. The check rai
 for a non-finite residual or gross current at any node, including those below the cutoff.
 The stored labels satisfy it to the precision of the stored set-points, with a backward error
 at most 2.5e-8 on IEEE 13, a CSIRO
-feeder, IEEE 123 and IEEE 8500. None of the catalog networks has generators of its own; a custom
-network's own generator (kind `generator`) is read at its row in `scenarios/der`, so it enters
-the check like the variant's units. The residual can serve as a physics loss, or as a check of a
+feeder, IEEE 123 and IEEE 8500. None of the catalog networks has generators, PV systems or storage
+units of its own; a custom network's own (kinds `generator`, `pvsystem`, `storage`) are read at
+their rows in `scenarios/der`, so they enter the check like the variant's units (2.2e-8 on a
+four-wire feeder with PV systems and storage units of every connection, the same as without them:
+its stiff source's float32 voltage sets it). The residual can serve as a physics loss, or as a check of a
 prediction before it is scored.
 
 ```python

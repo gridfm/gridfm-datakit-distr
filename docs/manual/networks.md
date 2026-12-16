@@ -125,10 +125,22 @@ networks:
   units from their nodes, some wrongly: generate them again. A unit with a wye phase on a neutral
   or ground, a branch between two of them or from a node to itself (`bus1=load.0.1.2` with
   `phases=2 conn=wye`) cannot be stored: `generate` and `--dry-run` stop at it, naming it.
-- **Own generators.** The circuit's enabled `Generator` elements run at their own `kW` and `kvar`
-  in every scenario: they are fixed power-flow injections, stored in `scenarios/der` with
-  `der_type` `generator` ([Outputs](outputs.md#scenariosder)), never dispatched. A network with
-  one has no OPF labels (`opf_not_supported`).
+- **Own generators, PV systems and storage.** The circuit's enabled `Generator`, `PVSystem` and
+  `Storage` elements run at their own output in every scenario: a generator at its `kW` and
+  `kvar`, a PV system at what OpenDSS makes of its `Pmpp`, `irradiance`, curves (`EffCurve`,
+  `P-TCurve`), `%cutin`, `%cutout`, `kvar` or `pf` and `kVA` limit, a storage unit at its `State`
+  (discharging, charging, idling at its idling losses). They are fixed power-flow injections,
+  stored in `scenarios/der` with `der_type` `generator`, `pvsystem`, `storage`
+  ([Outputs](outputs.md#scenariosder)), never dispatched; their phases and connection are stored
+  as a load's. A network with one has no OPF labels (`opf_not_supported`). A PV system or storage
+  unit must be `model=1` and `balanced=no`, OpenDSS's defaults: only then does its power divide
+  equally over its branches, as the dataset stores it (measured within 4e-10 on every connection;
+  `balanced=yes` or `model=2` moved a three-phase wye's currents by 8 % and 23 %). `generate` and
+  `--dry-run` stop at another one, naming it, its `model` and `balanced`, and change nothing in
+  the circuit: set them in its files. Outside `[vminpu, vmaxpu]` (default 0.9 and 1.1 pu, not
+  `networks.load_vminpu`) or held by `LimitCurrent=yes` there, a PV system or storage unit delivers
+  less than its output, and the scenario is `off_setpoint`. `InvControl`, `ExpControl`,
+  `StorageController` and `GenDispatcher` remain unsupported (the network fails to load).
 - **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
   `opendss`, its `license` (default `custom`, kept as given; give an SPDX identifier: the
   Croissant metadata turns any other licence without spaces into an spdx.org URL) and `citation`,
