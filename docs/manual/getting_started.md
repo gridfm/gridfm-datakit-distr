@@ -457,8 +457,8 @@ Output:
 
 ```text
 PV unit               P pf  P OPF  Q OPF  |Q| max   (kW, kvar)
+Generator.pv_load19  17.70   0.00  -9.68     9.68
 Generator.pv_load22  17.70   0.00  -9.68     9.68
-Generator.pv_load19  17.70   0.01  -9.68     9.68
 Generator.pv_load18  17.70   3.43  -9.68     9.68
 Generator.pv_load16  17.70   4.10  -9.68     9.68
 Generator.pv_load14  17.70   5.54  -9.68     9.68
