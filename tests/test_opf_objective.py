@@ -293,9 +293,10 @@ class _Started(Exception):
     pass
 
 
-def objective_gradient_at_start(f: Feeder, at: str) -> float:
-    """``max |∇f(x0)|`` over the free variables at the NLP's flat start: Ipopt scales the
-    objective by ``min(1, 100 / max |∇f(x0)|)``."""
+def objective_gradient_at_start(f: Feeder, at: str, u2: float = 0.0) -> tuple[float, float]:
+    """``max |∇f(x0)|`` over the free variables at the NLP's flat start (Ipopt scales the
+    objective by ``min(1, 100 / max |∇f(x0)|)``), and the largest real or imaginary part of the
+    source's ideal voltages ``E`` (pu), with a negative sequence ``u2`` at an angle of 1 rad."""
     problem = f.problem(source_power_at=at)
     solver, seen = problem._solver, {}
 
@@ -306,12 +307,13 @@ def objective_gradient_at_start(f: Feeder, at: str) -> float:
     problem._solver = capture
     with pytest.raises(_Started):
         problem.solve(
-            source_v_pu=1.0, **f.loads(), pv_p_avail_w=[30e3] * 2, pv_s_rated_va=[33e3] * 2,
-            costs=economic(2),
+            source_v_pu=1.0, source_u2=u2, source_u2_angle_rad=1.0, **f.loads(),
+            pv_p_avail_w=[30e3] * 2, pv_s_rated_va=[33e3] * 2, costs=economic(2),
         )  # fmt: skip
     grad = np.asarray(solver.get_function("nlp_grad_f")(seen["x0"], seen["p"])[1]).ravel()
     free = np.asarray(seen["lbx"]).ravel() < np.asarray(seen["ubx"]).ravel()
-    return float(np.abs(grad[free]).max())
+    e = problem._source_e(np.asarray(seen["p"]).ravel())
+    return float(np.abs(grad[free]).max()), float(max(np.abs(e.real).max(), np.abs(e.imag).max()))
 
 
 STIFF_SOURCE = ("MVAsc3=100 MVAsc1=100", "MVAsc3=100000 MVAsc1=100000")
@@ -324,7 +326,8 @@ def test_the_objective_gradient_at_the_start_holds_no_admittance(tmp_path: Path)
     ``E - V_s - Z_s I_s = 0``: the objective's gradient at the flat start holds the start's
     voltages and current (``I_s = 0`` there), no admittance. A 1000 times stiffer source, or a
     1000 times shorter line at the source bus, leaves ``max |∇f(x0)|``, and with it Ipopt's
-    objective scale, unchanged; ``I_s`` as ``Y_s (E - V_s)`` or from the network's side of the
+    objective scale, unchanged, also with a negative sequence at the source (the flat start puts
+    the source nodes at ``E``); ``I_s`` as ``Y_s (E - V_s)`` or from the network's side of the
     source rows grew it with either."""
     master = OPF_FEEDER["master.dss"]
     weak = feeder(tmp_path / "weak", master)
@@ -333,11 +336,11 @@ def test_the_objective_gradient_at_the_start_holds_no_admittance(tmp_path: Path)
     assert np.abs(stiff.source.y_s).max() > 500 * np.abs(weak.source.y_s).max()
     at_source = [np.abs(f.model.ybus()[f.source.nodes]).max() for f in (weak, short)]
     assert at_source[1] > 500 * at_source[0]
-    e = weak.source.e_v / weak.model.base_v()[weak.source.nodes]
-    largest = max(np.abs(e.real).max(), np.abs(e.imag).max())  # ∂p/∂I_s = V_s or E, at 1 pu
     for at in ("terminal", "ideal"):
         for f in (weak, stiff, short):
-            assert objective_gradient_at_start(f, at) == pytest.approx(largest, rel=1e-12)
+            for u2 in (0.0, 0.02):
+                grad, largest = objective_gradient_at_start(f, at, u2)  # ∂p/∂I_s = V_s or E
+                assert grad == pytest.approx(largest, rel=1e-12)
 
 
 @pytest.mark.parametrize("change", [None, STIFF_SOURCE], ids=["weak", "stiff"])

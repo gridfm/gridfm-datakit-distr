@@ -848,6 +848,7 @@ class OPFProblem:
         e = self._source_e(par)
         if start is None:  # I_e = 0: a switch's ends start at the same voltage
             v0 = source_v_pu * self._e_node
+            v0[self._source.nodes] = e  # with its negative sequence: I_s = 0, no Y_s in ∇f(x0)
             i_s = self._source_current(v0, e)
             x0 = np.r_[v0.real, v0.imag, np.zeros(2 * self._nlb + 2 * self._ngb + 2 * ng)]
             x0 = np.r_[x0, i_s.real, i_s.imag, np.zeros(2 * self._ne)]
