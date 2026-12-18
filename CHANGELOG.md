@@ -84,12 +84,15 @@ under 2.4.0: the generator version and the schema version differ.
   of the OPF's NLP, tied to the voltages by the source's Thevenin rows in impedance form,
   `E - V_s - Z_s I_s = 0`, so neither the source admittance nor the network admittance at the
   source bus enters the objective's gradient, from which Ipopt scales the objective. Taken from
-  the network's side of the source rows (2.3.0), it scaled the objective down by up to 2000 times
-  and Ipopt stalled at `Solved_To_Acceptable_Level`, which is no label. Measured (variant 0, seed 42,
-  default config with `opf: {}`): EDP industrial 1 -> 15 labels of 100 scenarios, EDP urban
-  6 -> 12 of 20; IEEE 13, CSIRO `n01_f1`, EDP rural and IEEE 8500 keep theirs. Where both label
-  a scenario the objective is lower by at most 5.5e-6 relative, units at a bound reach it, and
-  reactive dispatch can move where the objective is nearly flat. No data-contract change.
+  the network's side of the source rows (2.3.0), it scaled the objective down (median factor
+  about 2000 on IEEE 13, 4 on EDP urban) and Ipopt stalled at `Solved_To_Acceptable_Level`,
+  which is no label, or stopped a barrier step short of its active bounds. Measured (variant 0,
+  seed 42, default config with `opf: {}`): EDP industrial 1 -> 15 labels of 100 scenarios, EDP
+  urban 6 -> 12 of 20; IEEE 13, CSIRO `n01_f1`, EDP rural and IEEE 8500 keep theirs. Where both
+  label a scenario the objective is lower by at most 5.5e-6 relative, units at a bound reach it,
+  and reactive dispatch and voltages can move where the objective is nearly flat (up to 7.7e-3
+  pu on one EDP urban scenario). On a test feeder, 2.3.0's form with Ipopt's objective scaling
+  cancelled gives the new label to 1.5e-10 W. No data-contract change.
   [OPF labels](docs/manual/opf.md).
 - OPF labels at an ideal ground (a node tied to ground by a one-conductor element of at most
   1e-8 ohm, such as the 1e-10 ohm reactor that grounds a CSIRO feeder's source neutral) meet
