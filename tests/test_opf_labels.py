@@ -396,7 +396,9 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
         export = (row.costs.c1_export, row.costs.source_c2_export * s)
         par = problem.parameters(o.source_v_pu, o.source_u2, o.source_u2_angle_rad,
                                  row.costs.c1, row.costs.c2 * s, export=export)  # fmt: skip
-        i_s = problem._source_current(v, problem._source_e(par))  # Y_s (E - V_s), as the row's
+        # I_s from the network's side of the source rows, (Y_state V)_s: no load or switch there
+        src = problem._source.nodes
+        i_s = problem._vb[src] * (self.runner.state_model(str(o.state_id)).ybus() @ o.v)[src] / s
         k, at = i_s.size, problem._o_s
         x[at : at + k], x[at + k : at + 2 * k] = i_s.real, i_s.imag
         result = problem.solve(
@@ -422,10 +424,11 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
     assert len(checked) == 8
     for c in checked:
-        # the NLP's source power and the row's at the power flow's voltages and current: one
-        # formula; Y_s (E - V_s), stiff, turns the 3.5e-10 pu between the power flow's and
-        # Ipopt's voltages into 0.022 W between the row and Ipopt
-        assert c["p_nlp"] == pytest.approx(c["p"], rel=1e-9)
+        # the NLP's source power at the power flow's voltages and the network's source current
+        # barely moves with the voltages; the row's, Y_s (E - V_s) as the evaluation has it,
+        # |Y_s| times as much: 3.5e-10 pu between the power flow's and Ipopt's voltages move it
+        # by 0.022 W
+        assert c["p_nlp"] == pytest.approx(c["p_ipopt"], rel=1e-9)
         assert c["p"] == pytest.approx(c["p_ipopt"], abs=0.05)
         assert c["status"] == SOLVED
         assert c["dv_pu"] <= 1e-8
