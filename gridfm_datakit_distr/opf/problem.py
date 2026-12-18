@@ -4,8 +4,9 @@ Unknowns: the node voltages in rectangular coordinates, one current per branch o
 of the network's own (:func:`~gridfm_datakit_distr.opf.support.own_units`: its generators, PV
 systems and storage units), PV unit, wind unit, storage unit and dispatchable generator (DG), the
 active and reactive power of each PV unit, wind unit, storage unit and DG (the controls, in that
-order), and the current ``I_e`` through each conductor of every closed switch, then, when the
-source's cost splits, its import and export. A storage unit's active power is fixed at its set-point
+order), the source's current ``I_s`` into each of its nodes, and the current ``I_e`` through
+each conductor of every closed switch, then, when the source's cost splits, its import and
+export. A storage unit's active power is fixed at its set-point
 by equal bounds. The network's own units are held at the power they deliver in the scenario's power
 flow: each enters as a load of constant power drawing minus its output, never a ZIP load, and none
 is a control. Constraints:
@@ -13,14 +14,15 @@ is a control. Constraints:
 - Kirchhoff's current law at every node but an ideal ground
   (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0 in the NLP; the result sets
   it from its own row on ``Y_state``, ``OPFProblem._grounded_voltages``),
-  ``(Y_state + Y_s) V - Y_s E + C_e I_e = C_g I_g - C_l I_l``, linear, entered as one constant
-  sparse matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines, switches, transformers at
-  their taps, capacitors, reactors) without the series part of the closed switches, ``C_e``
-  places each ``I_e`` at its two ends, ``Y_s`` and ``E`` the source's
-  admittance and ideal voltages (:class:`Source`). The rows of the source nodes are multiplied by
-  ``Z_s = Y_s^-1`` (:func:`_impedance_rows`): ``E - V - Z_s I = 0``, the same equations with
-  coefficients of order 1, where a stiff ``Y_s`` would turn a power-flow solution's rounding into
-  residuals far above the solver's tolerance. In a zone tied to ground only through physical
+  ``Y_state V + C_e I_e = C_g I_g - C_l I_l + I_s``, ``I_s`` at the source nodes alone, linear,
+  entered as one constant sparse matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines,
+  switches, transformers at their taps, capacitors, reactors) without the series part of the
+  closed switches, ``C_e`` places each ``I_e`` at its two ends;
+- the source (:class:`Source`), an ideal voltage ``E`` behind its admittance ``Y_s``, in
+  impedance form: ``E - V_s - Z_s I_s = 0``, ``Z_s = Y_s^-1``. Its coefficients are of order 1:
+  ``Y_s`` itself, stiff, would turn a power-flow solution's rounding into residuals far above the
+  solver's tolerance, and in the objective's gradient would set the objective's scale (below).
+  In a zone tied to ground only through physical
   shunts (:func:`~gridfm_datakit_distr.model.ground.capacitive_zones`, IEEE 37 behind its
   delta-delta substation) one row is the zone's net current (:func:`_zone_rows`), so that its
   weakly held common-mode voltage meets the tolerance too;
@@ -78,8 +80,11 @@ switch currents and one equality row): its derivative along ``(d, d)``,
 has one of them at 0. The source's ``p`` is read at its terminal, ``Re(V_s^H I_s)``
 (``source_power_at="terminal"``), or at its ideal voltages behind its impedance, ``Re(E^H I_s)``
 (``"ideal"``, PowerModelsDistribution's reference generator, larger by the source impedance's
-loss), ``I_s`` the current the source nodes' KCL rows send into the network, equal to
-``Y_s (E - V_s)`` at a solution but free of the stiff ``Y_s``. With
+loss), ``I_s`` the source's current variable: the objective's gradient holds voltages and
+currents, no admittance. Ipopt scales the objective by ``min(1, 100 / max|grad f(x0)|)``; written
+as ``Y_s (E - V_s)``, or from the network's side of the source rows, the stiff source's or the
+source bus's admittance (EDP industrial: 1.46e5 per unit) entered that gradient and shrank the
+objective until Ipopt stalled short of its tolerance. With
 ``zip_objective="loss_aware"`` the objective also has minus the source's ``c1`` times the ZIP
 loads' deviation from their set-points, ``sum_branches (P_0 / n) (z_p u^2 + i_p u + p_p - 1)``:
 the power a lower voltage sheds counts as no saving. The model is built once per network state;
@@ -305,7 +310,8 @@ class OPFProblem:
         y_net = (scale @ sp.csr_matrix(y_state) @ scale / self.s_base_va).tocsr()
         thermal = [(e, thermal_rows(e)) for e in rated_transformers(model)]
         power = thermal if trafo_thermal_mode in ("power", "both") else []
-        x, par, f, h = self._device_rows(scaled, cl, cg, pv_share, power, y_net[scaled.nodes])
+        self._source = scaled
+        x, par, f, h = self._device_rows(scaled, cl, cg, pv_share, power)
         a_kcl, b_kcl = self._kcl(model, scaled, cl, cg, y_net)
         if export_split:  # p_imp, p_exp: no KCL coefficient
             a_kcl = sp.hstack([a_kcl, sp.csr_matrix((a_kcl.shape[0], 2))], format="csr")
@@ -478,7 +484,6 @@ class OPFProblem:
         cg: sp.csc_matrix,
         pv_share: sp.csr_matrix,
         rated: Sequence[tuple[Element, ThermalRows]],
-        y_src: sp.csr_matrix,
     ) -> tuple[ca.SX, ca.SX, ca.SX, ca.SX]:
         """The NLP's variables ``x`` and parameters in SX, its objective and its device rows
         (branch powers, voltage magnitudes, inverter circles, the power rows of the ``rated``
@@ -488,8 +493,9 @@ class OPFProblem:
         # Device rows, bounds and objective in SX; KCL and the line currents as sparse constants
         # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
         # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
-        # the switch currents, then the source's import and export
-        nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng + 2 * self._ne + 2 * self.export_split
+        # the source's current, the switch currents, then the source's import and export
+        k = s.nodes.size
+        nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng + 2 * k + 2 * self._ne + 2 * self.export_split
         nz = self._zip.size
         x = ca.SX.sym("x", nx)
         par = ca.SX.sym("p", 3 + 2 * (1 + ng) + ng + 2 * nz + 2)
@@ -501,7 +507,8 @@ class OPFProblem:
         o += 2 * ngb
         gp, gq = x[o : o + ng], x[o + ng : o + 2 * ng]
         o += 2 * ng
-        ier, iei = x[o : o + self._ne], x[o + self._ne : o + 2 * self._ne]  # I_e
+        self._o_s = o
+        isr, isi = x[o : o + k], x[o + k : o + 2 * k]  # I_s
         ulr, uli = ca.mtimes(_dm(cl.T), vr), ca.mtimes(_dm(cl.T), vi)
         ugr, ugi = ca.mtimes(_dm(cg.T), vr), ca.mtimes(_dm(cg.T), vi)
         dvr, dvi = ca.mtimes(_dm(d), vr), ca.mtimes(_dm(d), vi)
@@ -510,16 +517,7 @@ class OPFProblem:
         v_pu, wr, wi = par[0], par[1], par[2]
         er = v_pu * ca.DM(e.real) + wr * ca.DM(en.real) - wi * ca.DM(en.imag)
         ei = v_pu * ca.DM(e.imag) + wr * ca.DM(en.imag) + wi * ca.DM(en.real)
-        # I_s from the network's side of the source rows (KCL): equal to Y_s (E - V_s) at a
-        # solution, but without the stiff Y_s, which as curvature of the objective (Re(V_s^H
-        # Y_s (E - V_s))) slowed Ipopt down on stiff sources (IEEE 13: 1.6 times the iterations)
-        # (closed switches at a source node: their I_e, out of Y_state, in those rows too)
         ks = src.tolist()
-        cls, cgs, ces = _dm(cl[src]), _dm(cg[src]), _dm(self._c_e[src])
-        yr, yi = _dm(y_src.real), _dm(y_src.imag)
-        isr = ca.mtimes(yr, vr) - ca.mtimes(yi, vi) + ca.mtimes(cls, lr) - ca.mtimes(cgs, gr)
-        isi = ca.mtimes(yi, vr) + ca.mtimes(yr, vi) + ca.mtimes(cls, li) - ca.mtimes(cgs, gi)
-        isr, isi = isr + ca.mtimes(ces, ier), isi + ca.mtimes(ces, iei)
         # Re(V_s^H I_s) at the terminal, or Re(E^H I_s), larger by I_s^H R_s I_s
         terminal = self.source_power_at == "terminal"
         vsr, vsi = (vr[ks], vi[ks]) if terminal else (er, ei)
@@ -572,32 +570,37 @@ class OPFProblem:
         cg: sp.csc_matrix,
         y_net: sp.csr_matrix,
     ) -> tuple[sp.csr_matrix, FloatArray]:
-        """The KCL rows of every node but an ideal ground in real form, then the closed switches'
-        rows, ``A x = v_pu b_0 + wr b_1 + wi b_2``: ``A`` with the per-unit network and source
-        admittances, the devices' branch currents, the switch currents and the source rows in
-        impedance form (:func:`_impedance_rows`), ``b`` the three right-hand sides (rows)."""
+        """The KCL rows of every node but an ideal ground in real form, then the source's rows,
+        then the closed switches' rows, ``A x = v_pu b_0 + wr b_1 + wi b_2``: ``A`` with the
+        per-unit network admittance, the devices' branch currents, the source's current ``I_s``,
+        its impedance and the switch currents, ``b`` the three right-hand sides (rows)."""
         n, ng, vb, ne = self._n, self._ng, self._vb, self._ne
         src, ys, e, en = s.nodes, s.ys, s.e, s.en
         k = len(src)
-        ys_nodes = sp.csr_matrix((ys.ravel(), (np.repeat(src, k), np.tile(src, k))), shape=(n, n))
-        y = (y_net + ys_nodes).tocsc()
-        # Right-hand sides of the source rows, already in impedance form (Z_s Y_s E = E), real
-        # parts then imaginary parts; zero elsewhere. The negative sequence enters times
-        # w = wr + j wi: wr [re; im] + wi [-im; re].
-        b = np.zeros((3, 2 * n))
-        b_kcl, b_wr, b_wi = b
-        b_kcl[src], b_kcl[n + src] = e.real, e.imag
-        b_wr[src], b_wr[n + src] = en.real, en.imag
-        b_wi[src], b_wi[n + src] = -en.imag, en.real
+        y = y_net.tocsc()
         zero = sp.csc_matrix((n, 2 * ng))
+        # I_s enters the source nodes' rows: Y_state V + ... - I_s = 0
+        inj = -sp.csc_matrix((np.ones(k), (src, np.arange(k))), shape=(n, k))
         c_e = sp.block_diag((self._c_e, self._c_e))  # I_e leaves its first node, enters its second
         a_kcl = sp.hstack([sp.bmat(
-            [[y.real, -y.imag, cl, None, -cg, None, zero],
-             [y.imag, y.real, None, cl, None, -cg, None]]
+            [[y.real, -y.imag, cl, None, -cg, None, zero, inj, None],
+             [y.imag, y.real, None, cl, None, -cg, None, None, inj]]
         ), c_e])  # fmt: skip
-        a_kcl = _impedance_rows(sp.csr_matrix(a_kcl), src, ys, n)
-        # b stays: a floating zone holds no source node, so its rows of b are zero
-        a_kcl = _zone_rows(a_kcl, capacitive_zones(model), vb, n)
+        a_kcl = _zone_rows(sp.csr_matrix(a_kcl), capacitive_zones(model), vb, n)
+        # The source's rows V_s + Z_s I_s = E (E - V_s - Z_s I_s = 0), real parts then imaginary
+        # parts; their right-hand sides E, the negative sequence times w = wr + j wi:
+        # wr [re; im] + wi [-im; re].
+        zs = np.linalg.inv(ys)
+        pick = sp.csr_matrix((np.ones(k), (np.arange(k), src)), shape=(k, n))
+        z_s = sp.csr_matrix(np.block([[zs.real, -zs.imag], [zs.imag, zs.real]]))
+        middle = sp.csr_matrix((2 * k, 2 * self._nlb + 2 * self._ngb + 2 * ng))
+        a_src = sp.hstack([sp.block_diag((pick, pick)), middle, z_s,
+                           sp.csr_matrix((2 * k, 2 * ne))])  # fmt: skip
+        a_kcl = sp.vstack([a_kcl, a_src], format="csr")
+        b = np.zeros((3, 2 * n + 2 * k))
+        b[0, 2 * n :] = np.r_[e.real, e.imag]
+        b[1, 2 * n :] = np.r_[en.real, en.imag]
+        b[2, 2 * n :] = np.r_[-en.imag, en.real]
         # the closed switches' rows (V_a - V_b) / vb_a - Z_e I_e = 0, right-hand side 0
         z = self._z_e
         z_e = sp.vstack([sp.hstack([z.real, -z.imag]), sp.hstack([z.imag, z.real])])
@@ -605,7 +608,7 @@ class OPFProblem:
         a_kcl = sp.csr_matrix(sp.vstack([a_kcl, sp.hstack([c_e.T, middle, -z_e])]))
         b = np.hstack([b, np.zeros((3, 2 * ne))])
         grounded = self._grounded
-        keep = np.setdiff1d(np.arange(2 * n + 2 * ne), np.r_[grounded, n + grounded])  # no ground
+        keep = np.setdiff1d(np.arange(a_kcl.shape[0]), np.r_[grounded, n + grounded])  # no ground
         return a_kcl[keep], b[:, keep]
 
     def _nlp(
@@ -697,12 +700,29 @@ class OPFProblem:
         k = self._zip
         share[k] = zip_power(share[k], np.abs(dv[k]) * self._zip_scale, self._zip_w)
 
+    def _source_e(self, par: FloatArray) -> NDArray[np.complex128]:
+        """The source's ideal voltages (pu) at the parameters ``par`` (:meth:`parameters`)."""
+        s = self._source
+        return np.asarray(par[0] * s.e + complex(par[1], par[2]) * s.en, dtype=np.complex128)
+
+    def _source_current(
+        self, v: NDArray[np.complex128], e: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        """``I_s = Y_s (E - V_s)`` (pu) at the per-unit node voltages ``v``."""
+        s = self._source
+        return np.asarray(s.ys @ (e - v[s.nodes]), dtype=np.complex128)
+
     def _start_from(
-        self, start: PowerFlowStart, load_pu: NDArray[np.complex128], bess_pu: FloatArray
+        self,
+        start: PowerFlowStart,
+        load_pu: NDArray[np.complex128],
+        bess_pu: FloatArray,
+        e: NDArray[np.complex128],
     ) -> FloatArray:
         """The NLP's variables at a power-flow solution, per unit as the problem scales them
         (``load_pu``: the loads' and own units' drawn powers); the storage units at their
-        set-points ``bess_pu`` and no reactive power, as in the power flow."""
+        set-points ``bess_pu`` and no reactive power, as in the power flow; the source's current
+        ``Y_s (E - V_s)`` at the source's ideal voltages ``e`` (pu, :meth:`_source_e`)."""
         v = start.v / self._vb
         il = _branch_currents(
             v, self._vb, self._lb, load_pu, self._zip_powers if self._zip.size else None
@@ -716,8 +736,10 @@ class OPFProblem:
         ]
         ig = _branch_currents(v, self._vb, self._gb, g)
         i_e = self._y_e @ (self._c_e.T @ v)  # Y_e (V_a - V_b), per unit of a's base
+        i_s = self._source_current(v, e)
         parts = [v.real, v.imag, il.real, il.imag, ig.real, ig.imag, g.real, g.imag]
-        return np.asarray(np.concatenate([*parts, i_e.real, i_e.imag]), dtype=np.float64)
+        parts += [i_s.real, i_s.imag, i_e.real, i_e.imag]
+        return np.asarray(np.concatenate(parts), dtype=np.float64)
 
     def solve(
         self,
@@ -802,13 +824,14 @@ class OPFProblem:
         c1, c2 = _vector(costs.c1, 1 + ng, "c1"), _vector(costs.c2, 1 + ng, "c2") * s
         cq = None if costs.cq is None else _vector(costs.cq, ng, "cq") * s
         free = np.full(2 * n + 2 * self._nlb + 2 * self._ngb, np.inf)
-        free_e = np.full(2 * self._ne, np.inf)  # I_e
+        free_e = np.full(2 * self._source.nodes.size + 2 * self._ne, np.inf)  # I_s, I_e
         n_split = int(self.export_split)  # p_imp, p_exp in [0, inf); their row at 0
         plb, qlb = self._load_share @ pl, self._load_share @ ql
         zip_pu = plb[self._zip] + 1j * qlb[self._zip]
         plb[self._zip] = qlb[self._zip] = 0.0  # a ZIP branch's row: its power minus f(u) P_0
         lo, hi = self._vpn2
-        zeros = np.zeros(2 * n - 2 * self._grounded.size + 2 * self._ne)  # KCL, switch rows
+        n_src = 2 * self._source.nodes.size  # KCL, source and switch rows
+        zeros = np.zeros(2 * n - 2 * self._grounded.size + n_src + 2 * self._ne)
         pv_rows = np.zeros(2 * self._ngb)
         n_up = circle.size + self._nt  # circles, transformer power rows: up to a bound
         bounds = {
@@ -819,18 +842,20 @@ class OPFProblem:
             "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, circle_hi, np.ones(self._nt),
                          np.zeros(n_split), np.ones(self._nl_lim)],
         }  # fmt: skip
-        if start is None:  # I_e = 0: a switch's ends start at the same voltage
-            v0 = source_v_pu * self._e_node
-            x0 = np.r_[v0.real, v0.imag, np.zeros(2 * self._nlb + 2 * self._ngb + 2 * ng)]
-            x0 = np.r_[x0, np.zeros(free_e.size)]
-        else:
-            x0 = self._start_from(start, pl + 1j * ql, p_bess)
-        x0 = np.r_[x0, np.zeros(2 * n_split)]
-        tied = np.r_[self._grounded, n + self._grounded]
-        x0[tied] = bounds["lbx"][tied] = bounds["ubx"][tied] = 0.0  # V = 0 at an ideal ground
         export = (costs.c1_export, costs.source_c2_export * s)
         par = self.parameters(source_v_pu, source_u2, source_u2_angle_rad, c1, c2, zip_pu, cq,
                               export)  # fmt: skip
+        e = self._source_e(par)
+        if start is None:  # I_e = 0: a switch's ends start at the same voltage
+            v0 = source_v_pu * self._e_node
+            i_s = self._source_current(v0, e)
+            x0 = np.r_[v0.real, v0.imag, np.zeros(2 * self._nlb + 2 * self._ngb + 2 * ng)]
+            x0 = np.r_[x0, i_s.real, i_s.imag, np.zeros(2 * self._ne)]
+        else:
+            x0 = self._start_from(start, pl + 1j * ql, p_bess, e)
+        x0 = np.r_[x0, np.zeros(2 * n_split)]
+        tied = np.r_[self._grounded, n + self._grounded]
+        x0[tied] = bounds["lbx"][tied] = bounds["ubx"][tied] = 0.0  # V = 0 at an ideal ground
         t0 = time.perf_counter()
         sol = self._solver(x0=x0, p=par, **bounds)
         t_solve = time.perf_counter() - t0
@@ -982,30 +1007,11 @@ def _shares(branches: NDArray[np.int64], n_devices: int) -> sp.csr_matrix:
     )
 
 
-def _impedance_rows(
-    a: sp.csr_matrix, src: NDArray[np.int64], ys: NDArray[np.complex128], n: int
-) -> sp.csr_matrix:
-    """The KCL matrix ``a`` with the rows of the source nodes ``src`` multiplied by the source
-    impedance ``Z_s = Y_s^-1`` (per unit): ``E - V - Z_s I = 0`` instead of ``Y_s (E - V) = I``.
-    ``a`` is in real form, the real parts of the ``n`` complex rows first, then the imaginary
-    parts; ``ys`` is the source admittance at ``src`` (pu). ``Z_s`` is invertible, so the
-    solutions are the same; the coefficients are of order 1 instead of ``|Y_s|``."""
-    z = np.linalg.inv(ys)
-    rows = np.r_[src, n + src]
-    k = rows.size
-    block = np.block([[z.real, -z.imag], [z.imag, z.real]])  # Z_s acting on [re; im] parts
-    keep = np.ones(2 * n)
-    keep[rows] = 0.0
-    t = sp.diags(keep, format="csr") + sp.csr_matrix(
-        (block.ravel(), (np.repeat(rows, k), np.tile(rows, k))), shape=(2 * n, 2 * n)
-    )
-    return sp.csr_matrix(t @ a)
-
-
 def _zone_rows(
     a: sp.csr_matrix, zones: Sequence[Sequence[int]], vb: FloatArray, n: int
 ) -> sp.csr_matrix:
-    """The KCL matrix ``a`` (real form, as :func:`_impedance_rows`) with the rows of each zone's
+    """The KCL matrix ``a`` (real form, the real parts of the ``n`` complex rows first, then
+    the imaginary parts) with the rows of each zone's
     first node ``k`` replaced by the zone's net current, the sum of its rows in amperes (weights
     ``vb[k] / vb[i]``), over its common-mode self-admittance ``y_cm`` (the net current of a unit
     shift of every voltage of the zone): the row's residual is the zone's common-mode voltage

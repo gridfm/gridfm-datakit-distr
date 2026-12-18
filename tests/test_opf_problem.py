@@ -28,7 +28,6 @@ from gridfm_datakit_distr.opf.problem import (
     OPFResult,
     PowerFlowStart,
     _closed_switches,
-    _impedance_rows,
     _shunts_only,
     _zone_rows,
     economic,
@@ -235,36 +234,62 @@ def nlp_rows(
 
 
 def source_rows(case: Case, g: np.ndarray) -> np.ndarray:
-    """The KCL rows of the source nodes as complex numbers (real parts, then imaginary parts)."""
-    src = case.source.nodes
-    return g[src] + 1j * g[case.problem._n + src]
+    """The source's rows ``V_s + Z_s I_s - E``, after the KCL rows, as complex numbers."""
+    p = case.problem
+    o, k = 2 * p._n - 2 * p._grounded.size, case.source.nodes.size
+    return g[o : o + k] + 1j * g[o + k : o + 2 * k]
+
+
+def source_kcl_rows(case: Case, g: np.ndarray) -> np.ndarray:
+    """The KCL rows of the source nodes, ``(Y_state V + ...)_s - I_s``, as complex numbers."""
+    p = case.problem
+    kept = np.setdiff1d(np.arange(p._n), p._grounded)
+    at = np.searchsorted(kept, case.source.nodes)
+    return g[at] + 1j * g[kept.size + at]
+
+
+def thevenin_rows(case: Case, g: np.ndarray) -> np.ndarray:
+    """``E - V_s - Z_s I`` with ``I`` the current the network draws at the source nodes (their
+    KCL rows from the network's side), whatever the NLP's ``I_s``."""
+    z = np.linalg.inv(case.problem._source.ys)
+    return -(source_rows(case, g) + z @ source_kcl_rows(case, g))
 
 
 def test_the_source_rows_are_written_in_impedance_form(case: Case) -> None:
-    """``E - V - Z_s I = 0`` at the source nodes: with every voltage and current at zero the rows
-    are minus the ideal source voltages (order 1 in per unit), not ``Y_s E`` (order |Y_s|)."""
+    """``E - V_s - Z_s I_s = 0`` at the source nodes, ``I_s`` a variable that enters their KCL
+    rows: with every voltage and current at zero the source rows are minus the ideal source
+    voltages (order 1 in per unit), not ``Y_s E`` (order |Y_s|), and every KCL row is zero."""
     n_x = case.problem._solver.size1_in("x0")
     g = nlp_rows(case, np.zeros(n_x), source_v_pu=1.02)
     e_pu = 1.02 * case.source.e_v / case.problem._vb[case.source.nodes]
     np.testing.assert_allclose(source_rows(case, g), -e_pu, rtol=0, atol=1e-12)
-    src = case.source.nodes
-    others = np.delete(g[: 2 * case.problem._n], np.r_[src, case.problem._n + src])
-    assert not others.any()
+    assert not g[: 2 * case.problem._n - 2 * case.problem._grounded.size].any()
 
 
 NO_BESS = np.zeros(0)
 
 
+def power_flow_x(case: Case, v: np.ndarray, u2: float = 0.0, angle: float = 0.0) -> np.ndarray:
+    """The NLP's variables at the engine's power flow ``v`` (V), the PV units at their compiled
+    2 kW, 0 kvar."""
+    p = case.problem
+    s = p.s_base_va
+    load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
+    costs = economic(2)
+    e = p._source_e(p.parameters(1.0, u2, angle, costs.c1, costs.c2))
+    return p._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS, e)
+
+
 def test_the_source_rows_hold_at_the_power_flow(case: Case) -> None:
-    """At the engine's power-flow solution the source rows are satisfied to the solver's
-    tolerance: the stiff source admittance no longer amplifies the engine's rounding."""
+    """At the engine's power-flow solution the source's Thevenin rows, with the current the
+    network draws there, are satisfied to the solver's tolerance: the stiff source admittance
+    does not amplify the engine's rounding."""
     ctx = case.prepared.ctx
     assert ctx.solve().converged  # PV units at their compiled 2 kW, 0 kvar
     v = ctx.ynode_voltages()[case.to_model]
-    s = case.problem.s_base_va
-    load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
-    x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS)
-    assert np.max(np.abs(source_rows(case, nlp_rows(case, x)))) <= 1e-9
+    g = nlp_rows(case, power_flow_x(case, v))
+    assert np.max(np.abs(thevenin_rows(case, g))) <= 1e-9
+    assert np.max(np.abs(source_rows(case, g))) <= 1e-12  # I_s starts at Y_s (E - V_s)
 
 
 def test_the_source_rows_hold_at_an_unbalanced_power_flow(tmp_path: Path) -> None:
@@ -281,26 +306,10 @@ def test_the_source_rows_hold_at_an_unbalanced_power_flow(tmp_path: Path) -> Non
     ctx.api.Isource.AngleDeg(float(np.degrees(np.angle(i_neg))))
     assert ctx.solve().converged
     v = ctx.ynode_voltages()[case.to_model]
-    s = case.problem.s_base_va
-    load = np.array([complex(c.p_w, c.q_var) for c in customers_of(case.prepared)]) / s
-    x = case.problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS)
-    assert np.max(np.abs(source_rows(case, nlp_rows(case, x, 1.0, u2, angle)))) <= 1e-9
+    x = power_flow_x(case, v, u2, angle)
+    assert np.max(np.abs(thevenin_rows(case, nlp_rows(case, x, 1.0, u2, angle)))) <= 1e-9
     for wrong in ((0.0, 0.0), (u2, -angle)):
-        assert np.max(np.abs(source_rows(case, nlp_rows(case, x, 1.0, *wrong)))) > 1e-3
-
-
-def test_impedance_rows_change_only_the_source_rows() -> None:
-    """The source rows become ``Z_s`` times the complex rows; every other row is unchanged."""
-    rng = np.random.default_rng(0)
-    n, m, src = 5, 7, np.array([1, 3])
-    a = rng.normal(size=(2 * n, m))
-    ys = rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2)) + 3 * np.eye(2)
-    a2 = _impedance_rows(sp.csr_matrix(a), src, ys, n).toarray()
-    rows = np.r_[src, n + src]
-    keep = np.setdiff1d(np.arange(2 * n), rows)
-    np.testing.assert_array_equal(a2[keep], a[keep])
-    z = np.linalg.inv(ys)
-    np.testing.assert_allclose(a2[src] + 1j * a2[n + src], z @ (a[src] + 1j * a[n + src]))
+        assert np.max(np.abs(thevenin_rows(case, nlp_rows(case, x, 1.0, *wrong)))) > 1e-3
 
 
 def test_zone_rows_write_the_common_mode_error_of_a_zone() -> None:
@@ -408,14 +417,13 @@ def test_a_closed_switch_is_written_in_impedance_form(
     assert np.abs(back).max() <= 1e-12 * abs(full).max()
     ctx = sw.prepared.ctx
     assert ctx.solve().converged  # PV units at their compiled 2 kW, 0 kvar
-    v = ctx.ynode_voltages()[sw.to_model]
-    load = np.array([complex(c.p_w, c.q_var) for c in customers_of(sw.prepared)], np.complex128)
-    load /= s
-    g = nlp_rows(
-        sw, problem._start_from(PowerFlowStart(v, np.full(2, 2e3), np.zeros(2)), load, NO_BESS)
-    )
-    assert np.abs(g[: 2 * n]).max() <= 1e-9  # Kirchhoff
-    assert np.abs(g[2 * n : 2 * n + 2 * ne]).max() <= 1e-12  # the switch's rows
+    g = nlp_rows(sw, power_flow_x(sw, ctx.ynode_voltages()[sw.to_model]))
+    src = sw.source.nodes
+    kcl = np.delete(g[: 2 * n], np.r_[src, n + src])  # the source nodes': I_s, below
+    assert np.abs(kcl).max() <= 1e-9  # Kirchhoff
+    assert np.abs(thevenin_rows(sw, g)).max() <= 1e-9
+    o = 2 * n + 2 * src.size
+    assert np.abs(g[o : o + 2 * ne]).max() <= 1e-12  # the switch's rows
     a = solve(sw, pv_kw=10.0, kva_per_kwp=1.1)
     big = OPFProblem(model, sw.source, VMIN_PU, VMAX_PU, s_base_va=1e5)
     assert big._switches == problem._switches

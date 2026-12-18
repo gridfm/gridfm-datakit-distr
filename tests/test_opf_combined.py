@@ -113,6 +113,7 @@ def test_switch_rows_transformer_rows_and_export_variables_share_one_nlp(
     for problem in by_mode.values():
         n, ng = problem._n, problem._ng
         nx = 2 * n + 2 * problem._nlb + 2 * problem._ngb + 2 * ng + 2 * problem._ne + 2
+        nx += 2 * problem._source.nodes.size  # I_s
         assert problem._solver.size1_in("x0") == nx
         c1, c2, cq = rng.uniform(0, 1, 1 + ng), rng.uniform(0.1, 1, 1 + ng), rng.uniform(0.1, 1, ng)
         par = problem.parameters(1.02, 0.02, 2.2, c1, c2, cq=cq, export=(0.3, 0.2))
@@ -125,10 +126,9 @@ def test_a_switched_export_through_a_rated_transformer_solves_and_verifies(
     switched: PreparedNetwork, mode: TrafoThermalMode, at: SourcePowerAt
 ) -> None:
     """Export priced at 0.05 of import, the PV units free: the export stops at the transformer's
-    rating in ``mode``. The source's power the NLP reads from the network's side of the source
-    rows, the switch's ``I_e`` included, is ``source_active_power`` of the solution; the
-    objective is its export price; OpenDSS reproduces the dispatch within 1e-6 pu, the switch
-    within its ampacity."""
+    rating in ``mode``. The NLP's source power, from its source current ``I_s``, is
+    ``source_active_power`` of the solution; the objective is its export price; OpenDSS
+    reproduces the dispatch within 1e-6 pu, the switch within its ampacity."""
     problem = switched_problem(switched, mode, at)
     customers = customers_of(switched)
     costs = replace(economic(1), source_c1_export=EXPORT_RATIO)

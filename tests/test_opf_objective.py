@@ -289,37 +289,82 @@ def test_the_source_power_at_the_terminal_lacks_the_source_losses(tmp_path: Path
         assert r.source_p_w == pytest.approx(p, rel=PARITY_REL)
 
 
-def objective_hessian(f: Feeder, at: str) -> float:
-    """Largest entry of the Hessian of the NLP's objective alone (``lam_g = 0``)."""
+class _Started(Exception):
+    pass
+
+
+def objective_gradient_at_start(f: Feeder, at: str) -> float:
+    """``max |∇f(x0)|`` over the free variables at the NLP's flat start: Ipopt scales the
+    objective by ``min(1, 100 / max |∇f(x0)|)``."""
     problem = f.problem(source_power_at=at)
-    solver = problem._solver
-    ng = problem._ng
-    par = problem.parameters(1.0, 0.0, None, np.r_[1.0, np.zeros(ng)], np.zeros(1 + ng))
-    x = np.random.default_rng(0).uniform(-1, 1, solver.size1_in("x0"))
-    h = solver.get_function("nlp_hess_l")(x, par, 1.0, np.zeros(solver.size1_in("lam_g0")))
-    return float(np.max(np.abs(np.array(h.full()))))
+    solver, seen = problem._solver, {}
+
+    def capture(**kwargs: Any) -> Any:  # the solver's inputs, without solving
+        seen.update(kwargs)
+        raise _Started
+
+    problem._solver = capture
+    with pytest.raises(_Started):
+        problem.solve(
+            source_v_pu=1.0, **f.loads(), pv_p_avail_w=[30e3] * 2, pv_s_rated_va=[33e3] * 2,
+            costs=economic(2),
+        )  # fmt: skip
+    grad = np.asarray(solver.get_function("nlp_grad_f")(seen["x0"], seen["p"])[1]).ravel()
+    free = np.asarray(seen["lbx"]).ravel() < np.asarray(seen["ubx"]).ravel()
+    return float(np.abs(grad[free]).max())
 
 
-def test_the_source_stiffness_stays_out_of_the_objective(tmp_path: Path) -> None:
-    """The source's current enters the objective from the network's side of its KCL rows: the
-    objective's curvature (``Re(V_sᴴ I_s)``, bilinear) does not grow with the source's short-circuit
-    power, as ``Y_s (E - V_s)`` would make it (by ``|Y_s|``, 1000 times here); ``ideal`` is
-    linear. A stiff source solves either way."""
-    weak = feeder(tmp_path / "weak", OPF_FEEDER["master.dss"])
-    stiff = feeder(tmp_path / "stiff", OPF_FEEDER["master.dss"].replace(
-        "MVAsc3=100 MVAsc1=100", "MVAsc3=100000 MVAsc1=100000"))  # fmt: skip
+STIFF_SOURCE = ("MVAsc3=100 MVAsc1=100", "MVAsc3=100000 MVAsc1=100000")
+SHORT_LINE = ("bus2=b1.1.2.3.4 phases=4 linecode=lc4 length=0.2",
+              "bus2=b1.1.2.3.4 phases=4 linecode=lc4 length=0.0002")  # fmt: skip
+
+
+def test_the_objective_gradient_at_the_start_holds_no_admittance(tmp_path: Path) -> None:
+    """The source's current ``I_s`` is a variable of the NLP, tied to the voltages by
+    ``E - V_s - Z_s I_s = 0``: the objective's gradient at the flat start holds the start's
+    voltages and current (``I_s = 0`` there), no admittance. A 1000 times stiffer source, or a
+    1000 times shorter line at the source bus, leaves ``max |∇f(x0)|``, and with it Ipopt's
+    objective scale, unchanged; ``I_s`` as ``Y_s (E - V_s)`` or from the network's side of the
+    source rows grew it with either."""
+    master = OPF_FEEDER["master.dss"]
+    weak = feeder(tmp_path / "weak", master)
+    stiff = feeder(tmp_path / "stiff", master.replace(*STIFF_SOURCE))
+    short = feeder(tmp_path / "short", master.replace(*SHORT_LINE))
     assert np.abs(stiff.source.y_s).max() > 500 * np.abs(weak.source.y_s).max()
-    h_weak, h_stiff = objective_hessian(weak, "terminal"), objective_hessian(stiff, "terminal")
-    assert h_weak > 0
-    assert h_stiff == pytest.approx(h_weak, rel=1e-6)
-    assert objective_hessian(stiff, "ideal") == 0.0
+    at_source = [np.abs(f.model.ybus()[f.source.nodes]).max() for f in (weak, short)]
+    assert at_source[1] > 500 * at_source[0]
+    e = weak.source.e_v / weak.model.base_v()[weak.source.nodes]
+    largest = max(np.abs(e.real).max(), np.abs(e.imag).max())  # ∂p/∂I_s = V_s or E, at 1 pu
     for at in ("terminal", "ideal"):
-        r = stiff.problem(source_power_at=at).solve(
-            source_v_pu=1.0, **stiff.loads(), pv_p_avail_w=[30e3] * 2, pv_s_rated_va=[33e3] * 2,
+        for f in (weak, stiff, short):
+            assert objective_gradient_at_start(f, at) == pytest.approx(largest, rel=1e-12)
+
+
+@pytest.mark.parametrize("change", [None, STIFF_SOURCE], ids=["weak", "stiff"])
+def test_the_source_current_is_the_networks_at_the_solution(
+    tmp_path: Path, change: tuple[str, str] | None
+) -> None:
+    """At the NLP's solution, with a weak and a 1000 times stiffer source: the source's power is
+    ``Re(V_sᴴ I)`` at the terminal, ``I`` the current the network draws at the source nodes
+    (their KCL from the network's side, ``(Y_state V)_s``: no load or switch there), and larger by
+    exactly the source impedance's loss ``Re(Iᴴ Z_s I)`` ideal; the solve takes under 100
+    iterations."""
+    master = OPF_FEEDER["master.dss"]
+    f = feeder(tmp_path, master if change is None else master.replace(*change))
+    src, y_state = f.source, f.model.ybus()
+    for at in ("terminal", "ideal"):
+        r = f.problem(source_power_at=at).solve(
+            source_v_pu=1.0, **f.loads(), pv_p_avail_w=[30e3] * 2, pv_s_rated_va=[33e3] * 2,
             costs=economic(2),
         )  # fmt: skip
         assert r.status == SOLVED
         assert r.iterations < 100
+        i_net = (y_state @ r.v)[src.nodes]
+        terminal = float(np.real(np.vdot(r.v[src.nodes], i_net)))
+        loss = float(np.real(np.vdot(i_net, np.linalg.solve(src.y_s, i_net))))
+        assert loss > 0
+        expected = terminal if at == "terminal" else terminal + loss
+        assert r.source_p_w == pytest.approx(expected, rel=1e-9)
 
 
 # ------------------------------------------------------- stored labels, spec, factor graph
