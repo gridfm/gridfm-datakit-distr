@@ -440,7 +440,11 @@ def test_the_objective_is_the_same_in_the_nlp_the_spec_and_the_factor_graph(
         assert spec.objective(p_src, p, q, dev) == pytest.approx(stored, rel=PARITY_REL)
         s_base = g.static.s_base_va
         v_pu = per_unit(g, r.v)
-        assert source_power_pu(g, v_pu) * s_base == pytest.approx(p_src, rel=PARITY_REL)
+        # eps64 in V_s moves Re(V_s^H Y_s (E - V_s)) ~2 eps64 ||Y_s|| ||V_s||^2: floor at p_src ~ 0
+        v_s = v_pu[g.static.source_nodes, 0] + 1j * v_pu[g.static.source_nodes, 1]
+        y_s = np.linalg.norm(g.static.y_s_pu, 2) * np.linalg.norm(v_s) ** 2
+        floor = 64 * np.finfo(np.float64).eps * y_s * s_base
+        assert source_power_pu(g, v_pu) * s_base == pytest.approx(p_src, rel=PARITY_REL, abs=floor)
         if spec.zip_objective == "loss_aware":  # the set-points as the NLP had them
             dev_names = list(g.static.devices.names)
             p0 = g.p0_pu.copy()
