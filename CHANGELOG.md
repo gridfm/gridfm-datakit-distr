@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-19
+
 Schema 2.4.0: the network's own OpenDSS `PVSystem` and `Storage` elements are units, as its own
 generators are (migration note below), and PV output follows the sun's position at a drawn
 latitude and day of the year. No column is added. Datasets begun with 2.3.0 do not resume
@@ -76,7 +78,6 @@ under 2.4.0: the generator version and the schema version differ.
   check the models.
 - `VariantRunner.native_outputs()`, formerly the private `_natives`, gives the own units' output after the last
   solve, also after `settle_no_der`.
-- `__version__` is 2.4.0.dev1.
 
 ### Fixed
 
@@ -153,10 +154,9 @@ and `is_delta` for enabled PV systems and storage units too, and `scenarios/der`
   the config has `pv`. The day of the year is not stored: it is drawn again from the scenario's
   seed. Readers need no change; models trained on 2.3.0 PV outputs see a different distribution.
 - `variants/source.source_e_re`, `source_e_im` are OpenDSS's own phasors (see Fixed): the
-  column, its type and unit are unchanged, the angles move by up to 5e-10 rad, and a two-phase
-  Vsource's values change outright. A dataset of 2.3.0 or earlier keeps its stored `E`, and
-  evaluating it (`evaluate_opf_dispatch`, the factor graph) still sees the old source power,
-  about 0.02 W off through a stiff source. To rebuild `E` of an older dataset, take the
+  column, its type and unit are unchanged, the angles move by up to 5e-10 rad. A dataset of
+  2.3.0 or earlier keeps its stored `E`, and evaluating it (`evaluate_opf_dispatch`, the factor
+  graph) still sees the old source power, about 0.02 W off through a stiff source. To rebuild `E` of an older dataset, take the
   Vsource's `BasekV`, `AngleDeg` and `Phases` from its network and apply the formula of
   `source_e_*` in the data contract.
 
@@ -971,7 +971,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.0.0...v2.1.0

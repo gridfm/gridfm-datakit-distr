@@ -83,11 +83,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
     pip install gridfm-datakit-distr
     ```
 
-    `v2.3.0` is the latest release on PyPI; it writes data schema 2.3.0: 2.1.0 plus the phases and
-    connection of loads and generators (2.2.0), the ratings of each transformer winding, the
-    source's export price and the OPF's network state (2.3.0). The `main` branch, which this
-    documentation describes, writes data schema 2.4.0: 2.3.0 plus the network's own PV systems and
-    storage units, and it reads 2.0.0 to 2.3.0 datasets.
+    `v2.4.0` is the latest release on PyPI, which this documentation describes; it writes data
+    schema 2.4.0: 2.3.0 plus the network's own PV systems and storage units, and it reads 2.0.0 to
+    2.3.0 datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 
