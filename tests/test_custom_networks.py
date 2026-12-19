@@ -600,14 +600,14 @@ def test_a_networks_own_generators_replay_at_their_setpoints(
         assert any(labels)
 
 
-@pytest.mark.parametrize("model", [2, 3])
+@pytest.mark.parametrize("model", [3, 7])
 def test_a_generator_not_at_constant_power_keeps_the_network_outside_the_opf(
     tmp_path: Path, model: int
 ) -> None:
-    """A network's own generator at OpenDSS ``model=2`` (constant impedance) or ``model=3``
-    (regulating its voltage) does not deliver the constant power the OPF would hold it at: the
-    manifest's reason and every scenario name it, and the power flow is labelled as without
-    ``opf``."""
+    """A network's own generator at OpenDSS ``model=3`` (regulating its voltage) or ``model=7``
+    (current-limited below its ``vminpu``) does not deliver the constant power the OPF would hold
+    it at: the manifest's reason and every scenario name it, and the power flow is labelled as
+    without ``opf``."""
     pytest.importorskip("casadi")
     from gridfm_datakit_distr.io.manifest import Manifest
 

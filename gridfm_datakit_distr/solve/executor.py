@@ -382,13 +382,15 @@ def check_units(network_id: str, model: ElectricalModel, ctx: DssContext | None)
     whose branches the dataset cannot store (``unit_branches`` None), which the reader would
     refuse in every scenario; then, given the compiled circuit ``ctx`` of ``model`` (None: the
     connections alone), for the first enabled PV system or storage unit of an OpenDSS ``model``
-    other than 1 or with ``balanced=yes``, or three-phase generator of ``model=7`` with
-    ``balanced=yes`` (:func:`unit_models`): its power then does not split equally over its
-    branches, so the stored set-point would not determine its currents. OpenDSS reads a
-    generator's ``balanced`` at ``model=7`` on three phases only, where it draws balanced currents
-    whose total still meets the set point (measured on every connection): a generator of another
-    model either splits its power equally or misses its set point, which the setpoint check
-    catches. Nothing in the circuit is changed: set ``model=1 balanced=no`` in its files."""
+    other than 1 or with ``balanced=yes``, generator of two or three phases at ``model=2`` or
+    ``5``, or three-phase generator of ``model=7`` with ``balanced=yes`` (:func:`unit_models`):
+    its power then does not split equally over its branches, so the stored set-point would not
+    determine its currents, though its total can meet the set point (``model=2`` and ``5`` when
+    its branch voltages average out, ``model=7 balanced=yes`` always: OpenDSS then draws balanced
+    currents, and reads ``balanced`` at that model on three phases only). Generators of
+    ``model=1``, ``3``, ``4`` or ``7`` with ``balanced=no`` split their power equally (measured
+    on every connection). Nothing in the circuit is changed: set ``model=1 balanced=no`` in its
+    files."""
     for e in model.elements:
         if e.enabled and e.element_class in UNIT_CLASSES and unit_branches(model, e) is None:
             on = [model.nodes[k] for k in e.terminals[0] if k != GROUND]
@@ -409,6 +411,12 @@ def check_units(network_id: str, model: ElectricalModel, ctx: DssContext | None)
             continue
         number, balanced = found[e.name.lower()]
         if e.element_class == "generator":
+            if number in (2, 5) and (e.n_phases or 1) > 1:
+                raise GenerationError(
+                    f"{network_id}: {e.name} has model={number} on {e.n_phases} phases: its "
+                    "branches' powers follow their voltages, not the equal shares the dataset "
+                    "stores; set model=1 in its files"
+                )
             if number == 7 and balanced and e.n_phases == 3:
                 raise GenerationError(
                     f"{network_id}: {e.name} has model=7 balanced=yes: a three-phase generator "

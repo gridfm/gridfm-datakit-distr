@@ -332,7 +332,7 @@ def test_generate_refuses_a_pv_system_or_storage_unit_of_another_model(
     from gridfm_datakit_distr.solve.executor import GenerationError, check_units
 
     name = unit.split()[0]
-    lines = [f"New {unit}", "New Generator.g bus1=b1.1.2.3 phases=3 kV=0.4 kW=1 model=2"]
+    lines = [f"New {unit}", "New Generator.g bus1=b1.1.2.3 phases=3 kV=0.4 kW=1 model=3"]
     files = {"master.dss": CIRCUIT["master.dss"].replace(UNITS, "\n".join(lines) + "\n")}
     write_circuit(tmp_path / "src", files)
     loaded = load_network(Network(id="t/x", source="src", master="master.dss"), root=tmp_path)
@@ -342,29 +342,42 @@ def test_generate_refuses_a_pv_system_or_storage_unit_of_another_model(
         check_units("t/x", loaded.model, loaded.ctx)
     models = unit_models(loaded.ctx)
     assert models[name.lower()] == found
-    assert models["generator.g"] == (2, False)
+    assert models["generator.g"] == (3, False)
     check_units("t/x", loaded.model, None)
 
 
+BALANCES = "model=7 balanced=yes"
+FOLLOWS = "model={} on {} phases: its branches' powers follow their voltages"
+
+
 @pytest.mark.parametrize(
-    ("unit", "refused"),
+    ("unit", "refusal"),
     [
-        ("bus1=b1.1.2.3.4 phases=3 model=7 balanced=yes", True),
-        ("bus1=b1.1.2.3 phases=3 model=7 balanced=yes", True),
-        ("bus1=b1.1.2.3 phases=3 conn=delta model=7 balanced=yes", True),
-        ("bus1=b1.1.2.3.4 phases=3 model=7", False),
-        ("bus1=b1.1.2.3.4 phases=3 model=1 balanced=yes", False),
-        ("bus1=b1.1.2.4 phases=2 model=7 balanced=yes", False),
-        ("bus1=b1.1.4 phases=1 kV=0.23094 model=7 balanced=yes", False),
+        ("bus1=b1.1.2.3.4 phases=3 model=7 balanced=yes", BALANCES),
+        ("bus1=b1.1.2.3 phases=3 model=7 balanced=yes", BALANCES),
+        ("bus1=b1.1.2.3 phases=3 conn=delta model=7 balanced=yes", BALANCES),
+        ("bus1=b1.1.2.3.4 phases=3 model=2", FOLLOWS.format(2, 3)),
+        ("bus1=b1.1.2.3 phases=3 conn=delta model=5", FOLLOWS.format(5, 3)),
+        ("bus1=b1.1.2.4 phases=2 model=2", FOLLOWS.format(2, 2)),
+        ("bus1=b1.1.2.3.4 phases=3 model=7", None),
+        ("bus1=b1.1.2.3.4 phases=3 model=1 balanced=yes", None),
+        ("bus1=b1.1.2.3.4 phases=3 model=3", None),
+        ("bus1=b1.1.2.3.4 phases=3 model=4", None),
+        ("bus1=b1.1.2.4 phases=2 model=7 balanced=yes", None),
+        ("bus1=b1.1.4 phases=1 kV=0.23094 model=7 balanced=yes", None),
+        ("bus1=b1.1.4 phases=1 kV=0.23094 model=2", None),
+        ("bus1=b1.1.2 phases=1 conn=delta model=5", None),
     ],
 )  # fmt: skip
-def test_generate_refuses_a_generator_that_balances_its_currents(
-    tmp_path: Path, unit: str, refused: bool
+def test_generate_refuses_a_generator_whose_power_does_not_split_equally(
+    tmp_path: Path, unit: str, refusal: str | None
 ) -> None:
-    """OpenDSS reads a generator's ``balanced`` at ``model=7`` only, and on three phases only: it
-    then draws balanced currents, so that its total power meets its set point (the setpoint check
-    passes) while its branches' shares differ. Such a generator is refused with its name; another
-    one passes, its power split equally or its total caught by the setpoint check."""
+    """A generator of two or three phases at ``model=2`` or ``5`` draws on each branch a power
+    that follows its voltage, and a three-phase one at ``model=7 balanced=yes`` balanced currents
+    (OpenDSS reads ``balanced`` at that model on three phases only): their total can meet the set
+    point, so the setpoint check passes while the branches' shares differ. Such a generator is
+    refused with its name; another one passes, its power split equally (``model=1``, ``3``, ``4``,
+    ``7`` without ``balanced``, or one branch) or its total caught by the setpoint check."""
     from gridfm_datakit_distr.networks.prepare import load_network
     from gridfm_datakit_distr.solve.executor import GenerationError, check_units
 
@@ -374,8 +387,8 @@ def test_generate_refuses_a_generator_that_balances_its_currents(
                f"New Generator.g {unit} {kv}kW=10 kvar=1 kVA=20\n")}  # fmt: skip
     write_circuit(tmp_path / "src", files)
     loaded = load_network(Network(id="t/x", source="src", master="master.dss"), root=tmp_path)
-    if refused:
-        with pytest.raises(GenerationError, match=r"^t/x: Generator\.g has model=7 balanced=yes"):
+    if refusal is not None:
+        with pytest.raises(GenerationError, match=rf"^t/x: Generator\.g has {refusal}"):
             check_units("t/x", loaded.model, loaded.ctx)
     else:
         check_units("t/x", loaded.model, loaded.ctx)

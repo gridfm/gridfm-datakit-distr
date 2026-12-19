@@ -143,13 +143,13 @@ networks:
   equally over its branches, as the dataset stores it (measured within 4e-10 on every connection;
   `balanced=yes` or `model=2` moved a three-phase wye's currents by 8 % and 23 %). `generate` and
   `--dry-run` stop at another one, naming it, its `model` and `balanced`, and change nothing in
-  the circuit: set them in its files. They stop the same way at a three-phase generator at
-  `model=7` with `balanced=yes`: OpenDSS then draws balanced currents, so its total meets its set
-  point while its branches' powers differ (measured on an unbalanced four-wire bus: up to 9.5 %
-  of its terminal currents off the equal shares on a wye to the neutral, 0.4 % on a wye to
-  ground, 1.4e-6 on a delta). OpenDSS reads a generator's `balanced` at `model=7` on three phases
-  only; a generator of another model either splits its power equally (`model=1`, `4`, `7` with
-  `balanced=no`) or misses its set point, which makes the scenario `off_setpoint`. Outside
+  the circuit: set them in its files. They stop the same way at a generator of two or three
+  phases at `model=2` or `5`, whose branches' powers follow their voltages, and at a three-phase
+  one at `model=7` with `balanced=yes`, whose currents OpenDSS balances (it reads `balanced` at
+  that model on three phases only): the total of either can meet its set point while its
+  branches' powers differ from the equal shares. A generator at `model=1`, `3`, `4` or `7` with
+  `balanced=no`, or of one phase, splits its power equally; one that misses its set point
+  (`model=3` regulates its reactive power) makes the scenario `off_setpoint`. Outside
   `[vminpu, vmaxpu]` (default 0.9 and 1.1 pu, not `networks.load_vminpu`) or held by
   `LimitCurrent=yes` there, a PV system or storage unit delivers less than its output, and the
   scenario is `off_setpoint`. `InvControl`, `ExpControl`,

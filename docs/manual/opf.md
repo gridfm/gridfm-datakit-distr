@@ -108,8 +108,9 @@ delta (5.3e-15) and single-phase ones; at `model=7 balanced=yes` it was 13 % off
 (constant impedance) 45 % and off its set point, and at `model=3` it regulated its reactive power
 away from its `kvar`. A network with an own generator at a `model` other than 1 keeps its
 power-flow labels and gets `not_supported`, the reason naming the element and its `model`; the
-circuit is never changed to fit. A three-phase one at `model=7 balanced=yes` has no labels at
-all: `generate` stops at it ([Networks](networks.md#custom-networks)).
+circuit is never changed to fit. One of two or three phases at `model=2` or `5`, or of three
+phases at `model=7 balanced=yes`, has no labels at all: `generate` stops at it
+([Networks](networks.md#custom-networks)).
 
 The OPF covers networks of lines, switches, transformers, capacitors and reactors fed by one voltage source of one or three phases, with loads, PV units, wind units, storage units, dispatchable generators and the network's own units connected in wye or delta on one to three phases. This covers every network in the catalog. Regulators and switched capacitors are held at the scenario's state. In a zone without a ground reference (fed through a delta or ungrounded winding, with no grounded element), a bus without a neutral is bounded on its phase-to-phase voltages, those its delta loads see, at the same per-unit limits of the nominal phase-to-phase voltage; its voltages to ground are held by nothing a dispatch controls. In such a zone that only OpenDSS's anti-float admittance of the transformer windings ties to ground (bus 610 of IEEE 123, behind a delta-delta transformer), the voltage to ground is moreover a numerical convention: the verification compares the voltages relative to the zone's first node, at the same 1e-6 pu, and the nodes are marked `ground_by_convention` in `variants/nodes`. Finding these zones needs every power-delivery element's primitive admittance, so the bounds are those of the model at the scenario's network state. A network with a section no source reaches (a zone floating behind open elements, with no transformer winding in it), or with an own generator at an OpenDSS `model` other than 1, keeps its power-flow labels and gets the status `not_supported` with the reason, per scenario (`opf_meta.opf_message`) and once in `manifest.json` (`networks[].opf_not_supported`).
 
