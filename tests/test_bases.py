@@ -87,6 +87,30 @@ def test_every_winding_kind_sets_a_zone(tmp_path: Path) -> None:
     assert nominal["bk"] == pytest.approx(2.4)  # bank of 1-phase wye windings
 
 
+def two_phase(voltage_bases: str) -> dict[str, str]:
+    """2 x 230 V at 0 and 180 degrees: OpenDSS builds a two-phase Vsource at ``basekV / 2``."""
+    return {
+        "master.dss": f"""\
+Clear
+New Circuit.two basekv=0.46 pu=1.0 phases=2 bus1=src.1.2 MVAsc3=5 MVAsc1=5
+New Line.l bus1=src.1.2 bus2=b.1.2 phases=2 r1=0.1 x1=0.05 r0=0.2 x0=0.1 c1=0 c0=0 length=0.2
+New Load.h bus1=b.1.2 phases=1 kV=0.46 kW=4 kvar=1 model=1
+Set VoltageBases=[{voltage_bases}]
+CalcVoltageBases
+"""
+    }
+
+
+def test_a_two_phase_source_rates_its_zone_at_half_its_base_kv(tmp_path: Path) -> None:
+    ctx, model = solved(tmp_path / "right", two_phase(str(0.23 * SQRT3)))
+    report = check_bases(ctx, model)
+    assert [z.nominal_kv_ln for z in report.zones] == [pytest.approx(0.23)]
+    assert report.passes()
+    # a list entry giving 0.46/√3 kV LN is the wrong level: re-based to 0.23 kV
+    ctx, model = solved(tmp_path / "wrong", two_phase("0.46"))
+    assert check_bases(ctx, model).rebase == pytest.approx({"src": 0.23, "b": 0.23})
+
+
 def test_fix_reads_every_base_back(tmp_path: Path) -> None:
     ctx, _ = solved(tmp_path, TWO_BUS)
     unknown = BaseReport((), {"nowhere": 0.23}, (), (), 1.0)

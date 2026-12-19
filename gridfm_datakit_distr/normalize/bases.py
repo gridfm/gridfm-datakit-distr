@@ -3,7 +3,8 @@
 Every bus takes the line-to-neutral base of its galvanic zone (buses joined by PD elements other
 than transformers). The nominal voltage of a zone comes from the ratings that feed it:
 
-- the source zone: the Vsource ``basekV`` (line-to-line; line-to-neutral for a 1-phase source);
+- the source zone: the Vsource's conductor voltage as OpenDSS builds it, on ``n`` phases
+  ``basekV / (2 sin(180°/n))`` (``/ √3`` on three, ``/ 2`` on two), ``basekV`` on one;
 - any other zone: the transformer winding on it with the largest kVA (ties: definition order).
   ``kV`` is line-to-line for three-phase transformers; for single-phase ones it is the winding
   voltage: line-to-neutral for a wye winding (split-phase halves included), line-to-line for a
@@ -90,7 +91,8 @@ def _ratings(ctx: DssContext, model: ElectricalModel) -> list[_Rating]:
                 api.Vsources.Name(element.name.split(".", 1)[1])
                 kv, phases = float(api.Vsources.BasekV()), int(api.Vsources.Phases())
             node = next(k for k in element.terminals[0] if k != GROUND)
-            out.append(_Rating(node, kv if phases == 1 else kv / SQRT3, math.inf, element.name))
+            kv_ln = kv if phases == 1 else kv / (2.0 * math.sin(math.pi / phases))
+            out.append(_Rating(node, kv_ln, math.inf, element.name))
         elif element.element_class == "transformer":
             ctx.activate_element(element.name)
             with ctx.engine_call(f"Transformers {element.name}"):
