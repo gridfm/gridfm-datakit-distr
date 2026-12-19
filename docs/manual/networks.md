@@ -17,6 +17,11 @@ cache and verifies every file against its SHA-256 manifest. Every network carrie
 citation in the dataset's network table ([Outputs §3](outputs.md#3-network-level)) and in the
 dataset card.
 
+`ieee_eulv` is ENWL's feeder `csiro_enwl/n01_f1`, Kron-reduced (905 of its 905 lines are lines of
+`n01_f1`). The catalog gives it the `group` of `csiro_enwl/n01`, as it gives each CSIRO network's
+feeders one group, which the grouped benchmark splits keep together
+([Evaluation](evaluation.md#network-groups)).
+
 ## How a network is prepared
 
 Every command that uses a network (`inspect`, `validate`, `generate`) prepares it the same way,

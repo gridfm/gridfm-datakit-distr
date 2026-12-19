@@ -186,6 +186,24 @@ def test_packaged_csiro_collection_has_128_four_wire_feeders() -> None:
         assert set(feeder.representations) == {"four_wire", "kron"}
 
 
+def test_a_collection_names_the_group_of_each_feeder() -> None:
+    raw = raw_catalog()
+    assert build_catalog(raw, {"src": MANIFEST}).network("src/n03_f1").group is None
+    raw["collections"][0]["group"] = "src/n{network:02d}"
+    assert build_catalog(raw, {"src": MANIFEST}).network("src/n03_f1").group == "src/n03"
+
+
+def test_the_feeders_of_a_csiro_network_and_ieee_eulv_share_a_group() -> None:
+    """ieee_eulv is ENWL's network 1, feeder 1; no other network declares a group."""
+    catalog = load_catalog()
+    for network in catalog.networks.values():
+        if network.source == "csiro_enwl":
+            assert network.group == network.id.partition("_f")[0]  # csiro_enwl/nNN
+    assert catalog.network("ieee_eulv").group == catalog.network("csiro_enwl/n01_f1").group
+    declared = {n.id for n in catalog.networks.values() if n.group and n.source != "csiro_enwl"}
+    assert declared == {"ieee_eulv"}
+
+
 def test_every_csiro_kron_representation_is_the_same_feeder_expecting_kron() -> None:
     """Only the master and the neutral expectation change: the id (and so the seed key), the
     nominal voltage and the load level stay the four-wire feeder's."""

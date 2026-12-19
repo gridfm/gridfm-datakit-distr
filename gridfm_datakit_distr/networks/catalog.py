@@ -144,6 +144,10 @@ class Network(_Model):
     """Nominal phase-to-neutral voltage (kV) of the buses of a voltage level, keyed by the level's
     line-to-line base (kV), where it differs from the base (e.g. a 230 V network on a 416 V base);
     voltage limits are per unit of it. Levels not listed: the nominal voltage is the base."""
+    group: str | None = None
+    """Group of the network for the grouped benchmark splits (``evaluation.splits``): networks
+    that are copies or parts of one network share it (the feeders of a CSIRO network, a test
+    feeder derived from one of them). None: the network is alone in its group, named by its id."""
     load_level: bool = True
     """Whether the network's variants draw a load level ``L`` with synthetic loads
     (``loads.variant_scale``); false: ``L = 1``, nothing drawn. False for
@@ -179,6 +183,9 @@ class Collection(_Model):
     """Nominal phase-to-neutral voltage (kV) of the buses of a voltage level, keyed by the level's
     line-to-line base (kV), where it differs from the base (e.g. a 230 V network on a 416 V base);
     voltage limits are per unit of it. Levels not listed: the nominal voltage is the base."""
+    group: str | None = None
+    """``str.format`` template, over the groups of ``match``, of each feeder's
+    :attr:`Network.group` (None: each feeder alone)."""
 
 
 class _CatalogFile(_Model):
@@ -378,6 +385,7 @@ def _expand(collection: Collection, source: Source) -> list[Network]:
                 neutral=collection.neutral,
                 representations=masters,
                 nominal_kv_ln=collection.nominal_kv_ln,
+                group=collection.group.format(**dict(key)) if collection.group else None,
             )
         )
     return networks
