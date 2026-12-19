@@ -646,13 +646,16 @@ CANNOT_STORE = ") has a branch the dataset cannot store"
          "PVSystem.p has model=2 balanced=no: a PV system or storage unit needs model=1"),
         ("New Storage.s bus1=load.1.2.3 phases=3 kV=0.4 kWrated=1 kWhrated=2 balanced=yes",
          "Storage.s has model=1 balanced=yes: a PV system or storage unit needs model=1"),
+        # a three-phase generator whose currents OpenDSS balances: its total meets its set point
+        ("New Generator.g bus1=load.1.2.3 phases=3 kV=0.4 kW=1 kvar=0.1 model=7 balanced=yes",
+         "Generator.g has model=7 balanced=yes: a three-phase generator"),
     ],
 )  # fmt: skip
 def test_generate_refuses_a_unit_the_dataset_cannot_store(
     tmp_path: Path, command: str, refusal: str
 ) -> None:
-    """A unit whose branches the dataset cannot store, or a PV system or storage unit whose
-    power does not split equally over them, stops ``generate`` and ``--dry-run`` with its
+    """A unit whose branches the dataset cannot store, or a PV system, storage unit or generator
+    whose power does not split equally over them, stops ``generate`` and ``--dry-run`` with its
     network, name and connection or model, before anything is written: a new dataset gets
     nothing, not even a manifest, so the corrected config (another config hash) then generates
     there without ``--overwrite``; an earlier one stays as it was under ``--overwrite``."""

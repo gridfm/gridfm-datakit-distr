@@ -143,9 +143,16 @@ networks:
   equally over its branches, as the dataset stores it (measured within 4e-10 on every connection;
   `balanced=yes` or `model=2` moved a three-phase wye's currents by 8 % and 23 %). `generate` and
   `--dry-run` stop at another one, naming it, its `model` and `balanced`, and change nothing in
-  the circuit: set them in its files. Outside `[vminpu, vmaxpu]` (default 0.9 and 1.1 pu, not
-  `networks.load_vminpu`) or held by `LimitCurrent=yes` there, a PV system or storage unit delivers
-  less than its output, and the scenario is `off_setpoint`. `InvControl`, `ExpControl`,
+  the circuit: set them in its files. They stop the same way at a three-phase generator at
+  `model=7` with `balanced=yes`: OpenDSS then draws balanced currents, so its total meets its set
+  point while its branches' powers differ (measured on an unbalanced four-wire bus: up to 9.5 %
+  of its terminal currents off the equal shares on a wye to the neutral, 0.4 % on a wye to
+  ground, 1.4e-6 on a delta). OpenDSS reads a generator's `balanced` at `model=7` on three phases
+  only; a generator of another model either splits its power equally (`model=1`, `4`, `7` with
+  `balanced=no`) or misses its set point, which makes the scenario `off_setpoint`. Outside
+  `[vminpu, vmaxpu]` (default 0.9 and 1.1 pu, not `networks.load_vminpu`) or held by
+  `LimitCurrent=yes` there, a PV system or storage unit delivers less than its output, and the
+  scenario is `off_setpoint`. `InvControl`, `ExpControl`,
   `StorageController` and `GenDispatcher` remain unsupported (the network fails to load).
 - **Provenance.** Its row of `catalog/networks` has `source` `local`, `original_format`
   `opendss`, its `license` (default `custom`, kept as given; give an SPDX identifier: the

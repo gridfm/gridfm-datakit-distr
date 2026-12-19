@@ -344,3 +344,39 @@ def test_generate_refuses_a_pv_system_or_storage_unit_of_another_model(
     assert models[name.lower()] == found
     assert models["generator.g"] == (2, False)
     check_units("t/x", loaded.model, None)
+
+
+@pytest.mark.parametrize(
+    ("unit", "refused"),
+    [
+        ("bus1=b1.1.2.3.4 phases=3 model=7 balanced=yes", True),
+        ("bus1=b1.1.2.3 phases=3 model=7 balanced=yes", True),
+        ("bus1=b1.1.2.3 phases=3 conn=delta model=7 balanced=yes", True),
+        ("bus1=b1.1.2.3.4 phases=3 model=7", False),
+        ("bus1=b1.1.2.3.4 phases=3 model=1 balanced=yes", False),
+        ("bus1=b1.1.2.4 phases=2 model=7 balanced=yes", False),
+        ("bus1=b1.1.4 phases=1 kV=0.23094 model=7 balanced=yes", False),
+    ],
+)  # fmt: skip
+def test_generate_refuses_a_generator_that_balances_its_currents(
+    tmp_path: Path, unit: str, refused: bool
+) -> None:
+    """OpenDSS reads a generator's ``balanced`` at ``model=7`` only, and on three phases only: it
+    then draws balanced currents, so that its total power meets its set point (the setpoint check
+    passes) while its branches' shares differ. Such a generator is refused with its name; another
+    one passes, its power split equally or its total caught by the setpoint check."""
+    from gridfm_datakit_distr.networks.prepare import load_network
+    from gridfm_datakit_distr.solve.executor import GenerationError, check_units
+
+    kv = "" if "kV=" in unit else "kV=0.4 "
+    files = {"master.dss": CIRCUIT["master.dss"].replace(
+        UNITS, f"New Load.ld bus1=b1.1.4 phases=1 kV=0.23094 kW=9 kvar=3\n"
+               f"New Generator.g {unit} {kv}kW=10 kvar=1 kVA=20\n")}  # fmt: skip
+    write_circuit(tmp_path / "src", files)
+    loaded = load_network(Network(id="t/x", source="src", master="master.dss"), root=tmp_path)
+    if refused:
+        with pytest.raises(GenerationError, match=r"^t/x: Generator\.g has model=7 balanced=yes"):
+            check_units("t/x", loaded.model, loaded.ctx)
+    else:
+        check_units("t/x", loaded.model, loaded.ctx)
+    check_units("t/x", loaded.model, None)
