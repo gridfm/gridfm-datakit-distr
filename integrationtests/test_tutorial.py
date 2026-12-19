@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from gridfm_datakit_distr.cli import app
+from gridfm_datakit_distr.evaluation import read_splits, split_counts
 
 pytestmark = [pytest.mark.conformance, pytest.mark.network_data]
 REPO = Path(__file__).parents[1]
@@ -76,6 +78,24 @@ def test_the_tutorial_runs(
     assert len(found) >= 5
     run_snippets(found, namespace)
     assert namespace["kcl"] < 1e-6
+    # the split of the evaluation examples (cli.md, evaluation.md, factor_graph.md), and the
+    # stored voltages scored against themselves
+    splits = "data/ieee13_small/splits/held_out_variants.parquet"
+    command = ["splits", "data/ieee13_small", "--regime", "held_out_variants", "--out", splits]
+    assert " ".join(command[:4]) in (REPO / "docs" / "manual" / "cli.md").read_text("utf-8")
+    result = runner.invoke(app, command)
+    assert result.exit_code == 0, result.output
+    counts = split_counts(read_splits(Path(splits)))  # no scenario in two splits
+    assert counts == {"train": 30, "val": 5, "test": 5}  # as evaluation.md shows
+    nodes = "data/ieee13_small/scenarios/node_results"
+    scored = ["evaluate", "data/ieee13_small", nodes, "--splits", splits, "--split", "test"]
+    result = runner.invoke(app, [*scored, "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    assert report["n_scenarios"] == counts["test"]
+    errors = [v for k, v in report["metrics"].items() if k.endswith("_pu") and "max" in v]
+    assert errors
+    assert all(e["max"] == 0.0 for e in errors if e["count"]), errors
 
 
 def test_the_opf_example_runs(

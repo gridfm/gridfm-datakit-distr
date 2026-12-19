@@ -69,6 +69,7 @@ from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset, kcl_resi
 
 root = Path("data/ieee13_small")
 train = FactorGraphDataset(root, split="train")  # make_splits(root, task="pf"): in_distribution
+# the table of `splits --regime held_out_variants --out` (Evaluation): 1 variant of 8 in test
 test = FactorGraphDataset(root, splits=root / "splits" / "held_out_variants.parquet", split="test")
 g = train[0]
 print(g.static.n_nodes, g.v_pf_pu.shape)  # N, (N, 2)

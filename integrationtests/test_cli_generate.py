@@ -23,7 +23,7 @@ def test_generate_dry_run_resume_and_stats(
     args = ["generate", str(CONFIG), "--data-dir", str(tmp_path), "--processes", "1"]
     dry = runner.invoke(app, [*args, "--dry-run"])
     assert dry.exit_code == 0, dry.output
-    assert "1 network(s) x 2 variant(s) x 20 scenarios = 40 scenarios in 4 units" in dry.output
+    assert "1 network(s) x 8 variant(s) x 5 scenarios = 40 scenarios in 8 units" in dry.output
     assert "ieee13: 41 nodes, 15 customers" in dry.output
     assert "note: no explicit neutral in ieee13" in dry.output  # neutral_representation: explicit
     assert not (tmp_path / "ieee13_small").exists()  # nothing written
@@ -43,6 +43,6 @@ def test_generate_dry_run_resume_and_stats(
     assert again.exit_code == 0, again.output
     stats = runner.invoke(app, ["stats", str(dataset)])
     assert stats.exit_code == 0, stats.output
-    assert "units: done 4" in stats.output
+    assert "units: done 8" in stats.output
     other = runner.invoke(app, [*args[:-2], "--processes", "2"])  # execution settings only
     assert other.exit_code == 0, other.output

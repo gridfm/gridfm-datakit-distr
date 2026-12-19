@@ -34,7 +34,7 @@ and cached outside the repository (location, options and the EDP archives:
 
 ## 2. A first dataset: IEEE 13 in a few seconds
 
-`scripts/config/ieee13_small.yaml` asks for 2 variants × 20 scenarios of IEEE 13. Count first:
+`scripts/config/ieee13_small.yaml` asks for 8 variants × 5 scenarios of IEEE 13. Count first:
 
 ```bash
 uv run gridfm_datakit_distr generate scripts/config/ieee13_small.yaml --dry-run
@@ -292,7 +292,7 @@ assert gap < 0.01
 Output:
 
 ```text
-440 bus rows, 40 scenarios; largest |Vm - truth| 2.55e-03 pu
+440 bus rows, 40 scenarios; largest |Vm - truth| 1.71e-03 pu
 ```
 
 ## 5. OPF labels

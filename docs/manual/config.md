@@ -46,7 +46,7 @@ Sample configs in `scripts/config/`:
 | Config | Shows |
 |---|---|
 | `default.yaml` | a commented starting point; every optional key it sets is at its default |
-| `ieee13_small.yaml` | the smallest power-flow dataset: IEEE 13, 2 variants of 20 scenarios |
+| `ieee13_small.yaml` | the smallest power-flow dataset: IEEE 13, 8 variants of 5 scenarios |
 | `ieee123.yaml` | regulators and capacitors settled per scenario; ANSI voltage limits |
 | `csiro_feeder.yaml` | a four-wire LV feeder: phase reallocation, PV |
 | `csiro_enwl_pf.yaml` | most keys written out |
