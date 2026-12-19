@@ -26,6 +26,18 @@ Regimes:
 
 In ``held_out_source`` and ``wiring`` the train/val cut keeps networks together (``val_by``
 ``network``) or variants (``variant``).
+
+``grouped`` (``held_out_feeders``, ``held_out_source``, ``wiring``) keeps network groups
+together, not networks: the networks to which the catalog gives one ``group`` (the feeders of a
+CSIRO network, and ``ieee_eulv``, which is ENWL's ``n01_f1``); any other network, a user's own
+included, is alone in a group named by its id, and keeps its split. ``held_out_feeders`` and the
+train/val cut by ``network`` hash ``(group,)`` instead of ``(network_id,)``. In
+``held_out_source`` and ``wiring`` the networks outside the test set that share a group with a
+network of it are left out of the table, and a ``UserWarning`` names them.
+
+A split whose train or test part comes out empty is refused (``ValueError``) unless
+``allow_empty``: the split of one part of a dataset, such as the dataset of one network before a
+merge, is well defined and can leave a part empty.
 """
 
 from __future__ import annotations
@@ -33,6 +45,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import warnings
 from collections import Counter
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -52,6 +65,7 @@ from gridfm_datakit_distr.model.ids import (
     VARIANT_BITS,
     split_scenario_id,
 )
+from gridfm_datakit_distr.networks.catalog import load_catalog
 from gridfm_datakit_distr.opf.support import LABEL_STATUSES, opf_label_mask
 
 SplitRegime = Literal[
@@ -63,6 +77,8 @@ SplitRegime = Literal[
     "der_bin",
 ]
 REGIMES: tuple[str, ...] = get_args(SplitRegime)
+GROUPED_REGIMES = ("held_out_feeders", "held_out_source", "wiring")
+"""The regimes that hold out networks, which ``grouped`` turns into network groups."""
 SPLITS = ("train", "val", "test")
 DEFAULT_FRACTIONS = (0.70, 0.15, 0.15)
 DEFAULT_VAL_FRACTION = 0.15 / (0.70 + 0.15)
@@ -113,6 +129,8 @@ def make_splits(
     task: Literal["pf", "opf"] = "pf",
     only_labelled: bool = True,
     require_controls_hold: bool = False,
+    grouped: bool = False,
+    allow_empty: bool = False,
 ) -> pa.Table:
     """The split of every scenario of ``dataset`` under ``regime`` (:data:`SPLIT_SCHEMA`, sorted
     by key). ``fractions`` (train, val, test) cut the first three regimes, ``val_fraction`` the
@@ -121,8 +139,13 @@ def make_splits(
     (``opf``, :func:`~gridfm_datakit_distr.opf.support.opf_label_mask`). With
     ``require_controls_hold`` (``opf`` only), not the scenarios whose ``opf_meta.controls_hold``
     is False: those without controls (null) and those whose controls hold stay. Dropping
-    scenarios never moves the others. ``ValueError`` on an invalid argument."""
+    scenarios never moves the others. With ``grouped`` (:data:`GROUPED_REGIMES`), network groups
+    instead of networks (module docstring); a ``UserWarning`` names the networks left out.
+    ``ValueError`` on an invalid argument, and on an empty train or test part unless
+    ``allow_empty``."""
     _check(regime, fractions, test_wiring, test_der_min, test_der_max, val_fraction, val_by, task)
+    if grouped and regime not in GROUPED_REGIMES:
+        raise ValueError(f"grouped applies to {GROUPED_REGIMES}, not to {regime!r}")
     if require_controls_hold and task != "opf":
         raise ValueError("require_controls_hold applies to task 'opf' alone")
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
@@ -139,32 +162,43 @@ def make_splits(
             opf = opf.filter(pc.or_kleene(pc.is_null(hold), hold))
         meta = meta.filter(pc.is_in(meta["scenario_id"], opf["scenario_id"].combine_chunks()))
     tested: set[str] = set()
-    if regime in ("held_out_source", "wiring"):
+    group: dict[str, str] = {}
+    if regime in ("held_out_source", "wiring") or grouped:
         catalog = pq.read_table(
             dataset / "catalog" / "networks.parquet",
             columns=["network_id", "source", "neutral_representation"],
         ).to_pylist()
+        known = load_catalog().networks if grouped else {}
+        for r in catalog:  # a network of no catalog source (a user's own) is alone
+            n = known.get(r["network_id"])
+            declared = n.group if n is not None and n.source == r["source"] else None
+            group[r["network_id"]] = declared or r["network_id"]
         if regime == "held_out_source":
             sources = {str(r["source"]) for r in catalog}
             if test_source not in sources:
                 raise ValueError(f"test_source {test_source!r} is not a source of the dataset: "
                                  f"{sorted(sources)}")  # fmt: skip
             tested = {r["network_id"] for r in catalog if r["source"] == test_source}
-        else:
+        elif regime == "wiring":
             tested = {
                 r["network_id"] for r in catalog if r["neutral_representation"] == test_wiring
             }
+    tested_groups = {group[n] for n in tested} if grouped else set()
+
+    def unit(network_id: str) -> str:  # what the regime keeps together: a network or its group
+        return group[network_id] if grouped else network_id
+
     # the stored share is float32: compare with the bounds rounded the same way (monotone)
     lo, hi = np.float32(test_der_min), np.float32(test_der_max)
     shared = functools.cache(bucket)  # a key of a network or a variant recurs in each scenario
 
-    def split_of(network_id: str, k: int, s: int, share: float) -> str:
+    def split_of(network_id: str, k: int, s: int, share: float) -> str | None:
         if regime == "in_distribution":
             return _cut(bucket(regime, network_id, k, s), fractions)
         if regime == "held_out_variants":
             return _cut(shared(regime, network_id, k), fractions)
         if regime == "held_out_feeders":
-            return _cut(shared(regime, network_id), fractions)
+            return _cut(shared(regime, unit(network_id)), fractions)
         if regime == "der_bin":
             if lo <= np.float32(share) <= hi:
                 return "test"
@@ -172,10 +206,13 @@ def make_splits(
         else:  # held_out_source, wiring
             if network_id in tested:
                 return "test"
-            key = (network_id,) if val_by == "network" else (network_id, k)
+            if grouped and group[network_id] in tested_groups:
+                return None  # left out: it shares a group with the test set
+            key = (unit(network_id),) if val_by == "network" else (network_id, k)
         return "val" if shared(regime, *key) < val_fraction else "train"
 
     rows: dict[str, list[object]] = {name: [] for name in SPLIT_SCHEMA.names}
+    left_out: Counter[str] = Counter()
     for sid, network_id, share in zip(
         meta.column("scenario_id").to_numpy().tolist(),
         [str(x) for x in meta.column("network_id").to_pylist()],
@@ -183,12 +220,32 @@ def make_splits(
         strict=True,
     ):
         _, k, s = split_scenario_id(sid)
+        split = split_of(network_id, k, s, share)
+        if split is None:
+            left_out[network_id] += 1
+            continue
         rows["network_id"].append(network_id)
         rows["variant_idx"].append(k)
         rows["s"].append(s)
         rows["scenario_id"].append(sid)
-        rows["split"].append(split_of(network_id, k, s, share))
+        rows["split"].append(split)
+    if left_out:
+        warnings.warn(
+            f"{regime}, grouped: left out {left_out.total()} scenario(s) of {len(left_out)} "
+            f"network(s) outside the test set that share a group with the test set: "
+            f"{sorted(left_out)}",
+            stacklevel=2,
+        )
     table = pa.table(rows, schema=SPLIT_SCHEMA)
+    counts = split_counts(table)
+    empty = [name for name in ("train", "test") if not counts[name]]
+    if empty and not allow_empty:
+        raise ValueError(
+            f"{regime}: empty {' and '.join(empty)} split ("
+            + ", ".join(f"{name} {n}" for name, n in counts.items())
+            + f" of {table.num_rows} scenarios): too few networks, variants or scenarios on "
+            "each side of the cut (allow_empty=True returns it)"
+        )
     return table.sort_by([("network_id", "ascending"), ("variant_idx", "ascending"),
                           ("s", "ascending")])  # fmt: skip
 

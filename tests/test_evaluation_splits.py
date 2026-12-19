@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,28 @@ OPF_COLUMNS = pa.schema([("scenario_id", pa.int64()), ("opf_status", pa.string()
 REGULATED = ("ieee13", "ieee34", "ieee123")
 """Networks with controls: ``controls_hold`` True or False where verified, None elsewhere."""
 EXTRA = ("edp/suburban", ("edp", "explicit"))
+GROUPED = {  # catalog ids, whose groups the catalog declares, and a user's own network
+    "csiro_enwl/n01_f1": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n01_f2": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n01_f3": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n02_f1": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n02_f2": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n03_f1": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n04_f1": ("csiro_enwl", "explicit"),
+    "csiro_enwl/n05_f1": ("csiro_enwl", "explicit"),
+    "edp/rural": ("edp", "explicit"),
+    "edp/urban": ("edp", "explicit"),
+    "ieee13": ("epri_ieee", "kron"),
+    "ieee34": ("epri_ieee", "kron"),
+    "ieee123": ("epri_ieee", "kron"),
+    "ieee_eulv": ("epri_ieee", "kron"),
+    "my/feeder": ("local", "explicit"),
+}
+GROUP_OF = {  # written out, not read from the catalog: ieee_eulv is ENWL's n01_f1
+    **{n: n.partition("_f")[0] for n in GROUPED if n.startswith("csiro_enwl/")},
+    "ieee_eulv": "csiro_enwl/n01",
+    **{n: n for n in GROUPED if not n.startswith("csiro_enwl/") and n != "ieee_eulv"},
+}
 
 
 def write_dataset(
@@ -100,6 +124,11 @@ def write_dataset(
 @pytest.fixture(scope="module")
 def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return write_dataset(tmp_path_factory.mktemp("splits"), NETWORKS)
+
+
+@pytest.fixture(scope="module")
+def grouped_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return write_dataset(tmp_path_factory.mktemp("grouped"), GROUPED)
 
 
 def rows(table: pa.Table) -> list[dict[str, Any]]:
@@ -168,7 +197,7 @@ def test_in_distribution_follows_the_fractions(dataset: Path) -> None:
     assert counts["train"] / total == pytest.approx(0.70, abs=0.04)
     assert counts["val"] / total == pytest.approx(0.15, abs=0.04)
     assert counts["test"] / total == pytest.approx(0.15, abs=0.04)
-    everything = split_counts(make_splits(dataset, fractions=(0.0, 0.0, 1.0)))
+    everything = split_counts(make_splits(dataset, fractions=(0.0, 0.0, 1.0), allow_empty=True))
     assert everything == {"train": 0, "val": 0, "test": total}
 
 
@@ -209,10 +238,14 @@ def test_wiring_tests_every_network_of_that_wiring(dataset: Path, wiring: str) -
 
 @pytest.mark.parametrize(("lo", "hi"), [(0.5, 1.0), (0.0, 1 / 3), (0.3, 0.3)])
 def test_der_bin_tests_every_variant_in_the_bin(dataset: Path, lo: float, hi: float) -> None:
-    table = make_splits(dataset, "der_bin", test_der_min=lo, test_der_max=hi)
     in_bin = {
         k for k, share in enumerate(SHARES) if np.float32(lo) <= np.float32(share) <= np.float32(hi)
     }
+    if not in_bin:  # an empty test set
+        with pytest.raises(ValueError, match="der_bin: empty test split"):
+            make_splits(dataset, "der_bin", test_der_min=lo, test_der_max=hi)
+        return
+    table = make_splits(dataset, "der_bin", test_der_min=lo, test_der_max=hi)
     for r in rows(table):
         assert (r["split"] == "test") == (r["variant_idx"] in in_bin)
     found = groups_per_split(table, ("network_id", "variant_idx"))
@@ -270,6 +303,132 @@ def test_opf_splits_need_the_opf_tables(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         make_splits(root, task="opf")
     assert make_splits(root, task="opf", only_labelled=False).num_rows > 0
+
+
+PINNED = [  # SHA-256 (first 16 hex) of the JSON rows (key, split), only_labelled=False
+    ("in_distribution", {}, "23fdf6ff77d097e4"),
+    ("held_out_variants", {}, "81721817588692da"),
+    ("held_out_feeders", {}, "6cefee15b9fe4a32"),
+    ("held_out_source", {"test_source": "edp"}, "e5820e4e1882dc59"),
+    ("wiring", {"test_wiring": "kron"}, "f384568aad6ef44d"),
+    ("der_bin", {}, "0c1908fcde04b5cb"),
+    ("held_out_source", {"test_source": "csiro_enwl", "val_by": "variant"}, "ab52c0467b0e2398"),
+    ("wiring", {"test_wiring": "explicit"}, "02b4df5311ba7f85"),
+]
+
+
+@pytest.mark.parametrize(("regime", "kwargs", "digest"), PINNED)
+def test_every_regime_keeps_its_assignments(
+    dataset: Path, regime: str, kwargs: dict[str, Any], digest: str
+) -> None:
+    """The splits of the fixture as they were before the grouped splits."""
+    table = make_splits(dataset, regime, only_labelled=False, **kwargs)
+    rows = table.select(["network_id", "variant_idx", "s", "split"]).to_pylist()
+    assert hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16] == digest
+
+
+def test_grouped_held_out_feeders_keep_each_group_in_one_split(grouped_dataset: Path) -> None:
+    table = make_splits(grouped_dataset, "held_out_feeders", grouped=True)
+    found: dict[str, set[str]] = {}
+    for r in rows(table):
+        found.setdefault(GROUP_OF[r["network_id"]], set()).add(r["split"])
+    assert set(found) == set(GROUP_OF.values())
+    assert all(len(splits) == 1 for splits in found.values()), found
+    assert {next(iter(s)) for s in found.values()} == {"train", "val", "test"}
+
+
+GROUPED_TRANSFER = [
+    ("held_out_source", {"test_source": "epri_ieee"}),
+    ("held_out_source", {"test_source": "csiro_enwl"}),
+    ("held_out_source", {"test_source": "edp"}),
+    ("wiring", {"test_wiring": "kron"}),
+    ("wiring", {"test_wiring": "explicit"}),
+]
+
+
+def networks_tested(regime: str, kwargs: dict[str, Any]) -> set[str]:
+    if regime == "held_out_source":
+        return {n for n, (source, _) in GROUPED.items() if source == kwargs["test_source"]}
+    return {n for n, (_, wiring) in GROUPED.items() if wiring == kwargs["test_wiring"]}
+
+
+@pytest.mark.parametrize("val_by", ["network", "variant"])
+@pytest.mark.parametrize(("regime", "kwargs"), GROUPED_TRANSFER)
+def test_grouped_transfer_keeps_the_test_groups_out_of_train_and_val(
+    grouped_dataset: Path, regime: str, kwargs: dict[str, Any], val_by: str
+) -> None:
+    """The test set is the regime's; a network outside it that shares a group with it is left out
+    of the table, with a warning that names it; every other scenario keeps its row."""
+    tested = networks_tested(regime, kwargs)
+    test_groups = {GROUP_OF[n] for n in tested}
+    left_out = {n for n in GROUPED if n not in tested and GROUP_OF[n] in test_groups}
+    ungrouped = make_splits(grouped_dataset, regime, val_by=val_by, **kwargs)
+    if left_out:
+        with pytest.warns(UserWarning, match="share a group with the test set") as caught:
+            table = make_splits(grouped_dataset, regime, val_by=val_by, grouped=True, **kwargs)
+        named = set(re.findall(r"'([^']+)'", str(caught[0].message)))
+        assert named == left_out
+    else:
+        table = make_splits(grouped_dataset, regime, val_by=val_by, grouped=True, **kwargs)
+    found = {r["network_id"]: set() for r in rows(table)}
+    for r in rows(table):
+        found[r["network_id"]].add(r["split"])
+    assert {n for n, splits in found.items() if "test" in splits} == tested
+    assert all(splits == {"test"} for n, splits in found.items() if n in tested)
+    trained = {n for n in found if n not in tested}
+    assert not {GROUP_OF[n] for n in trained} & test_groups
+    assert set(found) == set(GROUPED) - left_out
+    kept = [r for r in rows(ungrouped) if r["network_id"] not in left_out]
+    assert table.num_rows == len(kept)
+    if val_by == "network":  # a group never spans train and val either
+        groups: dict[str, set[str]] = {}
+        for r in rows(table):
+            groups.setdefault(GROUP_OF[r["network_id"]], set()).add(r["split"])
+        assert all(len(splits) == 1 for splits in groups.values()), groups
+
+
+@pytest.mark.parametrize(("regime", "kwargs"), [("held_out_feeders", {}), *GROUPED_TRANSFER])
+def test_grouping_moves_only_the_networks_that_share_a_group(
+    grouped_dataset: Path, regime: str, kwargs: dict[str, Any]
+) -> None:
+    """A network without a catalog group (a user's own included) keeps its split."""
+    alone = {n for n, g in GROUP_OF.items() if g == n}
+    assert "my/feeder" in alone
+    before = assignment(make_splits(grouped_dataset, regime, **kwargs))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # the networks left out
+        after = assignment(make_splits(grouped_dataset, regime, grouped=True, **kwargs))
+    assert {k: v for k, v in after.items() if k[0] in alone} == {
+        k: v for k, v in before.items() if k[0] in alone
+    }
+
+
+@pytest.mark.parametrize(
+    ("regime", "kwargs", "options"),
+    [
+        ("held_out_feeders", {}, []),
+        ("in_distribution", {"fractions": (0.0, 0.0, 1.0)}, ["--fractions", "0", "0", "1"]),
+        ("held_out_source", {"test_source": "epri_ieee"}, ["--test-source", "epri_ieee"]),
+        ("wiring", {"test_wiring": "explicit"}, ["--test-wiring", "explicit"]),
+    ],
+)
+def test_an_empty_train_or_test_split_is_refused(
+    tmp_path: Path, regime: str, kwargs: dict[str, Any], options: list[str]
+) -> None:
+    """One network, held out as a whole, leaves train or test empty: refused, by the command too,
+    unless ``allow_empty``, which returns the splits a larger dataset gives it."""
+    root = write_dataset(tmp_path, {"ieee13": ("epri_ieee", "kron")})
+    counts = r"\(train \d+, val \d+, test \d+ of \d+ scenarios\)"
+    refused = rf"^{regime}: empty (train|test|train and test) split {counts}"
+    with pytest.raises(ValueError, match=refused):
+        make_splits(root, regime, **kwargs)
+    result = cli(root, "--regime", regime, *options)
+    assert result.exit_code == 2
+    assert f"{regime}: empty" in result.output
+    alone = assignment(make_splits(root, regime, allow_empty=True, **kwargs))
+    big = write_dataset(tmp_path / "big", {**NETWORKS, **GROUPED})
+    bigger = assignment(make_splits(big, regime, allow_empty=True, **kwargs))
+    assert {k: v for k, v in bigger.items() if k[0] == "ieee13"} == alone
 
 
 def test_the_hash_is_the_documented_one() -> None:
@@ -334,6 +493,9 @@ def test_a_scenario_in_two_splits_is_refused(dataset: Path, tmp_path: Path) -> N
         ({"val_fraction": 1.5}, "val_fraction"),
         ({"val_by": "bus"}, "val_by"),
         ({"task": "se"}, "task"),
+        ({"grouped": True}, "grouped"),
+        ({"regime": "held_out_variants", "grouped": True}, "grouped"),
+        ({"regime": "der_bin", "grouped": True}, "grouped"),
     ],
 )
 def test_invalid_arguments_are_refused(dataset: Path, kwargs: dict[str, Any], match: str) -> None:
@@ -342,7 +504,8 @@ def test_invalid_arguments_are_refused(dataset: Path, kwargs: dict[str, Any], ma
 
 
 def test_a_generated_dataset_splits(tmp_path: Path) -> None:
-    """On a dataset written by the generator: one row per converged scenario, every regime."""
+    """On a dataset written by the generator: one row per converged scenario, every regime (two
+    networks of one source, 2 variants each, all at PV share 0.5: a part can be empty)."""
     from gridfm_datakit_distr.solve.executor import generate
     from tests.test_executor import catalog, config
 
@@ -352,9 +515,9 @@ def test_a_generated_dataset_splits(tmp_path: Path) -> None:
     converged = {r["scenario_id"] for r in meta if r["pf_status"] == "converged"}
     extra = {"held_out_source": {"test_source": "src"}, "wiring": {"test_wiring": "explicit"}}
     for regime in REGIMES:
-        table = make_splits(root, regime, **extra.get(regime, {}))
+        table = make_splits(root, regime, allow_empty=True, **extra.get(regime, {}))
         assert set(table.column("scenario_id").to_pylist()) == converged, regime
-    wiring = make_splits(root, "wiring")
+    wiring = make_splits(root, "wiring", allow_empty=True)
     assert {r["network_id"] for r in rows(wiring) if r["split"] == "test"} == {"t/feeder"}
 
 
@@ -374,6 +537,8 @@ CLI_CASES: list[tuple[list[str], dict[str, Any]]] = [  # options -> make_splits 
     (["--regime", "held_out_variants", "--fractions", "0.6", "0.1", "0.3"],
      {"regime": "held_out_variants", "fractions": (0.6, 0.1, 0.3)}),
     (["--regime", "held_out_feeders"], {"regime": "held_out_feeders"}),
+    (["--regime", "held_out_feeders", "--grouped"],
+     {"regime": "held_out_feeders", "grouped": True}),
     (["--regime", "held_out_source", "--test-source", "edp", "--val-by", "variant",
       "--val-fraction", "0.3"],
      {"regime": "held_out_source", "test_source": "edp", "val_by": "variant",
@@ -440,6 +605,14 @@ def test_invalid_options_exit_2(dataset: Path, tmp_path: Path, args: list[str], 
     assert result.exit_code == 2, result.output
     assert match in result.output
     assert not out.exists()
+
+
+def test_the_command_names_the_networks_left_out(grouped_dataset: Path) -> None:
+    args = ["--regime", "held_out_source", "--test-source", "csiro_enwl", "--grouped"]
+    result = cli(grouped_dataset, *args)
+    assert result.exit_code == 0, result.output
+    assert "share a group with the test set" in result.output
+    assert "'ieee_eulv'" in result.output
 
 
 def test_the_command_needs_a_dataset_and_its_labels(tmp_path: Path) -> None:

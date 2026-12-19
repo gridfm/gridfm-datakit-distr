@@ -279,6 +279,7 @@ split table). It writes nothing unless given `--out FILE`, which also writes the
 | `--test-der-min X`, `--test-der-max X` | `der_bin`: the PV-share bin of the test set (default 0.5 and 1.0) |
 | `--val-fraction X` | `held_out_source`, `wiring`, `der_bin`: the share of val outside the test set (default 0.15/0.85) |
 | `--val-by GROUP` | `held_out_source`, `wiring`: train and val keep each `network` (default) or each `variant` together |
+| `--grouped` | `held_out_feeders`, `held_out_source`, `wiring`: keep network groups together instead of networks (the feeders of a CSIRO network, `ieee_eulv` with ENWL's `csiro_enwl/n01_f1`; [Network groups](evaluation.md#network-groups)) |
 
 ```bash
 gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants  # counts only
@@ -287,8 +288,10 @@ gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants \
 ```
 
 It prints `<regime> (<task>): train N, val N, test N of N scenarios`, then `splits: FILE` when it
-wrote one. Exit 2 on an invalid option and on `--task opf` for a dataset without OPF labels
-(no `opf/opf_meta`; `--all-scenarios` does not read it).
+wrote one; with `--grouped`, a `note:` line first names the networks left out. Exit 2 on an
+invalid option, on a split whose train or test part comes out empty (`make_splits(...,
+allow_empty=True)` returns it) and on `--task opf` for a dataset without OPF labels (no
+`opf/opf_meta`; `--all-scenarios` does not read it).
 
 ## `evaluate`
 

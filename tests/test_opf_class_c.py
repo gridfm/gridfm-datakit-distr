@@ -128,9 +128,9 @@ def test_class_c_labels_are_read_at_their_state(class_c: ClassC) -> None:
     opf = rows(reader, "opf/opf_meta")
     c = sorted(s for s, r in opf.items() if r["opf_class"] == "C" and r["opf_status"] == SOLVED)
     assert c
-    splits = make_splits(class_c.out, task="opf")
+    splits = make_splits(class_c.out, task="opf", allow_empty=True)  # a few labels
     assert set(c) <= set(splits["scenario_id"].to_pylist())
-    pf_splits = make_splits(class_c.out, task="pf")
+    pf_splits = make_splits(class_c.out, task="pf", allow_empty=True)
     assert not set(c) & set(pf_splits["scenario_id"].to_pylist())
     graphs = {g.scenario_id: g for g in FactorGraphDataset(class_c.out, task="opf",
                                                           scenario_ids=c)}  # fmt: skip

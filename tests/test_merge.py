@@ -213,10 +213,11 @@ def test_a_merged_dataset_reads_as_generated(pf: dict[str, Path], merged: Path) 
 
 
 def test_splits_keep_every_scenario(pf: dict[str, Path], merged: Path) -> None:
-    """Every scenario has the split of every regime it had in its input."""
+    """Every scenario has the split of every regime it had in its input (one network each: an
+    empty part allowed)."""
     extra = {"held_out_source": {"test_source": "src"}}
     for regime in REGIMES:
-        options = {"only_labelled": False, **extra.get(regime, {})}
+        options = {"only_labelled": False, "allow_empty": True, **extra.get(regime, {})}
         before = {
             **key_of(make_splits(pf["a"], regime, **options)),
             **key_of(make_splits(pf["b"], regime, **options)),
@@ -274,7 +275,7 @@ def test_splits_made_on_the_merged_dataset_select_its_scenarios(
     labels = merged / LABELS["pf"]
     for regime in REGIMES:
         options = {"test_source": "src"} if regime == "held_out_source" else {}
-        table = make_splits(merged, regime, **options)
+        table = make_splits(merged, regime, allow_empty=True, **options)
         path = write_splits(table, tmp_path / f"{regime}.parquet")
         for split in (None, *SPLITS):
             rows = table if split is None else table.filter(pc.equal(table["split"], split))
@@ -424,7 +425,7 @@ def test_datasets_with_opf_labels(opf: dict[str, Path], tmp_path: Path) -> None:
     assert statuses["t/lv"].statuses == summary(lv).opf["t/lv"].statuses
 
     # the splits of t/lv, network 0 before the merge, are not those of t/dg, network 0 after it
-    before, after = (make_splits(root, task="opf") for root in (lv, out))
+    before, after = (make_splits(root, task="opf", allow_empty=True) for root in (lv, out))
     refused_by_both_readers(out, out / LABELS["opf"], before, "[Mm]ake the splits again", "opf")
     assert set(key_of(before).items()) < set(key_of(after).items())
     assert len(FactorGraphDataset(out, task="opf", splits=after)) == after.num_rows

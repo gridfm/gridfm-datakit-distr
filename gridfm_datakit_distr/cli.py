@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -561,6 +562,14 @@ def splits(
             "--val-by", help="held_out_source, wiring: keep each network or variant in train/val."
         ),
     ] = "network",
+    grouped: Annotated[
+        bool,
+        typer.Option(
+            "--grouped",
+            help="held_out_feeders, held_out_source, wiring: keep network groups together (the "
+            "feeders of a CSIRO network, ieee_eulv with ENWL's n01_f1), not networks.",
+        ),
+    ] = False,
 ) -> None:
     """Split the scenarios of a dataset into train, val and test (docs/manual/evaluation.md) and
     print the counts; --out writes the split table."""
@@ -578,15 +587,20 @@ def splits(
         "val_by": val_by,
         "task": task,
         "only_labelled": not all_scenarios,
+        "grouped": grouped,
     }
     try:
-        table = make_splits(dataset, **options)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            table = make_splits(dataset, **options)
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     except FileNotFoundError as exc:  # opf/opf_meta: a dataset without OPF labels
         typer.echo(f"error: no table {exc}", err=True)
         raise typer.Exit(2) from exc
+    for w in caught:  # the networks left out of a grouped split
+        typer.echo(f"note: {w.message}", err=True)
     counts = ", ".join(f"{name} {n}" for name, n in split_counts(table).items())
     typer.echo(f"{regime} ({task}): {counts} of {table.num_rows} scenarios")
     if out is not None:

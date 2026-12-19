@@ -32,8 +32,19 @@ generated with the same configuration, leaves the split of every existing scenar
 
 In the last three regimes, `val_fraction` (default 0.15 / 0.85, the default fractions' ratio)
 splits the scenarios outside the test set into train and val. Networks with a `mixed` neutral
-representation are never the test set of `wiring`. A held-out regime on a few networks can leave
-a split empty: check `split_counts`.
+representation are never the test set of `wiring`.
+
+A split whose train or test part comes out empty is refused (`ValueError` naming the regime and
+the counts; the command exits with 2). A held-out regime needs networks or variants on both sides
+of its cut: IEEE 13 alone has no network to hold out under `held_out_feeders`, and
+`held_out_variants` hashes both variants of a 2-variant IEEE 13 dataset into train (the
+`ieee13_small` example therefore has 8). `allow_empty=True` returns such a split: that of a part
+of a dataset, such as one network's dataset before a merge (each scenario has the split it gets in
+the merged dataset), or `fractions=(0, 0, 1)`, every scenario in test, to score a model trained
+elsewhere. An empty val is allowed: check `split_counts`.
+
+`grouped=True` keeps related networks together ([Network groups](#network-groups)), and
+[What a regime measures](#what-a-regime-measures) says in what a test scenario is unseen.
 
 `task="pf"` (the default) keeps the scenarios with a converged power flow, `task="opf"` those
 with an OPF label (`opf/opf_meta.opf_status` `Solve_Succeeded` or `fixed_feasible`, and
@@ -53,7 +64,7 @@ from gridfm_datakit_distr.evaluation import make_splits, read_splits, split_coun
 
 root = Path("data/ieee13_small")
 splits = make_splits(root, "held_out_variants")
-print(split_counts(splits))  # {'train': ..., 'val': ..., 'test': ...}
+print(split_counts(splits))  # {'train': 30, 'val': 5, 'test': 5}: 6, 1 and 1 variants
 path = write_splits(splits, root / "splits" / "held_out_variants.parquet")
 
 splits = read_splits(path)
@@ -87,6 +98,78 @@ only `scenario_id`.
 
 The command line makes the same tables: `gridfm_datakit_distr splits DATASET --regime REGIME`
 prints the counts, and `--out FILE` also writes the table ([Command-line reference](cli.md#splits)).
+
+### Network groups
+
+Some catalog networks are not independent. The feeders of one CSIRO network
+(`csiro_enwl/n01_f1`, `n01_f2`, ...) are parts of one ENWL network, and the IEEE European LV
+test feeder `ieee_eulv` is ENWL's feeder `csiro_enwl/n01_f1`, Kron-reduced: 905 of its 905 lines
+are lines of `n01_f1` by directed bus pair and length. The catalog declares them as groups (`group` in
+`catalog.yaml`): each CSIRO network with all its feeders, `ieee_eulv` in the group of
+`csiro_enwl/n01`. Any other network, a custom one included, is alone in its group, named by its
+id. A comparison of every pair of catalog networks (by directed bus pair and length; by length,
+resistance and reactance of each line, names ignored; by the lengths of each line and of its
+neighbours) found no other pair sharing more than half of either's lines. Copies outside the
+catalog, such as a custom network built from a catalog one, are not detected.
+
+`grouped=True` (`--grouped`) keeps groups together instead of networks in `held_out_feeders`,
+`held_out_source` and `wiring`; other regimes refuse it:
+
+- `held_out_feeders` hashes `[regime, group]` instead of `[regime, network_id]`, so each group is
+  in one split;
+- `held_out_source` and `wiring` keep their test set. A network outside it that shares a group
+  with a network in it is left out of the table, and `make_splits` issues a `UserWarning` that
+  names it and counts its scenarios (the command prints it as a `note:` line). The train/val cut
+  by `network` hashes the group.
+
+A network to which the catalog gives no group gets the split it has without `grouped`. The
+groups are those of the installed package's catalog, not a column of the dataset, so a dataset made by an earlier
+version splits the same way.
+
+### What a regime measures
+
+| Regime | Unseen in test | Not measured |
+|---|---|---|
+| `in_distribution` | scenarios (operating points) of known variants | transfer: every variant of every network is in train |
+| `held_out_variants` | variants (line lengths, earthing, phases, PV) of known networks | an unseen network: its other variants are in train |
+| `held_out_feeders` | feeders: no variant of a test network is in train | an unseen network: a test CSIRO feeder can have sibling feeders in train, and `ieee_eulv` and `csiro_enwl/n01_f1` can be on opposite sides (over the whole catalog, 15 of the 16 test networks are CSIRO feeders with a sibling in train, the 16th IEEE 37). With `grouped`: an unseen network group |
+| `held_out_source` | a source: no network of `test_source` is in train | a clean source transfer without `grouped`: with `test_source="epri_ieee"`, `ieee_eulv` is tested while `csiro_enwl/n01_f1`, the same feeder, and its siblings are in train or val; with `"csiro_enwl"`, the other way round. With `grouped`: they are left out of train and val |
+| `wiring` | a neutral representation | as `held_out_source`: `ieee_eulv` (three-wire) and `n01_f1` (four-wire) fall on opposite sides without `grouped` |
+| `der_bin` | a range of PV shares | an unseen network: each network has variants on both sides |
+
+### Counts per source and split
+
+`split_counts` gives the scenarios per split. The power-flow and OPF statuses are in
+`scenarios/scenario_meta.pf_status` and `opf/opf_meta` (`opf_status`, `verified`), and the source
+in `catalog/networks`; `gridfm_datakit_distr.stats.compute.summary(root)` counts them per
+network over the whole dataset. Per source and per split, join them with a split table of every scenario
+(`only_labelled=False`: each `scenario_meta` row is an attempted power flow):
+
+```python
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+from gridfm_datakit_distr.evaluation import make_splits
+from gridfm_datakit_distr.opf.support import opf_label_mask
+
+splits = make_splits(root, "held_out_source", test_source="edp", only_labelled=False)
+catalog = pq.read_table(root / "catalog" / "networks.parquet", columns=["network_id", "source"])
+meta = pq.read_table(root / "scenarios" / "scenario_meta", columns=["scenario_id", "pf_status"])
+opf = pq.read_table(root / "opf" / "opf_meta", columns=["scenario_id", "opf_status", "verified"])
+opf = opf.append_column("opf_label", opf_label_mask(opf))  # verified OPF label
+t = splits.join(catalog, "network_id").join(meta, "scenario_id").join(opf, "scenario_id")
+t = t.append_column("pf_converged", pc.equal(t["pf_status"], "converged"))
+fixed = pc.and_(t["opf_label"], pc.equal(t["opf_status"], "fixed_feasible"))
+t = t.append_column("fixed_feasible", fixed)
+columns = ["scenario_id", "pf_converged", "opf_label", "fixed_feasible"]
+counts = t.group_by(["source", "split"]).aggregate(
+    [(c, "count" if c == "scenario_id" else "sum") for c in columns]
+)
+for row in counts.sort_by([("source", "ascending"), ("split", "ascending")]).to_pylist():
+    print(row)  # scenario_id_count: attempted, pf_converged_sum, opf_label_sum, fixed_feasible_sum
+```
+
+A dataset without OPF labels has no `opf/opf_meta`: leave out the three OPF lines and columns.
 
 ## Power-flow metrics
 

@@ -707,7 +707,7 @@ def test_an_opf_dataset_reads_for_either_task(opf_root: Path, opf: FactorGraphDa
     with pytest.raises(ValueError, match="no OPF targets"):
         g.opf_device_power()
     assert np.array_equal(g.v_pf_pu, opf[0].v_pf_pu)
-    splits = make_splits(opf_root, task="opf")
+    splits = make_splits(opf_root, task="opf", allow_empty=True)  # a few labels
     test = FactorGraphDataset(opf_root, task="opf", split="test", splits=splits)
     rows = splits.filter(pc.equal(splits["split"], "test"))
     assert set(test.scenario_ids) == set(rows.column("scenario_id").to_pylist())
@@ -771,8 +771,9 @@ def test_only_verified_labels_are_read(opf_root: Path, tmp_path: Path) -> None:
     kept = sorted(set(labels) - {unverified})
     held = sorted(set(kept) - {moved})
     # splits
-    assert set(make_splits(root, task="opf").column("scenario_id").to_pylist()) == set(kept)
-    chosen = make_splits(root, task="opf", require_controls_hold=True)
+    labelled = make_splits(root, task="opf", allow_empty=True)  # a few labels
+    assert set(labelled.column("scenario_id").to_pylist()) == set(kept)
+    chosen = make_splits(root, task="opf", require_controls_hold=True, allow_empty=True)
     assert set(chosen.column("scenario_id").to_pylist()) == set(held)
     # factor graphs
     graphs = FactorGraphDataset(root, task="opf")
