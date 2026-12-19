@@ -423,7 +423,7 @@ The default 1 keeps every unit available in every scenario; a distribution takes
 service. No outage rate is assumed by default.
 
 In `scenarios/der` the rows have `der_type` `dg`, `p_avail_w` equal to `a · P^max` and
-`s_rated_va` equal to `P^max`.
+`s_rated_va` equal to `dg.inverter_kva_per_kw · P^max`, the circle's radius at availability 1.
 
 ## Source voltage
 
