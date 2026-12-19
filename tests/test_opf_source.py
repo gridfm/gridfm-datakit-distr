@@ -6,7 +6,9 @@ impedances, a non-symmetric ``Y_s``; one phase) and at the extremes of
 source's power is that current's at the terminal plus the loss on ``Z_s`` at the ideal voltages,
 the objective's gradient at the flat start is that of ``E``, and the stored ``E`` is OpenDSS's.
 A model with two Vsources, or a Vsource whose star point is not ground, is refused upstream
-(:func:`~gridfm_datakit_distr.model.source.vsource_of`)."""
+(:func:`~gridfm_datakit_distr.model.source.vsource_of`); a Vsource of two phases (OpenDSS's
+split-phase supply, legs 180° apart) or of four is refused when the network loads, before its
+voltage bases are checked."""
 
 from __future__ import annotations
 
@@ -20,8 +22,9 @@ pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.io.model_parquet import source_columns, source_from_row
 from gridfm_datakit_distr.model.source import scenario_e
+from gridfm_datakit_distr.networks import prepare
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import prepare_network
+from gridfm_datakit_distr.networks.prepare import load_network, prepare_network
 from gridfm_datakit_distr.opf.problem import OPFProblem, OPFResult, economic
 from gridfm_datakit_distr.opf.support import SOLVED
 from gridfm_datakit_distr.opf.verify import verify
@@ -188,3 +191,43 @@ def test_the_source_impedance_scale_leaves_the_opf_well_posed(tmp_path: Path, sc
     np.testing.assert_allclose(f.source.y_s, target.y_s / scale, rtol=1e-12, atol=0)
     assert np.linalg.cond(f.source.y_s) == pytest.approx(np.linalg.cond(target.y_s), rel=1e-9)
     check_source(f, three_phase=True)
+
+
+UNSUPPORTED = {
+    # 2 x 230 V at 0 and 180 degrees (OpenDSS's two-phase Vsource), loads to ground and across
+    "two_phase": """\
+Clear
+New Circuit.two basekv=0.46 pu=1.0 phases=2 bus1=src.1.2 angle=0 MVAsc3=5 MVAsc1=5
+New Line.l bus1=src.1.2 bus2=b.1.2 phases=2 r1=0.1 x1=0.05 r0=0.2 x0=0.1 c1=0 c0=0
+~ length=0.2 units=km
+New Load.h1 bus1=b.1 phases=1 kV=0.23 kW=2 kvar=0.5 model=1
+New Load.h12 bus1=b.1.2 phases=1 kV=0.46 kW=4 kvar=1 model=1
+Set VoltageBases=[0.398371686]
+CalcVoltageBases
+""",
+    # four conductors 90 degrees apart
+    "four_phase": """\
+Clear
+New Circuit.four basekv=0.4 pu=1.0 phases=4 bus1=src.1.2.3.4 angle=0 MVAsc3=5 MVAsc1=5
+New Line.l bus1=src.1.2.3.4 bus2=b.1.2.3.4 phases=4 length=0.2 units=km
+New Load.h1 bus1=b.1 phases=1 kV=0.23 kW=2 kvar=0.5 model=1
+Set VoltageBases=[0.4]
+CalcVoltageBases
+""",
+}
+
+
+@pytest.mark.parametrize(("layout", "phases"), [("two_phase", 2), ("four_phase", 4)])
+def test_a_source_of_other_than_one_or_three_phases_is_refused_at_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, phases: int
+) -> None:
+    """Refused before the voltage bases are checked (and the source zone re-based)."""
+
+    def no_base_check(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the bases were checked before the source")
+
+    monkeypatch.setattr(prepare, "check_bases", no_base_check)
+    write_circuit(tmp_path / "src", {"master.dss": UNSUPPORTED[layout]})
+    network = Network(id="t/src", source="src", master="master.dss")
+    with pytest.raises(ValueError, match=rf"has {phases} phases; only one- and three-phase"):
+        load_network(network, root=tmp_path)

@@ -120,6 +120,15 @@ def load_network(
     status = ctx.solve()
     variant = variant_id or base_variant_id(network.id)
     model, excluded = extract_circuit(ctx, network.id, variant, line_amps)
+    # the model reads a source's conductors as phases a, b, c 120° apart (and a fourth as a
+    # neutral): OpenDSS's n-phase Vsource is 360°/n apart, so refuse before the base check
+    for e in model.elements:
+        if e.enabled and e.element_class == "vsource" and e.n_conductors not in (1, 3):
+            raise ValueError(
+                f"voltage source {e.name} has {e.n_conductors} phases; only one- and three-phase "
+                "sources are supported (a two-phase Vsource is a split-phase supply: model it "
+                "with a centre-tapped transformer)"
+            )
     as_loaded = check_bases(ctx, model)
     fix = tuple(fix_bases(ctx, as_loaded)) if as_loaded.rebase else ()
     if fix:

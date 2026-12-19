@@ -113,6 +113,10 @@ networks:
   folder, so that the cut's relative paths (`Redirect`, `Compile`, `File=`, `PQCSVFile=`,
   `Buscoords`) resolve as from the master; a `master_stop_before` that is not exactly one line of
   the master is a config error.
+- **Voltage source.** One enabled `Vsource` (the circuit's), of one or three phases, grounded at
+  its second terminal. A source of two phases (OpenDSS's split-phase supply, its legs 180° apart)
+  or of four or more fails to load, naming it: model a split-phase service with a centre-tapped
+  transformer from a one- or three-phase source.
 - **Delta loads on two phases, a neutral or ground.** A load or generator with
   `phases=2 conn=delta` is an open delta: OpenDSS connects its two branches between consecutive
   conductors, A–B and B–C on `bus.1.2.3`, and the dataset stores its phases and connection

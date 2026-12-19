@@ -111,8 +111,17 @@ under 2.4.0: the generator version and the schema version differ.
   the OPF, its evaluation, the factor graph) are the phasors OpenDSS itself builds, which turns
   degrees into radians by 57.29577951, not 180/π. The phase angles differed by up to 5e-10 rad
   (3.4e-10, 2.3e-10, 1.1e-10 rad at 0°); through a stiff source admittance that moved the
-  source power of `evaluate_opf_dispatch` by about 0.02 W on a 400 V feeder. A two-phase
-  Vsource, 180° apart in OpenDSS at `BasekV / 2`, had been read 120° apart at `BasekV / √3`.
+  source power of `evaluate_opf_dispatch` by about 0.02 W on a 400 V feeder.
+- A voltage source of other than one or three phases fails to load (`inspect`, `validate`,
+  `generate`), naming it. OpenDSS builds an `n`-phase Vsource at `BasekV / (2 sin(180°/n))` per
+  conductor, `360°/n` apart: a two-phase one is a split-phase supply, its legs 180° apart. The
+  model read its conductors as phases a and b of a three-phase system (and a fourth as a
+  neutral), so its zone's voltage base was `2/√3` too high and every phase-to-phase limit took
+  `√3` times the phase-to-neutral voltage instead of 2: per-unit voltages, `stats` violation
+  counts, PV trip thresholds and OPF bounds were wrong (the OPF infeasible at default bounds). A
+  split-phase service is modelled with a centre-tapped transformer from a one- or three-phase
+  source. No catalog network is affected: every catalog source is three-phase.
+  [Networks](docs/manual/networks.md#custom-networks).
 - `opf_meta.objective` of a solved label whose source cost splits into import and export (an
   export price below the import price, or a source `c2`) is the objective function at the label,
   as documented, with the source's term the cost of `source_p_w`. It was Ipopt's objective,
