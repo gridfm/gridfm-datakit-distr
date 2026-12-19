@@ -29,7 +29,7 @@ from gridfm_datakit_distr.io.reader import (
     DatasetReader,
     VariantTables,
 )
-from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
+from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, parse_part_key, part_key
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
@@ -421,6 +421,45 @@ def test_the_scenarios_hold_their_stored_rows(dataset: Path) -> None:
                    for r in nodes if r["scenario_id"] == sc.scenario_id)  # fmt: skip
         assert (sc.v is None) == (not v)
         assert sc.v is None or sc.v.tolist() == [x for _, x in v]
+
+
+@pytest.mark.parametrize(("table", "unit"), [("loads", "load"), ("der", "generator")])
+def test_a_scenario_without_the_rows_of_its_units_is_refused(
+    dataset: Path, tmp_path: Path, table: str, unit: str
+) -> None:
+    """A lost part of ``scenarios/loads`` or ``scenarios/der`` would read as units drawing
+    nothing: the reader, the factor graph and the positive-sequence export name the first
+    scenario with draws that lacks a row of a unit its variant has, and the unit's class; the
+    other parts read as before."""
+    from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset
+
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    lost = sorted((copy / "scenarios" / table).glob("*.parquet"))[0]
+    lost.unlink()
+    reader = DatasetReader(copy)
+    i, k, _ = parse_part_key(lost)
+    store = VariantStore(copy, i, k, PosSeqSettings.from_manifest(reader.manifest.config))
+    with pytest.raises(ValueError, match=rf"has no scenarios/{table} row for \d+ {unit} unit"):
+        list(store.chunks())
+
+    def in_lost(sid: int) -> bool:
+        i, k, s = split_scenario_id(sid)
+        return f"part-{part_key(i, k, s // reader.chunk_size)}.parquet" == lost.name
+
+    labelled = [r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged"]
+    hit = [sid for sid in labelled if in_lost(sid)]
+    rest = [sid for sid in labelled if not in_lost(sid)]
+    assert hit
+    assert rest
+    match = rf"scenario {hit[0]} has no scenarios/{table} row for \d+ {unit} unit"
+    with pytest.raises(ValueError, match=match):
+        list(reader.scenarios(hit))
+    with pytest.raises(ValueError, match=match):
+        FactorGraphDataset(copy, scenario_ids=hit).load(hit)
+    for sc in reader.scenarios(rest):
+        assert closed_loop(sc).max_dv_pu <= 1e-6
+    assert len(FactorGraphDataset(copy, scenario_ids=rest).load(rest)) == len(rest)
 
 
 LABELS = ("Solve_Succeeded", "fixed_feasible")

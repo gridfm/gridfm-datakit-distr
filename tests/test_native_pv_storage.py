@@ -314,6 +314,31 @@ def test_an_earlier_dataset_reads_without_its_own_pv_and_storage(
     assert {k: s.scenarios for k, s in physics(old.root, 0.94, 1.10).items()} == {"own/a": len(ids)}
 
 
+@pytest.mark.parametrize("version", ["2.1.0", "2.3.0"])
+def test_own_generators_have_rows_from_schema_2_3(
+    dataset: Path, tmp_path: Path, version: str
+) -> None:
+    """Before schema 2.3.0 a network's own generators had no rows of ``scenarios/der``: such a
+    dataset reads without them, while the placed PV units' rows are still required; from 2.3.0 a
+    scenario without its own generator's row is refused, naming the class."""
+    out = as_written_by(dataset, tmp_path / "old", version)
+    parts = sorted((out / "scenarios" / "der").glob("*.parquet"))
+    for part in parts:
+        t = pq.read_table(part)
+        pq.write_table(t.filter(pc.not_equal(t["der_type"], "generator")), part)
+    reader = DatasetReader(out)
+    ids = reader.meta["scenario_id"].to_pylist()
+    if version == "2.3.0":
+        with pytest.raises(ValueError, match=r"has no scenarios/der row for 1 generator unit"):
+            list(reader.scenarios(ids))
+        return
+    assert all(len(sc.s_drawn) > 1 for sc in reader.scenarios(ids))
+    t = pq.read_table(parts[0])
+    pq.write_table(t.filter(pc.not_equal(t["der_type"], "pv")), parts[0])
+    with pytest.raises(ValueError, match=r"has no scenarios/der row for \d+ generator unit"):
+        list(DatasetReader(out).scenarios(ids))
+
+
 def test_a_dataset_whose_own_units_lost_their_connection_is_refused(
     dataset: Path, tmp_path: Path
 ) -> None:

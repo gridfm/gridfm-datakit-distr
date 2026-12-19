@@ -12,8 +12,10 @@ Nothing here imports the engine (a test checks it).
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import json
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -44,12 +46,30 @@ from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionP
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, scenario_e
+from gridfm_datakit_distr.model.units import (
+    BESS_PREFIX,
+    DG_PREFIX,
+    PV_PREFIX,
+    WIND_PREFIX,
+    generator_name,
+)
 from gridfm_datakit_distr.opf.support import is_opf_label
 
 VARIANTS = "variants/variants"
 VARIANT_TABLES = (VARIANTS, NODES, ELEMENTS, TERMINALS, YPRIM)
 """The tables of a variant: its row (with its voltage source) and its model (Yprims of the
 tap-independent elements)."""
+UNIT_TABLES = ("scenarios/loads", "scenarios/der")
+"""The scenario tables of the units' set-points: a row per unit of the variant in every scenario
+with draws (:func:`unit_rows`)."""
+PLACED = {
+    PV_PREFIX: "pv_kwp",
+    WIND_PREFIX: "wind_kw",
+    BESS_PREFIX: "storage_kw",
+    DG_PREFIX: "dg_kw",
+}
+"""The key of a variant's ``perturbation`` that lists the customers of each kind of generator it
+places (``variants.perturbation.placed_units``, which imports the engine)."""
 LEGACY_UNIT_CLASSES = ("load", "generator")
 """The unit classes of a dataset before schema 2.4.0: it stored no output of a network's own PV
 systems and storage units, nor their phases and connection."""
@@ -173,6 +193,50 @@ def unit_classes(schema_version: str) -> tuple[str, ...]:
     set-points in ``scenarios/loads`` and ``scenarios/der``: :data:`UNIT_CLASSES` from schema
     2.4.0, before it :data:`LEGACY_UNIT_CLASSES`."""
     return UNIT_CLASSES if _version(schema_version) >= (2, 4) else LEGACY_UNIT_CLASSES
+
+
+UnitRows = dict[str, dict[int, tuple[str, str]]]
+"""Per table of :data:`UNIT_TABLES`, the class and name of each unit with a row there."""
+
+
+def unit_rows(root: Path, key: str, schema_version: str) -> UnitRows:
+    """The units of the variant of part ``key`` (:func:`part_key`) with a row in each of its
+    scenarios whose draws were made: its enabled loads in ``scenarios/loads``, its other enabled
+    units (:func:`unit_classes`) in ``scenarios/der``, before schema 2.3.0 only the generators
+    it placed (its ``perturbation``), the network's own having none. Read from the variant's
+    rows of ``variants/elements`` alone, not its model."""
+    columns = ["element_idx", "name", "element_class", "enabled"]
+    elements = pq.read_table(root / ELEMENTS / f"part-{key}.parquet", columns=columns).to_pydict()
+    classes, placed = unit_classes(schema_version), None
+    if _version(schema_version) < (2, 3):
+        row = pq.read_table(root / VARIANTS / f"part-{key}.parquet", columns=["perturbation"])
+        drawn = json.loads(row.column(0)[0].as_py() or "{}")
+        placed = {generator_name(prefix, load).lower() for prefix, k in PLACED.items()
+                  for load in drawn.get(k) or {}}  # fmt: skip
+    out: UnitRows = {table: {} for table in UNIT_TABLES}
+    for idx, name, cls, enabled in zip(*(elements[c] for c in columns), strict=True):
+        if enabled and cls in classes:
+            if cls == "load":
+                out[UNIT_TABLES[0]][idx] = (cls, name)
+            elif placed is None or name.lower() in placed:
+                out[UNIT_TABLES[1]][idx] = (cls, name)
+    return out
+
+
+def check_unit_rows(
+    root: Path, table: str, scenario_id: int, expected: UnitRows, found: Iterable[int]
+) -> None:
+    """``ValueError`` naming scenario ``scenario_id`` and the class of its units of ``table``
+    (``expected``, :func:`unit_rows`) without a row in ``found`` (its rows' ``element_idx``
+    there): a part lost, or rows of it, would read as units that draw nothing."""
+    units = expected[table]
+    missing = sorted(set(units).difference(found))
+    if missing:
+        classes = "/".join(sorted({units[i][0] for i in missing}))
+        raise ValueError(
+            f"{root}: scenario {scenario_id} has no {table} row for {len(missing)} {classes} "
+            f"unit(s) of its variant, e.g. {units[missing[0]][1]}: the dataset is incomplete"
+        )
 
 
 def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
@@ -368,6 +432,11 @@ class DatasetReader:
         self._models: BoundedCache[tuple[str, str], ElectricalModel] = BoundedCache(
             MAX_CACHED_STATES
         )
+        self._unit_rows: BoundedCache[str, UnitRows] = BoundedCache(MAX_CACHED_STATES)
+        """:func:`unit_rows` by part key: cheap to keep, so that a check costs no rebuilt model."""
+        drawn = self.meta.filter(pc.is_valid(self.meta["source_v_pu"]))["scenario_id"]
+        self._drawn = np.sort(np.asarray(drawn.to_numpy(), dtype=np.int64))
+        """The scenarios whose draws were made (``source_v_pu`` not null), sorted."""
 
     def variant(self, variant_id: str) -> VariantData:
         return self._variants.get_or_set(variant_id, lambda: self._variant(variant_id))
@@ -433,25 +502,47 @@ class DatasetReader:
     def rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
         them (``part_key`` of each id's network, variant and chunk). A nullable column of this
-        schema that a dataset of an earlier one lacks is read as nulls."""
+        schema that a dataset of an earlier one lacks is read as nulls. For a table of
+        :data:`UNIT_TABLES`, ``ValueError`` if a scenario of ``ids`` whose draws were made lacks
+        the row of a unit (:func:`check_unit_rows`)."""
         by_key: dict[str, list[int]] = {}
         for sid in ids:
             i, k, s = split_scenario_id(int(sid))
             by_key.setdefault(part_key(i, k, s // self.chunk_size), []).append(int(sid))
         pieces = []
         full = schema.SCENARIO_TABLES[table]
+        wanted = columns if columns is not None else full.names
+        read = wanted
+        if table in UNIT_TABLES:  # with the columns of the check
+            read = list(dict.fromkeys(["scenario_id", "element_idx", *wanted]))
         for key, mine in by_key.items():
             path = self.root / table / f"part-{key}.parquet"
             if path.exists():  # a chunk without rows of this table writes none
                 stored = pq.read_schema(path).names
-                wanted = columns if columns is not None else full.names
                 piece = pq.read_table(path, filters=[("scenario_id", "in", mine)],
-                                      columns=[c for c in wanted if c in stored])  # fmt: skip
-                pieces.append(_with_nulls(piece, full, wanted))
-        if pieces:
-            return pa.concat_tables(pieces)
-        empty = full.empty_table()
-        return empty if columns is None else empty.select(columns)
+                                      columns=[c for c in read if c in stored])  # fmt: skip
+                pieces.append(_with_nulls(piece, full, read))
+        found = pa.concat_tables(pieces) if pieces else full.empty_table().select(read)
+        if table in UNIT_TABLES:
+            self._check_unit_rows(table, ids, found)
+        return found.select(wanted)
+
+    def _check_unit_rows(self, table: str, ids: Sequence[int], rows: pa.Table) -> None:
+        """:func:`check_unit_rows` of each scenario of ``ids`` whose draws were made
+        (``source_v_pu`` not null: every labelled one), on its ``rows`` of ``table``."""
+        found = rows_by_key(rows.select(["scenario_id", "element_idx"]), "scenario_id")
+        sids = np.array([int(i) for i in ids], dtype=np.int64)
+        at = np.searchsorted(self._drawn, sids)  # a binary search, not a pass over the meta
+        version = self.manifest.schema_version
+        for sid, n in zip(sids.tolist(), at.tolist(), strict=True):
+            if n == self._drawn.size or self._drawn[n] != sid:
+                continue
+            i, k, _ = split_scenario_id(sid)
+            key = part_key(i, k)
+            expected = self._unit_rows.get_or_set(key, partial(unit_rows, self.root, key, version))
+            have = found.get(sid)
+            idx = [] if have is None else [int(e) for e in have["element_idx"].to_numpy()]
+            check_unit_rows(self.root, table, sid, expected, idx)
 
     def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
         """The OPF tables of scenarios ``ids`` (a dataset with ``opf``):

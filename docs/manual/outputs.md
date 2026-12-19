@@ -298,7 +298,7 @@ as the generator does (`ElectricalModel.ybus`).
 
 The generator version, the engine versions (OpenDSS; CasADi, with its bundled Ipopt, with OPF
 labels), the schema version and the config hash are the dataset's: `manifest.json`
-(`DatasetReader.manifest`), not columns. Rows exist for every attempted scenario; only scenarios with `pf_status = converged` have result rows. `loads` and `der` rows (setpoints) exist for every scenario whose draws were made.
+(`DatasetReader.manifest`), not columns. Rows exist for every attempted scenario; only scenarios with `pf_status = converged` have result rows. `loads` and `der` rows (setpoints) exist for every scenario whose draws were made: a row for each enabled load of its variant in `loads`, for each of its other units in `der` (before schema 2.3.0 only those the variant placed, [`scenarios/der`](#scenariosder)). The reader, and so the factor graph and `export-posseq`, refuses a scenario whose draws were made (`source_v_pu` not null) without one of these rows, naming the scenario and the unit's class: a lost part would otherwise read as units that draw nothing.
 
 ### `scenarios/node_results`
 

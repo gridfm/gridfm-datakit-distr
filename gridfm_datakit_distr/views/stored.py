@@ -30,13 +30,17 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, Settings, VoltageLimits
+from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.model_parquet import NODES
 from gridfm_datakit_distr.io.reader import (
+    UNIT_TABLES,
     StatePlanCache,
     VariantTables,
+    check_unit_rows,
     node_voltages,
     read_table,
     rows_by_key,
+    unit_rows,
 )
 from gridfm_datakit_distr.io.writer import parse_part_key, part_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -222,12 +226,20 @@ class VariantStore:
         if not np.array_equal(np.sort(sids), np.sort(stored)):
             raise ValueError(f"{where}: not the converged scenarios of the chunk")
         row_of = {int(s): r for r, s in enumerate(stored.tolist())}
-        loads = _by_scenario(self.root / "scenarios/loads" / name, ["p_w", "q_var"])
-        der = _by_scenario(self.root / "scenarios/der" / name, ["p_w", "q_var", "p_avail_w"])
+        loads = _by_scenario(self.root / "scenarios/loads" / name, ["p_w", "q_var", "element_idx"])
+        der = _by_scenario(
+            self.root / "scenarios/der" / name, ["p_w", "q_var", "p_avail_w", "element_idx"]
+        )
+        version = Manifest.load(self.root).schema_version
+        expected = unit_rows(self.root, part_key(self.i, self.k), version)
         for sid, state in sorted(zip(sids.tolist(), states, strict=True)):
+            for table, rows in zip(UNIT_TABLES, (loads, der), strict=True):
+                have = rows.get(int(sid))
+                found = [] if have is None else have[-1].astype(np.int64).tolist()
+                check_unit_rows(self.root, table, int(sid), expected, found)
             v = v_all[row_of[int(sid)]]
             _, plan = self.at_state(state)
-            p, q = loads.get(int(sid), (np.zeros(0), np.zeros(0)))
+            p, q, _ = loads.get(int(sid), (np.zeros(0),) * 3)
             d = der.get(int(sid))
             yield StoredScenario(
                 scenario_id=int(sid),
