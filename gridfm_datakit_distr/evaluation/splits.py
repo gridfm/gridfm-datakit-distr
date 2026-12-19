@@ -33,7 +33,8 @@ CSIRO network, and ``ieee_eulv``, which is ENWL's ``n01_f1``); any other network
 included, is alone in a group named by its id, and keeps its split. ``held_out_feeders`` and the
 train/val cut by ``network`` hash ``(group,)`` instead of ``(network_id,)``. In
 ``held_out_source`` and ``wiring`` the networks outside the test set that share a group with a
-network of it are left out of the table, and a ``UserWarning`` names them.
+network of it are left out of the table, and a ``UserWarning`` names them: adding a network of
+the test set leaves out the networks of its group, which had a split before.
 
 A split whose train or test part comes out empty is refused (``ValueError``) unless
 ``allow_empty``: the split of one part of a dataset, such as the dataset of one network before a

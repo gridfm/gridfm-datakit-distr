@@ -19,7 +19,8 @@ keeps together, salted with the regime's name: SHA-256 of the compact JSON array
 first 53 bits of the digest divided by 2^53, a number in [0, 1) that the fractions cut. The
 split therefore does not depend on row order, on the number of networks or scenarios, or on a
 random generator. Adding networks, variants or scenarios to a dataset, or merging two datasets
-generated with the same configuration, leaves the split of every existing scenario unchanged.
+generated with the same configuration, leaves the split of every existing scenario unchanged;
+with `grouped`, only in `held_out_feeders` ([Network groups](#network-groups)).
 
 | Regime | Test set | Kept together |
 |---|---|---|
@@ -34,14 +35,14 @@ In the last three regimes, `val_fraction` (default 0.15 / 0.85, the default frac
 splits the scenarios outside the test set into train and val. Networks with a `mixed` neutral
 representation are never the test set of `wiring`.
 
-A split whose train or test part comes out empty is refused (`ValueError` naming the regime and
-the counts; the command exits with 2). A held-out regime needs networks or variants on both sides
-of its cut: IEEE 13 alone has no network to hold out under `held_out_feeders`, and
-`held_out_variants` hashes both variants of a 2-variant IEEE 13 dataset into train (the
-`ieee13_small` example therefore has 8). `allow_empty=True` returns such a split: that of a part
-of a dataset, such as one network's dataset before a merge (each scenario has the split it gets in
-the merged dataset), or `fractions=(0, 0, 1)`, every scenario in test, to score a model trained
-elsewhere. An empty val is allowed: check `split_counts`.
+A split whose train or test part comes out empty is refused (`ValueError` naming the regime and the
+counts; the command exits with 2). A held-out regime needs networks or variants on both sides of its
+cut: IEEE 13 alone has no network to hold out under `held_out_feeders`, and `held_out_variants`
+hashes both variants of a 2-variant IEEE 13 dataset into train (the `ieee13_small` example therefore
+has 8). `allow_empty=True` returns such a split: that of a part of a dataset, such as one network's
+dataset before a merge (each scenario has the split it gets in the merged dataset, unless a grouped
+`held_out_source` or `wiring` leaves it out there), or `fractions=(0, 0, 1)`, every scenario in
+test, to score a model trained elsewhere. An empty val is allowed: check `split_counts`.
 
 `grouped=True` keeps related networks together ([Network groups](#network-groups)), and
 [What a regime measures](#what-a-regime-measures) says in what a test scenario is unseen.
@@ -93,24 +94,24 @@ dataset, and selects that input's scenarios alone.
 
 `merge` writes the merged dataset only: the split tables and the predictions saved for its inputs
 keep the old `scenario_id`. Make the splits again on the merged dataset (with the same regime and
-options, each scenario gets the split it had), and the predictions too: they have no key to check,
-only `scenario_id`.
+options, each scenario gets the split it had, unless a grouped `held_out_source` or `wiring` now
+leaves it out), and the predictions too: they have no key to check, only `scenario_id`.
 
 The command line makes the same tables: `gridfm_datakit_distr splits DATASET --regime REGIME`
 prints the counts, and `--out FILE` also writes the table ([Command-line reference](cli.md#splits)).
 
 ### Network groups
 
-Some catalog networks are not independent. The feeders of one CSIRO network
-(`csiro_enwl/n01_f1`, `n01_f2`, ...) are parts of one ENWL network, and the IEEE European LV
-test feeder `ieee_eulv` is ENWL's feeder `csiro_enwl/n01_f1`, Kron-reduced: 905 of its 905 lines
-are lines of `n01_f1` by directed bus pair and length. The catalog declares them as groups (`group` in
-`catalog.yaml`): each CSIRO network with all its feeders, `ieee_eulv` in the group of
-`csiro_enwl/n01`. Any other network, a custom one included, is alone in its group, named by its
-id. A comparison of every pair of catalog networks (by directed bus pair and length; by length,
-resistance and reactance of each line, names ignored; by the lengths of each line and of its
-neighbours) found no other pair sharing more than half of either's lines. Copies outside the
-catalog, such as a custom network built from a catalog one, are not detected.
+Some catalog networks are not independent. The feeders of one CSIRO network (`csiro_enwl/n01_f1`,
+`n01_f2`, ...) are parts of one ENWL network, and the IEEE European LV test feeder `ieee_eulv` is
+ENWL's feeder `csiro_enwl/n01_f1` (buses and line lengths: 905 of its 905 lines are lines of
+`n01_f1` by directed bus pair and length) with the IEEE test feeder's own line codes. The catalog
+declares them as groups (`group` in `catalog.yaml`): each CSIRO network with all its feeders,
+`ieee_eulv` in the group of `csiro_enwl/n01`. Any other network, a custom one included, is alone in
+its group, named by its id. A comparison of every pair of catalog networks (by directed bus pair and
+length; by length, resistance and reactance of each line, names ignored; by the lengths of each line
+and of its neighbours) found no other pair sharing more than half of either's lines. Copies outside
+the catalog, such as a custom network built from a catalog one, are not detected.
 
 `grouped=True` (`--grouped`) keeps groups together instead of networks in `held_out_feeders`,
 `held_out_source` and `wiring`; other regimes refuse it:
@@ -120,11 +121,12 @@ catalog, such as a custom network built from a catalog one, are not detected.
 - `held_out_source` and `wiring` keep their test set. A network outside it that shares a group
   with a network in it is left out of the table, and `make_splits` issues a `UserWarning` that
   names it and counts its scenarios (the command prints it as a `note:` line). The train/val cut
-  by `network` hashes the group.
+  by `network` hashes the group. A network added to the test set, by a new network or a merge,
+  therefore leaves out the networks of its group that had a split before.
 
-A network to which the catalog gives no group gets the split it has without `grouped`. The
-groups are those of the installed package's catalog, not a column of the dataset, so a dataset made by an earlier
-version splits the same way.
+A network to which the catalog gives no group gets the split it has without `grouped`. The groups
+are those of the installed package's catalog, not a column of the dataset, so a dataset made by an
+earlier version splits the same way.
 
 ### What a regime measures
 
