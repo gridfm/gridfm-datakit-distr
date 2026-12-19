@@ -131,6 +131,11 @@ def grouped_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return write_dataset(tmp_path_factory.mktemp("grouped"), GROUPED)
 
 
+@pytest.fixture(scope="module")
+def every_network(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return write_dataset(tmp_path_factory.mktemp("every"), {**NETWORKS, **GROUPED})
+
+
 def rows(table: pa.Table) -> list[dict[str, Any]]:
     return table.to_pylist()
 
@@ -306,23 +311,24 @@ def test_opf_splits_need_the_opf_tables(tmp_path: Path) -> None:
 
 
 PINNED = [  # SHA-256 (first 16 hex) of the JSON rows (key, split), only_labelled=False
-    ("in_distribution", {}, "23fdf6ff77d097e4"),
-    ("held_out_variants", {}, "81721817588692da"),
-    ("held_out_feeders", {}, "6cefee15b9fe4a32"),
-    ("held_out_source", {"test_source": "edp"}, "e5820e4e1882dc59"),
-    ("wiring", {"test_wiring": "kron"}, "f384568aad6ef44d"),
-    ("der_bin", {}, "0c1908fcde04b5cb"),
-    ("held_out_source", {"test_source": "csiro_enwl", "val_by": "variant"}, "ab52c0467b0e2398"),
-    ("wiring", {"test_wiring": "explicit"}, "02b4df5311ba7f85"),
+    ("in_distribution", {}, "6bc8f3d6966f99d2"),
+    ("held_out_variants", {}, "8418a7284b4418a7"),
+    ("held_out_feeders", {}, "b5c6ea7452900936"),
+    ("held_out_source", {"test_source": "edp"}, "b5d7bedaefae2f4e"),
+    ("wiring", {"test_wiring": "kron"}, "ccae0cfa2cc96571"),
+    ("der_bin", {}, "6e92e0957502b630"),
+    ("held_out_source", {"test_source": "csiro_enwl", "val_by": "variant"}, "04c22c21e35819ea"),
+    ("wiring", {"test_wiring": "explicit"}, "07283a95bf7007ab"),
+    ("held_out_source", {"test_source": "epri_ieee"}, "2285b6d3d7f0b23e"),
 ]
 
 
 @pytest.mark.parametrize(("regime", "kwargs", "digest"), PINNED)
 def test_every_regime_keeps_its_assignments(
-    dataset: Path, regime: str, kwargs: dict[str, Any], digest: str
+    every_network: Path, regime: str, kwargs: dict[str, Any], digest: str
 ) -> None:
-    """The splits of the fixture as they were before the grouped splits."""
-    table = make_splits(dataset, regime, only_labelled=False, **kwargs)
+    """The splits as they were before the grouped splits, on networks the catalog groups too."""
+    table = make_splits(every_network, regime, only_labelled=False, **kwargs)
     rows = table.select(["network_id", "variant_idx", "s", "split"]).to_pylist()
     assert hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16] == digest
 
@@ -413,7 +419,7 @@ def test_grouping_moves_only_the_networks_that_share_a_group(
     ],
 )
 def test_an_empty_train_or_test_split_is_refused(
-    tmp_path: Path, regime: str, kwargs: dict[str, Any], options: list[str]
+    tmp_path: Path, every_network: Path, regime: str, kwargs: dict[str, Any], options: list[str]
 ) -> None:
     """One network, held out as a whole, leaves train or test empty: refused, by the command too,
     unless ``allow_empty``, which returns the splits a larger dataset gives it."""
@@ -426,8 +432,7 @@ def test_an_empty_train_or_test_split_is_refused(
     assert result.exit_code == 2
     assert f"{regime}: empty" in result.output
     alone = assignment(make_splits(root, regime, allow_empty=True, **kwargs))
-    big = write_dataset(tmp_path / "big", {**NETWORKS, **GROUPED})
-    bigger = assignment(make_splits(big, regime, allow_empty=True, **kwargs))
+    bigger = assignment(make_splits(every_network, regime, allow_empty=True, **kwargs))
     assert {k: v for k, v in bigger.items() if k[0] == "ieee13"} == alone
 
 
@@ -613,6 +618,40 @@ def test_the_command_names_the_networks_left_out(grouped_dataset: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "share a group with the test set" in result.output
     assert "'ieee_eulv'" in result.output
+
+
+def test_the_command_names_the_networks_left_out_when_that_empties_train(tmp_path: Path) -> None:
+    root = write_dataset(
+        tmp_path,
+        {
+            "csiro_enwl/n01_f1": ("csiro_enwl", "explicit"),
+            "ieee_eulv": ("epri_ieee", "kron"),
+            "ieee13": ("epri_ieee", "kron"),
+        },
+    )
+    result = cli(root, "--regime", "held_out_source", "--test-source", "epri_ieee", "--grouped")
+    assert result.exit_code == 2
+    named = r"note: .*share a group with the test set: \['csiro_enwl/n01_f1'\]"
+    assert re.search(named, result.output)
+    assert re.search(r"empty train split \(.*; \d+ more left out", result.output)
+
+
+def test_a_catalog_id_of_another_source_is_alone_in_its_group(tmp_path: Path) -> None:
+    """The catalog's groups are its networks': a network with a catalog id and another source (a
+    custom network of a dataset made before a catalog network took its id) is alone."""
+    root = write_dataset(
+        tmp_path,
+        {
+            "csiro_enwl/n01_f1": ("csiro_enwl", "explicit"),
+            "ieee_eulv": ("local", "kron"),
+            "ieee13": ("epri_ieee", "kron"),
+        },
+    )
+    ungrouped = make_splits(root, "held_out_source", test_source="csiro_enwl")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # nothing left out
+        grouped = make_splits(root, "held_out_source", test_source="csiro_enwl", grouped=True)
+    assert assignment(grouped) == assignment(ungrouped)
 
 
 def test_the_command_needs_a_dataset_and_its_labels(tmp_path: Path) -> None:

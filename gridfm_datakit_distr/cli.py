@@ -592,15 +592,17 @@ def splits(
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            table = make_splits(dataset, **options)
+            try:
+                table = make_splits(dataset, **options)
+            finally:  # the networks left out of a grouped split, also when that empties a part
+                for w in caught:
+                    typer.echo(f"note: {w.message}", err=True)
     except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     except FileNotFoundError as exc:  # opf/opf_meta: a dataset without OPF labels
         typer.echo(f"error: no table {exc}", err=True)
         raise typer.Exit(2) from exc
-    for w in caught:  # the networks left out of a grouped split
-        typer.echo(f"note: {w.message}", err=True)
     counts = ", ".join(f"{name} {n}" for name, n in split_counts(table).items())
     typer.echo(f"{regime} ({task}): {counts} of {table.num_rows} scenarios")
     if out is not None:

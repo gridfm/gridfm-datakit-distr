@@ -240,11 +240,20 @@ def make_splits(
     counts = split_counts(table)
     empty = [name for name in ("train", "test") if not counts[name]]
     if empty and not allow_empty:
+        more = (
+            f"; {left_out.total()} more left out, sharing a group with the test set"
+            if left_out
+            else ""
+        )
+        cause = (
+            "too few networks, variants or scenarios on each side of the cut"
+            if table.num_rows
+            else "no scenario to split"
+        )
         raise ValueError(
             f"{regime}: empty {' and '.join(empty)} split ("
             + ", ".join(f"{name} {n}" for name, n in counts.items())
-            + f" of {table.num_rows} scenarios): too few networks, variants or scenarios on "
-            "each side of the cut (allow_empty=True returns it)"
+            + f" of {table.num_rows} scenarios{more}): {cause} (allow_empty=True returns it)"
         )
     return table.sort_by([("network_id", "ascending"), ("variant_idx", "ascending"),
                           ("s", "ascending")])  # fmt: skip
