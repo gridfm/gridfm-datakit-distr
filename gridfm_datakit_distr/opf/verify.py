@@ -35,16 +35,19 @@ from numpy.typing import ArrayLike, NDArray
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.engine.setpoints import SetpointReport, setpoint_report
 from gridfm_datakit_distr.model.electrical import ElectricalModel
-from gridfm_datakit_distr.opf.support import (
-    TOLERANCE_PU,
-    OPFBounds,
-    line_loading,
-    rated_lines,
-    rated_transformers,
-    relative_excess,
-    transformer_loading,
-    voltage_excess,
+from gridfm_datakit_distr.model.pairs import pair_nominal_v
+from gridfm_datakit_distr.opf.constraints import (
+    bess_box_excess,
+    bounded_lines,
+    bounded_transformers,
+    capability_circle_excess,
+    dg_box_excess,
+    inverter_box_excess,
+    line_loadings,
+    transformer_loadings,
+    voltage_excess_pu,
 )
+from gridfm_datakit_distr.opf.support import TOLERANCE_PU, OPFBounds
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
     apply_state,
@@ -142,60 +145,61 @@ def verify(
         hold = controls_hold(ctx, model.variant_id) if has_controls(ctx) else None
     base_v = model.base_v()
     dv = voltage_gap(v, result.v, base_v, bounds.conventional)
-    excess_max = voltage_excess(model, v, bounds.pairs, bounds.vpn_lo_v, bounds.vpn_hi_v)
-    bounded = set(bounds.transformer_names)
+    nominal = bounds.vpn_nominal_v
+    if bounds.built_from is not model or nominal.size != bounds.pairs.shape[0]:
+        # bounds built by hand or from another model: derive the nominal voltages from this one
+        nominal = pair_nominal_v(model, bounds.pairs)
+    excess_max = voltage_excess_pu(v, bounds.pairs, bounds.vpn_lo_v, bounds.vpn_hi_v, nominal)
     mode = bounds.trafo_thermal_mode
-    loading = {
-        e.name: transformer_loading(e, v, mode)
-        for e in rated_transformers(model)
-        if e.name in bounded
-    }
+    loading = transformer_loadings(bounded_transformers(bounds, model), v, mode)
     over = {name: x for name, x in loading.items() if not x <= 1.0 + TOLERANCE_PU}
-    bounded_lines = set(bounds.line_names)
-    line_load = {e.name: line_loading(e, v) for e in rated_lines(model) if e.name in bounded_lines}
+    line_load = line_loadings(bounded_lines(bounds, model), v)
     over_line = {name: x for name, x in line_load.items() if not x <= 1.0 + TOLERANCE_PU}
     # rated 0 VA: zero output to the NLP's accuracy (its base)
     zero_tol = TOLERANCE_PU * bounds.s_base_va
-    rated = np.r_[result.pv_s_rated_va, result.wind_s_rated_va, result.dg_s_rated_va]
-    s_out = np.hypot(np.r_[p_inv, result.dg_p_w], np.r_[q_inv, result.dg_q_var])
-    over_rating = relative_excess(s_out - rated, rated, zero_tol)
+    over_rating = capability_circle_excess(
+        np.r_[p_inv, result.dg_p_w],
+        np.r_[q_inv, result.dg_q_var],
+        np.r_[result.pv_s_rated_va, result.wind_s_rated_va, result.dg_s_rated_va],
+        zero_tol,
+    )
     beyond = {
         name: 1.0 + float(x)
         for name, x in zip(bounds.circle_names, over_rating, strict=True)
         if not x <= TOLERANCE_PU
     }
-    # Active and reactive box bounds, as evaluation/opf.py:control_bound_excess() scores them:
-    # PV/wind 0 <= p <= p_avail and |q| <= q_max per unit of the inverter rating; DG
-    # 0 <= p <= p_max and |q| <= q_max per unit of p_max; storage |p - p_set| and |q| <= q_max
-    # per unit of its inverter rating.
-    p_avail = np.r_[pv_p_avail, wind_p_avail]
-    q_max_inv = np.r_[pv_q_max, wind_q_max]
-    box_inv = np.max([-p_inv, p_inv - p_avail, np.abs(q_inv) - q_max_inv], axis=0, initial=0.0)
-    over_box_inv = relative_excess(
-        box_inv, np.r_[result.pv_s_rated_va, result.wind_s_rated_va], zero_tol
+    # Active and reactive box bounds, as the evaluation scores them (opf/constraints.py): PV/wind
+    # 0 <= p <= p_avail and |q| <= q_max per unit of the inverter rating; DG 0 <= p <= p_max and
+    # |q| <= q_max per unit of p_max; storage |p - p_set| and |q| <= q_max per unit of its rating.
+    over_box_inv = inverter_box_excess(
+        p_inv,
+        q_inv,
+        np.r_[pv_p_avail, wind_p_avail],
+        np.r_[pv_q_max, wind_q_max],
+        np.r_[result.pv_s_rated_va, result.wind_s_rated_va],
+        zero_tol,
     )
     beyond_box_inv = {
         name: float(x)
         for name, x in zip(bounds.inverter_names, over_box_inv, strict=True)
         if not x <= TOLERANCE_PU
     }
-    box_dg = np.max(
-        [-result.dg_p_w, result.dg_p_w - dg_p_max,
-         np.abs(result.dg_q_var) - result.dg_q_max_var],
-        axis=0, initial=0.0,
-    )  # fmt: skip
-    over_box_dg = relative_excess(box_dg, dg_p_max, zero_tol)
+    over_box_dg = dg_box_excess(
+        result.dg_p_w, result.dg_q_var, dg_p_max, result.dg_q_max_var, zero_tol
+    )
     beyond_box_dg = {
         name: float(x)
         for name, x in zip(bounds.dg_names, over_box_dg, strict=True)
         if not x <= TOLERANCE_PU
     }
-    box_bess = np.max(
-        [np.abs(result.bess_p_w - bess_p_set),
-         np.abs(result.bess_q_var) - result.bess_q_max_var],
-        axis=0, initial=0.0,
-    )  # fmt: skip
-    over_box_bess = relative_excess(box_bess, bess_s_rated, zero_tol)
+    over_box_bess = bess_box_excess(
+        result.bess_p_w,
+        result.bess_q_var,
+        bess_p_set,
+        result.bess_q_max_var,
+        bess_s_rated,
+        zero_tol,
+    )
     beyond_box_bess = {
         name: float(x)
         for name, x in zip(bounds.bess_names, over_box_bess, strict=True)

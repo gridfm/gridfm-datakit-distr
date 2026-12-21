@@ -16,7 +16,10 @@ their power splits equally over their branches, when the compiled circuit is giv
 voltages (:func:`vpn_bounds`, :func:`voltage_excess`, :func:`transformer_loading`,
 :func:`line_loading`) and on a unit's output (:func:`relative_excess`), which the capacity of the
 dispatchable generators, the verification of a dispatch and its evaluation use without the OPF,
-and the terms of the objective the labels, the evaluation and the factor graph share
+the constraint data of a network state (:func:`model_constraints`, with the pre-built
+:class:`TransformerThermal` and :class:`LineThermal` records) that the verification, the
+labelling and the evaluation share through :mod:`~gridfm_datakit_distr.opf.constraints`, and the
+terms of the objective the labels, the evaluation and the factor graph share
 (:func:`tiebreak`, :func:`source_cost`, :func:`zip_deviation_w`, :class:`ObjectiveSettings`).
 The statuses of an OPF row and the test of a label (:data:`LABEL_STATUSES`, :func:`is_opf_label`,
 :func:`opf_label_mask`) are re-exported from :mod:`gridfm_datakit_distr.io.opf_status`, where they
@@ -28,9 +31,11 @@ from __future__ import annotations
 
 import functools
 import itertools
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Literal, get_args
+import threading
+import weakref
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal, TypeVar, get_args
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -53,8 +58,10 @@ from gridfm_datakit_distr.io.opf_status import (
 from gridfm_datakit_distr.io.opf_status import (
     opf_label_mask as opf_label_mask,
 )
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.classes import LINE_CLASSES, MODEL_PD_CLASSES, UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ground import conventional_zones, floating_zones, is_fed
 from gridfm_datakit_distr.model.pairs import (
     pair_nominal_v,
@@ -167,6 +174,18 @@ def nev_nodes(model: ElectricalModel) -> NDArray[np.int64]:
     return np.array(nodes, dtype=np.int64)
 
 
+def voltage_excess_at(
+    vpn: FloatArray, lo_v: FloatArray, hi_v: FloatArray, nominal_v: FloatArray
+) -> float:
+    """Largest excess of the voltage magnitudes ``vpn`` (V) over their bounds ``[lo_v, hi_v]``
+    (V), per unit of each pair's nominal voltage ``nominal_v`` (V); 0 within the bounds. The core
+    of :func:`voltage_excess` and of
+    :func:`~gridfm_datakit_distr.opf.constraints.voltage_excess_pu`, which takes the nominal
+    voltages pre-built."""
+    over = np.maximum(vpn - hi_v, lo_v - vpn) / nominal_v
+    return max(float(np.max(over, initial=0.0)), 0.0)
+
+
 def voltage_excess(
     model: ElectricalModel,
     v: NDArray[np.complex128],
@@ -177,9 +196,9 @@ def voltage_excess(
     """Largest excess of ``|V_p - V_n|`` of the ``pairs`` (:func:`vpn_bounds`) over their bounds
     ``[lo_v, hi_v]`` (V) at node voltages ``v`` (V), per unit of each pair's nominal voltage
     (:func:`pair_nominal_v`); 0 within the bounds."""
-    vpn = np.abs(pair_voltages(v, pairs))
-    over = np.maximum(vpn - hi_v, lo_v - vpn) / pair_nominal_v(model, pairs)
-    return max(float(np.max(over, initial=0.0)), 0.0)
+    return voltage_excess_at(
+        np.abs(pair_voltages(v, pairs)), lo_v, hi_v, pair_nominal_v(model, pairs)
+    )
 
 
 def relative_excess(excess: ArrayLike, scale: ArrayLike, zero_tol: float = 0.0) -> FloatArray:
@@ -248,9 +267,40 @@ def _per(x: FloatArray, rating: FloatArray) -> FloatArray:
     return np.divide(x, r, out=np.zeros(x.shape), where=r > 0)
 
 
+T = TypeVar("T")
+
+_MAX_CACHED_ELEMENTS = 4096
+"""Elements whose derived data (thermal rows, thermal records) the caches below keep."""
+
+_CACHE_LOCK = threading.Lock()
+"""Guards every cache of this module (the checks run in worker threads as well as processes)."""
+
+
+def _per_element(
+    cache: BoundedCache[int, tuple[Element, T]], element: Element, make: Callable[[Element], T]
+) -> T:
+    """``make(element)``, computed once per element object and kept in a bounded cache keyed by
+    its ``id``: the element itself is held in the value, so an address is never reused while its
+    entry lives."""
+    with _CACHE_LOCK:
+        hit = cache.get(id(element))
+    if hit is not None and hit[0] is element:
+        return hit[1]
+    value = make(element)
+    with _CACHE_LOCK:
+        cache.set(id(element), (element, value))
+    return value
+
+
+_THERMAL_ROWS: BoundedCache[int, tuple[Element, ThermalRows]] = BoundedCache(_MAX_CACHED_ELEMENTS)
+"""The :class:`ThermalRows` of the rated transformers met most recently, by element ``id``."""
+
+
 def thermal_rows(element: Element) -> ThermalRows:
     """The :class:`ThermalRows` of a rated transformer: the current of every coil, exact in
-    OpenDSS's model, and of every bushing of a three-phase delta winding.
+    OpenDSS's model, and of every bushing of a three-phase delta winding. Fitted once per element
+    object and cached (bounded); the arrays are read-only, so no caller can mutate the cached
+    rows.
 
     OpenDSS models a transformer of ``n`` phases as ``n`` identical single-phase units, one per
     phase (core limb), each of the ``W`` windings' coils on it, coupled by a ``W x W`` admittance
@@ -267,6 +317,11 @@ def thermal_rows(element: Element) -> ThermalRows:
     The shunts at the terminals are not in the coils (they are in a bushing's current). Ratings:
     ``winding_rating_va`` and ``winding_rating_a`` of each winding (without them,
     ``rating_va`` for every winding and no rated current; a rating of 0, no limit)."""
+    return _per_element(_THERMAL_ROWS, element, _fit_thermal_rows)
+
+
+def _fit_thermal_rows(element: Element) -> ThermalRows:
+    """The fit behind :func:`thermal_rows`, which caches the result per element object."""
     assert element.yprim is not None
     assert element.rating_va
     c, w, y = element.n_conductors, element.n_terminals, element.yprim
@@ -290,13 +345,16 @@ def thermal_rows(element: Element) -> ThermalRows:
         rated_a.append(np.full(3, np.sqrt(3) * float(amps[t])))
         share.append(np.zeros(3))  # power mode bounds the coils alone
         coil.append(np.zeros(3, dtype=bool))
-    return ThermalRows(
+    rows = ThermalRows(
         current=np.vstack(rows_i).astype(np.complex128),
         voltage=np.vstack(voltage),
         rating_a=np.concatenate(rated_a),
         share_va=np.concatenate(share),
         is_coil=np.concatenate(coil),
     )
+    for arr in (rows.current, rows.voltage, rows.rating_a, rows.share_va, rows.is_coil):
+        arr.setflags(write=False)  # cached by :func:`thermal_rows`: no caller may mutate them
+    return rows
 
 
 @functools.lru_cache(maxsize=4096)
@@ -305,7 +363,8 @@ def _coil_model(
 ) -> tuple[NDArray[np.complex128], FloatArray, NDArray[np.bool_]]:
     """Coil currents ``(n_ph W, n_pos)`` (rows phase-major, then winding), coil voltages
     ``A`` and which windings are three-phase deltas, of a transformer's Yprim (bytes of a
-    complex128 ``(n_pos, n_pos)``, ``c`` conductors per terminal): :func:`thermal_rows`."""
+    complex128 ``(n_pos, n_pos)``, ``c`` conductors per terminal): :func:`thermal_rows`. The
+    arrays are read-only: the cache hands them to every caller of the same Yprim."""
     y = np.frombuffer(yprim, dtype=np.complex128).reshape(n_pos, n_pos)
     w, n_ph = n_pos // c, c - 1
     last = np.arange(w) * c + c - 1
@@ -336,7 +395,112 @@ def _coil_model(
     if best is None or not best[0] <= FIT_REL_TOL:
         found = "no full-rank fit" if best is None else f"a residual of {best[0]:.1e}"
         raise ValueError(f"a transformer Yprim outside OpenDSS's per-phase model ({found})")
-    return best[1], best[2], delta
+    currents, coil_v = best[1], best[2]
+    for arr in (currents, coil_v, delta):
+        arr.setflags(write=False)
+    return currents, coil_v, delta
+
+
+def _node_map(element: Element) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
+    """The local node index of every position of ``element`` (0 at the positions on
+    :data:`GROUND`, whose voltage is never read) and the mark of those positions."""
+    nodes = np.array(element.local_nodes(), dtype=np.int64)
+    at_ground = nodes == GROUND
+    nodes[at_ground] = 0
+    return nodes, at_ground
+
+
+def _local_voltages(
+    nodes: NDArray[np.int64], at_ground: NDArray[np.bool_], v: NDArray[np.complex128]
+) -> NDArray[np.complex128]:
+    """The local voltages (V) at node voltages ``v`` (V): ``v`` at each position's node, 0 at the
+    positions on ground."""
+    local = v[nodes]
+    local[at_ground] = 0.0
+    return local
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class TransformerThermal:
+    """A rated transformer's thermal data pre-built for the constraint checks: its name, its
+    local node map and its cached :class:`ThermalRows` (:func:`thermal_rows`)."""
+
+    name: str
+    nodes: NDArray[np.int64]
+    """Local node index of every position; the positions on ground index 0 and are marked in
+    ``at_ground``."""
+    at_ground: NDArray[np.bool_]
+    rows: ThermalRows
+
+    def loading(self, v: NDArray[np.complex128], mode: TrafoThermalMode) -> float:
+        """The largest loading of its rows at node voltages ``v`` (V) in ``mode``: 1 at a limit,
+        as :func:`transformer_loading`."""
+        local = _local_voltages(self.nodes, self.at_ground, v)
+        return float(np.max(self.rows.loading(local, mode)))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LineThermal:
+    """A rated line or switch's ampacity data pre-built for the constraint checks: its name, its
+    local node map, its Yprim and its ampacity."""
+
+    name: str
+    nodes: NDArray[np.int64]
+    """Local node index of every position; the positions on ground index 0 and are marked in
+    ``at_ground``."""
+    at_ground: NDArray[np.bool_]
+    yprim: NDArray[np.complex128]
+    """The element's own Yprim (S), shared, not copied."""
+    rating_a: float
+    """The ampacity (A) of every conductor."""
+
+    def loading(self, v: NDArray[np.complex128]) -> float:
+        """The largest conductor loading at node voltages ``v`` (V): 1 at the ampacity, as
+        :func:`line_loading`."""
+        current = self.yprim @ _local_voltages(self.nodes, self.at_ground, v)
+        return float(np.max(np.abs(current), initial=0.0) / self.rating_a)
+
+
+_TRANSFORMER_THERMAL: BoundedCache[int, tuple[Element, TransformerThermal]] = BoundedCache(
+    _MAX_CACHED_ELEMENTS
+)
+"""The :class:`TransformerThermal` records of the rated transformers met most recently."""
+_LINE_THERMAL: BoundedCache[int, tuple[Element, LineThermal]] = BoundedCache(_MAX_CACHED_ELEMENTS)
+"""The :class:`LineThermal` records of the rated lines and switches met most recently."""
+
+
+def transformer_thermal(element: Element) -> TransformerThermal:
+    """The :class:`TransformerThermal` of a rated transformer, built once per element object and
+    cached (bounded), so a per-scenario loop never refits the coil model."""
+    return _per_element(_TRANSFORMER_THERMAL, element, _build_transformer_thermal)
+
+
+def _build_transformer_thermal(element: Element) -> TransformerThermal:
+    assert element.yprim is not None
+    assert element.rating_va
+    nodes, at_ground = _node_map(element)
+    return TransformerThermal(
+        name=element.name, nodes=nodes, at_ground=at_ground, rows=thermal_rows(element)
+    )
+
+
+def line_thermal(element: Element) -> LineThermal:
+    """The :class:`LineThermal` of a rated line or switch, built once per element object and
+    cached (bounded)."""
+    return _per_element(_LINE_THERMAL, element, _build_line_thermal)
+
+
+def _build_line_thermal(element: Element) -> LineThermal:
+    assert element.yprim is not None
+    assert element.rating_a
+    nodes, at_ground = _node_map(element)
+    return LineThermal(
+        name=element.name,
+        nodes=nodes,
+        at_ground=at_ground,
+        yprim=element.yprim,
+        rating_a=float(element.rating_a),
+    )
 
 
 def transformer_loading(
@@ -349,8 +513,7 @@ def transformer_loading(
     ``power``: ``n |V_coil| |I_coil| / rating`` of every coil (PowerModelsDistribution's,
     pandapower's apparent-power rating, per coil), a bushing having no share of the rating;
     ``both``: the larger. ``|S|`` into a winding would be a lower bound, its phases cancelling."""
-    local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
-    return float(np.max(thermal_rows(element).loading(local, mode)))
+    return transformer_thermal(element).loading(v, mode)
 
 
 def thermal_mode_of(config: Mapping[str, Any]) -> TrafoThermalMode:
@@ -417,11 +580,7 @@ def line_loading(element: Element, v: NDArray[np.complex128]) -> float:
     """Largest conductor loading of a rated line or switch at node voltages ``v`` (V):
     ``max |I_k| / rating_a`` over every conductor, phases and neutral, at both ends, ``I`` (A)
     from the Yprim; 1 at the ampacity, 0 without conductors."""
-    assert element.yprim is not None
-    assert element.rating_a
-    local = np.array([0.0 if n == GROUND else v[n] for n in element.local_nodes()])
-    current = element.yprim @ local
-    return float(np.max(np.abs(current), initial=0.0) / element.rating_a)
+    return line_thermal(element).loading(v)
 
 
 def ideal_grounds(model: ElectricalModel) -> NDArray[np.int64]:
@@ -447,6 +606,65 @@ def live_source(model: ElectricalModel, source: Source) -> Source:
     if np.any(source.e_v[on] != 0):
         raise ValueError("a source node tied to ideal ground has a nonzero ideal voltage")
     return Source(source.nodes[~on], source.y_s[np.ix_(~on, ~on)], source.e_v[~on])
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ModelConstraints:
+    """The OPF constraint data of one network state at given voltage limits, built once per model
+    object and cached (bounded) by :func:`model_constraints`: the bounded voltage pairs with
+    their bounds (V) and nominal voltages (V), and the rated transformers and lines with their
+    pre-built thermal data (:class:`TransformerThermal`, :class:`LineThermal`). The arrays are
+    read-only. The verification, the labelling and the evaluation read their per-scenario checks
+    from here (through :mod:`~gridfm_datakit_distr.opf.constraints`) instead of refitting a coil
+    model or rebuilding the pairs inside the loop."""
+
+    pairs: NDArray[np.int64]
+    """Phase and neutral node (or second phase) of every bounded voltage, then, with a
+    neutral-to-earth cap, each capped neutral and :data:`GROUND` (:func:`vpn_bounds`)."""
+    vpn_lo_v: FloatArray
+    """Lower bound of each pair's voltage magnitude (V); 0 on a capped neutral."""
+    vpn_hi_v: FloatArray
+    """Upper bound of each pair's voltage magnitude (V)."""
+    vpn_nominal_v: FloatArray
+    """Each pair's nominal voltage (V) (:func:`pair_nominal_v`)."""
+    transformers: tuple[TransformerThermal, ...]
+    """The rated transformers (:func:`rated_transformers`), by name."""
+    lines: tuple[LineThermal, ...]
+    """The rated lines and switches (:func:`rated_lines`), by name."""
+
+
+_CONSTRAINTS: BoundedCache[
+    tuple[int, float, float, float | None], tuple[weakref.ref[ElectricalModel], ModelConstraints]
+] = BoundedCache(MAX_CACHED_STATES)
+"""The constraint data of the models met most recently, by ``id`` and voltage limits: the weak
+reference tells the model from a later one at the same address, and keeps none alive."""
+
+
+def model_constraints(
+    model: ElectricalModel, vmin_pu: float, vmax_pu: float, v_nev_max_v: float | None = None
+) -> ModelConstraints:
+    """The :class:`ModelConstraints` of ``model`` at the voltage limits ``vmin_pu``, ``vmax_pu``
+    and the neutral-to-earth cap ``v_nev_max_v`` (V; None: none), computed once per model object
+    and limits and cached (bounded)."""
+    key = (id(model), vmin_pu, vmax_pu, v_nev_max_v)
+    with _CACHE_LOCK:
+        hit = _CONSTRAINTS.get(key)
+    if hit is not None and hit[0]() is model:
+        return hit[1]
+    pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu, v_nev_max_v)
+    made = ModelConstraints(
+        pairs=pairs,
+        vpn_lo_v=lo,
+        vpn_hi_v=hi,
+        vpn_nominal_v=pair_nominal_v(model, pairs),
+        transformers=tuple(transformer_thermal(e) for e in rated_transformers(model)),
+        lines=tuple(line_thermal(e) for e in rated_lines(model)),
+    )
+    for arr in (made.pairs, made.vpn_lo_v, made.vpn_hi_v, made.vpn_nominal_v):
+        arr.setflags(write=False)
+    with _CACHE_LOCK:
+        _CONSTRAINTS.set(key, (weakref.ref(model), made))
+    return made
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -482,6 +700,23 @@ class OPFBounds:
     units."""
     trafo_thermal_mode: TrafoThermalMode = "current"
     """What holds a rated transformer to its ratings (:func:`transformer_loading`)."""
+    vpn_nominal_v: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """Each pair's nominal voltage (V), pre-built by :func:`build_bounds` from
+    :func:`model_constraints`; empty on bounds built by hand, whose callers then derive it from
+    the model (:func:`pair_nominal_v`)."""
+    transformers: tuple[TransformerThermal, ...] = ()
+    """The rated transformers of :attr:`transformer_names` with their cached thermal data, in the
+    same order, pre-built per network state by :func:`build_bounds`; empty on bounds built by
+    hand, whose callers then build the records from the model (:func:`transformer_thermal`)."""
+    lines: tuple[LineThermal, ...] = ()
+    """The rated lines and switches of :attr:`line_names` with their ampacity data, in the same
+    order, pre-built by :func:`build_bounds`; empty on bounds built by hand."""
+    built_from: ElectricalModel | None = None
+    """The model :func:`build_bounds` built these bounds from, whose pre-built data
+    (:attr:`vpn_nominal_v`, :attr:`transformers`, :attr:`lines`) they carry; None on bounds built
+    by hand. A check reads the pre-built data only when it is given this very model object, and
+    otherwise rebuilds it from the model it is given (a state model apart from the variant's,
+    or a model with elements replaced)."""
 
     @property
     def inverter_names(self) -> tuple[str, ...]:
@@ -513,22 +748,29 @@ def build_bounds(
     """The :class:`OPFBounds` of ``model`` with voltage bounds ``vmin_pu``, ``vmax_pu`` and the
     neutral-to-earth cap ``v_nev_max_v`` (V; None: none) (:func:`vpn_bounds`), power base
     ``s_base_va`` (VA) and the transformers' ``trafo_thermal_mode``; ``fixed``: the network's own
-    generators, held at fixed powers, no controls (:func:`generator_units`)."""
+    generators, held at fixed powers, no controls (:func:`generator_units`). The voltage pairs,
+    their nominal voltages and the rated transformers' and lines' thermal data come pre-built
+    from :func:`model_constraints` (cached per model object and limits), so the per-scenario
+    checks of the verification, the labelling and the evaluation never refit them."""
     pvs, winds, bess, dgs = generator_units(model, fixed)
-    pairs, lo, hi = vpn_bounds(model, vmin_pu, vmax_pu, v_nev_max_v)
+    constraints = model_constraints(model, vmin_pu, vmax_pu, v_nev_max_v)
     return OPFBounds(
         pv_names=tuple(e.name for e in pvs),
         wind_names=tuple(e.name for e in winds),
         bess_names=tuple(e.name for e in bess),
         dg_names=tuple(e.name for e in dgs),
-        pairs=pairs,
-        vpn_lo_v=lo,
-        vpn_hi_v=hi,
+        pairs=constraints.pairs,
+        vpn_lo_v=constraints.vpn_lo_v,
+        vpn_hi_v=constraints.vpn_hi_v,
+        vpn_nominal_v=constraints.vpn_nominal_v,
         conventional=[np.array(z, dtype=np.int64) for z in conventional_zones(model)],
-        transformer_names=tuple(e.name for e in rated_transformers(model)),
-        line_names=tuple(e.name for e in rated_lines(model)),
+        transformer_names=tuple(t.name for t in constraints.transformers),
+        line_names=tuple(line.name for line in constraints.lines),
         s_base_va=s_base_va,
         trafo_thermal_mode=trafo_thermal_mode,
+        transformers=constraints.transformers,
+        lines=constraints.lines,
+        built_from=model,
     )
 
 

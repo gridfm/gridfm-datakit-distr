@@ -115,11 +115,6 @@ def tied_to_ground(element: Element) -> list[bool]:
     return tied
 
 
-def ground_admittance(model: ElectricalModel) -> NDArray[np.complex128]:
-    """:func:`ground_admittance_of` the model's elements."""
-    return ground_admittance_of(model.n_nodes, model.elements)
-
-
 def ground_admittance_of(n_nodes: int, elements: Iterable[Element]) -> NDArray[np.complex128]:
     """Admittance (S) from each of ``n_nodes`` nodes to ground through the enabled PD elements
     among ``elements``: the row sums of every Yprim within each of its galvanic groups, i.e. the

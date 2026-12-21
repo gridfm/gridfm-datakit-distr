@@ -22,7 +22,7 @@ from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.networks.prepare import inspect_text, network_record, prepare_network
 from gridfm_datakit_distr.normalize.bases import check_bases, fix_bases
 from gridfm_datakit_distr.normalize.loads import normalize_loads
-from gridfm_datakit_distr.normalize.neutral import check_neutral, classify_neutral
+from gridfm_datakit_distr.normalize.neutral import classify_neutral
 from gridfm_datakit_distr.normalize.phases import phase_consistency
 from gridfm_datakit_distr.validate.consistency import compare_admittance
 from gridfm_datakit_distr.validate.residual import residual
@@ -105,7 +105,8 @@ def test_element_coverage_c4(network_master: Callable[[str], Path], network_id: 
 def test_neutral_classification_c6(network_master: Callable[[str], Path], network_id: str) -> None:
     _, model = solved(network_master, network_id)
     expected = _catalog().network(network_id).neutral
-    check_neutral(classify_neutral(model), expected)
+    report = classify_neutral(model)
+    assert report.passes(expected), report.failure(expected)
 
 
 @pytest.mark.parametrize("network_id", NETWORKS)

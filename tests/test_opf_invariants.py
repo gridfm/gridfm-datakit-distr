@@ -80,8 +80,7 @@ def violation(labeller: OPFLabeller, o: ScenarioOutcome, row: OPFRow) -> float:
         problem.solve(
             source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
             pv_p_avail_w=p_avail, pv_s_rated_va=labeller.s_rated_va, costs=row.costs,
-            pv_q_max_var=[u.q_max_var(float(p)) for u, p in zip(labeller.units, p_avail,
-                                                                 strict=True)],
+            pv_q_max_var=o.pv_q_max_var if o.pv_q_max_var is not None else np.zeros(n_pv),
             start=start, bess_p_w=o.bess_p_w if o.bess_p_w is not None else np.zeros(0),
             dg_p_max_w=o.dg_p_avail_w if o.dg_p_avail_w is not None else np.zeros(n_dg),
             source_u2=o.source_u2, source_u2_angle_rad=o.source_u2_angle_rad,

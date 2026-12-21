@@ -12,7 +12,7 @@ from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
 from gridfm_datakit_distr.model.electrical import ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import floating_zones, tied_to_ground
-from gridfm_datakit_distr.normalize.neutral import NeutralError, check_neutral, classify_neutral
+from gridfm_datakit_distr.normalize.neutral import classify_neutral
 from gridfm_datakit_distr.normalize.phases import phase_consistency
 from tests.circuits import (
     ADVERSARIAL,
@@ -63,7 +63,7 @@ def extracted(tmp_path: Path, files: dict[str, str]) -> ElectricalModel:
 def test_representation(tmp_path: Path, files: dict[str, str], expected: str) -> None:
     report = classify_neutral(extracted(tmp_path, files))
     assert report.representation == expected
-    check_neutral(report, expected)  # type: ignore[arg-type]
+    assert report.passes(expected)  # type: ignore[arg-type]
 
 
 def test_reactor_grounding_of_the_source_neutral(tmp_path: Path) -> None:
@@ -84,28 +84,30 @@ def test_transformer_rneut_grounding(tmp_path: Path) -> None:
     assert zones[("c", "lv")] == "explicit"
 
 
-def test_floating_neutral_is_an_error(tmp_path: Path) -> None:
+def test_floating_neutral_fails_c6(tmp_path: Path) -> None:
     report = classify_neutral(extracted(tmp_path, MV_LV_FLOATING))
     assert report.representation == "explicit"
     assert report.floating_islands == (("c.4", "lv.4"),)
-    with pytest.raises(NeutralError, match="floating neutral"):
-        check_neutral(report)
+    msg = report.failure()
+    assert msg is not None
+    assert "floating neutral" in msg
     assert not report.passes("explicit")
 
 
-def test_mixed_is_an_error_by_default(tmp_path: Path) -> None:
+def test_mixed_fails_c6_by_default(tmp_path: Path) -> None:
     report = classify_neutral(extracted(tmp_path, MV_LV_MIXED))
     assert report.representation == "mixed"
-    with pytest.raises(NeutralError, match="mixed"):
-        check_neutral(report)
-    check_neutral(report, "mixed")  # a catalog that expects mixed accepts it
-    assert report.passes("mixed")
+    msg = report.failure()
+    assert msg is not None
+    assert "mixed" in msg
+    assert report.passes("mixed")  # a catalog that expects mixed accepts it
 
 
 def test_unexpected_representation_fails_c6(tmp_path: Path) -> None:
     report = classify_neutral(extracted(tmp_path, TWO_BUS))
-    with pytest.raises(NeutralError, match="expected explicit"):
-        check_neutral(report, "explicit")
+    msg = report.failure("explicit")
+    assert msg is not None
+    assert "expected explicit" in msg
 
 
 # ------------------------------------------------- grounding read per galvanic group

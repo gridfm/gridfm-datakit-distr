@@ -65,8 +65,8 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io.opf_status import opf_label_mask
-from gridfm_datakit_distr.io.reader import DatasetReader, read_table
+from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS as PF_LABEL_STATUS
+from gridfm_datakit_distr.io.reader import DatasetReader, labelled_ids, read_table
 from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.io.writer import write_parquet
 from gridfm_datakit_distr.model.ids import (
@@ -91,8 +91,6 @@ SPLITS = ("train", "val", "test")
 DEFAULT_FRACTIONS = (0.70, 0.15, 0.15)
 DEFAULT_VAL_FRACTION = 0.15 / (0.70 + 0.15)
 """Share of val among the scenarios outside a held-out test set: the default fractions' ratio."""
-PF_LABEL_STATUS = "converged"
-"""The ``pf_status`` of a scenario with a power-flow label."""
 
 _FIELDS: list[pa.Field[Any]] = [
     pa.field("network_id", pa.string(), nullable=False),
@@ -119,16 +117,6 @@ def _cut(u: float, fractions: tuple[float, float, float]) -> str:
     if u < fractions[0]:
         return "train"
     return "val" if u < fractions[0] + fractions[1] else "test"
-
-
-def _stored_columns(path: Path) -> set[str]:
-    """The column names of a dataset table stored as one file or as a directory of parts
-    (empty: the table has no file)."""
-    single = path.with_suffix(".parquet")
-    if single.is_file():
-        return set(pq.read_schema(single).names)
-    parts = sorted(path.glob("*.parquet")) if path.is_dir() else []
-    return set(pq.read_schema(parts[0]).names) if parts else set()
 
 
 def make_splits(
@@ -169,20 +157,14 @@ def make_splits(
         raise ValueError("require_controls_hold applies to task 'opf' alone")
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
     meta = read_table(dataset / "scenarios" / "scenario_meta", columns=columns)
-    if only_labelled and task == "pf":
-        meta = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
-    elif task == "opf" and (only_labelled or require_controls_hold):
-        columns = ["scenario_id", "opf_status", "verified"]
-        opf_path = dataset / "opf" / "opf_meta"
-        if require_controls_hold and "controls_hold" in _stored_columns(opf_path):
-            columns.append("controls_hold")  # schema 2.3.0: older 2.x datasets lack the column
-        opf = read_table(opf_path, columns=columns)
-        if only_labelled:
-            opf = opf.filter(opf_label_mask(opf))
-        if "controls_hold" in opf.column_names:  # null: no controls, nothing to hold
-            hold = opf["controls_hold"]
-            opf = opf.filter(pc.or_kleene(pc.is_null(hold), hold))
-        meta = meta.filter(pc.is_in(meta["scenario_id"], opf["scenario_id"].combine_chunks()))
+    if only_labelled or require_controls_hold:
+        # one label rule for the splits, the views and the evaluation (:func:`labelled_ids`);
+        # FileNotFoundError propagates: a dataset without opf/opf_meta has no OPF labels
+        keep = labelled_ids(
+            dataset, meta, task, only_labelled=only_labelled,
+            require_controls_hold=require_controls_hold,
+        )  # fmt: skip
+        meta = meta.filter(pc.is_in(meta["scenario_id"], pa.array(keep)))
     tested: set[str] = set()
     group: dict[str, str] = {}
     if regime in ("held_out_source", "wiring") or grouped:

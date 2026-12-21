@@ -8,6 +8,8 @@ power; for a ZIP load (``VariantData.zip``) that share at the branch's voltage r
 ``r = |V_a - V_b| / V_0`` (:func:`~gridfm_datakit_distr.model.electrical.zip_power`).
 :func:`fixed_point` iterates ``V ← A⁻¹ (Y_s E + I(V))`` (the Z-bus method) from the no-load
 voltage. Errors are per unit of each node's line-to-neutral base. Engine-free, like the reader.
+The branch currents and the Z-bus iteration are shared with the other solvers in
+:mod:`~gridfm_datakit_distr.model.powerflow`.
 
 With volt-var or volt-watt (``pv.reactive.mode: volt_var``, ``pv.volt_watt``) the stored PV
 setpoints are those the units' curves give at the stored voltages: :func:`droop_check` measures
@@ -18,7 +20,7 @@ that, and solves the controls again from the uncontrolled start, the runner's
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -27,9 +29,16 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, UniformReactive
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, read_table
-from gridfm_datakit_distr.model.electrical import GROUND, zip_power
+from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.ids import network_key, split_scenario_id
 from gridfm_datakit_distr.model.perturbation import Perturbation
+from gridfm_datakit_distr.model.powerflow import (
+    BranchSingularityError,
+    BranchTable,
+    branch_currents,
+    node_injections,
+    zbus_fixed_point,
+)
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.scenarios.der import (
     DroopLoop,
@@ -92,39 +101,24 @@ class _System:
                 b.append(y)
                 s.append(power / len(br))
                 owner.append(idx)
-        self.a, self.b = np.array(a, dtype=np.int64), np.array(b, dtype=np.int64)
-        self.s = np.array(s, dtype=np.complex128)
-        """Each branch's power share at its rated voltage (a ZIP load's) or its constant one."""
+        self.table = BranchTable(
+            a=np.array(a, dtype=np.int64),
+            b=np.array(b, dtype=np.int64),
+            s=np.array(s, dtype=np.complex128),
+            zip_idx=np.array([k for k, _, _ in zips], dtype=np.int64),
+            zip_v0=np.array([v0 for _, v0, _ in zips], dtype=np.float64),
+            zip_w=np.array([w for _, _, w in zips], dtype=np.float64).reshape(-1, 6),
+        )
+        """The branches: each one's power share at its rated voltage (a ZIP load's) or its
+        constant one, and the ZIP loads' rated voltages (V) and weights."""
         self.owner = np.array(owner, dtype=np.int64)
         """Element index of each branch."""
-        self.zip = np.array([k for k, _, _ in zips], dtype=np.int64)
-        """The branches of ZIP loads, their rated voltages (V) and weights."""
-        self.zip_v0 = np.array([v0 for _, v0, _ in zips], dtype=np.float64)
-        self.zip_w = np.array([w for _, _, w in zips], dtype=np.float64).reshape(-1, 6)
         self.n = n
         self.scenario_id, self.names = sc.scenario_id, [m.opendss_node for m in var.model.nodes]
 
     def injections(self, v: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        grounded = self.b == GROUND
-        vb = np.where(grounded, 0.0, v[np.where(grounded, 0, self.b)])
-        dv = v[self.a] - vb
-        zero = (dv == 0) & (self.s != 0)
-        if zero.any():  # s / 0: the iteration would only carry NaN on
-            k = int(np.argmax(zero))
-            b = "ground" if grounded[k] else self.names[int(self.b[k])]
-            raise ValueError(f"scenario {self.scenario_id}: a unit draws power with no voltage "
-                             f"across it ({self.names[int(self.a[k])]} to {b})")  # fmt: skip
-        idle = self.s == 0  # no current, whatever the voltage across: no 0/0
-        s = self.s
-        if self.zip.size:
-            s = s.copy()
-            z = self.zip
-            s[z] = zip_power(s[z], np.abs(dv[z]) / self.zip_v0, self.zip_w)
-        i = np.conj(s / np.where(idle, 1.0, dv))
-        out = np.zeros(self.n, dtype=np.complex128)
-        np.subtract.at(out, self.a, i)
-        np.add.at(out, self.b[~grounded], i[~grounded])
-        return out
+        """The currents the units inject at the node voltages ``v`` (V)."""
+        return node_injections(self.table, branch_currents(self.table, v), self.n)
 
     def solve(self, injections: NDArray[np.complex128]) -> NDArray[np.complex128]:
         v_pu = self.lu.solve(self.d @ (self.rhs + injections))
@@ -142,18 +136,26 @@ def fixed_point(sc: ScenarioData, max_iter: int = MAX_ITER) -> tuple[NDArray[np.
 def _iterate(
     system: _System, v: NDArray[np.complex128], base: NDArray[np.float64], max_iter: int
 ) -> tuple[NDArray[np.complex128], int]:
-    """:func:`fixed_point`'s iteration from ``v``."""
-    previous = np.inf
-    for k in range(1, max_iter + 1):
-        new = system.solve(system.injections(v))
-        if not np.isfinite(new).all():  # a diverging dispatch: bail out, do not spin to max_iter
-            raise ValueError(f"scenario {system.scenario_id}: non-finite voltages in iteration {k}")
-        step = float(np.max(np.abs(new - v) / base))
-        v = new
-        if step <= TOL_PU or FLOOR_PU > step >= previous:
-            return v, k
-        previous = step
-    raise ValueError(f"scenario {system.scenario_id}: no fixed point in {max_iter} iterations")
+    """:func:`fixed_point`'s iteration from ``v``, with the scenario named in the errors."""
+    try:
+        return zbus_fixed_point(
+            lambda x: system.solve(system.injections(x)),
+            v,
+            tol_pu=TOL_PU,
+            floor_pu=FLOOR_PU,
+            max_iter=max_iter,
+            base=base,
+        )
+    except BranchSingularityError as exc:
+        k = exc.branch
+        grounded = system.table.b == GROUND
+        b = "ground" if grounded[k] else system.names[int(system.table.b[k])]
+        raise ValueError(
+            f"scenario {system.scenario_id}: a unit draws power with no voltage across it "
+            f"({system.names[int(system.table.a[k])]} to {b})"
+        ) from exc
+    except ValueError as exc:
+        raise ValueError(f"scenario {system.scenario_id}: {exc}") from exc
 
 
 def closed_loop(sc: ScenarioData) -> ClosedLoop:
@@ -251,8 +253,10 @@ def droop_fixed_point(
     loop, current = DroopLoop(pv.control, pv.drawn), pv.drawn
     v = system.solve(np.zeros(system.n, dtype=np.complex128))
     while True:
+        s = system.table.s.copy()
         for slot, p, q in zip(slots, current.p_w, current.q_var, strict=True):
-            system.s[slot] = -complex(p, q) / slot.size  # generation: drawn negative
+            s[slot] = -complex(p, q) / slot.size  # generation: drawn negative
+        system.table = replace(system.table, s=s)
         v, _ = _iterate(system, v, base, max_iter)
         moved = loop.step(v, current, pv.tripped)
         if moved is None:

@@ -31,7 +31,7 @@ from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, load_network, prepare_network
-from gridfm_datakit_distr.scenarios.der import PVUnit, WindDraw, WindOutputs, wind_units
+from gridfm_datakit_distr.scenarios.der import WindDraw, WindOutputs, wind_units
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables
@@ -268,10 +268,6 @@ def test_the_inverter_clips_and_absorbs_within_the_limits_of_a_pv_inverter() -> 
     assert q == pytest.approx(-0.44 * 8e3, rel=1e-12)  # the reactive limit, not tan(acos 0.5)
     dusk = at(0.03)
     assert (dusk.p_w[0], dusk.q_var[0]) == (300.0, 0.0)  # below 0.05 of the rating: no q
-    pv = PVUnit("Generator.pv_a", "Load.a", 10.0, 8e3, 0.9, 0.44, 0.05)
-    for p_avail in (0.0, 300.0, 400.0, 8e3):
-        assert u.q_max_var(p_avail) == pv.q_max_var(p_avail)
-    assert (u.q_max_var(300.0), u.q_max_var(400.0)) == (0.0, 0.44 * 8e3)
 
 
 def test_the_load_ramp_scales_wind_too() -> None:

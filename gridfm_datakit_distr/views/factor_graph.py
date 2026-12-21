@@ -55,22 +55,20 @@ from typing import Any, Literal, TypeVar
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
 from gridfm_datakit_distr.io.model_parquet import NODES
-from gridfm_datakit_distr.io.opf_status import is_opf_label, opf_label_mask
+from gridfm_datakit_distr.io.opf_status import is_opf_label
+from gridfm_datakit_distr.io.parquet_utils import GroupedRows
 from gridfm_datakit_distr.io.reader import (
     NODE_COLUMNS,
     VARIANTS,
     DatasetReader,
     ScenarioData,
     VariantData,
-    read_table,
-    rows_by_key,
     voltage_block,
 )
 from gridfm_datakit_distr.io.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
@@ -78,6 +76,7 @@ from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
 from gridfm_datakit_distr.model.pairs import voltage_bound_pairs
+from gridfm_datakit_distr.model.powerflow import BranchTable, branch_currents, node_injections
 from gridfm_datakit_distr.model.source import SourcePowerAt, scenario_e, vsource_of
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
@@ -517,13 +516,20 @@ def kcl_residual(
     gross[src] += np.abs(st.y_s_pu) @ (np.abs(v[src]) + np.abs(e))
     b, p, q = dev.branch_device, dev.branch_p, dev.branch_q
     grounded = q == GROUND
-    dv = v[p] - np.where(grounded, 0.0, v[np.maximum(q, 0)])
     share = s0[b] / dev.n_branches[b]
-    s = zip_power(share, np.abs(dv) / dev.v_rated_pu[b], dev.zip_weights[b])
-    idle = s == 0
-    i = np.where(idle, 0.0, np.conj(s / np.where(idle, 1.0, dv)))
-    np.add.at(r, p, i)
-    np.subtract.at(r, q[~grounded], i[~grounded])
+    branch_w = dev.zip_weights[b]
+    is_zip = np.any(branch_w != CONSTANT_POWER, axis=1)
+    zip_idx = np.flatnonzero(is_zip).astype(np.int64)
+    table = BranchTable(
+        a=p,
+        b=q,
+        s=share,
+        zip_idx=zip_idx,
+        zip_v0=dev.v_rated_pu[b[zip_idx]],
+        zip_w=branch_w[zip_idx],
+    )
+    i = branch_currents(table, v)
+    r -= node_injections(table, i, st.n_nodes)
     np.add.at(gross, p, np.abs(i))
     np.add.at(gross, q[~grounded], np.abs(i[~grounded]))
     return KCLResidual(r_pu=r, gross_pu=gross)
@@ -843,29 +849,6 @@ class _VariantArrays:
     devices: Devices
 
 
-class _Rows:
-    """A scenario table's columns as NumPy arrays, rows grouped by scenario (stored order
-    kept): one sort per batch, no object per row."""
-
-    def __init__(self, table: pa.Table) -> None:
-        sids = table.column("scenario_id").to_numpy()
-        order = np.argsort(sids, kind="stable")
-        self.columns = {
-            name: table.column(name).to_numpy()[order]
-            for name in table.column_names
-            if name != "scenario_id"
-        }
-        found, starts = np.unique(sids[order], return_index=True)
-        stops = np.append(starts, sids.size)[1:]  # no rows: no stop
-        self.spans = {
-            int(s): slice(int(a), int(b))
-            for s, a, b in zip(found.tolist(), starts.tolist(), stops.tolist(), strict=True)
-        }
-
-    def of(self, sid: int, column: str) -> NDArray[np.generic]:
-        return self.columns[column][self.spans.get(sid, slice(0, 0))]
-
-
 # ------------------------------------------------------------------------------ the dataset
 
 
@@ -923,42 +906,21 @@ class FactorGraphDataset:
         catalog = pq.read_table(root / "catalog" / "networks.parquet",
                                 columns=["network_id", "s_base_va"]).to_pydict()  # fmt: skip
         self._catalog_s_base = dict(zip(catalog["network_id"], catalog["s_base_va"], strict=True))
-        # scenario_id -> row of reader.meta, by binary search: load() takes its rows alone
-        sids = np.asarray(reader.meta.column("scenario_id").to_numpy(), dtype=np.int64)
-        self._meta_order = np.argsort(sids, kind="stable")
-        self._meta_sids = sids[self._meta_order]
         self.scenario_ids: IntArray = self._select(split, splits, scenario_ids)
         if require_controls_hold:  # after the label check: a left-out scenario is labelled
-            # through the reader: a dataset before schema 2.3.0 has no controls_hold column,
-            # read as nulls (no controls, nothing to hold: none is left out)
-            ids = [int(s) for s in reader.meta.column("scenario_id").to_numpy()]
-            hold = reader.rows("opf/opf_meta", ids, ["scenario_id", "controls_hold"])
-            moved = hold.filter(pc.equal(hold["controls_hold"], pa.scalar(False)))
-            self.scenario_ids = np.setdiff1d(
-                self.scenario_ids, np.asarray(moved["scenario_id"].to_numpy(), dtype=np.int64)
-            )
+            # through the reader: a dataset before schema 2.3.0 has no controls_hold column
+            # (no controls, nothing to hold: none is left out)
+            held = reader.labelled_ids("opf", require_controls_hold=True)
+            self.scenario_ids = np.intersect1d(self.scenario_ids, held)
         self._variants: BoundedCache[str, _VariantArrays] = BoundedCache(cache_size)
         self._states: BoundedCache[tuple[str, str], FactorGraphStatic] = BoundedCache(cache_size)
-
-    def _labelled(self) -> IntArray:
-        meta = self.reader.meta
-        if self.task == "pf":
-            done = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
-            return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
-        try:
-            opf = read_table(self.root / "opf" / "opf_meta",
-                             columns=["scenario_id", "opf_status", "verified"])  # fmt: skip
-        except FileNotFoundError:
-            raise ValueError(f"{self.root}: no OPF labels (no opf/opf_meta)") from None
-        done = opf.filter(opf_label_mask(opf))
-        return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
 
     def _select(
         self, split: str | None, splits: pa.Table | Path | None, ids: Sequence[int] | None
     ) -> IntArray:
         if ids is not None and (split is not None or splits is not None):
             raise ValueError("give scenario_ids, or split and/or splits, not both")
-        labelled = self._labelled()
+        labelled = self.reader.labelled_ids(self.task)
         if split is not None and split not in SPLITS:
             raise ValueError(f"split must be one of {SPLITS}, not {split!r}")
         if ids is not None:
@@ -1096,31 +1058,30 @@ class FactorGraphDataset:
         if not ids:
             return []
         reader, opf = self.reader, self.task == "opf"
-        want = np.asarray(ids, dtype=np.int64)
-        at = np.searchsorted(self._meta_sids, want)
-        hit = at < self._meta_sids.size
-        hit[hit] = self._meta_sids[at[hit]] == want[hit]
-        unknown = want[~hit]
-        if unknown.size:
-            raise ValueError(f"{self.root}: not scenarios of the dataset: {unknown[:5].tolist()}")
-        m = reader.meta.select(list(META_COLUMNS)).take(self._meta_order[at]).to_pydict()
+        try:
+            at = reader.meta_rows(ids)  # the reader's index: a binary search, not a scan
+        except KeyError as exc:
+            raise ValueError(str(exc.args[0])) from None
+        m = reader.meta.select(list(META_COLUMNS)).take(at).to_pydict()
         not_converged = [(sid, s) for sid, s in zip(ids, m["pf_status"], strict=True)
                          if s != PF_LABEL_STATUS]  # fmt: skip
         if not_converged and not opf:
             raise ValueError(f"{self.root}: scenarios without a power-flow label (scenario_id, "
                              f"pf_status): {not_converged[:5]}")  # fmt: skip
         unit = ["scenario_id", "element_idx", "p_w", "q_var"]
-        loads = _Rows(reader.rows("scenarios/loads", ids, unit))
-        der = _Rows(reader.rows("scenarios/der", ids, [*unit, "p_avail_w", "s_rated_va"]))
-        nodes = rows_by_key(reader.rows("scenarios/node_results", ids, NODE_COLUMNS), "scenario_id")
+        loads = GroupedRows(reader.rows("scenarios/loads", ids, unit), "scenario_id")
+        der = GroupedRows(
+            reader.rows("scenarios/der", ids, [*unit, "p_avail_w", "s_rated_va"]), "scenario_id"
+        )
+        nodes = GroupedRows(reader.rows("scenarios/node_results", ids, NODE_COLUMNS), "scenario_id")
         if opf:
             columns = ["scenario_id", "opf_status", "verified", "controls_hold", "objective",
                        "source_p_w", "source_c1", "source_c2", "source_c1_export",
                        "source_c2_export", "opf_state_id"]  # fmt: skip
             opf_meta = reader.rows("opf/opf_meta", ids, columns).to_pydict()
             opf_row = {sid: n for n, sid in enumerate(opf_meta["scenario_id"])}
-            opf_der = _Rows(reader.rows("opf/opf_der", ids))
-            opf_nodes = rows_by_key(
+            opf_der = GroupedRows(reader.rows("opf/opf_der", ids), "scenario_id")
+            opf_nodes = GroupedRows(
                 reader.rows("opf/opf_node_results", ids, NODE_COLUMNS), "scenario_id"
             )
         out = []
@@ -1166,9 +1127,9 @@ class FactorGraphDataset:
         st: FactorGraphStatic,
         meta: dict[str, list[Any]],
         row: dict[int, int],
-        opf_der: _Rows,
-        der: _Rows,
-        nodes: dict[int, pa.Table],
+        opf_der: GroupedRows,
+        der: GroupedRows,
+        nodes: GroupedRows,
     ) -> OPFTargets:
         n = row.get(sid)
         status = None if n is None else meta["opf_status"][n]
@@ -1248,11 +1209,9 @@ def _devices_of(dev: Devices, element_idx: NDArray[np.generic], sid: int) -> Int
     return np.asarray(at, dtype=np.int64)
 
 
-def _voltages(
-    nodes: dict[int, pa.Table], sid: int, st: FactorGraphStatic, table: str
-) -> ComplexArray:
+def _voltages(nodes: GroupedRows, sid: int, st: FactorGraphStatic, table: str) -> ComplexArray:
     """A scenario's stored node voltages (V) in node order, from its rows of ``table`` grouped by
     scenario: one row per node (:func:`~gridfm_datakit_distr.io.reader.voltage_block`, which
     names ``table`` and the scenario on a missing, extra, duplicate, null, negative or
     out-of-range row)."""
-    return voltage_block(nodes.get(sid), st.n_nodes, f"{table}: scenario {sid}")
+    return voltage_block(nodes.table_of(sid), st.n_nodes, f"{table}: scenario {sid}")

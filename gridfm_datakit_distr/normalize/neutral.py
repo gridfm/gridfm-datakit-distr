@@ -27,10 +27,6 @@ NeutralRepresentation = Literal["explicit", "kron", "mixed"]
 ZoneKind = Literal["explicit", "kron", "three_wire"]
 
 
-class NeutralError(ValueError):
-    """The neutral representation is not acceptable (mixed, floating, or not as expected)."""
-
-
 @dataclass(frozen=True, slots=True)
 class Zone:
     """Buses joined galvanically, and how their neutral is represented."""
@@ -122,9 +118,3 @@ def classify_neutral(model: ElectricalModel, zones: list[list[str]] | None = Non
         sorted(name for zone, names in grounded_pc.items() if zone in has_neutral for name in names)
     )
     return NeutralReport(representation, tuple(kinds), grounded, floating, in_explicit)
-
-
-def check_neutral(report: NeutralReport, expected: NeutralRepresentation | None = None) -> None:
-    """Raise :class:`NeutralError` where check C6 fails (:meth:`NeutralReport.failure`)."""
-    if msg := report.failure(expected):
-        raise NeutralError(msg)

@@ -419,3 +419,69 @@ def test_verify_box_bound_formulas_match_control_bound_excess() -> None:
     excess = control_bound_excess(spec, bad_bess, 1e-3)
     expected = abs(9e3 - 10e3) / 11e3  # |p - p_set| / s_rated
     assert excess == pytest.approx(expected, rel=1e-12)
+
+
+def test_verification_and_evaluation_share_the_constraint_core(case: Case) -> None:
+    """verify() and evaluate_opf_dispatch() score one dispatch with one set of excesses (both
+    read opf/constraints.py): a derating the verification rejects is exactly the excess the
+    evaluation reports, on the capability circle and on the reactive box bound alike."""
+    uncontrolled(case, 30.0)
+    result = solve(case, pv_kw=30.0, kva_per_kwp=1.0)
+    ctx, model = case.prepared.ctx, case.prepared.model
+    assert verify(ctx, model, case.problem.bounds, result).verified
+    n = result.pv_p_w.size
+
+    def spec_with(**overrides: Any) -> OPFScenarioSpec:
+        fields: dict[str, Any] = {
+            "pv_names": case.problem.pv_names,
+            "dg_names": (),
+            "pv_p_avail_w": np.full(n, 30e3),
+            "pv_s_rated_va": result.pv_s_rated_va,
+            "pv_q_max_var": result.pv_s_rated_va,
+            "dg_p_max_w": np.zeros(0),
+            "source_c1": 1.0,
+            "source_c2": 0.0,
+            "der_c1": np.zeros(n),
+            "der_c2": np.zeros(n),
+            "source_v_pu": 1.0,
+            "vmin_pu": VMIN_PU,
+            "vmax_pu": VMAX_PU,
+            "label_objective": result.objective,
+            "label_dispatch": OPFDispatch(result.pv_p_w, result.pv_q_var),
+            "s_base_va": S_BASE_VA,
+        }
+        fields.update(overrides)
+        return OPFScenarioSpec(**fields)
+
+    # the capability circle: derate both units to 95% of their rating
+    derated = replace(result, pv_s_rated_va=0.95 * result.pv_s_rated_va)
+    check = verify(ctx, model, case.problem.bounds, derated)
+    assert not check.verified
+    assert check.reason is not None
+    assert check.reason.startswith("inverter rating exceeded")
+    circle = np.hypot(derated.pv_p_w, derated.pv_q_var) / derated.pv_s_rated_va - 1.0
+    assert case.problem.pv_names[int(np.argmax(circle))] in check.reason  # the same worst unit
+    e = evaluate_opf_dispatch(
+        ctx,
+        model,
+        case.source,
+        spec_with(pv_s_rated_va=derated.pv_s_rated_va),
+        OPFDispatch(derated.pv_p_w, derated.pv_q_var),
+    )
+    assert e.inverter_excess_pu == pytest.approx(float(np.max(circle)), rel=1e-9)
+    assert e.inverter_excess_pu > TOLERANCE_PU
+    assert not e.feasible
+
+    # the reactive box bound: 500 var beyond q_max on the first unit, every other bound kept
+    q_max = np.abs(result.pv_q_var) + 1e3
+    q_over = result.pv_q_var.copy()
+    q_over[0] = q_max[0] + 500.0
+    boxed = replace(result, pv_q_var=q_over, pv_q_max_var=q_max)
+    check = verify(ctx, model, case.problem.bounds, boxed)
+    assert not check.verified
+    assert check.reason is not None
+    assert "inverter box bound exceeded" in check.reason
+    e = evaluate_opf_dispatch(
+        ctx, model, case.source, spec_with(pv_q_max_var=q_max), OPFDispatch(result.pv_p_w, q_over)
+    )
+    assert e.control_bound_excess_pu == pytest.approx(500.0 / result.pv_s_rated_va[0], rel=1e-9)

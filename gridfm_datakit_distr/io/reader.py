@@ -38,13 +38,20 @@ from gridfm_datakit_distr.io.model_parquet import (
     source_from_row,
     with_state_yprims,
 )
-from gridfm_datakit_distr.io.opf_status import is_opf_label
+from gridfm_datakit_distr.io.opf_status import is_opf_label, opf_label_mask
+from gridfm_datakit_distr.io.parquet_utils import GroupedRows, group_spans
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import ZIP, ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES, ExtractionPlan, build_plan
-from gridfm_datakit_distr.model.ids import split_scenario_id
+from gridfm_datakit_distr.model.ids import (
+    BASE_TAG,
+    SCENARIO_BITS,
+    VARIANT_BITS,
+    split_scenario_id,
+    split_variant_id,
+)
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, scenario_e
 from gridfm_datakit_distr.model.units import (
@@ -90,6 +97,8 @@ OPF_META_COLUMNS = (
 OPF_DER_COLUMNS = ("element_idx", "p_w", "q_var", "q_max_var", "c1", "c2")
 """The columns of ``opf/opf_der`` in :class:`OPFData` (``der_<column>``)."""
 NODE_COLUMNS = ["scenario_id", "node_idx", "v_re", "v_im"]
+PF_LABEL_STATUS = "converged"
+"""The ``pf_status`` of a scenario with a power-flow label."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -303,34 +312,58 @@ def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
     """The rows of each value of ``key`` (one sort, then slices; rows keep their order); integer
     keys as ``int``, any other as ``str``. ``ValueError`` on a null key: an integer column with
     nulls upcasts to float64 on ``to_numpy()`` and loses int64 precision."""
-    if table.num_rows == 0:
-        return {}
-    column = table.column(key)
-    if column.null_count:
-        raise ValueError(f"rows_by_key: a null {key}")
-    if pa.types.is_integer(column.type):
-        keys = column.to_numpy()
-    else:
-        keys = np.array([str(k) for k in column.to_pylist()])
-    order = np.argsort(keys, kind="stable")
-    table, keys = table.take(order), keys[order]
-    values, starts = np.unique(keys, return_index=True)
-    stops = np.r_[starts[1:], keys.size]
-    return {
-        v: table.slice(int(a), int(b - a))
-        for v, a, b in zip(values.tolist(), starts.tolist(), stops.tolist(), strict=True)
-    }
+    return GroupedRows(table, key, where="rows_by_key").tables()
 
 
-def _spans(sids: NDArray[np.int64]) -> tuple[NDArray[np.intp], dict[int, slice]]:
-    """A stable order of rows that groups those of each scenario of ``sids`` (their order
-    kept), and each scenario's slice of it."""
-    order = np.argsort(sids, kind="stable")
-    found, starts = np.unique(sids[order], return_index=True)
-    bounds = np.append(starts, sids.size).tolist()
-    return order, {
-        s: slice(a, b) for s, a, b in zip(found.tolist(), bounds[:-1], bounds[1:], strict=True)
-    }
+def _stored_columns(path: Path) -> set[str]:
+    """The column names of a dataset table stored as one file or as a directory of parts
+    (empty: the table has no file)."""
+    single = path.with_suffix(".parquet")
+    if single.is_file():
+        return set(pq.read_schema(single).names)
+    parts = sorted(path.glob("*.parquet")) if path.is_dir() else []
+    return set(pq.read_schema(parts[0]).names) if parts else set()
+
+
+def labelled_ids(
+    root: Path,
+    meta: pa.Table,
+    task: str,
+    *,
+    only_labelled: bool = True,
+    require_controls_hold: bool = False,
+) -> NDArray[np.int64]:
+    """The ``scenario_id`` of the scenarios of ``meta`` (its ``scenario_id`` and ``pf_status``
+    columns) that ``task`` keeps. With ``only_labelled``, those with a label of ``task``: a
+    converged power flow (``pf``: :data:`PF_LABEL_STATUS`), a verified OPF label (``opf``:
+    :func:`~gridfm_datakit_distr.io.opf_status.opf_label_mask`, read from ``opf/opf_meta`` at
+    ``root``); without it, every scenario of ``meta`` (``pf``) or every row of ``opf/opf_meta``
+    (``opf``). With ``require_controls_hold`` (``opf`` only), not the scenarios whose
+    ``opf_meta.controls_hold`` is False: those without controls (null) and those whose controls
+    hold stay, and a dataset before schema 2.3.0 has no ``controls_hold`` column, so none is
+    left out then. ``ValueError`` on an unknown ``task`` or on ``require_controls_hold`` with
+    ``pf``; ``FileNotFoundError`` when OPF labels are asked of a dataset without
+    ``opf/opf_meta`` (:meth:`DatasetReader.labelled_ids` turns it into a ``ValueError``)."""
+    if task not in ("pf", "opf"):
+        raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
+    if require_controls_hold and task != "opf":
+        raise ValueError("require_controls_hold applies to task 'opf' alone")
+    if task == "pf":
+        if not only_labelled:
+            return np.asarray(meta.column("scenario_id").to_numpy(), dtype=np.int64)
+        done = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
+        return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
+    columns = ["scenario_id", "opf_status", "verified"]
+    path = root / "opf" / "opf_meta"
+    if require_controls_hold and "controls_hold" in _stored_columns(path):
+        columns.append("controls_hold")  # schema 2.3.0: older 2.x datasets lack the column
+    opf = read_table(path, columns=columns)
+    if only_labelled:
+        opf = opf.filter(opf_label_mask(opf))
+    if "controls_hold" in opf.column_names:  # null: no controls, nothing to hold
+        hold = opf["controls_hold"]
+        opf = opf.filter(pc.or_kleene(pc.is_null(hold), hold))
+    return np.asarray(opf.column("scenario_id").to_numpy(), dtype=np.int64)
 
 
 def voltage_block(rows: pa.Table | None, n_nodes: int, where: str) -> NDArray[np.complex128]:
@@ -548,6 +581,63 @@ class DatasetReader:
         drawn = self.meta.filter(pc.is_valid(self.meta["source_v_pu"]))["scenario_id"]
         self._drawn = np.sort(np.asarray(drawn.to_numpy(), dtype=np.int64))
         """The scenarios whose draws were made (``source_v_pu`` not null), sorted."""
+        sids = np.asarray(self.meta.column("scenario_id").to_numpy(), dtype=np.int64)
+        self._meta_order = np.argsort(sids, kind="stable").astype(np.intp, copy=False)
+        self._meta_sids = sids[self._meta_order]
+        """The scenario_id index of ``meta``: the sorted ids and their rows in it, so a lookup
+        is a binary search (:meth:`meta_rows`), not a scan of the table."""
+        self._network_idx = {str(n["network_id"]): int(n["network_idx"]) for n in manifest.networks}
+        """The network index of each network id (``manifest.networks``), for the O(1) variant
+        lookup of :meth:`_part_key_of`."""
+        self._variant_keys = set(np.unique(self._meta_sids >> SCENARIO_BITS).tolist())
+        """The variants with scenarios in ``meta``, each as ``(i << VARIANT_BITS) | k`` (its
+        scenario_ids without the scenario bits), for :meth:`_part_key_of`."""
+
+    def meta_rows(self, ids: Sequence[int]) -> NDArray[np.intp]:
+        """The rows of ``self.meta`` of the scenarios ``ids``, in that order: a binary search
+        on the index built at init, not a scan of the table. ``KeyError`` naming the ids that
+        are no scenario of the dataset."""
+        want = np.asarray([int(i) for i in ids], dtype=np.int64)
+        at = np.searchsorted(self._meta_sids, want).astype(np.intp, copy=False)
+        found = at < self._meta_sids.size
+        found[found] = self._meta_sids[at[found]] == want[found]
+        if not found.all():
+            raise KeyError(
+                f"{self.root}: not scenarios of the dataset: {want[~found][:5].tolist()}"
+            )
+        return self._meta_order[at]
+
+    def _meta_rows_or_missing(
+        self, ids: Sequence[int]
+    ) -> tuple[NDArray[np.intp], NDArray[np.bool_]]:
+        """:meth:`meta_rows` without the check: the rows (``-1`` where an id is no scenario of
+        the dataset) and the mask of the ids found."""
+        want = np.asarray([int(i) for i in ids], dtype=np.int64)
+        at = np.searchsorted(self._meta_sids, want).astype(np.intp, copy=False)
+        found = at < self._meta_sids.size
+        found[found] = self._meta_sids[at[found]] == want[found]
+        rows = np.full(want.shape, -1, dtype=np.intp)
+        rows[found] = self._meta_order[at[found]]
+        return rows, found
+
+    def labelled_ids(
+        self, task: str, *, only_labelled: bool = True, require_controls_hold: bool = False
+    ) -> NDArray[np.int64]:
+        """The scenarios with a label of ``task`` (:func:`labelled_ids` of this module, on this
+        dataset's ``meta``), with ``require_controls_hold`` leaving out the OPF labels whose
+        controls would move. ``ValueError`` on a dataset without ``opf/opf_meta`` when OPF
+        labels are asked (the module function lets the ``FileNotFoundError`` through, for the
+        callers that read the table themselves)."""
+        try:
+            return labelled_ids(
+                self.root,
+                self.meta,
+                task,
+                only_labelled=only_labelled,
+                require_controls_hold=require_controls_hold,
+            )
+        except FileNotFoundError:
+            raise ValueError(f"{self.root}: no OPF labels (no opf/opf_meta)") from None
 
     def variant(self, variant_id: str) -> VariantData:
         return self._variants.get_or_set(variant_id, lambda: self._variant(variant_id))
@@ -574,12 +664,29 @@ class DatasetReader:
             (variant.variant_id, state_id), lambda: stored.model(state_id)
         )
 
-    def _variant(self, variant_id: str) -> VariantData:
+    def _part_key_of(self, variant_id: str) -> str:
+        """The part key of ``variant_id`` (:func:`part_key`), resolved in O(1) from the
+        manifest's networks and the id's own tag — no scan of ``scenario_meta``. ``KeyError``
+        on an unknown variant (no scenario of it in the dataset) or a malformed id; a network
+        the manifest does not list, or a tag (``base``) that encodes no variant index, falls
+        back to the scan of ``meta``."""
+        try:
+            network_id, tag = split_variant_id(variant_id)
+        except ValueError:
+            raise KeyError(f"{self.root}: no scenario of variant {variant_id!r}") from None
+        i = self._network_idx.get(network_id)
+        if i is not None and tag != BASE_TAG:
+            k = int(tag[1:])
+            if ((i << VARIANT_BITS) | k) in self._variant_keys:
+                return part_key(i, k)
         mine = self.meta.filter(pc.equal(self.meta["variant_id"], pa.scalar(variant_id)))
         if not mine.num_rows:
             raise KeyError(f"{self.root}: no scenario of variant {variant_id!r}")
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
-        key = part_key(i, k)
+        return part_key(i, k)
+
+    def _variant(self, variant_id: str) -> VariantData:
+        key = self._part_key_of(variant_id)
         # shared with state_model, which reads the states on first use
         stored = self._tables.get_or_set(
             variant_id, lambda: VariantTables(self.root, key, self.manifest.schema_version)
@@ -713,9 +820,8 @@ class DatasetReader:
         :attr:`ScenarioData.y_state`). ``ValueError`` for a converged scenario without exactly
         one ``scenarios/node_results`` row per node of its variant (:func:`voltage_block`); the
         rows of a scenario without a converged power flow are ignored."""
-        wanted = pc.is_in(self.meta["scenario_id"], pa.array([int(i) for i in ids], pa.int64()))
-        meta = self.meta.filter(wanted).to_pydict()  # by column: no dict per row
-        row = {sid: n for n, sid in enumerate(meta["scenario_id"])}
+        rows = self.meta_rows(ids)  # KeyError: an id that is no scenario of the dataset
+        meta = self.meta.take(rows).to_pydict()  # by column: no dict per row, in the order asked
         opf_states: dict[int, str] = {}
         if opf_state:
             found = self.rows("opf/opf_meta", ids, ["scenario_id", "opf_state_id"]).to_pydict()
@@ -730,7 +836,7 @@ class DatasetReader:
             idx.append(t["element_idx"].to_numpy())
             s.append(sign * z)
         # per scenario: its loads, then its DER units, each in stored order
-        order, spans = _spans(np.concatenate(sids))
+        order, spans = group_spans(np.concatenate(sids))
         idx_all, s_all = np.concatenate(idx)[order].tolist(), np.concatenate(s)[order].tolist()
         drawn = {
             sid: dict(zip(idx_all[span], s_all[span], strict=True)) for sid, span in spans.items()
@@ -747,8 +853,7 @@ class DatasetReader:
             expected,
             f"{self.root}: scenarios/node_results",
         )
-        for sid in (int(i) for i in ids):
-            n = row[sid]  # KeyError: not a scenario of the dataset
+        for n, sid in enumerate(int(i) for i in ids):
             variant = self.variant(meta["variant_id"][n])
             state = opf_states.get(sid, meta["state_id"][n])
             yield ScenarioData(
@@ -777,13 +882,15 @@ class DatasetReader:
         if missing:
             raise ValueError(f"{self.root}: no opf/opf_meta row for scenarios {missing[:5]}")
         der = self.rows("opf/opf_der", ids, ["scenario_id", *OPF_DER_COLUMNS])
-        order, spans = _spans(der["scenario_id"].to_numpy())
+        order, spans = group_spans(der["scenario_id"].to_numpy())
         idx = der["element_idx"].to_numpy()[order].astype(np.int64)
         p, q, q_max, c1, c2 = (der[c].to_numpy()[order].astype(np.float64)
                                for c in OPF_DER_COLUMNS[1:])  # fmt: skip
-        wanted = pc.is_in(self.meta["scenario_id"], pa.array(ids, pa.int64()))
+        rows, present = self._meta_rows_or_missing(ids)
         found = (
-            self.meta.filter(wanted).select(["scenario_id", "state_id", "variant_id"]).to_pydict()
+            self.meta.take(rows[present])
+            .select(["scenario_id", "state_id", "variant_id"])
+            .to_pydict()
         )
         state = dict(zip(found["scenario_id"], found["state_id"], strict=True))
         variant = dict(zip(found["scenario_id"], found["variant_id"], strict=True))

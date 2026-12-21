@@ -6,10 +6,6 @@ names are lower case.
 
 from __future__ import annotations
 
-from typing import Literal
-
-Category = Literal["pd", "pc", "source", "control", "unsupported"]
-
 PD_CLASSES = frozenset({"line", "transformer", "capacitor", "reactor"})
 """Power delivery as OpenDSS classes them: their Yprims form the network admittance."""
 MODEL_PD_CLASSES = PD_CLASSES | {"switch"}
@@ -32,12 +28,3 @@ kW while settling (``Set Mode=Snap`` keeps it): a scenario would depend on the o
 Fuse, Recloser, Relay and StorageController are unsupported too: they open their element or
 dispatch their fleet while settling and ``Set Mode=Snap`` undoes it, so the taps would settle
 against another circuit than the one labelled."""
-
-
-def category(element_class: str) -> Category:
-    """The category of a lower-case OpenDSS class name; anything unknown is unsupported."""
-    for name, classes in (("pd", PD_CLASSES), ("pc", PC_CLASSES), ("source", SOURCE_CLASSES),
-                          ("control", CONTROL_CLASSES)):  # fmt: skip
-        if element_class in classes:
-            return name  # type: ignore[return-value]
-    return "unsupported"

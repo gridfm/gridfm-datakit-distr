@@ -824,3 +824,77 @@ def test_a_unit_of_scale_zero_is_labelled_exactly_zero(stored: Stored) -> None:
     assert all(p == 0.0 and q == 0.0 for p, q in off)
     if stored.name == "dg":  # availability 0 drawn for some
         assert off
+
+
+# -------------------------------------------- the shared constraint core and its caches (4.3)
+
+
+def test_the_coil_model_arrays_are_read_only(devices: Feeder) -> None:
+    """The arrays :func:`_coil_model` caches, and the :class:`ThermalRows` fitted on them, are
+    read-only: no caller can mutate what the bounded caches hand out, and the rows are fitted
+    once per element object."""
+    from gridfm_datakit_distr.opf import support
+
+    xf = next(e for e in devices.model.elements if e.name == "Transformer.t")
+    assert xf.yprim is not None
+    assert xf.rating_va
+    currents, coil_v, delta = support._coil_model(
+        xf.yprim.tobytes(), xf.yprim.shape[0], xf.n_conductors
+    )
+    for arr in (currents, coil_v, delta):
+        assert not arr.flags.writeable
+        with pytest.raises(ValueError, match="read-only"):
+            arr[0] = 0
+    rows = support.thermal_rows(xf)
+    assert support.thermal_rows(xf) is rows  # fitted once per element object, then cached
+    for arr in (rows.current, rows.voltage, rows.rating_a, rows.share_va, rows.is_coil):
+        assert not arr.flags.writeable
+        with pytest.raises(ValueError, match="read-only"):
+            arr[0] = 0
+
+
+def test_the_bounds_prebuild_the_thermal_rows_of_their_state(devices: Feeder) -> None:
+    """``build_bounds`` pre-builds the rated transformers' and lines' thermal data from
+    :func:`model_constraints`, cached per model object and limits: the records align with the
+    names, share the cached :class:`ThermalRows`, and score exactly what
+    :func:`transformer_loading` and :func:`line_loading` score."""
+    from gridfm_datakit_distr.opf.support import (
+        build_bounds,
+        model_constraints,
+        rated_lines,
+        rated_transformers,
+        thermal_rows,
+        transformer_thermal,
+    )
+
+    model = rated(devices.model, "Line.mv", rating_a=100.0)  # a rated line, too
+    bounds = build_bounds(model, VMIN_PU, VMAX_PU, 1e6)
+    assert bounds.built_from is model
+    transformers, lines = rated_transformers(model), rated_lines(model)
+    assert transformers
+    assert lines
+    assert bounds.transformer_names == tuple(e.name for e in transformers)
+    assert bounds.line_names == tuple(e.name for e in lines)
+    for record, e in zip(bounds.transformers, transformers, strict=True):
+        assert record.name == e.name
+        assert record.rows is thermal_rows(e)  # the cached rows, not a refit
+        assert record is transformer_thermal(e)
+    for record, e in zip(bounds.lines, lines, strict=True):
+        assert record.name == e.name
+        assert record.rating_a == e.rating_a
+    # the same pre-built data serves every bounds of the same model object and limits
+    mc = model_constraints(model, VMIN_PU, VMAX_PU)
+    assert model_constraints(model, VMIN_PU, VMAX_PU) is mc
+    again = build_bounds(model, VMIN_PU, VMAX_PU, 1e6)
+    assert again.pairs is bounds.pairs is mc.pairs
+    assert all(a is b for a, b in zip(again.transformers, bounds.transformers, strict=True))
+    assert all(a is b for a, b in zip(again.lines, bounds.lines, strict=True))
+    for arr in (bounds.pairs, bounds.vpn_lo_v, bounds.vpn_hi_v, bounds.vpn_nominal_v):
+        assert not arr.flags.writeable
+    # and the records score what the element functions score
+    v = devices.voltages()
+    for record, e in zip(bounds.transformers, transformers, strict=True):
+        assert record.loading(v, "current") == pytest.approx(transformer_loading(e, v, "current"))
+        assert record.loading(v, "power") == pytest.approx(transformer_loading(e, v, "power"))
+    for record, e in zip(bounds.lines, lines, strict=True):
+        assert record.loading(v) == pytest.approx(line_loading(e, v))

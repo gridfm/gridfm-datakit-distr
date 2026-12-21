@@ -52,6 +52,11 @@ from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.source import Source, source_active_power
 from gridfm_datakit_distr.model.state import NetworkState
+from gridfm_datakit_distr.opf.constraints import (
+    line_loadings,
+    transformer_loadings,
+    voltage_within_bounds,
+)
 from gridfm_datakit_distr.opf.problem import (
     Costs,
     FloatArray,
@@ -67,13 +72,10 @@ from gridfm_datakit_distr.opf.support import (
     OPFBounds,
     build_bounds,
     is_opf_label,
-    line_loading,
     live_source,
-    rated_lines,
-    rated_transformers,
+    model_constraints,
     source_cost,
     tiebreak,
-    transformer_loading,
     unsupported_reason,
     zip_deviation_w,
 )
@@ -383,15 +385,12 @@ class OPFLabeller:
         # a lower bound of 0 (a capped neutral) is none, as in the NLP
         low = int(np.sum((bounds.vpn_lo_v > 0) & (vpn <= bounds.vpn_lo_v * (1 + ACTIVE_REL))))
         high = int(np.sum(vpn >= bounds.vpn_hi_v * (1 - ACTIVE_REL)))
+        constraints = model_constraints(model, *self.limits_pu, self.v_nev_max_v)
         names, lines = set(bounds.transformer_names), set(bounds.line_names)
-        at_rating = sum(
-            transformer_loading(e, v, bounds.trafo_thermal_mode) >= 1 - ACTIVE_REL
-            for e in rated_transformers(model)
-            if e.name in names
-        )
-        at_rating += sum(
-            line_loading(e, v) >= 1 - ACTIVE_REL for e in rated_lines(model) if e.name in lines
-        )
+        loading = transformer_loadings(constraints.transformers, v, bounds.trafo_thermal_mode)
+        line_load = line_loadings(constraints.lines, v)
+        at_rating = sum(x >= 1 - ACTIVE_REL for name, x in loading.items() if name in names)
+        at_rating += sum(x >= 1 - ACTIVE_REL for name, x in line_load.items() if name in lines)
         return low, high, int(at_rating)
 
     def costs_of(self, sid: int) -> Costs:
@@ -461,12 +460,14 @@ class OPFLabeller:
         ampacity (:func:`~gridfm_datakit_distr.opf.support.line_loading`), ``B`` otherwise;
         ``model`` at the scenario's state."""
         b = self.bounds
-        vpn = np.abs(pair_voltages(v, b.pairs))
-        inside = bool(np.all((vpn >= b.vpn_lo_v) & (vpn <= b.vpn_hi_v)))
+        inside = voltage_within_bounds(v, b.pairs, b.vpn_lo_v, b.vpn_hi_v)
+        constraints = model_constraints(model, *self.limits_pu, self.v_nev_max_v)
         mode = b.trafo_thermal_mode
-        rated = all(
-            transformer_loading(e, v, mode) <= 1.0 for e in rated_transformers(model)
-        ) and all(line_loading(e, v) <= 1.0 for e in rated_lines(model))
+        loading = transformer_loadings(constraints.transformers, v, mode)
+        line_load = line_loadings(constraints.lines, v)
+        rated = all(x <= 1.0 for x in loading.values()) and all(
+            x <= 1.0 for x in line_load.values()
+        )
         return "A" if inside and rated else "B"
 
     def tables(self, rows: Sequence[OPFRow]) -> dict[str, pa.Table]:

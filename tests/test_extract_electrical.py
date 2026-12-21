@@ -10,7 +10,7 @@ import pytest
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import (
     UnsupportedElementError,
-    disabled_elements,
+    extract_circuit,
     extract_electrical,
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
@@ -87,8 +87,10 @@ def test_four_wire_neutral_grounding_and_delta(tmp_path: Path) -> None:
 def test_controls_switches_and_disabled_elements(tmp_path: Path) -> None:
     ctx = DssContext.new()
     ctx.load(write_circuit(tmp_path, CONTROLLED))
-    assert disabled_elements(ctx) == ["Line.off"]
-    model = extract(tmp_path, CONTROLLED)
+    ctx.set_options(tolerance=1e-10)
+    assert ctx.solve().converged
+    model, disabled = extract_circuit(ctx, "test", "test/base")
+    assert disabled == ("Line.off",)
     names = {e.name.lower() for e in model.elements}
     assert names == {"vsource.source", "transformer.reg", "line.l1", "line.sw", "capacitor.cap",
                      "load.ld"}  # fmt: skip

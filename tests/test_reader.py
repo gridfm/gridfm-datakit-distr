@@ -30,7 +30,7 @@ from gridfm_datakit_distr.io.reader import (
     VariantTables,
 )
 from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, parse_part_key, part_key
-from gridfm_datakit_distr.model.ids import split_scenario_id
+from gridfm_datakit_distr.model.ids import split_scenario_id, split_variant_id
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
@@ -656,3 +656,93 @@ def test_rows_by_key_refuses_a_null_key() -> None:
         1,
         2,
     }
+
+
+def test_labelled_ids_selects_the_labelled_scenarios(dataset: Path, opf_dataset: Path) -> None:
+    """``DatasetReader.labelled_ids``: the converged scenarios for ``pf``, the verified OPF
+    labels for ``opf``, and with ``require_controls_hold`` not the labels whose controls would
+    move; a dataset without ``opf/opf_meta`` is a ``ValueError``."""
+    reader = DatasetReader(dataset)
+    meta = reader.meta.to_pylist()
+    converged = sorted(r["scenario_id"] for r in meta if r["pf_status"] == "converged")
+    assert reader.labelled_ids("pf").tolist() == converged
+    assert reader.labelled_ids("pf", only_labelled=False).tolist() == sorted(
+        r["scenario_id"] for r in meta
+    )
+    with pytest.raises(ValueError, match="require_controls_hold"):
+        reader.labelled_ids("pf", require_controls_hold=True)
+    with pytest.raises(ValueError, match="no OPF labels"):
+        reader.labelled_ids("opf")  # this dataset has no opf tables
+    opf = DatasetReader(opf_dataset)
+    rows = pq.read_table(opf_dataset / "opf" / "opf_meta").to_pylist()
+    labelled = sorted(
+        r["scenario_id"] for r in rows if r["opf_status"] in LABELS and r["verified"] is True
+    )
+    held = sorted(
+        r["scenario_id"]
+        for r in rows
+        if r["opf_status"] in LABELS and r["verified"] is True and r["controls_hold"] is not False
+    )
+    assert opf.labelled_ids("opf").tolist() == labelled
+    assert opf.labelled_ids("opf", require_controls_hold=True).tolist() == held
+    assert 0 < len(held) < len(labelled)  # the fixture writes controls_hold False on half
+
+
+def test_meta_rows_indexes_the_meta_table(dataset: Path) -> None:
+    """``meta_rows`` maps scenario ids to their rows of ``meta`` in the order asked, by binary
+    search on the index built at init, and refuses an id that is no scenario of the dataset."""
+    reader = DatasetReader(dataset)
+    sids = reader.meta.column("scenario_id").to_pylist()
+    rows = reader.meta_rows(sids[::-1])
+    assert reader.meta.take(rows).column("scenario_id").to_pylist() == sids[::-1]
+    assert reader.meta_rows([]).size == 0
+    with pytest.raises(KeyError, match="not scenarios of the dataset"):
+        reader.meta_rows([max(sids) + 1])
+
+
+def test_the_variant_lookup_resolves_the_part_key_from_the_id(dataset: Path) -> None:
+    """``variant`` resolves the part key in O(1) from the manifest's networks and the id's own
+    tag: every variant of the meta reads at its part, and an unknown or malformed id is a
+    ``KeyError``."""
+    reader = DatasetReader(dataset)
+    index = {str(n["network_id"]): int(n["network_idx"]) for n in reader.manifest.networks}
+    for vid in set(reader.meta.column("variant_id").to_pylist()):
+        network_id, tag = split_variant_id(str(vid))
+        assert reader.variant(str(vid)).part_key == part_key(index[network_id], int(tag[1:]))
+    with pytest.raises(KeyError, match="no scenario of variant"):
+        reader.variant("t/feeder/v9999")
+    with pytest.raises(KeyError, match="no scenario of variant"):
+        reader.variant("not-a-variant-id")
+
+
+class _MetaSpy:
+    """Delegate to the reader's ``meta`` table, counting ``filter`` calls (full-table scans)."""
+
+    def __init__(self, table: pa.Table) -> None:
+        self._table = table
+        self.scans = 0
+
+    def filter(self, *args: Any, **kwargs: Any) -> pa.Table:
+        self.scans += 1
+        return self._table.filter(*args, **kwargs)
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._table[key]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._table, name)
+
+
+def test_the_reader_does_not_scan_the_meta_table_per_call(
+    dataset: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``variant`` and ``scenarios`` look the meta rows up in the index built at init: no filter
+    of the whole ``meta`` table per call (an O(N) scan per variant or scenario batch)."""
+    reader = DatasetReader(dataset)
+    sid = int(reader.meta.column("scenario_id")[0].as_py())
+    vid = str(reader.meta.column("variant_id")[0].as_py())
+    spy = _MetaSpy(reader.meta)
+    monkeypatch.setattr(reader, "meta", spy)
+    reader.variant(vid)
+    list(reader.scenarios([sid]))
+    assert spy.scans == 0

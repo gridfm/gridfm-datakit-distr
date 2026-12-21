@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.parquet_utils import group_spans, key_array
 from gridfm_datakit_distr.model.electrical import (
     GROUND,
     ZIP,
@@ -176,18 +177,15 @@ def _select(table: pa.Table, column: str, value: str) -> pa.Table:
 
 def _yprims(table: pa.Table, sizes: Mapping[int, int]) -> dict[int, ComplexMatrix]:
     out: dict[int, ComplexMatrix] = {}
-    idx = table["element_idx"].to_numpy()
-    rows = table["row"].to_numpy()
-    cols = table["col"].to_numpy()
-    values = table["g"].to_numpy() + 1j * table["b"].to_numpy()
-    order = np.argsort(idx, kind="stable")  # one pass over the rows, not one per element
-    idx, rows, cols, values = idx[order], rows[order], cols[order], values[order]
-    elements, starts = np.unique(idx, return_index=True)
-    ends = np.append(starts[1:], idx.size) if idx.size else starts
-    for element, lo, hi in zip(elements, starts, ends, strict=True):
+    # one pass over the rows, not one per element (:func:`group_spans`)
+    order, spans = group_spans(key_array(table, "element_idx"))
+    rows = table["row"].to_numpy()[order]
+    cols = table["col"].to_numpy()[order]
+    values = (table["g"].to_numpy() + 1j * table["b"].to_numpy())[order]
+    for element, span in spans.items():
         k = int(element)
         matrix = np.zeros((sizes[k], sizes[k]), dtype=np.complex128)
-        matrix[rows[lo:hi], cols[lo:hi]] = values[lo:hi]
+        matrix[rows[span], cols[span]] = values[span]
         out[k] = matrix
     return out
 

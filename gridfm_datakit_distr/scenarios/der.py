@@ -165,11 +165,6 @@ class PVUnit:
     """No reactive power in the OPF nor in the power flow below this available power (fraction
     of ``s_rated_va``)."""
 
-    def q_max_var(self, p_avail_w: float) -> float:
-        """The largest |q| (var) the OPF may dispatch at an available power (W), also the bound
-        of the power flow's q in either reactive mode."""
-        return _q_max_var(self, p_avail_w)
-
 
 @dataclass(frozen=True, slots=True)
 class WindUnit:
@@ -184,16 +179,6 @@ class WindUnit:
     power_factor: float
     reactive_fraction: float
     reactive_threshold: float
-
-    def q_max_var(self, p_avail_w: float) -> float:
-        """As :meth:`PVUnit.q_max_var`."""
-        return _q_max_var(self, p_avail_w)
-
-
-def _q_max_var(unit: PVUnit | WindUnit, p_avail_w: float) -> float:
-    if p_avail_w < unit.reactive_threshold * unit.s_rated_va:
-        return 0.0
-    return unit.reactive_fraction * unit.s_rated_va
 
 
 def _fixed(spec: ValueSpec) -> float:

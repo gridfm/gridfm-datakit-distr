@@ -32,6 +32,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import GenerationConfig, Settings, VoltageLimits
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.model_parquet import NODES
+from gridfm_datakit_distr.io.parquet_utils import GroupedRows
 from gridfm_datakit_distr.io.reader import (
     UNIT_TABLES,
     StatePlanCache,
@@ -40,7 +41,6 @@ from gridfm_datakit_distr.io.reader import (
     check_unit_rows,
     node_voltages,
     read_table,
-    rows_by_key,
     unit_rows,
 )
 from gridfm_datakit_distr.io.writer import parse_part_key, part_key
@@ -310,7 +310,7 @@ def _by_scenario(
         return {}
     table = pq.read_table(path, columns=["scenario_id", *columns, "element_idx"])
     out: dict[int, tuple[tuple[NDArray[np.float64], ...], list[int | None]]] = {}
-    for sid, rows in rows_by_key(table, "scenario_id").items():
+    for sid, rows in GroupedRows(table, "scenario_id", where=str(path)).tables().items():
         values = tuple(np.asarray(rows.column(c).to_numpy(), dtype=np.float64) for c in columns)
         out[int(sid)] = (values, rows.column("element_idx").to_pylist())
     return out

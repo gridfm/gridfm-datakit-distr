@@ -57,6 +57,12 @@ from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.pairs import unit_power
+from gridfm_datakit_distr.model.powerflow import (
+    BranchTable,
+    branch_currents,
+    node_injections,
+    zbus_fixed_point,
+)
 from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.model.units import ALPHA, PHASES, SQRT3, wrap_deg
 from gridfm_datakit_distr.views.stored import PosSeqSettings, StoredScenario, StoredVariant
@@ -763,25 +769,38 @@ def _solve_pf(
     """Bus voltages (pu) of the view: bus 0 the slack at ``v0_pu``, angle 0; bus ``k`` draws
     ``demand_va[k]`` (VA, three-phase) at constant power. Fixed point on the Z-bus,
     ``V = V_0 + Y_ll^-1 I(V)`` with ``V_0`` the no-load voltages, until a step is within ``tol``
-    (and 1e-12) pu or stops shrinking below :data:`PF_FLOOR_PU`; None if it does not settle."""
-    s_d = demand_va[1:] / (BASE_MVA * 1e6)
-    idle = s_d == 0
+    (and 1e-12) pu or stops shrinking below :data:`PF_FLOOR_PU`; None if it does not settle.
+    Each bus but the slack draws its demand through a branch to ground, solved with the shared
+    :func:`~gridfm_datakit_distr.model.powerflow.branch_currents` and
+    :func:`~gridfm_datakit_distr.model.powerflow.zbus_fixed_point`."""
+    s_d = np.asarray(demand_va[1:] / (BASE_MVA * 1e6), dtype=np.complex128)
+    n = s_d.size
+    table = BranchTable(
+        a=np.arange(n, dtype=np.int64),
+        b=np.full(n, GROUND, dtype=np.int64),
+        s=s_d,
+        zip_idx=np.empty(0, dtype=np.int64),
+        zip_v0=np.empty(0, dtype=np.float64),
+        zip_w=np.empty((0, 6), dtype=np.float64),
+    )
     v_no_load = np.asarray(-export.lu.solve(export.y_l0 * v0_pu), dtype=np.complex128)
-    v = v_no_load
-    stop, before = min(tol, 1e-12), math.inf
-    for _ in range(PF_MAX_ITER):
-        if not np.isfinite(v).all() or np.abs(v).min(initial=1.0) < 1e-6:
-            return None
-        i_l = np.where(idle, 0.0, -np.conj(s_d / np.where(idle, 1.0, v)))
-        v_new = v_no_load + np.asarray(export.lu.solve(i_l), dtype=np.complex128)
-        step = float(np.abs(v_new - v).max(initial=0.0))
-        v = v_new
-        if step <= stop or (step < PF_FLOOR_PU and step >= before):
-            if not np.isfinite(v).all():
-                return None
-            return np.r_[complex(v0_pu, 0.0), v]
-        before = step
-    return None
+
+    def compute(v: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        i_l = node_injections(table, branch_currents(table, v), n)
+        return v_no_load + np.asarray(export.lu.solve(i_l), dtype=np.complex128)
+
+    try:
+        v, _ = zbus_fixed_point(
+            compute,
+            v_no_load,
+            tol_pu=min(tol, 1e-12),
+            floor_pu=PF_FLOOR_PU,
+            max_iter=PF_MAX_ITER,
+            min_v_pu=1e-6,
+        )
+    except ValueError:
+        return None
+    return np.r_[complex(v0_pu, 0.0), v]
 
 
 def branch_admittances(

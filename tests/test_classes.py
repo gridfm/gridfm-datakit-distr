@@ -12,7 +12,7 @@ from gridfm_datakit_distr.extract.extract_electrical import (
     extract_electrical,
 )
 from gridfm_datakit_distr.extract.injections import injections, pc_source_admittance
-from gridfm_datakit_distr.model.classes import PC_CLASSES, PD_CLASSES, SOURCE_CLASSES, category
+from gridfm_datakit_distr.model.classes import PC_CLASSES, PD_CLASSES, SOURCE_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.validate.consistency import compare_admittance
 from gridfm_datakit_distr.validate.residual import residual
@@ -109,4 +109,3 @@ def test_unsupported_classes(tmp_path: Path, extra: str, offender: str) -> None:
     with pytest.raises(UnsupportedElementError) as info:
         extract_electrical(ctx, "t", "t/base")
     assert info.value.names == [offender]
-    assert category(offender.split(".")[0].lower()) == "unsupported"

@@ -60,23 +60,26 @@ from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, 
 from gridfm_datakit_distr.io.reader import ScenarioData, rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, SourcePowerAt, source_active_power
+from gridfm_datakit_distr.opf.constraints import (
+    bess_box_excess,
+    capability_circle_excess,
+    dg_box_excess,
+    inverter_box_excess,
+    line_loadings,
+    transformer_loadings,
+    voltage_excess_pu,
+)
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
     ObjectiveSettings,
     TrafoThermalMode,
     ZIPObjective,
     is_opf_label,
-    line_loading,
     live_source,
-    rated_lines,
-    rated_transformers,
-    relative_excess,
+    model_constraints,
     source_cost,
     thermal_mode_of,
     tiebreak,
-    transformer_loading,
-    voltage_excess,
-    vpn_bounds,
     zip_deviation_w,
 )
 from gridfm_datakit_distr.validate.closed_loop import fixed_point
@@ -425,44 +428,52 @@ def dispatch_error(predicted: OPFDispatch, label: OPFDispatch) -> DispatchError:
     )
 
 
-def _relative(excess: FloatArray, scale: FloatArray, zero_tol: float) -> float:
-    """Largest :func:`~gridfm_datakit_distr.opf.support.relative_excess`, 0 without units."""
-    return float(np.max(relative_excess(excess, scale, zero_tol), initial=0.0))
+def _largest(excess: FloatArray) -> float:
+    """Largest of a per-unit excess array, 0 without units."""
+    return float(np.max(excess, initial=0.0))
 
 
 def inverter_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: float = 0.0) -> float:
     """Largest ``|p + jq| / s_rated - 1`` over the PV and wind units and the generators (their
     capability circles), 0 within the ratings; on a unit rated 0 VA an output up to
-    ``zero_tol_va`` is zero, a larger one an infinite excess."""
+    ``zero_tol_va`` is zero, a larger one an infinite excess. Scored by
+    :func:`~gridfm_datakit_distr.opf.constraints.capability_circle_excess`, the same core the
+    verification uses."""
     _check(spec, d, "dispatch")
-    p, q = np.r_[d.inverter_p_w, d.dg_p_w], np.r_[d.inverter_q_var, d.dg_q_var]
-    rated = np.r_[spec.inverter_s_rated_va, spec.dg_s_rated_va]
-    return _relative(np.hypot(p, q) - rated, rated, zero_tol_va)
+    return _largest(
+        capability_circle_excess(
+            np.r_[d.inverter_p_w, d.dg_p_w],
+            np.r_[d.inverter_q_var, d.dg_q_var],
+            np.r_[spec.inverter_s_rated_va, spec.dg_s_rated_va],
+            zero_tol_va,
+        )
+    )
 
 
 def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: float = 0.0) -> float:
     """Largest excess of a control over its box bound (module docstring), 0 within them; on a
-    unit of scale 0 an excess up to ``zero_tol_va`` (W or var) is zero, a larger one infinite."""
+    unit of scale 0 an excess up to ``zero_tol_va`` (W or var) is zero, a larger one infinite.
+    Scored by the box-bound functions of
+    :mod:`~gridfm_datakit_distr.opf.constraints`, the same core the verification uses."""
     _check(spec, d, "dispatch")
-    p, q = d.inverter_p_w, d.inverter_q_var  # PV and wind
-    p_avail = np.concatenate([spec.pv_p_avail_w, spec.wind_p_avail_w])
-    q_max = np.concatenate([spec.pv_q_max_var, spec.wind_q_max_var])
-    inverters = np.max([-p, p - p_avail, np.abs(q) - q_max], axis=0, initial=0.0)
-    dg = np.max(
-        [-d.dg_p_w, d.dg_p_w - spec.dg_p_max_w, np.abs(d.dg_q_var) - spec.dg_q_max_var],
-        axis=0,
-        initial=0.0,
+    inverters = inverter_box_excess(
+        d.inverter_p_w,
+        d.inverter_q_var,
+        np.concatenate([spec.pv_p_avail_w, spec.wind_p_avail_w]),
+        np.concatenate([spec.pv_q_max_var, spec.wind_q_max_var]),
+        spec.inverter_s_rated_va,
+        zero_tol_va,
     )
-    bess = np.max(
-        [np.abs(d.bess_p_w - spec.bess_p_w), np.abs(d.bess_q_var) - spec.bess_q_max_var],
-        axis=0,
-        initial=0.0,
+    dg = dg_box_excess(d.dg_p_w, d.dg_q_var, spec.dg_p_max_w, spec.dg_q_max_var, zero_tol_va)
+    bess = bess_box_excess(
+        d.bess_p_w,
+        d.bess_q_var,
+        spec.bess_p_w,
+        spec.bess_q_max_var,
+        spec.bess_s_rated_va,
+        zero_tol_va,
     )
-    return max(
-        _relative(inverters, spec.inverter_s_rated_va, zero_tol_va),
-        _relative(dg, spec.dg_p_max_w, zero_tol_va),
-        _relative(bess, spec.bess_s_rated_va, zero_tol_va),
-    )
+    return max(_largest(inverters), _largest(dg), _largest(bess))
 
 
 @dataclass(frozen=True, slots=True)
@@ -604,12 +615,15 @@ def _score(
             False, False, False, nan, nan, nan, inverter, control, nan, nan, nan, dispatch,
             spec.controls_hold,
         )  # fmt: skip
-    bounds = vpn_bounds(model, spec.vmin_pu, spec.vmax_pu, spec.v_nev_max_v)
-    voltage = voltage_excess(model, v, *bounds)
+    constraints = model_constraints(model, spec.vmin_pu, spec.vmax_pu, spec.v_nev_max_v)
+    voltage = voltage_excess_pu(
+        v, constraints.pairs, constraints.vpn_lo_v, constraints.vpn_hi_v, constraints.vpn_nominal_v
+    )
     mode = spec.trafo_thermal_mode
-    transformers = [transformer_loading(e, v, mode) for e in rated_transformers(model)]
-    transformer = max(max(transformers, default=0.0) - 1.0, 0.0)
-    line = max(max((line_loading(e, v) for e in rated_lines(model)), default=0.0) - 1.0, 0.0)
+    loading = transformer_loadings(constraints.transformers, v, mode)
+    transformer = max(max(loading.values(), default=0.0) - 1.0, 0.0)
+    line_load = line_loadings(constraints.lines, v)
+    line = max(max(line_load.values(), default=0.0) - 1.0, 0.0)
     p_source = source_active_power(
         source, v, spec.source_v_pu, spec.source_u2, spec.source_u2_angle_rad,
         at=spec.source_power_at,

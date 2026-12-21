@@ -47,12 +47,12 @@ from gridfm_datakit_distr.evaluation.opf import (
     aggregate_opf,
     evaluate_opf_scenario,
 )
-from gridfm_datakit_distr.evaluation.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
-from gridfm_datakit_distr.io.reader import DatasetReader, read_table
+from gridfm_datakit_distr.evaluation.splits import SPLITS, select_scenarios
+from gridfm_datakit_distr.io.parquet_utils import spans_of_sorted
+from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.opf.support import (
     TOLERANCE_PU,
     TrafoThermalMode,
-    opf_label_mask,
     thermal_mode_of,
 )
 
@@ -130,7 +130,7 @@ def evaluate_predictions(
         raise ValueError(f"split must be one of {SPLITS}, not {split!r}")
     rows = _predictions(predictions, PREDICTION_COLUMNS[task])
     reader = DatasetReader(dataset)
-    labelled = _labelled(reader, task)
+    labelled = reader.labelled_ids(task)
     predicted = _predicted(rows, predictions)
     if splits is None and split is None:
         chosen = predicted
@@ -213,20 +213,6 @@ def _predicted(rows: ds.FileSystemDataset, where: Path) -> IntArray:
     return np.array(sorted(found), dtype=np.int64)
 
 
-def _labelled(reader: DatasetReader, task: str) -> IntArray:
-    """The scenarios with a label of ``task`` (``opf``: verified, :func:`opf_label_mask`)."""
-    meta = reader.meta
-    if task == "pf":
-        done = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
-        return _column(done, "scenario_id")
-    try:
-        opf = read_table(reader.root / "opf" / "opf_meta",
-                         columns=["scenario_id", "opf_status", "verified"])  # fmt: skip
-    except FileNotFoundError:
-        raise ValueError(f"{reader.root}: no OPF labels (no opf/opf_meta)") from None
-    return _column(opf.filter(opf_label_mask(opf)), "scenario_id")
-
-
 @dataclass(frozen=True, slots=True)
 class _Rows:
     """A batch's prediction rows sorted by scenario and key; each scenario's slice."""
@@ -255,11 +241,7 @@ def _batch(rows: ds.Dataset, batch: list[int], columns: tuple[str, ...], where: 
     if dup.size:
         pairs = [(int(sids[i]), int(key[i])) for i in dup[:5]]
         raise ValueError(f"{where}: duplicate rows for ({sid_name}, {key_name}) {pairs}")
-    found, starts = np.unique(sids, return_index=True)
-    bounds = np.append(starts, sids.size).tolist()  # no rows: no scenario (units none)
-    spans = {
-        s: slice(a, b) for s, a, b in zip(found.tolist(), bounds[:-1], bounds[1:], strict=True)
-    }
+    spans = spans_of_sorted(sids)  # sorted by scenario above; no rows: no scenario (units none)
     x = np.asarray(table.column(x_name).to_numpy(), dtype=np.float64)
     y = np.asarray(table.column(y_name).to_numpy(), dtype=np.float64)
     return _Rows(key, x, y, spans)

@@ -99,18 +99,6 @@ def _raw_elements(ctx: DssContext) -> tuple[list[_Raw], list[str]]:
     return enabled, disabled
 
 
-def disabled_elements(ctx: DssContext) -> list[str]:
-    """Names of the disabled elements of the compiled circuit (left out of the model)."""
-    api = ctx.api
-    names = []
-    for name in api.Circuit.AllElementNames():
-        ctx.activate_element(name)
-        with ctx.engine_call(f"CktElement.Enabled {name}"):
-            if not api.CktElement.Enabled():
-                names.append(str(api.CktElement.Name()))
-    return names
-
-
 def _kv_bases(ctx: DssContext, names: list[str]) -> list[float]:
     """``Bus.kVBase`` (kV line-to-neutral) of the bus of every ``bus.k`` node name."""
     api = ctx.api
@@ -176,11 +164,6 @@ def unit_models(ctx: DssContext) -> dict[str, tuple[int, bool]]:
                     ctx.enabled_ints(cls, "balanced"), strict=True)  # fmt: skip
         models.update({name.lower(): (int(m), int(b) != 0) for name, m, b in found})
     return models
-
-
-def load_zips(ctx: DssContext) -> dict[str, ZIP]:
-    """Release 2.2.0's helper: the ZIP of :func:`unit_data` alone."""
-    return unit_data(ctx)[0]
 
 
 def _terminals(raw: _Raw, index: dict[str, int]) -> list[list[int]]:
