@@ -85,7 +85,7 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
     pip install gridfm-datakit-distr
     ```
 
-    To install this 2.5.0 checkout instead, run `pip install .` from the checkout root and
+    To install this 2.6.0 checkout instead, run `pip install .` from the checkout root and
     verify with `gridfm_datakit_distr version`. It writes data schema 2.4.0 and reads valid
     2.0.0 to 2.4.0 datasets.
 

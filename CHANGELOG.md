@@ -7,6 +7,77 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-21
+
+Schema 2.4.0, unchanged. The reader reads 2.0.0 to 2.4.0 datasets.
+
+### Added
+
+- Shared pure-NumPy power-flow core in `gridfm_datakit_distr.model.powerflow` (`BranchTable`,
+  `branch_currents`, `node_injections`, `zbus_fixed_point`) with uniform zero-voltage and
+  finiteness guards, reused across closed-loop verification, positive-sequence export and the
+  factor graph KCL residual.
+- Shared Parquet row-grouping utilities (`gridfm_datakit_distr.io.parquet_utils`), indexed
+  `DatasetReader` scenario and variant lookups, and `DatasetReader.labelled_ids()`.
+- Unified CasADi-free OPF constraint core (`gridfm_datakit_distr.opf.constraints`) shared by
+  OPF verification, labelling and evaluation, with per-state cached `ThermalRows` and read-only
+  coil-model arrays.
+- Canonical DER ordering `DER_ORDER = ("pv", "wind", "bess", "dg")` and structured containers
+  (`UnitDispatch`, `UnitBounds`, `DERDispatch`, `DERControls`) in `model.units`.
+- Modular decomposition of `opf/problem.py` (`opf.costs`, `opf.layout.NLPLayout`, `opf.matrices`,
+  `opf.problem` with `SolveInputs`) and `views/factor_graph.py` (`views.factor_schema`,
+  `views.factor_physics`, `views.factor_features`, `views.factor_dataset`, with `views.factor_graph`
+  kept as a re-export facade).
+- AST-based architectural import test (`tests/test_architecture_imports.py`) enforcing an acyclic
+  package graph, layering boundaries and engine/CasADi isolation.
+
+### Changed
+
+- Decoupled `views` from `evaluation`: `evaluate_pf`, `evaluate_opf` and
+  `denormalize_opf_dispatch` now live in `gridfm_datakit_distr.evaluation.factor_graph` (also
+  exported from `gridfm_datakit_distr.evaluation`) instead of on `FactorGraphDataset` /
+  `views.factor_graph`. [Factor graph](docs/manual/factor_graph.md).
+- `OPFDispatch` is now keyword-only (`kw_only=True`) with fields ordered canonically as
+  `(pv, wind, bess, dg)`, preventing positional swaps between `dg` and `wind`.
+- Moved `OPFLabeller` to `gridfm_datakit_distr.solve.opf_labeller` (with `opf.labels` kept as a
+  transparent compatibility alias), `Perturbation` to `gridfm_datakit_distr.model.perturbation`
+  (with lossless JSON round-trips for explicitly drawn `0.0` and `1.0` values), and OPF status
+  predicates to `gridfm_datakit_distr.io.opf_status`.
+- Regrouped `OPFScenarioSpec`, `ScenarioOutcome` and `Perturbation` into cohesive nested
+  sub-dataclasses with backward-compatible constructor shims and flat read properties.
+- Scheduled multiprocess generation with variant affinity so compiled OpenDSS/OPF slots are
+  reused across chunks of the same variant, and replaced `O(U²)` full-manifest rewrites with an
+  append-only `.manifest_units.jsonl` journal and unique temporary filenames for atomic writes.
+
+### Fixed
+
+- OPF verification now checks active-power box bounds and PV/wind reactive bounds with the same
+  denominators as `evaluation.opf.control_bound_excess`, and `evaluate_opf_scenario` /
+  `evaluate_opf_dispatch` support `zero_tol_va` while `ErrorSummary` tracks non-finite values
+  explicitly.
+- Consistent `live_source()` filtering of ideal-ground source nodes across OPF, evaluation and
+  the factor graph.
+- Stabilized `DroopLoop` with a minimum damping floor (`MIN_OMEGA`), decoupled discrete tap and
+  capacitor settling from continuous droop iterations, and preserved the global iteration cap
+  across PV trip waves.
+- Fixed resistive neutral grounding classification in `tied_to_ground()`, replaced exact float
+  equality on OpenDSS text-parsed readbacks with tolerances, hardened `VariantRunner` ramp
+  rollback and `MaxControlIter` handling, and added a zero-derivative guard on `sqrt(u2)` for ZIP
+  loads in the OPF NLP.
+- Fixed derated DG capability circles and PyG OPF metadata in the factor graph, state-dependent
+  `v_limit_mask` caching, schema-2.x compatibility when `controls_hold` is absent, `merge` on
+  partially consolidated states, `CustomNetwork` path normalization, `circuit_sha256` with
+  `master_stop_before`, and bounded `PosSeqView` caching.
+
+### Migration from 2.5.0 to 2.6.0
+
+`SCHEMA_VERSION` stays 2.4.0. Valid 2.0.0 to 2.4.0 datasets remain readable under 2.6.0 without
+regeneration. Datasets begun with 2.5.0 do not resume under 2.6.0 and do not merge across
+different generator versions. Callers using `FactorGraphDataset.evaluate_pf` / `evaluate_opf` or
+`views.factor_graph.denormalize_opf_dispatch` should import `evaluate_pf`, `evaluate_opf` and
+`denormalize_opf_dispatch` from `gridfm_datakit_distr.evaluation`. Callers constructing
+`OPFDispatch` positionally should switch to keyword arguments.
+
 ## [2.5.0] - 2026-12-21
 
 Schema 2.4.0, unchanged. The reader reads 2.0.0 to 2.4.0 datasets.
@@ -1019,7 +1090,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.2.0...v2.3.0

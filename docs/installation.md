@@ -18,7 +18,7 @@ To install an unreleased commit from GitHub instead:
 pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git"
 ```
 
-To install this 2.5.0 checkout, run `pip install .` from the checkout root and verify with
+To install this 2.6.0 checkout, run `pip install .` from the checkout root and verify with
 `gridfm_datakit_distr version`. It writes data schema 2.4.0 and reads valid 2.0.0 to 2.4.0
 datasets.
 
