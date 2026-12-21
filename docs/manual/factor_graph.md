@@ -227,6 +227,10 @@ PyTorch and PyTorch Geometric are not dependencies of the package; install them 
 `pip install torch torch-geometric`. Without them, the conversions raise `ImportError` with that
 command.
 
+On Python 3.11 CPU, 30 tests passed with `torch==2.10.0` and `torch-geometric==2.8.1`.
+On the same setup with `torch==2.16.0`, the import of `torch_geometric` failed because
+`torch.jit.script` was missing.
+
 ```python
 from torch_geometric.loader import DataLoader
 
