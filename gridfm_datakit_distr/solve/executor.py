@@ -5,11 +5,14 @@ A **unit** is a chunk of scenarios of one variant: ``scenarios [c * chunk_size, 
 tree; order-independent scenarios), so the dataset is the same whatever the number of processes
 and whatever the order of the units.
 
-Units run one at a time, in key order, in worker processes or, with one process, in the main
-process. What every unit of a run shares (config, jobs, versions) reaches a worker once, when it
-starts; a process keeps the runner and the OPF labeller of its last variant, so consecutive units
-of a variant do not rebuild them. Only the main process writes the manifest: after each unit, its
-status.
+Units run in worker processes or, with one process, in the main process. The chunks of one
+variant run sequentially on a single worker (variant affinity), so a process keeps the runner and
+the OPF labeller of its last variant and consecutive chunks of a variant do not rebuild them;
+with fewer variants than workers, units run one at a time, ordered by chunk. What every unit of
+a run shares (config, jobs, versions) reaches a worker once, when it starts, and each task
+carries only its own network's perturbation targets, never all networks'. Only the main process
+writes the manifest: after each unit, its status, appended to a journal and compacted into
+``manifest.json`` periodically and at the end.
 
 **Resume.** A matching ``config_hash``, versions and custom circuit fingerprints allow a resume:
 ``done`` units are skipped, the others (re)run; a unit's files are written atomically under fixed
@@ -31,6 +34,7 @@ import sys
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from multiprocessing import get_context
@@ -246,33 +250,64 @@ def generate(
     todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
     processes = config.settings.num_processes or os.cpu_count() or 1
     by_idx = {job.network_idx: job for job in jobs}
-    worker = _Worker(config, out, root, manifest.config_hash, by_idx)
     try:
         if processes == 1 or not todo:
-            _init_worker(worker)
+            # one process: the worker is this process and keeps the jobs' collected targets
+            _init_worker(_Worker(config, out, root, manifest.config_hash, by_idx))
             for unit in todo:
                 _record(manifest, run_unit(unit))
         else:
-            _run_pool(manifest, worker, todo, processes)
+            # spawned workers get the jobs without their heavy targets (never broadcast to
+            # every worker): each task carries its own network's, or the worker collects them
+            light = {i: replace(job, targets=None) for i, job in by_idx.items()}
+            worker = _Worker(config, out, root, manifest.config_hash, light)
+            _run_pool(manifest, worker, todo, processes, by_idx)
     finally:
         _init_worker(None)  # release the last variant's OpenDSS context and OPF problems
+        manifest.compact()  # flush the unit journal into manifest.json
     finalise(out, manifest)
     return manifest
 
 
-def _run_pool(manifest: Manifest, worker: _Worker, todo: Sequence[Unit], processes: int) -> None:
-    """Run ``todo`` in ``processes`` spawned workers, each given ``worker`` once."""
+def _run_pool(
+    manifest: Manifest,
+    worker: _Worker,
+    todo: Sequence[Unit],
+    processes: int,
+    jobs: dict[int, Job],
+) -> None:
+    """Run ``todo`` in ``processes`` spawned workers, each given ``worker`` once.
+
+    The units are grouped by ``(network_idx, variant_idx)`` and the chunks of a group run
+    sequentially on one worker (:func:`run_group`): a worker compiles a variant only when the
+    variant changes (~100% ``_SLOT`` reuse instead of every worker compiling the same variant
+    concurrently), and a failing chunk 0 never races its sibling chunks. With fewer groups than
+    processes the groups would leave workers idle, so units are submitted alone, ordered by
+    ``(chunk, network_idx, variant_idx)``. Every task carries its own network's targets.
+    """
+    groups: dict[tuple[int, int], list[Unit]] = {}
+    for unit in todo:  # todo is in key order: the groups form in (network, variant) order
+        groups.setdefault((unit.network_idx, unit.variant_idx), []).append(unit)
+    if len(groups) >= processes:
+        tasks = [(units, jobs[units[0].network_idx].targets) for units in groups.values()]
+    else:
+        ordered = sorted(todo, key=lambda u: (u.chunk, u.network_idx, u.variant_idx))
+        tasks = [([unit], jobs[unit.network_idx].targets) for unit in ordered]
+    context = get_context("spawn")
+    cancel = context.Event()  # set on interrupt: workers stop between chunks, not mid-chunk
     with ProcessPoolExecutor(
         max_workers=processes,
-        mp_context=get_context("spawn"),
+        mp_context=context,
         initializer=_init_worker,
-        initargs=(worker,),
+        initargs=(worker, cancel),
     ) as pool:
-        futures = [pool.submit(run_unit, unit) for unit in todo]
+        futures = [pool.submit(run_group, units, targets) for units, targets in tasks]
         try:
             for future in as_completed(futures):
-                _record(manifest, future.result())
+                for result in future.result():
+                    _record(manifest, result)
         except BrokenProcessPool as exc:  # a worker died: the units it ran stay pending
+            cancel.set()
             pool.shutdown(cancel_futures=True)
             raise GenerationError(
                 "a worker process died before its unit ended. Workers are spawned: each "
@@ -282,6 +317,7 @@ def _run_pool(manifest: Manifest, worker: _Worker, todo: Sequence[Unit], process
                 "the done units in manifest.json and lower --processes; then resume."
             ) from exc
         except BaseException:  # Ctrl-C: stop, the queued units never run
+            cancel.set()  # a running group finishes its current chunk, then stops
             pool.shutdown(cancel_futures=True)
             raise
 
@@ -480,13 +516,37 @@ class _Slot:
 
 _WORKER: _Worker | None = None
 _SLOT: _Slot | None = None
+_TARGETS: dict[tuple[str, str, int], VariantTargets] = {}
+"""This worker's perturbation targets by ``(cache root, config hash, network index)``: given by
+each task (:func:`run_group`), or collected here once per network and run."""
+_CANCEL: Any = None
+"""The run's cancellation event, set by the main process on interrupt; a worker stops between
+chunks, never mid-chunk (:func:`run_group`)."""
 
 
-def _init_worker(worker: _Worker | None) -> None:
+def _init_worker(worker: _Worker | None, cancel: Any = None) -> None:
     """Set the run this process serves (the pool's initializer); None ends it and drops the
-    kept variant, its OpenDSS context and OPF problems with it."""
-    global _WORKER, _SLOT
-    _WORKER, _SLOT = worker, None
+    kept variant, its OpenDSS context, OPF problems and collected targets with it."""
+    global _WORKER, _SLOT, _TARGETS, _CANCEL
+    _WORKER, _SLOT, _TARGETS, _CANCEL = worker, None, {}, cancel
+
+
+def run_group(units: Sequence[Unit], targets: VariantTargets | None) -> list[UnitResult]:
+    """Run the units of one variant (its chunks, in order) on this worker (process entry point),
+    with the network's ``targets`` the submitter collected (None: collected here, once per
+    network and run). The chunks share the worker's ``_SLOT``: the variant is compiled once, not
+    per chunk, and a failing chunk never races its siblings. Each outcome is recorded, never
+    raised."""
+    worker = _WORKER
+    assert worker is not None, "no run: _init_worker first"
+    if targets is not None:
+        _TARGETS[(str(worker.root), worker.digest, units[0].network_idx)] = targets
+    results = []
+    for unit in units:
+        if _CANCEL is not None and _CANCEL.is_set():
+            break  # the run was interrupted: the remaining chunks stay pending for a resume
+        results.append(run_unit(unit))
+    return results
 
 
 def run_unit(unit: Unit) -> UnitResult:
@@ -508,23 +568,35 @@ def run_unit(unit: Unit) -> UnitResult:
             for name, (key, table, expected) in sorted(tables.items()):
                 writer.write_part(name, key, table, expected)
     except Exception as exc:  # recorded, never dropped; no partial unit stays
-        _remove_unit_files(worker.out, unit)
+        with suppress(OSError):  # best-effort cleanup: the failure must not be lost with it
+            _remove_unit_files(worker.out, unit)
         first = str(exc).splitlines()[0] if str(exc) else ""
         status, message = "failed", f"{type(exc).__name__}: {first}"
     return UnitResult(unit.key, status, message, peak_rss_mib())
 
 
+_CHUNK_TABLES = (*schema.SCENARIO_TABLES, *STATE_TABLES)
+"""The tables a unit writes as chunk parts ``part-{i}-{k}-{c}.parquet``."""
+_VARIANT_PART_TABLES = tuple(
+    name for name in schema.TABLES if name not in STATE_TABLES and name != "catalog/networks"
+)
+"""The tables a unit's first chunk writes as variant parts ``part-{i}-{k}.parquet``."""
+
+
 def _remove_unit_files(out: Path, unit: Unit) -> None:
     """Every file the unit writes, of this attempt or of an earlier one interrupted before the
     manifest recorded it: its chunk parts and, for chunk 0, the variant's own tables. Never the
-    variant's merged state parts: they hold the states of its other chunks too."""
+    variant's merged state parts: they hold the states of its other chunks too. Only the known
+    table directories are touched (no scan of the whole dataset, which active sibling workers
+    write), and a file already gone is not an error."""
     i, k = unit.network_idx, unit.variant_idx
-    for path in out.rglob(f"part-{part_key(i, k, unit.chunk)}.parquet"):
-        path.unlink()
+    chunk = part_key(i, k, unit.chunk)
+    for table in _CHUNK_TABLES:
+        (out / table / f"part-{chunk}.parquet").unlink(missing_ok=True)
     if unit.chunk == 0:
-        for path in out.rglob(f"part-{part_key(i, k)}.parquet"):
-            if path.parent.relative_to(out).as_posix() not in STATE_TABLES:
-                path.unlink()
+        variant = part_key(i, k)
+        for table in _VARIANT_PART_TABLES:
+            (out / table / f"part-{variant}.parquet").unlink(missing_ok=True)
 
 
 def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest: str) -> _Slot:
@@ -538,7 +610,10 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
     _SLOT = None  # the previous variant's context goes before the next one compiles
     slot = _Slot(key)
     network, options = job.network, prepare_options(config)
-    targets = job.targets or collect_targets(load_network(network, options, root))
+    cache_key = (str(root), digest, job.network_idx)
+    targets = job.targets or _TARGETS.get(cache_key)
+    if targets is None:  # a resumed run collected none: once per network and process
+        targets = _TARGETS[cache_key] = collect_targets(load_network(network, options, root))
     i, seed = job.network_idx, config.settings.seed
     loads, level = config.loads, None
     if isinstance(loads, SyntheticLoads) and network.load_level:

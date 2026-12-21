@@ -67,6 +67,7 @@ from gridfm_datakit_distr.opf.support import (
     ZIPObjective,
     is_opf_label,
     line_loading,
+    live_source,
     rated_lines,
     rated_transformers,
     relative_excess,
@@ -495,6 +496,7 @@ def evaluate_opf_dispatch(
     predicted: OPFDispatch,
     *,
     tol_pu: float = TOLERANCE_PU,
+    zero_tol_va: float | None = None,
 ) -> OPFScenarioEvaluation:
     """Evaluate ``predicted`` in the scenario ``ctx`` holds (module docstring). ``model`` is the
     variant's model at the scenario's network state (the Yprims of its transformers at their
@@ -505,12 +507,13 @@ def evaluate_opf_dispatch(
     from gridfm_datakit_distr.opf.verify import solved_dispatch  # needs the engine
 
     _check_inputs(model, spec, predicted)
+    source = live_source(model, source)
     with solved_dispatch(ctx, model, spec.names, predicted.p_w, predicted.q_var) as solved:
         pass
     if solved is None:
-        return _score(model, source, spec, predicted, None, False, tol_pu)
+        return _score(model, source, spec, predicted, None, False, tol_pu, zero_tol_va)
     v, report = solved
-    return _score(model, source, spec, predicted, v, report.passes(), tol_pu)
+    return _score(model, source, spec, predicted, v, report.passes(), tol_pu, zero_tol_va)
 
 
 def evaluate_opf_scenario(
@@ -520,6 +523,7 @@ def evaluate_opf_scenario(
     *,
     model_at_state: ElectricalModel | None = None,
     tol_pu: float = TOLERANCE_PU,
+    zero_tol_va: float | None = None,
 ) -> OPFScenarioEvaluation:
     """Evaluate ``predicted`` in a stored scenario (``DatasetReader.scenarios`` with
     ``opf_state=True``: at the network state of its OPF, which a class-C scenario has apart)
@@ -556,12 +560,12 @@ def evaluate_opf_scenario(
     drawn = dict(scenario.s_drawn)  # drawn power: a generator's is minus its output
     for name, p, q in zip(spec.names, predicted.p_w, predicted.q_var, strict=True):
         drawn[units[name]] = -complex(p, q)
-    source = Source(nodes=var.source_nodes, y_s=var.y_s, e_v=var.e_v)
+    source = live_source(model, Source(nodes=var.source_nodes, y_s=var.y_s, e_v=var.e_v))
     try:
         v, _ = fixed_point(replace(scenario, s_drawn=drawn))
     except ValueError:  # no fixed point, or a unit drawing power with no voltage across it
-        return _score(model, source, spec, predicted, None, False, tol_pu)
-    return _score(model, source, spec, predicted, v, True, tol_pu)
+        return _score(model, source, spec, predicted, None, False, tol_pu, zero_tol_va)
+    return _score(model, source, spec, predicted, v, True, tol_pu, zero_tol_va)
 
 
 def _check_inputs(model: ElectricalModel, spec: OPFScenarioSpec, predicted: OPFDispatch) -> None:
@@ -581,10 +585,16 @@ def _score(
     v: NDArray[np.complex128] | None,
     setpoints_ok: bool,
     tol_pu: float,
+    zero_tol_va: float | None = None,
 ) -> OPFScenarioEvaluation:
     """The evaluation of ``predicted`` at the solved node voltages ``v`` (V; None: the power
-    flow did not converge)."""
-    zero_tol = tol_pu * spec.s_base_va if spec.s_base_va is not None else 0.0
+    flow did not converge). ``zero_tol_va`` overrides the zero-scale tolerance (W or var) of
+    the excesses (float32 ML predictions); None: ``tol_pu * s_base_va`` when the spec has a
+    power base, else 0."""
+    if zero_tol_va is None:
+        zero_tol = tol_pu * spec.s_base_va if spec.s_base_va is not None else 0.0
+    else:
+        zero_tol = zero_tol_va
     inverter = inverter_excess(spec, predicted, zero_tol)
     control = control_bound_excess(spec, predicted, zero_tol)
     dispatch = dispatch_error(predicted, spec.label_dispatch)

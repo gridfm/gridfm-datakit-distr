@@ -52,6 +52,9 @@ def starts(limitations: list[str]) -> set[str]:
         ({"wind": {"penetration": 0.2}}, {PV, WIND}),
         ({"wind": {"penetration": 0}}, {PV}),
         ({"storage": {"share": 0.5}}, {PV, STORAGE}),
+        ({"storage": {"share": 0.5, "reactive_control": False}}, {PV, STORAGE}),
+        ({"storage": {"share": 0}}, {PV}),  # no unit is ever placed
+        ({"storage": {"share": 0.5}, "pv": {"penetration": 0}}, set()),  # no PV customer
         ({"opf": {}}, {PV, OPF}),
     ],
 )
@@ -63,6 +66,29 @@ def test_the_limitations_follow_the_config(
     assert ALWAYS[1] in limitations[1]
     assert starts(limitations) == {ALWAYS[0], *expected}
     assert len(limitations) == 2 + len(expected)  # one sentence each
+
+
+def test_the_storage_limitation_reflects_reactive_control(tmp_path: Path) -> None:
+    """With `reactive_control` the OPF dispatches the unit's reactive power within the
+    inverter's limits; without it the unit sits at its set-point, reactive power zero."""
+    (tmp_path / "a").mkdir()
+    m = manifest(tmp_path / "a", storage={"share": 0.5})
+    text = next(x for x in known_limitations(m, [NETWORK]) if x.startswith(STORAGE))
+    assert "dispatches the reactive power within the inverter's limits" in text
+    (tmp_path / "b").mkdir()
+    m = manifest(tmp_path / "b", storage={"share": 0.5, "reactive_control": False})
+    text = next(x for x in known_limitations(m, [NETWORK]) if x.startswith(STORAGE))
+    assert "the OPF does not dispatch them" in text
+    assert "reactive power zero" in text
+
+
+def test_the_card_skips_a_network_without_a_citation(tmp_path: Path) -> None:
+    """An empty citation renders no bare bullet in the card's Citation section."""
+    m = manifest(tmp_path)
+    card = dataset_card(m, [{**NETWORK, "citation": ""}], Counter({"converged": 2}))
+    assert card.split("## Citation\n\n")[1].strip() == ""
+    card = dataset_card(m, [NETWORK], Counter({"converged": 2}))
+    assert card.split("## Citation\n\n")[1].strip() == "- IEEE PES"
 
 
 def test_a_local_network_adds_its_fingerprint(tmp_path: Path) -> None:

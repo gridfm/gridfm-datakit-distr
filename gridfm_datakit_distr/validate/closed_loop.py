@@ -150,6 +150,8 @@ def _iterate(
     previous = np.inf
     for k in range(1, max_iter + 1):
         new = system.solve(system.injections(v))
+        if not np.isfinite(new).all():  # a diverging dispatch: bail out, do not spin to max_iter
+            raise ValueError(f"scenario {system.scenario_id}: non-finite voltages in iteration {k}")
         step = float(np.max(np.abs(new - v) / base))
         v = new
         if step <= TOL_PU or FLOOR_PU > step >= previous:

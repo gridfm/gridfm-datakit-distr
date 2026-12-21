@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, ItemsView
 from typing import Generic, TypeVar
 
 K = TypeVar("K", bound=Hashable)
@@ -47,3 +47,7 @@ class BoundedCache(Generic[K, V]):
         value = make()
         self.set(key, value)
         return value
+
+    def items(self) -> ItemsView[K, V]:
+        """The held ``(key, value)`` pairs, least recently used first."""
+        return self._data.items()

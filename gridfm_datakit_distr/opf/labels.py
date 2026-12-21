@@ -245,6 +245,8 @@ class OPFLabeller:
             assert state_id is not None  # labelled, or class C at a state
             problem = self._problem(state_id, costs.export_split)
 
+            bess_s_rated = np.array([u.s_rated_va for u in self.bess_units], dtype=np.float64)
+
             def solve(start: PowerFlowStart | None = None) -> OPFResult:
                 return problem.solve(
                     source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
@@ -253,7 +255,8 @@ class OPFLabeller:
                     source_u2=o.source_u2, source_u2_angle_rad=o.source_u2_angle_rad,
                     wind_p_avail_w=w_avail, wind_s_rated_va=self.wind_s_rated_va,
                     wind_q_max_var=w_q_max, dg_s_rated_va=dg_s, dg_q_max_var=dg_q,
-                    bess_q_max_var=bess_q, p_fixed_w=own_p, q_fixed_var=own_q,
+                    bess_q_max_var=bess_q, bess_s_rated_va=bess_s_rated,
+                    p_fixed_w=own_p, q_fixed_var=own_q,
                 )  # fmt: skip
 
             result = solve()
@@ -327,6 +330,12 @@ class OPFLabeller:
         if self.zip_objective == "loss_aware":
             names = self.runner.load_elements
             objective -= costs.c1[0] * zip_deviation_w(model, o.v, names, o.load_p_w)
+        p_avail = o.pv_p_avail_w if o.pv_p_avail_w is not None else np.zeros(0)
+        w_avail = o.wind_p_avail_w if o.wind_p_avail_w is not None else np.zeros(0)
+        dg_max = o.dg_p_avail_w if o.dg_p_avail_w is not None else np.zeros(0)
+        pv_q_max = o.pv_q_max_var if o.pv_q_max_var is not None else np.zeros(0)
+        w_q_max = o.wind_q_max_var if o.wind_q_max_var is not None else np.zeros(0)
+        bess_s_rated = np.array([u.s_rated_va for u in self.bess_units], dtype=np.float64)
         result = OPFResult(
             status=FIXED_FEASIBLE,
             objective=float(objective),
@@ -347,6 +356,13 @@ class OPFLabeller:
             bess_p_w=bess,
             bess_q_var=np.zeros(n_bess),
             bess_q_max_var=q_max[n_pv + n_wind : n_pv + n_wind + n_bess],
+            pv_p_avail_w=p_avail,
+            pv_q_max_var=pv_q_max,
+            wind_p_avail_w=w_avail,
+            wind_q_max_var=w_q_max,
+            dg_p_max_w=dg_max,
+            bess_p_set_w=bess,
+            bess_s_rated_va=bess_s_rated,
         )
         # No second solve: o is OpenDSS's converged solution at its setpoints, every PV unit and DG
         # at zero in the context, and class A checked every bound on o.v, more tightly than verify.

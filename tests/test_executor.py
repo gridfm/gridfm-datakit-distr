@@ -250,6 +250,35 @@ def test_an_interrupted_run_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     same_dataset(tmp_path / "full", out)
 
 
+def test_a_crash_with_an_uncompacted_journal_resumes(tmp_path: Path) -> None:
+    """A kill between compactions leaves the unit journal behind: ``Manifest.load`` replays it
+    (exact unit states, a torn last line ignored) over the stale ``manifest.json``, and a resume
+    runs only the pending units, ending with the dataset of an uninterrupted run."""
+    from gridfm_datakit_distr.io.manifest import JOURNAL, MANIFEST
+
+    cat = catalog(tmp_path)
+    generate(config(), tmp_path / "full", catalog=cat, root=tmp_path)
+    out = tmp_path / "out"
+    generate(config(), out, catalog=cat, root=tmp_path)
+    crashed = Manifest.load(out)
+    rewound = [u for u in crashed.units.values() if u.network_id == "t/reg"]
+    assert rewound
+    for u in rewound:
+        crashed.finish(u, "pending")  # journal lines only: below the compaction threshold
+    with (out / JOURNAL).open("a", encoding="utf-8") as journal:
+        journal.write('{"network_id": "torn')  # a crash mid-write: ignored on replay
+    stored = json.loads((out / MANIFEST).read_text(encoding="utf-8"))
+    assert all(u["status"] == "done" for u in stored["units"].values())  # manifest.json stale
+    loaded = Manifest.load(out)  # the journal replayed over it
+    assert all(loaded.units[u.key].status == "pending" for u in rewound)
+    done = sum(u.status == "done" for u in loaded.units.values())
+    assert done == len(loaded.units) - len(rewound)
+    manifest = generate(config(), out, catalog=cat, root=tmp_path)
+    assert {u.status for u in manifest.units.values()} == {"done"}
+    assert not (out / JOURNAL).exists()  # finalisation compacted the journal away
+    same_dataset(tmp_path / "full", out)
+
+
 def test_an_interrupted_pool_stops_and_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

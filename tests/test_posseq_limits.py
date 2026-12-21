@@ -33,7 +33,7 @@ def test_limits_on_a_nominal_voltage_other_than_the_base(tmp_path: Path) -> None
     )
     runner = VariantRunner(net, result, cfg, 0, root=tmp_path)
     view = view_of(runner, cfg)
-    static = view.static_data()
+    static = view.static_data([])
     lv, mv = np.isclose(static.v_ll_kv, 0.4), np.isclose(static.v_ll_kv, 11.0)
     assert lv.any()
     assert mv.any()

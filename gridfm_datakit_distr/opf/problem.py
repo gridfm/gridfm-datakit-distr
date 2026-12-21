@@ -250,6 +250,20 @@ class OPFResult:
     """Reactive power each storage unit injects (var)."""
     bess_q_max_var: FloatArray = field(default_factory=lambda: np.zeros(0))
     """The storage units' reactive limits (var)."""
+    pv_p_avail_w: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The PV units' available powers (W): the bound of their ``p``."""
+    pv_q_max_var: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The PV units' reactive limits (var): ``|q| <= q_max``."""
+    wind_p_avail_w: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The wind units' available powers (W): the bound of their ``p``."""
+    wind_q_max_var: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The wind units' reactive limits (var): ``|q| <= q_max``."""
+    dg_p_max_w: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The DG's available capacities (W): the bound of their ``p``."""
+    bess_p_set_w: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The storage units' active-power set-points (W): their fixed ``p``."""
+    bess_s_rated_va: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """The storage units' inverter ratings (VA)."""
 
     @property
     def solved(self) -> bool:
@@ -762,6 +776,7 @@ class OPFProblem:
         dg_s_rated_va: ArrayLike | None = None,
         dg_q_max_var: ArrayLike | None = None,
         bess_q_max_var: ArrayLike | None = None,
+        bess_s_rated_va: ArrayLike | None = None,
         p_fixed_w: ArrayLike = (),
         q_fixed_var: ArrayLike = (),
     ) -> OPFResult:
@@ -795,6 +810,11 @@ class OPFProblem:
         p_bess = _vector(bess_p_w, nb, "bess_p_w") / s
         q_bess = np.zeros(nb) if bess_q_max_var is None else _vector(
             bess_q_max_var, nb, "bess_q_max_var") / s  # fmt: skip
+        if bess_s_rated_va is None:
+            # not given: a storage unit's rating covers its set-point and reactive bound
+            bess_rated = np.maximum(np.abs(p_bess), q_bess)
+        else:
+            bess_rated = _vector(bess_s_rated_va, nb, "bess_s_rated_va") / s
         p_max = _vector(dg_p_max_w, nd, "dg_p_max_w") / s
         dg_rated = p_max if dg_s_rated_va is None else _vector(
             dg_s_rated_va, nd, "dg_s_rated_va") / s  # fmt: skip
@@ -892,6 +912,13 @@ class OPFProblem:
             bess_p_w=p[bess],
             bess_q_var=q[bess],
             bess_q_max_var=q_bess * s,
+            pv_p_avail_w=_vector(pv_p_avail_w, npv, "pv_p_avail_w"),
+            pv_q_max_var=q_pv * s,
+            wind_p_avail_w=_vector(wind_p_avail_w, nw, "wind_p_avail_w"),
+            wind_q_max_var=q_w * s,
+            dg_p_max_w=p_max * s,
+            bess_p_set_w=p_bess * s,
+            bess_s_rated_va=bess_rated * s,
         )
 
     def _grounded_voltages(self, x: FloatArray) -> NDArray[np.complex128]:

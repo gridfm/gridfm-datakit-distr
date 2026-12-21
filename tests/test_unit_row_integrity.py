@@ -340,3 +340,21 @@ def test_the_stored_view_refuses_a_corrupted_unit_table(
             list(store.chunks())
         return
     pytest.skip(f"no variant with {table} units and converged scenarios")
+
+
+def test_a_null_scenario_id_in_a_unit_part_is_refused(dataset: Path, tmp_path: Path) -> None:
+    """The stored view groups a part's rows by ``scenario_id`` (:func:`rows_by_key`): a null key
+    would upcast the integer column to float64 and lose int64 precision, so it is refused."""
+    copy = _copy(dataset, tmp_path)
+    part = sorted((copy / "scenarios" / "der").glob("part-*.parquet"))[0]
+    rows = pq.read_table(part).to_pylist()
+    rows[0]["scenario_id"] = None
+    pq.write_table(pa.Table.from_pylist(rows), part)  # inferred schema: the null stays
+    reader = DatasetReader(copy)
+    settings = PosSeqSettings.from_manifest(reader.manifest.config)
+    i, k, _ = parse_part_key(part)
+    store = VariantStore(copy, i, k, settings)
+    if store.first_state() is None:
+        pytest.skip("the corrupted chunk has no converged scenario")
+    with pytest.raises(ValueError, match="a null scenario_id"):
+        list(store.chunks())

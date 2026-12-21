@@ -116,6 +116,16 @@ def _cut(u: float, fractions: tuple[float, float, float]) -> str:
     return "val" if u < fractions[0] + fractions[1] else "test"
 
 
+def _stored_columns(path: Path) -> set[str]:
+    """The column names of a dataset table stored as one file or as a directory of parts
+    (empty: the table has no file)."""
+    single = path.with_suffix(".parquet")
+    if single.is_file():
+        return set(pq.read_schema(single).names)
+    parts = sorted(path.glob("*.parquet")) if path.is_dir() else []
+    return set(pq.read_schema(parts[0]).names) if parts else set()
+
+
 def make_splits(
     dataset: Path,
     regime: SplitRegime = "in_distribution",
@@ -139,8 +149,9 @@ def make_splits(
     scenarios with a label of ``task``: a converged power flow (``pf``), a verified OPF label
     (``opf``, :func:`~gridfm_datakit_distr.opf.support.opf_label_mask`). With
     ``require_controls_hold`` (``opf`` only), not the scenarios whose ``opf_meta.controls_hold``
-    is False: those without controls (null) and those whose controls hold stay. Dropping
-    scenarios never moves the others. With ``grouped`` (:data:`GROUPED_REGIMES`), network groups
+    is False: those without controls (null) and those whose controls hold stay (a dataset before
+    schema 2.3.0 has no ``controls_hold`` column: none is left out). Dropping scenarios never
+    moves the others. With ``grouped`` (:data:`GROUPED_REGIMES`), network groups
     instead of networks (module docstring); a ``UserWarning`` names the networks left out.
     ``ValueError`` on an invalid argument, and on an empty train or test part unless
     ``allow_empty``."""
@@ -154,11 +165,14 @@ def make_splits(
     if only_labelled and task == "pf":
         meta = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
     elif task == "opf" and (only_labelled or require_controls_hold):
-        columns = ["scenario_id", "opf_status", "verified", "controls_hold"]
-        opf = read_table(dataset / "opf" / "opf_meta", columns=columns)
+        columns = ["scenario_id", "opf_status", "verified"]
+        opf_path = dataset / "opf" / "opf_meta"
+        if require_controls_hold and "controls_hold" in _stored_columns(opf_path):
+            columns.append("controls_hold")  # schema 2.3.0: older 2.x datasets lack the column
+        opf = read_table(opf_path, columns=columns)
         if only_labelled:
             opf = opf.filter(opf_label_mask(opf))
-        if require_controls_hold:  # null: no controls, nothing to hold
+        if "controls_hold" in opf.column_names:  # null: no controls, nothing to hold
             hold = opf["controls_hold"]
             opf = opf.filter(pc.or_kleene(pc.is_null(hold), hold))
         meta = meta.filter(pc.is_in(meta["scenario_id"], opf["scenario_id"].combine_chunks()))

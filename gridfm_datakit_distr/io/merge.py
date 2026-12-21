@@ -320,6 +320,16 @@ def _check_parts(root: Path, manifest: Manifest) -> None:
         )
 
 
+def _stored_columns(path: Path) -> set[str]:
+    """The column names of a dataset table stored as one file or as a directory of parts
+    (empty: the table has no file)."""
+    single = path.with_suffix(".parquet")
+    if single.is_file():
+        return set(pq.read_schema(single).names)
+    parts = sorted(path.glob("*.parquet")) if path.is_dir() else []
+    return set(pq.read_schema(parts[0]).names) if parts else set()
+
+
 def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
     """The states named in ``scenarios/scenario_meta`` or ``opf/opf_meta.opf_state_id`` (a
     class-C OPF's) that ``states/states`` does not hold;
@@ -329,9 +339,11 @@ def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
     meta = read_table(root / "scenarios" / "scenario_meta", columns=["state_id"])
     stored = read_table_or_none(root / "states" / "states", columns=["state_id"])
     named = {str(s) for s in pc.unique(meta["state_id"]).drop_null().to_pylist()}
-    opf = read_table_or_none(root / "opf" / "opf_meta")
-    if opf is not None and "opf_state_id" in opf.column_names:  # schema 2.3.0
-        named.update(str(s) for s in pc.unique(opf["opf_state_id"]).drop_null().to_pylist())
+    opf_path = root / "opf" / "opf_meta"
+    if "opf_state_id" in _stored_columns(opf_path):  # schema 2.3.0; read that column alone
+        opf = read_table_or_none(opf_path, columns=["opf_state_id"])
+        if opf is not None:
+            named.update(str(s) for s in pc.unique(opf["opf_state_id"]).drop_null().to_pylist())
     lost = named if stored is None else named.difference(stored["state_id"].to_pylist())
     if lost:
         return [f"states/states of state {s}" for s in sorted(lost)]
@@ -379,10 +391,17 @@ def _zero_states(
     sources = [("states/states", key), *(("scenarios/scenario_meta", c) for c in chunks)]
     for table, part in sources:
         name = f"part-{part}.parquet"
-        if (root / YPRIM_STATE / name).is_file():
-            zero.update(
-                pq.read_table(root / table / name, columns=["state_id"])["state_id"].to_pylist()
-            )
+        if not (root / YPRIM_STATE / name).is_file():
+            continue  # no yprim part for this source: its states are not excused
+        source_part = root / table / name
+        if source_part.is_file():
+            zero.update(pq.read_table(source_part, columns=["state_id"])["state_id"].to_pylist())
+        else:
+            # the two state tables lie differently (one consolidated, the other still in chunk
+            # parts): read the source as it lies, so the mismatch does not crash the check
+            found = read_states(root, table, columns=["state_id"], key=part)
+            if found is not None:
+                zero.update(str(s) for s in found["state_id"].to_pylist())
     return zero
 
 

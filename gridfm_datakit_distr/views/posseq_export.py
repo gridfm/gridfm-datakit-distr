@@ -102,15 +102,16 @@ def _network(
                 list(pool.map(_variant_task, tasks))
             for k in variants:  # in variant order: scenario_id order
                 with (work / f"v{k:04d}-meta.pkl").open("rb") as f:
-                    static, status, mapping, n_batches = pickle.load(f)
+                    status, mapping, n_batches = pickle.load(f)
                 with (work / f"v{k:04d}-batches.pkl").open("rb") as f:
                     for _ in range(n_batches):  # a truncated file raises EOFError
-                        writer.add(static, pickle.load(f))
+                        static, batch = pickle.load(f)
+                        writer.add(static, batch)
                 statuses += status
                 mappings += mapping
         else:
             for k in variants:
-                _, status, mapping = _solve_variant(dataset, i, k, settings, writer.add)
+                status, mapping = _solve_variant(dataset, i, k, settings, writer.add)
                 statuses += status
                 mappings += mapping
     finally:
@@ -135,13 +136,13 @@ def _solve_variant(
     k: int,
     settings: PosSeqSettings,
     emit: Callable[[VariantStatic, SolvedBatch], None],
-) -> tuple[VariantStatic | None, list[pa.Table], list[pa.Table]]:
+) -> tuple[list[pa.Table], list[pa.Table]]:
     """Build and solve the view of variant ``k`` of network ``i``, handing each chunk's converged
-    scenarios to ``emit``; returns the view's static arrays (None without a view), the status of
+    scenarios to ``emit`` with the static arrays of the chunk's own states; returns the status of
     every scenario whose full model converged, per chunk, and the view's mapping."""
     store = VariantStore(dataset, i, k, settings)
     if store.first_state() is None:
-        return None, [], []  # no scenario converged: nothing to export
+        return [], []  # no scenario converged: nothing to export
     try:
         view = PosSeqView(store.variant(), settings)
     except Exception as exc:  # e.g. no three-phase backbone: recorded per scenario
@@ -158,31 +159,33 @@ def _solve_variant(
             )
             for _, sids in store.converged()
         ]
-        return None, failed, []
+        return failed, []
     statuses = []
     for _, scenarios in store.chunks():
         batch, status = view.solve_batch(scenarios)
         statuses.append(status)
         if batch.scenario_id.size:
-            emit(view.static_data(), batch)  # with the states solved so far: the batch's
-    return view.static_data(), statuses, [view.mapping_table()]
+            # the static of the batch's own states: the view's export cache is bounded, so the
+            # static of every state solved so far could miss one this batch needs
+            emit(view.static_data(batch.state_id), batch)
+    return statuses, [view.mapping_table()]
 
 
 def _variant_task(task: tuple[Path, Path, int, int, PosSeqSettings]) -> None:
-    """Solve variant ``k`` of network ``i`` into ``work``: its batches, one pickle each, then its
-    static arrays, statuses, mapping and number of batches (process entry point)."""
+    """Solve variant ``k`` of network ``i`` into ``work``: each chunk's static arrays and batch
+    pickled in turn, then its statuses, mapping and number of batches (process entry point)."""
     dataset, work, i, k, settings = task
     n_batches = 0
     with (work / f"v{k:04d}-batches.pkl").open("wb") as f:
 
-        def emit(_: VariantStatic, batch: SolvedBatch) -> None:
+        def emit(static: VariantStatic, batch: SolvedBatch) -> None:
             nonlocal n_batches
-            pickle.dump(batch, f)
+            pickle.dump((static, batch), f)
             n_batches += 1
 
-        static, status, mapping = _solve_variant(dataset, i, k, settings, emit)
+        status, mapping = _solve_variant(dataset, i, k, settings, emit)
     with (work / f"v{k:04d}-meta.pkl").open("wb") as f:
-        pickle.dump((static, status, mapping, n_batches), f)
+        pickle.dump((status, mapping, n_batches), f)
 
 
 def _write(tables: list[pa.Table], table_schema: pa.Schema, path: Path) -> pa.Table:

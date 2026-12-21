@@ -330,3 +330,68 @@ def test_dataset_card(tmp_path: Path) -> None:
     assert "| `ieee13` | epri_ieee | BSD-3-Clause | 41 | kron |" in text
     assert "Scenarios: 6 (converged 5, not_converged 1)" in text
     assert "- IEEE PES" in text
+
+
+# ------------------------------------------------------------------ atomic writes (bug 9)
+
+
+def test_concurrent_atomic_writes_to_one_target(tmp_path: Path) -> None:
+    """Many threads writing one target atomically: the file ends whole (one writer's content,
+    never interleaved), no writer fails, and no temporary file is left. The temporary names are
+    unique per call (PID + UUID), so concurrent writers never share one."""
+    import os
+    import threading
+
+    from gridfm_datakit_distr.io.manifest import atomic_write_text, tmp_name
+
+    target = tmp_path / "manifest.json"
+    contents = [f"content-{i}-" + "x" * 4096 for i in range(8)]
+    errors: list[OSError] = []
+
+    def write(i: int) -> None:
+        try:
+            for _ in range(50):
+                atomic_write_text(target, contents[i])
+        except OSError as exc:  # pragma: no cover - only on a broken atomic write
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(len(contents))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert target.read_text(encoding="utf-8") in contents
+    assert not list(tmp_path.glob(".*.tmp"))
+    names = {tmp_name(target) for _ in range(100)}
+    assert len(names) == 100  # never a shared temporary name
+    assert all(str(os.getpid()) in name for name in names)
+
+
+def test_concurrent_parquet_writes_to_one_target(tmp_path: Path) -> None:
+    """The same guarantee for :func:`write_parquet`: concurrent writers of one part leave one
+    whole table and no temporary file."""
+    import threading
+
+    from gridfm_datakit_distr.io.writer import write_parquet
+
+    target = tmp_path / "part-00000-0000-00000.parquet"
+    tables = [pa.table({"a": [i] * 100, "b": [float(i)] * 100}) for i in range(6)]
+    errors: list[Exception] = []
+
+    def write(i: int) -> None:
+        try:
+            for _ in range(20):
+                write_parquet(target, tables[i])
+        except Exception as exc:  # pragma: no cover - only on a broken atomic write
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(len(tables))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    found = pq.read_table(target)
+    assert any(found.equals(t) for t in tables)
+    assert not list(tmp_path.glob(".*.tmp"))

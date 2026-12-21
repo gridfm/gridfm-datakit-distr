@@ -693,6 +693,30 @@ def test_a_closed_capacitor_of_0_kvar_has_no_yprims_to_lose(
     assert not (tmp_path / "out").exists()
 
 
+def test_a_run_stopped_with_the_yprims_merged_before_the_states(
+    tmp_path: Path, pf: dict[str, Path]
+) -> None:
+    """The mirror of :func:`test_a_run_stopped_between_its_two_state_tables`:
+    ``states/yprim_state`` merged per variant while ``states/states`` is still in chunk parts.
+    The completeness check reads the tables as they lie — the old code read the missing merged
+    ``states/states`` part and crashed with ``FileNotFoundError`` — and the merge succeeds."""
+    root = tmp_path / "root"
+    cat = catalog(root)
+    write_circuit(root / "src" / "cap", {"master.dss": CAPACITOR["master.dss"]})
+    networks = dict(cat.networks)
+    networks["t/cap"] = Network(id="t/cap", source="src", master="cap/master.dss")
+    cat = Catalog(sources=cat.sources, networks=networks)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(writer_module, "STATE_TABLES", ("states/yprim_state",))
+        cap = generated(root, cat, "cap", ["t/cap"], 2, 5)
+    assert len(list((cap / "states" / "yprim_state").iterdir())) == 2  # merged, one per variant
+    assert len(list((cap / "states" / "states").iterdir())) == 5  # still chunk parts
+    manifest = merge([cap, pf["b"]], tmp_path / "out")
+    assert {u.status for u in manifest.units.values()} == {"done"}
+    reader = DatasetReader(tmp_path / "out")
+    assert reader.meta.num_rows == 2 * 5 + 2 * 5  # cap (1 network) + b (1 network) scenarios
+
+
 def test_a_lost_chunk_part_beside_a_merged_one_is_refused(
     pf: dict[str, Path], stopped: dict[str, Path], tmp_path: Path
 ) -> None:

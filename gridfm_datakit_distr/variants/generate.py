@@ -12,6 +12,7 @@ config perturbs every one of them.
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -119,7 +120,7 @@ def readback_mismatches(
             api.Transformers.Name(name)
             api.Transformers.Wdg(g.winding)
             got = float(api.Transformers.Rneut())
-        if got != ohm:
+        if not math.isclose(got, ohm, rel_tol=EDIT_TOL, abs_tol=1e-15):
             out.append(f"{g.key}: resistance {got!r}, drawn {ohm!r}")
     elements = {e.name: e for e in model.elements}
     node_idx = {n.opendss_node: n.idx for n in model.nodes}
@@ -142,7 +143,13 @@ def readback_mismatches(
     for e in model.elements:
         if e.element_class == "load":
             weights, drawn = e.zip.weights if e.zip else None, p.load_zip.get(e.name)
-            if weights != drawn:
+            if weights is None and drawn is None:
+                continue
+            if (
+                weights is None
+                or drawn is None
+                or not np.allclose(weights, drawn, rtol=EDIT_TOL, atol=1e-15)
+            ):
                 out.append(f"{e.name}: ZIP weights {weights}, drawn {drawn}")
 
     def nodes_of(name: str) -> list[int] | None:

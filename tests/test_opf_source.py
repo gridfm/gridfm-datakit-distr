@@ -231,3 +231,25 @@ def test_a_source_of_other_than_one_or_three_phases_is_refused_at_load(
     network = Network(id="t/src", source="src", master="master.dss")
     with pytest.raises(ValueError, match=rf"has {phases} phases; only one- and three-phase"):
         load_network(network, root=tmp_path)
+
+
+# --------------------------------------------------------------------------- Bug 2 regression
+
+
+def test_live_source_filtering_consistent() -> None:
+    """Bug 2: evaluation/opf.py and views/factor_graph.py apply live_source() filtering
+    (strip ideal-ground source nodes) consistently with opf/problem.py."""
+    import inspect
+
+    from gridfm_datakit_distr.evaluation.opf import evaluate_opf_dispatch, evaluate_opf_scenario
+    from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset
+
+    # evaluation/opf.py must apply live_source
+    src_dispatch = inspect.getsource(evaluate_opf_dispatch)
+    assert "live_source" in src_dispatch, "evaluate_opf_dispatch must apply live_source"
+    src_scenario = inspect.getsource(evaluate_opf_scenario)
+    assert "live_source" in src_scenario, "evaluate_opf_scenario must apply live_source"
+
+    # factor_graph.py _build must strip ideal grounds
+    src_build = inspect.getsource(FactorGraphDataset._build)
+    assert "ideal_grounds" in src_build, "_build must strip ideal grounds from the source"

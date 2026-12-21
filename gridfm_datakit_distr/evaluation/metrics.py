@@ -111,13 +111,19 @@ class ConfusionCounts:
 class ErrorSummary:
     """Summary of absolute errors: count, mean, root mean square, 99th percentile (the
     smallest value with at least 99 % of the errors at or below it) and maximum; NaN without
-    errors. NaN errors propagate."""
+    errors. NaN errors propagate. ``n_nonfinite`` counts the infinite errors (a zero-scale
+    unit's nonzero output, :func:`~gridfm_datakit_distr.opf.support.relative_excess`): when
+    any error is infinite the finite aggregates are computed over the finite errors alone and
+    ``max`` is ``inf``, so one infinite excess does not collapse ``mae``, ``rmse`` and ``p99``
+    to ``inf`` as well."""
 
     count: int
     mae: float
     rmse: float
     p99: float
     max: float
+    n_nonfinite: int = 0
+    """Errors that are infinite (NaN errors propagate to every aggregate instead)."""
 
     @classmethod
     def of(cls, errors: ArrayLike) -> ErrorSummary:
@@ -127,23 +133,51 @@ class ErrorSummary:
     @classmethod
     def _of_blocks(cls, blocks: Callable[[], Iterable[FloatArray]]) -> ErrorSummary:
         """The summary of the absolute errors that each call of ``blocks`` gives, an array at a
-        time."""
+        time. Infinite errors are counted in ``n_nonfinite`` and excluded from the finite
+        aggregates; NaN errors propagate to every aggregate."""
         count, total, squares, largest = 0, 0.0, 0.0, 0.0
+        n_nonfinite = 0
+        has_nan = False
         for e in blocks():
-            count += e.size
-            total += float(e.sum())
-            squares += float(np.sum(e**2))
-            largest = float(e.max(initial=largest))  # NaN once one is
-        if count == 0:
-            return cls(0, math.nan, math.nan, math.nan, math.nan)
+            if np.isnan(e).any():
+                has_nan = True
+            finite = e[np.isfinite(e)]
+            n_nonfinite += int(e.size - finite.size)
+            count += finite.size
+            total += float(finite.sum())
+            squares += float(np.sum(finite**2))
+            largest = float(finite.max(initial=largest))
+        if has_nan:
+            total_count = count + n_nonfinite
+            return cls(total_count, math.nan, math.nan, math.nan, math.nan, n_nonfinite)
+        if count == 0 and n_nonfinite == 0:
+            return cls(0, math.nan, math.nan, math.nan, math.nan, 0)
+        if count == 0:  # every error infinite
+            return cls(n_nonfinite, math.inf, math.inf, math.inf, math.inf, n_nonfinite)
         k = (99 * count - 1) // 100  # ceil(0.99 count) - 1
-        if math.isnan(largest):
-            p99 = math.nan
-        elif e.size == count:  # a single block, in memory
-            p99 = float(np.partition(e, k)[k])
-        else:
-            p99 = _order_statistic(blocks, k)
-        return cls(count, total / count, math.sqrt(squares / count), p99, largest)
+
+        def finite_blocks() -> Iterable[FloatArray]:
+            for b in blocks():
+                yield b[np.isfinite(b)]
+
+        if n_nonfinite == 0:
+            # no infinite errors: the original single-pass / order-statistic path
+            first = next(iter(blocks()))
+            if first.size == count:  # a single block, in memory
+                p99 = float(np.partition(first, k)[k])
+            else:
+                p99 = _order_statistic(blocks, k)
+            return cls(count, total / count, math.sqrt(squares / count), p99, largest, 0)
+        # infinite errors present: p99 over the finite ones only
+        p99 = _order_statistic(finite_blocks, k)
+        return cls(
+            count + n_nonfinite,
+            total / count,
+            math.sqrt(squares / count),
+            p99,
+            math.inf,
+            n_nonfinite,
+        )
 
 
 def _order_statistic(blocks: Callable[[], Iterable[FloatArray]], k: int) -> float:

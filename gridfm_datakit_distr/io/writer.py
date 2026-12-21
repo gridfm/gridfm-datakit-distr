@@ -26,7 +26,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.manifest import atomic_write_text
+from gridfm_datakit_distr.io.manifest import atomic_write_text, tmp_name
 
 COMPRESSION: Literal["zstd"] = "zstd"
 COMPRESSION_LEVEL = 1
@@ -77,9 +77,10 @@ def row_group_size(data: pa.Table) -> int | None:
 
 def write_parquet(path: Path, data: pa.Table) -> None:
     """Write ``data`` to ``path`` with the dataset's encoding (:func:`parquet_options`,
-    :func:`row_group_size`), atomically: a temporary file next to it, renamed over it."""
+    :func:`row_group_size`), atomically: a uniquely named temporary file next to it
+    (:func:`~gridfm_datakit_distr.io.manifest.tmp_name`), renamed over it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
+    tmp = path.with_name(tmp_name(path))
     try:
         pq.write_table(
             data, tmp, row_group_size=row_group_size(data), **parquet_options(data.schema)
@@ -146,8 +147,8 @@ class DatasetWriter:
                 self.write_part(table, key, data, schema.TABLES[table])
                 for path in paths:
                     path.unlink()
-            for tmp in directory.glob(".*.tmp"):
-                tmp.unlink()
+            for tmp in directory.glob(".*.tmp"):  # any writer's temporary file (PID + UUID)
+                tmp.unlink(missing_ok=True)
 
 
 def _state_sources(root: Path, table: str, key: str | None) -> list[Path]:

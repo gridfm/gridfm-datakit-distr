@@ -34,6 +34,7 @@ from gridfm_datakit_distr.networks.catalog import (
     format_manifest,
     load_catalog,
     local_network,
+    master_cut,
 )
 from gridfm_datakit_distr.networks.compile import compile_network
 from gridfm_datakit_distr.opf.support import NO_FREE_VARIABLE, is_opf_label
@@ -129,11 +130,15 @@ def test_the_fingerprint_follows_what_the_engine_includes(
 
 
 def test_a_master_with_a_byte_order_mark(tmp_path: Path) -> None:
-    """A UTF-8 BOM before the master's first include: followed, and kept at the start of a cut."""
+    """A UTF-8 BOM before the master's first include: followed, and kept at the start of a cut.
+    The fingerprint hashes the cut bytes, BOM included, not the lines after the cut."""
     files = {"head.dss": HEAD, "sub/line.dss": LINE}
     master = write_circuit(tmp_path / "m", files, master="head.dss").with_name("master.dss")
     master.write_bytes(b"\xef\xbb\xbfRedirect head.dss\nRedirect sub/line.dss\nSolve\n")
-    listing = {name: sha256(master.parent / name) for name in ("master.dss", *files)}
+    cut = master_cut(master, "solve")
+    assert cut.startswith(b"\xef\xbb\xbf")  # the BOM stays at the start of the cut
+    listing = {"master.dss": hashlib.sha256(cut).hexdigest()}
+    listing.update({name: sha256(master.parent / name) for name in files})
     expected = hashlib.sha256(format_manifest(listing).encode()).hexdigest()
     network, source = local_network(master, "bom", master_stop_before="solve")
     assert source.manifest_sha256 == expected
@@ -157,7 +162,9 @@ def test_the_fingerprint_of_a_circuit(tmp_path: Path) -> None:
         "b.dss": "! never read\n",
     }
     master = write_circuit(tmp_path / "m", files)
+    cut = master_cut(master, "Redirect After.dss")  # the master's digest is of the cut bytes
     listing = {name: sha256(master.parent / name) for name in files if name != "b.dss"}
+    listing["master.dss"] = hashlib.sha256(cut).hexdigest()
     expected = hashlib.sha256(format_manifest(listing).encode()).hexdigest()
     assert circuit_sha256(master, "Redirect After.dss") == expected  # after.dss does not exist
     with pytest.raises(CatalogError, match=r"included file 'after\.dss' not found"):
@@ -167,6 +174,9 @@ def test_the_fingerprint_of_a_circuit(tmp_path: Path) -> None:
     _, source = local_network(master, master_stop_before="Redirect After.dss")
     assert source.manifest_sha256 == expected
     (master.parent / "b.dss").write_text("! still never read\n")
+    assert circuit_sha256(master, "Redirect After.dss") == expected
+    with master.open("a") as f:  # an edit after the cut line changes nothing, and an include
+        f.write("! edited after the cut\nRedirect ghost.dss\n")  # after it is not followed
     assert circuit_sha256(master, "Redirect After.dss") == expected
     (master.parent / "sub" / "a2.dss").write_text(LINE + "! edited\n")
     assert circuit_sha256(master, "Redirect After.dss") != expected
@@ -792,7 +802,10 @@ def test_a_cut_custom_master_leaves_its_folder_as_it_is(tmp_path: Path, read_onl
         out = tmp_path / "out"
         generate(validate_config(data(custom)), out, root=tmp_path / "cache")
         (row,) = read_table(out / "catalog" / "networks").to_pylist()
-        assert row["source_sha256"] == two_bus_sha256(master.parent)
+        # the fingerprint is of the cut bytes: the uncut twin circuit's, the extra lines after
+        # the cut (the monitors redirect, the Solve) counting for nothing
+        twin = write_circuit(tmp_path / "twin", TWO_BUS)
+        assert row["source_sha256"] == circuit_sha256(twin) == two_bus_sha256(twin.parent)
         assert set(DatasetReader(out).meta["pf_status"].to_pylist()) == {"converged"}
         assert listing(tmp_path / "nets") == before
     finally:
@@ -868,3 +881,32 @@ def test_the_cli_takes_a_representation(tmp_path: Path, monkeypatch: pytest.Monk
     result = runner.invoke(app, ["validate", "t/f@other", *cache])
     assert result.exit_code == 2
     assert "unknown network or source 't/f@other'" in result.output
+
+
+def test_a_master_path_with_parent_segments_is_normalized(tmp_path: Path) -> None:
+    """``..`` segments in a custom master collapse (:func:`os.path.normpath`): the same circuit
+    spelled two ways stores the same master and hashes the same config."""
+    from gridfm_datakit_distr.io.manifest import config_hash
+
+    master = write_circuit(tmp_path / "nets" / "a", TWO_BUS)
+    straight = validate_config(data({"id": "mine/a", "master": str(master)}))
+    dotted = validate_config(
+        data({"id": "mine/a", "master": str(master.parent / "sub" / ".." / "master.dss")})
+    )
+    assert dotted.networks.custom[0].master == straight.networks.custom[0].master == str(master)
+    assert config_hash(dotted.model_dump(mode="json")) == config_hash(
+        straight.model_dump(mode="json")
+    )
+
+
+def test_an_indented_block_comment_hides_its_includes(tmp_path: Path) -> None:
+    """An indented ``/*`` opens a block comment too: the includes inside it are not followed (a
+    ``Redirect`` to a missing file inside the comment is not an error)."""
+    files = {
+        "master.dss": "Clear\n  /* comment\nRedirect ghost.dss\n  */\nRedirect lines/line.dss\n",
+        "lines/line.dss": LINE,
+    }
+    master = write_circuit(tmp_path / "m", files)
+    listing = {name: sha256(master.parent / name) for name in files}
+    expected = hashlib.sha256(format_manifest(listing).encode()).hexdigest()
+    assert circuit_sha256(master) == expected

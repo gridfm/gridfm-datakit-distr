@@ -102,6 +102,10 @@ NATIVE_CLASSES = tuple(c for c in UNIT_CLASSES if c != "load")
 """The classes of the network's own units stored in ``scenarios/der``, in their order there."""
 RAMP_STEPS = 10
 """Load-ramp fallback (``VariantRunner._ramp``): setpoints raised in this many equal steps."""
+MAX_CONTROL_RESETTLE = 3
+"""Outer control re-settling passes of :meth:`VariantRunner.run` after a PV trip: the discrete
+controls settle once before the droop contraction and at most this many times more after trip
+waves, so a trip storm cannot spin the settling solves forever."""
 NEG_SEQUENCE_SOURCE = "source_neg_seq"
 """Name of the ``Isource`` that gives the voltage source its negative sequence."""
 
@@ -481,14 +485,18 @@ class VariantRunner:
             droop = None if self.control is None or pv is None else DroopLoop(self.control, pv)
             unsettled: str | None = None  # why the voltage controls did not settle
             steps = 0  # damped steps, over every trip pass
+            # The discrete controls settle once, outside the droop contraction: re-settling
+            # them inside every damped step would restart the taps and capacitors from the
+            # initial state and break the smooth contraction across regulator deadbands.
+            self._set(draws)
+            state, status, note = self._controls(s, draws)
+            if status is not None and not status.converged:
+                return self._outcome(
+                    s, draws, start, "not_converged", None, status.iterations,
+                    note=note, tripped=tripped,
+                )  # fmt: skip
+            resettles = 0  # control re-settling passes after trip waves
             while True:  # one pass without trip or control; else until both hold
-                self._set(draws)
-                state, status, note = self._controls(s, draws)
-                if status is not None and not status.converged:
-                    return self._outcome(
-                        s, draws, start, "not_converged", None, status.iterations,
-                        note=note, tripped=tripped,
-                    )  # fmt: skip
                 status = self._solve()
                 report = setpoint_report(self.ctx) if status.converged else None
                 v: NDArray[np.complex128] | None = None  # of a converged solve at its setpoints
@@ -505,6 +513,7 @@ class VariantRunner:
                         break
                     if moved is not None:
                         draws, steps = replace(draws, pv=moved), steps + 1
+                        self._set(draws)  # setpoints only: the controls stay settled
                         continue
                 if self.trip is None:
                     break
@@ -515,7 +524,19 @@ class VariantRunner:
                 tripped = tripped | new  # latched: tripped units stay out in every next pass
                 draws = _without(draws, tripped)
                 if droop is not None:  # the others settle again, from where they are
-                    droop = DroopLoop(droop.control, droop.drawn)
+                    # carry the accumulated steps: the global cap holds over every trip wave
+                    droop = DroopLoop(droop.control, droop.drawn, iterations=droop.iterations)
+                self._set(draws)
+                if self._settles and resettles < MAX_CONTROL_RESETTLE:
+                    # a trip can move the voltages the controls react to: let them re-settle,
+                    # at most MAX_CONTROL_RESETTLE times over the scenario
+                    resettles += 1
+                    state, status, note = self._controls(s, draws)
+                    if status is not None and not status.converged:
+                        return self._outcome(
+                            s, draws, start, "not_converged", None, status.iterations,
+                            note=note, tripped=tripped,
+                        )  # fmt: skip
             solved = time.perf_counter()
             model = self._at_state(state)  # the state's Yprims, rebuilt by this solve
             extracted = time.perf_counter()
@@ -657,6 +678,9 @@ class VariantRunner:
             step_status = ctx.solve()
             if not step_status.converged:
                 ctx.command("Set ControlMode=OFF")
+                # restore the initial taps: the failed step left the engine's controls
+                # desynchronized from self.initial_state
+                apply_state(ctx, self.initial_state)
                 self._set(draws)
                 stopped = f"load ramp stopped at {step}/{RAMP_STEPS} of the setpoints"
                 return (
@@ -688,13 +712,18 @@ class VariantRunner:
 
     @contextmanager
     def _more_iterations(self) -> Iterator[None]:
-        """``MaxIterations`` x :data:`RETRY_FACTOR` inside the block."""
+        """``MaxIterations`` and ``MaxControlIter`` x :data:`RETRY_FACTOR` inside the block.
+        Scaling ``MaxIterations`` alone on a ``MaxControlIter`` failure (OpenDSS error 485)
+        guarantees the same deterministic failure: the control loop, not the circuit
+        iteration, is what ran out."""
         base = self.options.max_iterations
         self.ctx.command(f"Set MaxIterations={base * RETRY_FACTOR}")
+        self.ctx.command(f"Set MaxControlIter={MAX_CONTROL_ITER * RETRY_FACTOR}")
         try:
             yield
         finally:
             self.ctx.command(f"Set MaxIterations={base}")
+            self.ctx.command(f"Set MaxControlIter={MAX_CONTROL_ITER}")
 
     def _outcome(
         self,
@@ -726,7 +755,15 @@ class VariantRunner:
         if draws is None:  # failed before its draws: none recorded
             draws = _NO_DRAWS
         pv, wind = draws.pv, draws.wind
-        native_p, native_q = self.native_outputs()  # after the scenario's last solve
+        # Only a converged solve (at or off its setpoints) leaves meaningful native outputs;
+        # on a failure the engine may hold mid-ramp values, and reading them can raise inside
+        # this error path and lose the recorded failure.
+        native_p = native_q = None
+        if status in ("converged", "off_setpoint"):
+            try:
+                native_p, native_q = self.native_outputs()
+            except Exception:
+                native_p = native_q = None
         return ScenarioOutcome(
             scenario_id=scenario_id(self.i, self.k, s),
             network_id=self.network_id,

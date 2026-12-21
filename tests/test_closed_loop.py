@@ -37,6 +37,34 @@ def test_the_fixed_point_is_smooth_on_a_floating_bus(tmp_path: Path) -> None:
     assert np.max(np.abs(nudged - v) / base) < 1e-12  # measured 5.5e-15 (9.9e-9 before)
 
 
+def test_a_diverging_dispatch_stops_at_the_first_non_finite_voltage() -> None:
+    """A dispatch that solves to non-finite voltages bails out at once: NaN steps never settle,
+    so without the check the iteration would spin to ``max_iter``."""
+    from gridfm_datakit_distr.validate.closed_loop import _iterate
+
+    class Diverging:
+        """A fake system: one finite step that does not settle, then NaN."""
+
+        scenario_id = 7
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def injections(self, v: np.ndarray) -> np.ndarray:
+            return v
+
+        def solve(self, injections: np.ndarray) -> np.ndarray:
+            self.calls += 1
+            if self.calls == 1:
+                return np.full(3, 2.0 + 0j)
+            return np.full(3, np.nan + 0j)
+
+    system = Diverging()
+    with pytest.raises(ValueError, match="scenario 7: non-finite voltages in iteration 2"):
+        _iterate(system, np.ones(3, dtype=np.complex128), np.ones(3), max_iter=500)
+    assert system.calls == 2  # stopped at once, not after 500 iterations
+
+
 def test_a_load_past_the_transfer_limit_has_no_fixed_point(tmp_path: Path) -> None:
     """21 MVA through a 0.3 + 0.3j ohm line at 4.16 kV, past its ~11 MVA nose: no power flow."""
     sc = base_case(loaded(tmp_path, FLOATING))

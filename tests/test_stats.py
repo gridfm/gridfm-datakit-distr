@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,17 @@ def test_histogram_quantiles() -> None:
     assert h.quantile(0.0) == -1.0
     assert h.quantile(1.0) == 3.0
     assert Histogram(0.0, 1.0, 10).summary() == {"n": 0}
+
+
+def test_histogram_add_takes_boundary_and_extreme_values() -> None:
+    """A value just below ``hi`` rounds up to bin ``bins`` (outside the bincount's shape) and a
+    huge one overflows the int64 cast: neither may raise, warn or corrupt the counts."""
+    h = Histogram(0.0, 1.0, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a RuntimeWarning fails the test
+        h.add(np.array([np.nextafter(1.0, 0.0), 0.5, 1e20, np.nan]))
+    assert h.counts.tolist() == [0, 1, 1, 0, 1]  # the bins, then below and above
+    assert h.n == 3  # the NaN is ignored
 
 
 @pytest.fixture(scope="module")

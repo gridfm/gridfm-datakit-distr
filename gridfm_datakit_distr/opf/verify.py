@@ -120,6 +120,21 @@ def verify(
     q_inv = np.r_[result.pv_q_var, result.wind_q_var]
     p_set = np.r_[p_inv, result.bess_p_w, result.dg_p_w]
     q_set = np.r_[q_inv, result.bess_q_var, result.dg_q_var]
+    # Backward-compatible defaults for the box-bound fields of an OPFResult built before they
+    # existed (a synthetic result in a test): empty arrays mean "no box bound to check".
+    n_pv, n_wind = result.pv_p_w.size, result.wind_p_w.size
+    n_dg = result.dg_p_w.size
+    pv_p_avail = result.pv_p_avail_w if result.pv_p_avail_w.size else np.full(n_pv, np.inf)
+    wind_p_avail = result.wind_p_avail_w if result.wind_p_avail_w.size else np.full(n_wind, np.inf)
+    pv_q_max = result.pv_q_max_var if result.pv_q_max_var.size else np.full(n_pv, np.inf)
+    wind_q_max = result.wind_q_max_var if result.wind_q_max_var.size else np.full(n_wind, np.inf)
+    dg_p_max = result.dg_p_max_w if result.dg_p_max_w.size else np.full(n_dg, np.inf)
+    bess_p_set = result.bess_p_set_w if result.bess_p_set_w.size else result.bess_p_w
+    bess_s_rated = (
+        result.bess_s_rated_va
+        if result.bess_s_rated_va.size
+        else np.maximum(np.abs(result.bess_p_w), result.bess_q_max_var)
+    )
     with solved_dispatch(ctx, model, names, p_set, q_set) as solved:
         if solved is None:
             return Verification(False, "power flow not converged", False, np.nan, np.nan, None)
@@ -149,12 +164,41 @@ def verify(
         for name, x in zip(bounds.circle_names, over_rating, strict=True)
         if not x <= TOLERANCE_PU
     }
-    q_max = np.r_[result.bess_q_max_var, result.dg_q_max_var]
-    q_out = np.abs(np.r_[result.bess_q_var, result.dg_q_var])
-    over_q = relative_excess(q_out - q_max, q_max, zero_tol)
-    beyond_q = {
+    # Active and reactive box bounds, as evaluation/opf.py:control_bound_excess() scores them:
+    # PV/wind 0 <= p <= p_avail and |q| <= q_max per unit of the inverter rating; DG
+    # 0 <= p <= p_max and |q| <= q_max per unit of p_max; storage |p - p_set| and |q| <= q_max
+    # per unit of its inverter rating.
+    p_avail = np.r_[pv_p_avail, wind_p_avail]
+    q_max_inv = np.r_[pv_q_max, wind_q_max]
+    box_inv = np.max([-p_inv, p_inv - p_avail, np.abs(q_inv) - q_max_inv], axis=0, initial=0.0)
+    over_box_inv = relative_excess(
+        box_inv, np.r_[result.pv_s_rated_va, result.wind_s_rated_va], zero_tol
+    )
+    beyond_box_inv = {
         name: float(x)
-        for name, x in zip(bounds.bess_names + bounds.dg_names, over_q, strict=True)
+        for name, x in zip(bounds.inverter_names, over_box_inv, strict=True)
+        if not x <= TOLERANCE_PU
+    }
+    box_dg = np.max(
+        [-result.dg_p_w, result.dg_p_w - dg_p_max,
+         np.abs(result.dg_q_var) - result.dg_q_max_var],
+        axis=0, initial=0.0,
+    )  # fmt: skip
+    over_box_dg = relative_excess(box_dg, dg_p_max, zero_tol)
+    beyond_box_dg = {
+        name: float(x)
+        for name, x in zip(bounds.dg_names, over_box_dg, strict=True)
+        if not x <= TOLERANCE_PU
+    }
+    box_bess = np.max(
+        [np.abs(result.bess_p_w - bess_p_set),
+         np.abs(result.bess_q_var) - result.bess_q_max_var],
+        axis=0, initial=0.0,
+    )  # fmt: skip
+    over_box_bess = relative_excess(box_bess, bess_s_rated, zero_tol)
+    beyond_box_bess = {
+        name: float(x)
+        for name, x in zip(bounds.bess_names, over_box_bess, strict=True)
         if not x <= TOLERANCE_PU
     }
     failed = []
@@ -173,9 +217,19 @@ def verify(
     if beyond:
         worst = max(beyond, key=beyond.__getitem__)
         failed.append(f"inverter rating exceeded: {worst} at {beyond[worst]:.6f} of it")
-    if beyond_q:
-        worst = max(beyond_q, key=beyond_q.__getitem__)
-        failed.append(f"reactive limit exceeded: {worst} by {beyond_q[worst]:.2e} of it")
+    if beyond_box_inv:
+        worst = max(beyond_box_inv, key=beyond_box_inv.__getitem__)
+        failed.append(
+            f"inverter box bound exceeded: {worst} by {beyond_box_inv[worst]:.2e} of its rating"
+        )
+    if beyond_box_dg:
+        worst = max(beyond_box_dg, key=beyond_box_dg.__getitem__)
+        failed.append(f"DG box bound exceeded: {worst} by {beyond_box_dg[worst]:.2e} of its p_max")
+    if beyond_box_bess:
+        worst = max(beyond_box_bess, key=beyond_box_bess.__getitem__)
+        failed.append(
+            f"storage box bound exceeded: {worst} by {beyond_box_bess[worst]:.2e} of its rating"
+        )
     reason = "; ".join(failed) or None
     return Verification(reason is None, reason, True, dv, excess_max, hold)
 

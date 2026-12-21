@@ -232,7 +232,7 @@ def _includes(text: str) -> list[tuple[bool, str]]:
     ``/*`` opens a block comment, which the first line holding ``*/`` closes."""
     found, block = [], False
     for line in text.splitlines():
-        block = block or line.startswith("/*")
+        block = block or line.lstrip().startswith("/*")  # an indented comment opens a block too
         if block:
             block = "*/" not in line
             continue
@@ -258,27 +258,36 @@ def circuit_sha256(master: Path, stop_before: str | None = None) -> str:
     SHA-256 of every file the master reaches by ``Redirect`` or ``Compile``, the master included,
     by path relative to the master's folder. A relative path resolves as in the engine: against
     the including file's folder, or after a ``Compile`` against the compiled file's; the master's
-    includes after ``stop_before`` (:func:`master_cut`) are not followed. :class:`CatalogError`
+    includes after ``stop_before`` (:func:`master_cut`) are not followed, and the master's own
+    digest is of the cut bytes, so an edit after the cut line changes nothing. :class:`CatalogError`
     for an included file that does not exist. Files read otherwise (``File=``, ``PQCSVFile=``,
     ``Buscoords``, a ``Set DataPath``) are not followed."""
     master = master.resolve()
-    seen = {master}
-    todo = [(master, master_cut(master, stop_before) if stop_before is not None else None)]
+    # path -> the bytes to hash (None: read the file from disk). The master's are the cut bytes
+    # when stop_before is set, so an edit after the cut line does not change the fingerprint.
+    bytes_of: dict[Path, bytes | None] = {
+        master: master_cut(master, stop_before) if stop_before is not None else None
+    }
+    todo = [master]
     while todo:
-        path, data = todo.pop()
+        path = todo.pop()
         folder = path.parent
-        raw = path.read_bytes() if data is None else data
+        raw = bytes_of[path]
+        if raw is None:
+            raw = path.read_bytes()
         text = raw.removeprefix(codecs.BOM_UTF8).decode("latin-1")
         for is_compile, name in _includes(text):
             target = (folder / name).resolve()
             if not target.is_file():
                 raise CatalogError(f"{path}: included file {name!r} not found ({target})")
-            if target not in seen:
-                seen.add(target)
-                todo.append((target, None))
+            if target not in bytes_of:
+                bytes_of[target] = None
+                todo.append(target)
             if is_compile:  # the engine stays in the compiled file's folder
                 folder = target.parent
-    digests = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in seen}
+    digests = {}
+    for path, raw in bytes_of.items():
+        digests[path] = hashlib.sha256(raw if raw is not None else path.read_bytes()).hexdigest()
     if len(digests) == 1:
         return digests[master]
     listing = {Path(os.path.relpath(p, master.parent)).as_posix(): d for p, d in digests.items()}

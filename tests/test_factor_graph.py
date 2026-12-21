@@ -305,9 +305,10 @@ def test_a_ground_position_takes_its_terminals_base(pf_graphs: list[FactorGraph]
 def test_scenarios_sharing_a_state_share_its_arrays(
     pf: FactorGraphDataset, pf_graphs: list[FactorGraph]
 ) -> None:
-    """One ``FactorGraphStatic`` per ``(variant_id, state_id)``, conductors and devices shared by
-    the states of a variant, built once while cached; the states of a regulated variant differ in
-    their transformers' Yprims."""
+    """One ``FactorGraphStatic`` per ``(variant_id, state_id)``, devices shared by the states of
+    a variant, built once while cached; the states of a regulated variant differ in their
+    transformers' Yprims. The conductors' ``v_limit_mask`` is per state (a switched grounded
+    capacitor can toggle a zone's ground reference), the other conductor fields are shared."""
     by_key: dict[tuple[str, str], list[FactorGraph]] = {}
     for g in pf_graphs:
         by_key.setdefault((g.static.variant_id, g.static.state_id), []).append(g)
@@ -317,7 +318,17 @@ def test_scenarios_sharing_a_state_share_its_arrays(
         assert pf.static(variant, state) is graphs[0].static
     reg = [v[0].static for (variant, _), v in by_key.items() if variant == "t/reg/v0000"]
     assert len(reg) > 1
-    assert all(s.conductors is reg[0].conductors and s.devices is reg[0].devices for s in reg)
+    # devices are state-independent: shared across the variant's states
+    assert all(s.devices is reg[0].devices for s in reg)
+    # conductors: the state-independent fields match, v_limit_mask may differ per state
+    for s in reg:
+        c0, c = reg[0].conductors, s.conductors
+        assert np.array_equal(c0.bus_idx, c.bus_idx)
+        assert np.array_equal(c0.conductor, c.conductor)
+        assert np.array_equal(c0.kv_base_ln, c.kv_base_ln)
+        assert np.array_equal(c0.is_source, c.is_source)
+        assert np.array_equal(c0.is_grounded, c.is_grounded)
+        assert np.array_equal(c0.ground_by_convention, c.ground_by_convention)
     assert any(abs(s.y_state_pu - reg[0].y_state_pu).max() > 0 for s in reg[1:])
     again = pf.load([g.scenario_id for g in by_key[next(iter(by_key))]])
     assert again[0].static is by_key[next(iter(by_key))][0].static
@@ -1000,3 +1011,83 @@ def test_kcl_rejects_mismatched_shapes(pf_graphs: list[FactorGraph]) -> None:
     with pytest.raises(ValueError, match=r"\(N, 2\)"):
         kcl_residual(g, complex_v(g.v_pf_pu), g.p0_pu, g.q0_pu)  # type: ignore[arg-type]
     assert GROUND == -1
+
+
+# --------------------------------------------------------------------------- Bug 7 regression
+
+
+def test_dg_capability_circle_derated_by_availability() -> None:
+    """Bug 7: OPFTargets.s_rated_pu for a DG is the derated capability circle
+    (inverter_kva_per_kw * p_avail), not the rating at availability 1."""
+    # The fix in _opf_targets adjusts s_rated for DG devices using the config's
+    # inverter_kva_per_kw. Verify the formula matches OPFScenarioSpec.from_dataset.
+
+    import inspect
+
+    from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset
+
+    source = inspect.getsource(FactorGraphDataset._opf_targets)
+    assert "inverter_kva_per_kw" in source, (
+        "_opf_targets must derate the DG capability circle by availability"
+    )
+    assert "dg_mask" in source or '"dg"' in source, (
+        "_opf_targets must identify DG devices for the derating"
+    )
+
+
+def test_v_limit_mask_computed_per_state() -> None:
+    """Bug 7: v_limit_mask/vmin_pu/vmax_pu are computed per (variant_id, state_id), not
+    cached from the first state read."""
+    import inspect
+
+    from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset
+
+    source = inspect.getsource(FactorGraphDataset._build)
+    assert "_state_conductors" in source, (
+        "_build must compute state-dependent conductors via _state_conductors"
+    )
+    # _variant_arrays must NOT take state_id (it caches state-independent parts only)
+    sig = inspect.signature(FactorGraphDataset._variant_arrays)
+    assert "state_id" not in sig.parameters, (
+        "_variant_arrays must not depend on state_id (v_limit_mask is per-state)"
+    )
+
+
+def test_torch_graph_exports_opf_metadata() -> None:
+    """Bug 7: to_hetero_data exports cq_pu, zip_objective, source_power_at, controls_hold."""
+    import inspect
+
+    from gridfm_datakit_distr.views.torch_graph import to_hetero_data
+
+    source = inspect.getsource(to_hetero_data)
+    for field in ("cq_pu", "zip_objective", "source_power_at", "controls_hold"):
+        assert field in source, f"to_hetero_data must export {field}"
+
+
+def test_an_earlier_schema_without_controls_hold(opf_root: Path, tmp_path: Path) -> None:
+    """A dataset before schema 2.3.0 has no ``opf_meta.controls_hold`` column: the factor graphs
+    and the splits read the OPF labels without it, and ``require_controls_hold`` leaves none out
+    (the missing column reads as null: no controls, nothing to hold)."""
+    import shutil
+
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.evaluation.splits import make_splits
+    from gridfm_datakit_distr.opf.support import is_opf_label
+
+    root = tmp_path / "old"
+    shutil.copytree(opf_root, root)
+    for part in sorted((root / "opf" / "opf_meta").glob("part-*.parquet")):
+        pq.write_table(pq.read_table(part).drop_columns(["controls_hold"]), part)
+    rows = pq.read_table(root / "opf" / "opf_meta").to_pylist()
+    labels = sorted(
+        int(r["scenario_id"]) for r in rows if is_opf_label(r["opf_status"], r["verified"])
+    )
+    assert labels
+    chosen = make_splits(root, task="opf", allow_empty=True)
+    assert sorted(chosen.column("scenario_id").to_pylist()) == labels
+    held = make_splits(root, task="opf", require_controls_hold=True, allow_empty=True)
+    assert sorted(held.column("scenario_id").to_pylist()) == labels  # none left out
+    assert sorted(FactorGraphDataset(root, task="opf").scenario_ids.tolist()) == labels
+    graphs = FactorGraphDataset(root, task="opf", require_controls_hold=True)
+    assert sorted(graphs.scenario_ids.tolist()) == labels

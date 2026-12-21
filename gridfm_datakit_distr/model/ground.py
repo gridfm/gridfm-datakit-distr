@@ -90,6 +90,16 @@ def is_fed(model: ElectricalModel, zone: list[int]) -> bool:
     )
 
 
+GROUND_TIE_ABS_S = 1e-9
+"""Absolute admittance (S) above which a Yprim row ties its position to ground: above
+OpenDSS's anti-float admittances (~1e-12-1e-9 S), below a physical resistive ground (up to
+~1 kOhm / 1e-3 S)."""
+GROUND_TIE_REL = 1e-10
+"""Relative admittance threshold of :func:`tied_to_ground`: a row ties its position to ground
+when its largest entry exceeds this share of the group's largest, but never below
+:data:`GROUND_TIE_ABS_S` (a stiff winding must not hide a resistive neutral ground)."""
+
+
 def tied_to_ground(element: Element) -> list[bool]:
     """Per local position: whether the Yprim couples it within its galvanic group (a delta
     winding lists an unused fourth position at node 0, with an empty row). The scale is the
@@ -99,8 +109,9 @@ def tied_to_ground(element: Element) -> list[bool]:
         return tied
     for group in galvanic_groups(element):
         rows = np.abs(element.yprim[np.ix_(group, group)]).max(axis=1)
+        threshold = max(GROUND_TIE_ABS_S, GROUND_TIE_REL * rows.max())
         for k, r in zip(group, rows, strict=True):
-            tied[k] = bool(r > 0 and r >= 1e-3 * rows.max())
+            tied[k] = bool(r > threshold)
     return tied
 
 

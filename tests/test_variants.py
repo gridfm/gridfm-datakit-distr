@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -519,3 +520,35 @@ def test_a_dataset_with_both_runs_every_consumer(tmp_path: Path) -> None:
     assert {k: s.scenarios for k, s in physics(out, 0.94, 1.10).items()} == {"t/lv": 8, "t/mvlv": 8}
     for result in export_posseq(out, tmp_path / "x"):
         assert result.statuses == {"converged": result.scenarios}
+
+
+# --------------------------------------------------------------------------- Bug 5 regression
+
+
+def test_readback_tolerates_1_ulp_difference() -> None:
+    """Bug 5: a 1-ULP difference from OpenDSS's text round-trip passes the readback check;
+    a 1e-6 relative perturbation fails."""
+    from gridfm_datakit_distr.variants.generate import EDIT_TOL
+
+    ohm = 0.1
+    # 1 ULP perturbation: passes
+    got_1ulp = math.nextafter(ohm, math.inf)
+    assert math.isclose(got_1ulp, ohm, rel_tol=EDIT_TOL, abs_tol=1e-15)
+    # 1e-6 relative perturbation: fails
+    got_bad = ohm * (1 + 1e-6)
+    assert not math.isclose(got_bad, ohm, rel_tol=EDIT_TOL, abs_tol=1e-15)
+
+
+def test_zip_weights_allclose_tolerance() -> None:
+    """Bug 5: ZIP weights compare with np.allclose (rtol=EDIT_TOL), not exact ==."""
+    from gridfm_datakit_distr.variants.generate import EDIT_TOL
+
+    drawn = np.array([0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+    # 1-ULP perturbation: passes
+    got_1ulp = drawn.copy()
+    got_1ulp[2] = math.nextafter(1.0, 2.0)
+    assert np.allclose(got_1ulp, drawn, rtol=EDIT_TOL, atol=1e-15)
+    # 1e-6 perturbation: fails
+    got_bad = drawn.copy()
+    got_bad[2] = 1.0 + 1e-6
+    assert not np.allclose(got_bad, drawn, rtol=EDIT_TOL, atol=1e-15)

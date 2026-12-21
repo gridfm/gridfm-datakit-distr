@@ -466,3 +466,43 @@ def test_class_c_opf_label_without_a_power_flow(opf_dataset: Path, tmp_path: Pat
     assert sc.v is not None
     with pytest.raises(ValueError, match=rf"opf/opf_node_results: scenario {other}: node_idx"):
         list(DatasetReader(copy).opf_scenarios([other]))
+
+
+def test_a_verified_label_without_opf_der_rows_is_refused(
+    opf_dataset: Path, tmp_path: Path
+) -> None:
+    """A verified label whose ``opf/opf_der`` rows are gone (a lost chunk part) must not read
+    silently as units drawing nothing: ``opf_scenarios`` refuses, naming the scenario; the other
+    labels read as before."""
+    reader = DatasetReader(opf_dataset)
+    sid = labelled_ids(reader)[0]
+    copy = copy_of(opf_dataset, tmp_path)
+    rewrite(copy, "opf/opf_der", drop_rows(sid))
+    with pytest.raises(
+        ValueError, match=rf"scenario {sid} has a verified OPF label but no opf/opf_der row"
+    ):
+        list(DatasetReader(copy).opf_scenarios([sid]))
+    rest = [s for s in labelled_ids(reader) if s != sid]
+    assert rest
+    for o in DatasetReader(copy).opf_scenarios(rest):
+        assert o.der_p_w.size
+
+
+def test_node_voltages_refuses_nulls_and_duplicate_blocks() -> None:
+    """``node_voltages`` refuses a null voltage and two blocks of one scenario: a duplicated
+    block would otherwise read as two scenarios sharing one id."""
+    from gridfm_datakit_distr.io.reader import node_voltages
+
+    def block(sid: int) -> list[Row]:
+        return [
+            {"scenario_id": sid, "node_idx": node, "v_re": 1.0, "v_im": 0.0} for node in range(2)
+        ]
+
+    sids, v = node_voltages(pa.Table.from_pylist(block(1) + block(2)), 2, "where")
+    assert sids.tolist() == [1, 2]
+    assert v.shape == (2, 2)
+    null_v = pa.Table.from_pylist([{**block(1)[0], "v_re": None}, block(1)[1], *block(2)])
+    with pytest.raises(ValueError, match="where: a null v_re"):
+        node_voltages(null_v, 2, "where")
+    with pytest.raises(ValueError, match="where: two blocks of one scenario"):
+        node_voltages(pa.Table.from_pylist(block(1) + block(1)), 2, "where")

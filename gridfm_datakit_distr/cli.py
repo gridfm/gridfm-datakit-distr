@@ -108,11 +108,13 @@ def _network(catalog: Catalog, ident: str) -> tuple[Network, Source | LocalSourc
     """The network named on the command line and its provenance: an OpenDSS file (an existing
     file, or a path ending in .dss) is a local network, anything else a catalog id with an
     optional ``@<representation>``; :class:`CatalogError` if there is no such network."""
-    from gridfm_datakit_distr.networks.catalog import local_network
+    from gridfm_datakit_distr.networks.catalog import CatalogError, local_network
 
     if Path(ident).is_file() or ident.lower().endswith(".dss"):
         return local_network(Path(ident))
-    network_id, _, representation = ident.partition("@")
+    network_id, sep, representation = ident.partition("@")
+    if sep and not representation:
+        raise CatalogError(f"{ident!r}: an empty representation after '@'")
     network = catalog.network(network_id)
     if representation:
         network = network.with_representation(representation)
@@ -215,12 +217,12 @@ def _require_dataset(dataset: Path) -> None:
     from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
     from gridfm_datakit_distr.io.reader import check_version
 
-    if not (dataset / MANIFEST).exists():
+    if not (dataset / MANIFEST).is_file():
         typer.echo(f"error: {dataset} is not a dataset (no {MANIFEST})", err=True)
         raise typer.Exit(2)
     try:
         check_version(Manifest.load(dataset), dataset)
-    except ValueError as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
 
@@ -283,8 +285,24 @@ def generate(
     assert set(updates) <= set(EXECUTION_ONLY)  # not part of the config hash
     try:
         config = load_config(config_path, catalog)
-        settings = config.settings.model_copy(update=updates)
-        config = config.model_copy(update={"settings": settings})
+        if updates:
+            # re-validate the overrides (Settings.model_validate, not model_copy): one that
+            # breaks the schema is refused as a config error, not applied unvalidated
+            from pydantic import ValidationError
+
+            from gridfm_datakit_distr.config.schema import Settings
+
+            try:
+                settings = Settings.model_validate({**config.settings.model_dump(), **updates})
+            except ValidationError as exc:
+                raise ConfigError(
+                    str(config_path),
+                    [
+                        (f"settings.{'.'.join(str(part) for part in e['loc'])}", e["msg"])
+                        for e in exc.errors(include_url=False)
+                    ],
+                ) from None
+            config = config.model_copy(update={"settings": settings})
         jobs = jobs_of(config, catalog)
         if config.networks.neutral_representation == "explicit":
             kron = [

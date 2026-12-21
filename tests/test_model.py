@@ -194,6 +194,32 @@ def test_an_unknown_state_is_an_error() -> None:
         model_parquet.from_tables(tables, model.variant_id, "s2")
 
 
+def test_a_state_missing_a_transformers_rows_is_an_error() -> None:
+    """A non-empty ``states/yprim_state`` slice that lacks an enabled tap-dependent
+    transformer's rows must not silently open-circuit it: :func:`with_state_yprims` refuses,
+    naming the state and the element. A switched capacitor's rows may be absent (its Yprim is
+    all zero when open) and are filled in."""
+    model = small_model()
+    model.elements[1] = replace(model.elements[1], is_tap_dependent=True)  # a switched capacitor
+    tables = tables_of(model, state_id="s1")
+    state = tables[model_parquet.YPRIM_STATE]
+    rows = state.to_pylist()
+    assert {r["element_idx"] for r in rows} == {1, 2}  # the capacitor and the transformer
+    base = model_parquet.from_tables(
+        {k: v for k, v in tables.items() if k != model_parquet.YPRIM_STATE}, model.variant_id
+    )
+    partial = pa.Table.from_pylist([r for r in rows if r["element_idx"] != 2], schema=state.schema)
+    assert 0 < partial.num_rows < state.num_rows  # non-empty: the capacitor's rows remain
+    with pytest.raises(ValueError, match="no stored Yprim for state 's1'"):
+        model_parquet.with_state_yprims(base, partial, "s1")
+    only_transformer = pa.Table.from_pylist(
+        [r for r in rows if r["element_idx"] == 2], schema=state.schema
+    )
+    back = model_parquet.with_state_yprims(base, only_transformer, "s1")
+    assert np.all(np.asarray(back.elements[1].yprim) == 0)  # the open capacitor, zero-filled
+    assert np.all(np.asarray(back.elements[2].yprim) != 0)  # the transformer, restored
+
+
 def test_a_state_onto_the_base_model_equals_the_rebuilt_model() -> None:
     """:func:`with_state_yprims` on the model rebuilt without a state gives the model rebuilt at
     the state."""

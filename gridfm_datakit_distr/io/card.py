@@ -123,7 +123,7 @@ def dataset_card(
         "## Citation",
         "",
     ]
-    for citation in sorted({n["citation"] for n in networks}):
+    for citation in sorted({n["citation"] for n in networks if n["citation"]}):
         lines.append(f"- {citation}")
     return "\n".join(lines) + "\n"
 
@@ -169,11 +169,23 @@ def known_limitations(
             "Wind output is a capacity factor drawn per scenario, independent of the time of "
             "day, the cloud cover and the loads."
         )
-    if config.get("storage") is not None:
-        limitations.append(
-            "Storage units sit at set-points drawn per scenario: no state of charge, and the OPF "
-            "does not dispatch them."
-        )
+    storage = config.get("storage")
+    if (
+        storage is not None
+        and can_be_positive(storage.get("share", 0.0))
+        and can_be_positive(pv.get("penetration", 1.0))
+    ):
+        if storage.get("reactive_control", True):
+            limitations.append(
+                "Storage units sit at active set-points drawn per scenario: no state of charge; "
+                "the OPF holds the active power at the set-point and dispatches the reactive "
+                "power within the inverter's limits."
+            )
+        else:
+            limitations.append(
+                "Storage units sit at set-points drawn per scenario: no state of charge, and the "
+                "OPF does not dispatch them (active power at the set-point, reactive power zero)."
+            )
     if config.get("opf") is not None:
         limitations.append(
             "OPF labels are local optima (Ipopt) at each scenario's regulator taps and capacitor "

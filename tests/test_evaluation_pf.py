@@ -373,7 +373,12 @@ def test_error_summary() -> None:
     assert all(math.isnan(x) for x in (empty.mae, empty.rmse, empty.p99, empty.max))
     assert ErrorSummary.of(np.arange(1, 101)).p99 == 99.0
     unbounded = ErrorSummary.of(np.array([1.0, np.inf, np.inf]))  # no warning
-    assert unbounded.p99 == unbounded.max == np.inf
+    # infinite errors are counted apart: the finite aggregates cover the finite errors alone
+    assert unbounded.n_nonfinite == 2
+    assert unbounded.count == 3
+    assert unbounded.p99 == 1.0
+    assert unbounded.mae == 1.0
+    assert unbounded.max == np.inf
 
 
 # ------------------------------------------------------------------------------- pooling in blocks
@@ -467,8 +472,9 @@ def test_pooled_errors_are_those_of_the_concatenation(
 
 @pytest.mark.parametrize("block", [16, 1 << 17])
 def test_non_finite_errors_are_pooled(block: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A NaN makes every statistic but the count NaN, wherever it is; an infinite error is the
-    maximum, and the p99 once more than 1 % are infinite. No warning."""
+    """A NaN makes every statistic but the count NaN, wherever it is; infinite errors are
+    counted in ``n_nonfinite`` and excluded from the finite aggregates, with ``max`` inf. No
+    warning."""
     monkeypatch.setattr(metrics_module, "BLOCK", block, raising=False)
     x = np.random.default_rng(1).random(200)
     for at in (0, 100, 199):
@@ -480,10 +486,20 @@ def test_non_finite_errors_are_pooled(block: int, monkeypatch: pytest.MonkeyPatc
     for n_inf in (1, 2, 3, 200):
         unbounded = x.copy()
         unbounded[:n_inf] = np.inf
+        finite = unbounded[np.isfinite(unbounded)]
         for name, s in pooled(np.split(unbounded, [1, 50, 120])).items():
-            check_summary(s, FACTOR[name] * unbounded)
-            assert s.max == s.mae == s.rmse == np.inf
-            assert math.isinf(s.p99) == (n_inf > 2)
+            factor = FACTOR[name]
+            assert s.count == 200
+            assert s.n_nonfinite == n_inf
+            assert s.max == np.inf
+            if finite.size:
+                # the finite aggregates cover the finite errors alone
+                assert s.mae == pytest.approx(factor * finite.mean(), rel=1e-13)
+                assert s.rmse == pytest.approx(factor * np.sqrt(np.mean(finite**2)), rel=1e-13)
+                k = (99 * finite.size - 1) // 100
+                assert s.p99 == pytest.approx(factor * np.partition(finite, k)[k], rel=1e-13)
+            else:
+                assert s.mae == s.rmse == s.p99 == np.inf
 
 
 def test_nothing_to_pool_is_nan() -> None:

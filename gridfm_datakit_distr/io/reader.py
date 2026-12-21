@@ -301,10 +301,13 @@ def _variant_n_nodes(root: Path, key: str) -> tuple[str, int]:
 
 def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
     """The rows of each value of ``key`` (one sort, then slices; rows keep their order); integer
-    keys as ``int``, any other as ``str``."""
+    keys as ``int``, any other as ``str``. ``ValueError`` on a null key: an integer column with
+    nulls upcasts to float64 on ``to_numpy()`` and loses int64 precision."""
     if table.num_rows == 0:
         return {}
     column = table.column(key)
+    if column.null_count:
+        raise ValueError(f"rows_by_key: a null {key}")
     if pa.types.is_integer(column.type):
         keys = column.to_numpy()
     else:
@@ -428,9 +431,11 @@ class VariantTables:
             self._states_read = True
             stored = read_states(self.root, YPRIM_STATE, key=self.key)
             self._state_rows = None if stored is None else self._rows_of(stored)
-        if self._state_rows is None:
-            return self._base
-        return with_state_yprims(self._base, self._state_rows.get(state_id), state_id)
+        # always through with_state_yprims: without stored rows it still validates the
+        # tap-dependent transformers (ValueError) and zero-fills open capacitors, so an
+        # all-open capacitor-only variant does not crash ybus() on a missing Yprim
+        rows = None if self._state_rows is None else self._state_rows.get(state_id)
+        return with_state_yprims(self._base, rows, state_id)
 
 
 class StatePlanCache:
@@ -464,7 +469,11 @@ def node_voltages(
 ) -> tuple[NDArray[np.int64], NDArray[np.complex128]]:
     """The scenarios of a ``scenarios/node_results`` part and their node voltages (V), one row
     per scenario: the part as written, one block of ``n_nodes`` rows per scenario in node order
-    (``ValueError`` naming ``where`` otherwise)."""
+    (``ValueError`` naming ``where`` otherwise: a wrong row count, rows not in node order, a
+    null ``scenario_id``, ``node_idx``, ``v_re`` or ``v_im``, or two blocks of one scenario)."""
+    for name in ("scenario_id", "node_idx", "v_re", "v_im"):
+        if nodes.column(name).null_count:
+            raise ValueError(f"{where}: a null {name}")
     if nodes.num_rows % n_nodes:
         raise ValueError(f"{where}: {nodes.num_rows} rows for {n_nodes} nodes")
     n_scen = nodes.num_rows // n_nodes
@@ -472,6 +481,8 @@ def node_voltages(
     idx = nodes.column("node_idx").to_numpy().reshape(n_scen, n_nodes)
     if not ((idx == np.arange(n_nodes)).all() and (sids == sids[:, :1]).all()):
         raise ValueError(f"{where}: rows are not one block per scenario in node order")
+    if np.unique(sids[:, 0]).size != n_scen:
+        raise ValueError(f"{where}: two blocks of one scenario")
     v = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
     return sids[:, 0], v.reshape(n_scen, n_nodes)
 
@@ -565,6 +576,8 @@ class DatasetReader:
 
     def _variant(self, variant_id: str) -> VariantData:
         mine = self.meta.filter(pc.equal(self.meta["variant_id"], pa.scalar(variant_id)))
+        if not mine.num_rows:
+            raise KeyError(f"{self.root}: no scenario of variant {variant_id!r}")
         i, k, _ = split_scenario_id(int(mine.column("scenario_id")[0].as_py()))
         key = part_key(i, k)
         # shared with state_model, which reads the states on first use
@@ -782,6 +795,15 @@ class DatasetReader:
             for sid in dict.fromkeys(ids)
             if is_opf_label(meta["opf_status"][row[sid]], meta["verified"][row[sid]])
         ]
+        # a verified label carries opf/opf_der rows (one per control unit of its variant): a
+        # missing chunk part would otherwise read silently as units that draw nothing. Parts are
+        # written atomically, so a present part holds its scenario's rows whole; what must be
+        # refused is a label with no rows at all.
+        for sid in labelled:
+            if sid not in spans:
+                raise ValueError(
+                    f"{self.root}: scenario {sid} has a verified OPF label but no opf/opf_der row"
+                )
         stored = self.opf_voltages(labelled, variant)
         for sid in ids:
             n = row[sid]

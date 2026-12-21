@@ -110,10 +110,14 @@ class Histogram:
         if not v.size:
             return
         width = (self.hi - self.lo) / self.bins
-        idx = np.floor((v - self.lo) / width).astype(np.int64)
         below, above = v < self.lo, v >= self.hi
         inside = ~(below | above)
-        self.counts[: self.bins] += np.bincount(idx[inside], minlength=self.bins)
+        # cast only the inside values (a huge one would overflow the int64 cast with a
+        # RuntimeWarning) and clip the boundary ones (a value just below ``hi`` can round up to
+        # ``bins``, which would break the bincount's shape)
+        idx = np.floor((v[inside] - self.lo) / width).astype(np.int64)
+        np.clip(idx, 0, self.bins - 1, out=idx)
+        self.counts[: self.bins] += np.bincount(idx, minlength=self.bins)
         self.counts[self.bins] += int(below.sum())
         self.counts[self.bins + 1] += int(above.sum())
         self.n += int(v.size)
@@ -203,11 +207,6 @@ class _Variant:
     states: StatePlanCache
     rows: _Rows | None = None
     """Row layout of the extraction plan, the same at every state (set at the first)."""
-    bound: tuple[NDArray[np.int64], NDArray[np.float64]] | None = None
-    """The pairs the voltage violations are read on (:func:`voltage_bound_pairs`) and their
-    nominal voltages, set at the first state read: its Yprims tell which zones have no ground
-    reference. Taps and capacitor steps leave the zones as they are, unless a switched grounded
-    capacitor is all that ties one to ground."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,28 +352,32 @@ def _add_chunk(
         if cols.size:
             s.histogram(f"vm_{c}").add(vm[:, cols])
     states = np.array([str(state_of[int(sid)]) for sid in sids])
-    if m.bound is None:
-        # shortcut: one state's zones; per state if a switched capacitor alone grounds a zone
-        model, _ = m.states.at_state(str(states[0]))
-        pairs = voltage_bound_pairs(model)
-        m.bound = (pairs, pair_nominal_v(model, pairs))
-    bound = np.abs(pair_voltages(v, m.bound[0])) / m.bound[1]
-    s.violations["voltage"] += int(((bound < vmin) | (bound > vmax)).any(axis=1).sum())
     if m.neutral.size:
         s.histogram("neutral_v").add(np.abs(v[:, m.neutral]) / m.nominal_v[m.neutral])
     if m.abc.size:
         s.histogram("vuf").add(vuf(v[:, m.abc]))  # NaN (no positive sequence) not counted
     thermal = np.zeros(n_scen, dtype=bool)
+    voltage_viol = np.zeros(n_scen, dtype=bool)
     rated = False
     for state in np.unique(states).tolist():
         mine = np.flatnonzero(states == state)
-        plan, layout = _plan(m, state)
+        model, plan = m.states.at_state(state)
+        # The bounded pairs at this state's Yprims: a switched grounded capacitor can toggle
+        # a zone's ground reference across states, so the pairs are per state, not cached
+        # from the first state read.
+        pairs = voltage_bound_pairs(model)
+        nominal = pair_nominal_v(model, pairs)
+        bound = np.abs(pair_voltages(v[mine], pairs)) / nominal
+        voltage_viol[mine] = ((bound < vmin) | (bound > vmax)).any(axis=1)
+        if m.rows is None:
+            m.rows = _rows(m, plan, model)
         i_local = np.asarray((plan.yblk @ (plan.select @ v[mine].T)).T)  # Yprim · V, (scen, rows)
-        xf = _transformer_loadings(m.states.at_state(state)[0], v[mine], mode)
-        found = _loadings(s, layout, i_local, xf)
+        xf = _transformer_loadings(model, v[mine], mode)
+        found = _loadings(s, m.rows, i_local, xf)
         if found is not None:
             thermal[mine] |= found
             rated = True
+    s.violations["voltage"] += int(voltage_viol.sum())
     if rated:
         s.violations["thermal"] = s.violations.get("thermal", 0) + int(thermal.sum())
 

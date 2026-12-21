@@ -635,3 +635,24 @@ def test_a_scenario_without_an_opf_row_is_refused(dataset: Path, opf_dataset: Pa
     pf_only = DatasetReader(dataset)  # no opf tables
     with pytest.raises(ValueError, match="no opf/opf_meta row"):
         list(pf_only.opf_scenarios(pf_only.meta.column("scenario_id").to_pylist()[:1]))
+
+
+def test_an_unknown_variant_id_is_a_key_error(dataset: Path) -> None:
+    """``variant`` names the unknown id (a ``KeyError``), not an index into an empty selection."""
+    reader = DatasetReader(dataset)
+    with pytest.raises(KeyError, match="no scenario of variant"):
+        reader.variant("t/feeder/v9999")
+
+
+def test_rows_by_key_refuses_a_null_key() -> None:
+    """A null key would upcast an integer column to float64 on ``to_numpy()`` and lose int64
+    precision (keys of 2**53 and above), so it is refused."""
+    from gridfm_datakit_distr.io.reader import rows_by_key
+
+    table = pa.table({"scenario_id": pa.array([1, None, 2], pa.int64()), "v": [1.0, 2.0, 3.0]})
+    with pytest.raises(ValueError, match="a null scenario_id"):
+        rows_by_key(table, "scenario_id")
+    assert set(rows_by_key(pa.table({"scenario_id": [1, 2], "v": [1.0, 2.0]}), "scenario_id")) == {
+        1,
+        2,
+    }

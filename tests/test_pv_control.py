@@ -460,3 +460,68 @@ def test_a_dataset_without_controls_has_no_curves(tmp_path: Path) -> None:
     sc = next(reader.scenarios([reader.meta.to_pylist()[0]["scenario_id"]]))
     with pytest.raises(ValueError, match="neither volt-var nor volt-watt"):
         stored_pv(reader, sc)
+
+
+# --------------------------------------------------------------------------- Bug 3 regression
+
+
+def test_droop_loop_min_omega_terminates() -> None:
+    """Bug 3: an oscillating residual drives omega below MIN_OMEGA and raises
+    DroopNotConverged instead of spinning on no-op solves."""
+    from gridfm_datakit_distr.scenarios.der import MIN_OMEGA, DroopLoop, DroopNotConverged
+
+    class _OscillatingControl:
+        """Targets that alternate sign each call: the setpoints can never catch up, the
+        residual turns against the last one every step, and omega halves without bound."""
+
+        outputs = type("O", (), {"rated": np.array([1e3])})()
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def targets(self, v, drawn, tripped=None):
+            self.calls += 1
+            sign = 1.0 if self.calls % 2 == 0 else -1.0
+            return sign * 1e3 * np.ones(1), np.zeros(1)
+
+    drawn = PVDraw(p_avail_w=np.array([1e3]), p_w=np.array([500.0]), q_var=np.array([0.0]))
+    loop = DroopLoop(_OscillatingControl(), drawn)
+    v = np.zeros(1, dtype=np.complex128)
+
+    def run_steps() -> None:
+        current = drawn
+        for _ in range(200):
+            moved = loop.step(v, current)
+            if moved is None:
+                return
+            current = moved
+        pytest.fail("loop did not terminate within 200 steps")
+
+    with pytest.raises(DroopNotConverged, match="damping below"):
+        run_steps()
+    assert loop.omega < MIN_OMEGA
+
+
+def test_droop_loop_carries_iterations_across_resets() -> None:
+    """Bug 3: a new DroopLoop inherits the accumulated iteration count, so the global
+    MAX_DROOP_ITER cap holds across trip-triggered resets."""
+    from gridfm_datakit_distr.scenarios.der import (
+        MAX_DROOP_ITER,
+        DroopLoop,
+        DroopNotConverged,
+    )
+
+    class _Control:
+        outputs = type("O", (), {"rated": np.array([1e3])})()
+
+        def targets(self, v, drawn, tripped=None):
+            return drawn.p_w, drawn.q_var
+
+    drawn = PVDraw(p_avail_w=np.array([1e3]), p_w=np.array([500.0]), q_var=np.array([0.0]))
+    loop = DroopLoop(_Control(), drawn, iterations=MAX_DROOP_ITER - 1)
+    assert loop.iterations == MAX_DROOP_ITER - 1
+    # At the cap, the next off-curve step raises
+    loop.iterations = MAX_DROOP_ITER
+    off_curve = PVDraw(p_avail_w=np.array([1e3]), p_w=np.array([0.0]), q_var=np.array([0.0]))
+    with pytest.raises(DroopNotConverged, match="not settled"):
+        loop.step(np.zeros(1, dtype=np.complex128), off_curve)

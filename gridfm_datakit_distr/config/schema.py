@@ -11,6 +11,7 @@ tag may be omitted for its default. The docstrings and descriptions are the user
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -244,7 +245,9 @@ class CustomNetwork(_Config):
     def _absolute(cls, value: str, info: ValidationInfo) -> str:
         base = (info.context or {}).get("base_dir")
         path = Path(value).expanduser()
-        return str((Path(base) / path if base is not None else path).absolute())
+        # normpath collapses ".." and "." segments: the same circuit hashes the same, whatever
+        # spelling its path had (the fingerprint feeds config_hash and the resume check)
+        return os.path.normpath(str((Path(base) / path if base is not None else path).absolute()))
 
 
 class Networks(_Config):

@@ -1,9 +1,14 @@
 """The dataset manifest: resolved config, its hash, versions, networks
-and the work units with their status. Written atomically after every change.
+and the work units with their status.
 
 ``config_hash`` covers what determines the data: the resolved config without the execution
 settings (``data_dir``, ``num_processes``, ``overwrite``). A run with another hash is a different
 dataset (resume needs the same hash).
+
+A unit's outcome is appended to the :data:`JOURNAL` file (one line per unit, O(1)) instead of
+rewriting ``manifest.json`` after every unit (O(U²) bytes over a large run, severe on network
+filesystems); the journal is compacted into ``manifest.json`` every :data:`COMPACT_EVERY` units
+and on finalisation, and :meth:`Manifest.load` replays any lines a crash left uncompacted.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -19,6 +25,10 @@ from gridfm_datakit_distr.io.schema import SCHEMA_VERSION
 
 UnitStatus = Literal["pending", "done", "failed"]
 MANIFEST = "manifest.json"
+JOURNAL = ".manifest_units.jsonl"
+"""Append-only journal of unit outcomes, compacted into ``manifest.json``."""
+COMPACT_EVERY = 64
+"""Units recorded between journal compactions into ``manifest.json``."""
 EXECUTION_ONLY = ("data_dir", "num_processes", "overwrite")
 
 
@@ -31,10 +41,16 @@ def config_hash(config: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def tmp_name(path: Path) -> str:
+    """A unique temporary name next to ``path`` (PID + UUID): two writers of the same target,
+    in one process or in several, never share a temporary file."""
+    return f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` to a temporary file next to ``path`` and rename it over ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
+    tmp = path.with_name(tmp_name(path))
     try:
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
@@ -72,6 +88,8 @@ class Manifest:
     """``{"network_id", "network_idx", "representation"}`` in network order."""
     units: dict[str, Unit] = field(default_factory=dict)
     schema_version: str = SCHEMA_VERSION
+    _since_compact: int = field(default=0, repr=False)
+    """Unit outcomes appended to the journal since the last compaction (not persisted)."""
 
     @classmethod
     def create(
@@ -88,8 +106,10 @@ class Manifest:
 
     @classmethod
     def load(cls, root: Path) -> Manifest:
+        """The manifest of ``root``, with any unit outcomes a crash left in the journal
+        (:data:`JOURNAL`) replayed over the compacted ``manifest.json``."""
         data = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
-        return cls(
+        manifest = cls(
             root=root,
             config=data["config"],
             config_hash=data["config_hash"],
@@ -98,8 +118,21 @@ class Manifest:
             units={k: Unit(**u) for k, u in data["units"].items()},
             schema_version=data["schema_version"],
         )
+        journal = root / JOURNAL
+        if journal.is_file():
+            for line in journal.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue  # a crash can leave a torn last line: ignore it
+                try:
+                    unit = Unit(**json.loads(line))
+                except (ValueError, TypeError):
+                    continue
+                manifest.units[unit.key] = unit
+                manifest._since_compact += 1
+        return manifest
 
     def save(self) -> None:
+        """Write the whole manifest atomically and drop the journal (a compaction)."""
         data = {
             "schema_version": self.schema_version,
             "config_hash": self.config_hash,
@@ -109,6 +142,8 @@ class Manifest:
             "units": {k: asdict(u) for k, u in sorted(self.units.items())},
         }
         atomic_write_text(self.root / MANIFEST, json.dumps(data, indent=1, sort_keys=False) + "\n")
+        (self.root / JOURNAL).unlink(missing_ok=True)
+        self._since_compact = 0
 
     def add_units(self, units: list[Unit]) -> None:
         for u in units:
@@ -122,7 +157,18 @@ class Manifest:
         message: str | None = None,
         peak_rss_mib: float | None = None,
     ) -> None:
-        """Record a unit's outcome and save (after its files were renamed into place)."""
+        """Record a unit's outcome (after its files were renamed into place): one line appended
+        to the journal, the whole manifest rewritten only every :data:`COMPACT_EVERY` units."""
         unit.status, unit.message, unit.peak_rss_mib = status, message, peak_rss_mib
         self.units[unit.key] = unit
-        self.save()
+        with (self.root / JOURNAL).open("a", encoding="utf-8") as journal:
+            journal.write(json.dumps(asdict(unit)) + "\n")
+        self._since_compact += 1
+        if self._since_compact >= COMPACT_EVERY:
+            self.save()
+
+    def compact(self) -> None:
+        """Write the journal into ``manifest.json`` and remove it; called on finalisation, so a
+        finished or interrupted run leaves no journal behind."""
+        if self._since_compact or (self.root / JOURNAL).exists():
+            self.save()

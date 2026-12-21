@@ -733,9 +733,9 @@ def test_verify_bounds_storage_and_generators_by_their_reactive_limit(tmp_path: 
     assert bess.bess_q_var[0] ** 2 + 10e3**2 > 11e3**2  # its limit is the circle's at 10 kW
     over = verify(f.prepared.ctx, f.model, problem.bounds, bess)
     assert over.reason is not None
-    assert "reactive limit exceeded: Generator.bess_delta3" in over.reason
+    assert "storage box bound exceeded: Generator.bess_delta3" in over.reason
     dg = replace(r, dg_p_w=np.array([1e3]), dg_q_var=np.array([-1.1 * 0.3 * 3.3e3]))
     assert np.hypot(1e3, 1.1 * 0.3 * 3.3e3) < 3.3e3  # inside its circle
     over = verify(f.prepared.ctx, f.model, problem.bounds, dg)
     assert over.reason is not None
-    assert "reactive limit exceeded: Generator.dg_house" in over.reason
+    assert "DG box bound exceeded: Generator.dg_house" in over.reason

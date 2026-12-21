@@ -158,7 +158,12 @@ def _collection(config: Mapping[str, Any], catalog: Sequence[Mapping[str, Any]])
     wind = config.get("wind")
     if wind is not None and can_be_positive(wind["penetration"]):
         inputs.append("small wind turbines")
-    if config.get("storage") is not None:
+    storage = config.get("storage")
+    if (
+        storage is not None
+        and can_be_positive(storage.get("share", 0.0))
+        and can_be_positive(pv.get("penetration", 1.0))
+    ):
         inputs.append("battery storage at drawn set-points")
     if config.get("dg") is not None:
         inputs.append("dispatchable generators")

@@ -57,10 +57,12 @@ def load_config(path: Path, catalog: Catalog | None = None) -> GenerationConfig:
     """Read a YAML config file and validate it (:func:`validate_config`); relative custom network
     masters are resolved against the file's folder."""
     source = str(path)
+    if not path.is_file():  # missing, or a directory: read_text would raise IsADirectoryError
+        raise ConfigError(source, [("configuration", "no such file")])
     try:
         text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise ConfigError(source, [("configuration", "no such file")]) from None
+    except (OSError, ValueError) as exc:  # ValueError: an undecodable file
+        raise ConfigError(source, [("configuration", f"unreadable: {exc}")]) from None
     try:
         data = yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
     except _DuplicateKey as exc:
@@ -142,7 +144,10 @@ def _selection(networks: Networks, catalog: Catalog) -> tuple[list[SelectedNetwo
     named: dict[str, str] = {}
     for i, entry in enumerate(networks.include):
         location = f"networks.include[{i}]"
-        pattern, _, representation = entry.partition("@")
+        pattern, sep, representation = entry.partition("@")
+        if sep and not representation:
+            issues.append((location, f"{entry!r}: an empty representation after '@'"))
+            continue
         matched = sorted(n for n in catalog.networks if fnmatch.fnmatchcase(n, pattern))
         if not matched:
             issues.append((location, f"{pattern!r} matches no catalog network"))

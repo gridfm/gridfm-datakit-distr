@@ -434,6 +434,10 @@ DROOP_TOL = 1e-6
 curves, as a fraction of its rating (at least 1 VA)."""
 MAX_DROOP_ITER = 500
 """Damped steps of :class:`DroopLoop` before the scenario is ``not_converged``."""
+MIN_OMEGA = 1e-8
+"""Smallest damping of :class:`DroopLoop`: below it a step moves the setpoints by less than
+float64 round-off of their rating, so the loop cannot contract further and raises
+:class:`DroopNotConverged` instead of spinning on identical no-op solves."""
 
 
 class InverterControl:
@@ -514,10 +518,12 @@ class DroopLoop:
     1) otherwise. Each step is a convex combination of two operating points within ``p_avail``,
     ``q_max`` and the rating circle, so every pass is one too."""
 
-    def __init__(self, control: InverterControl, drawn: PVDraw) -> None:
+    def __init__(self, control: InverterControl, drawn: PVDraw, iterations: int = 0) -> None:
         self.control, self.drawn = control, drawn
         self.omega = 1.0
-        self.iterations = 0
+        self.iterations = iterations
+        """Damped steps taken, carried across trip-triggered resets so the global cap of
+        :data:`MAX_DROOP_ITER` holds over every trip wave."""
         self._last: NDArray[np.float64] | None = None
         """The last pass's residual."""
 
@@ -526,7 +532,7 @@ class DroopLoop:
     ) -> PVDraw | None:
         """The next setpoints after a power flow at ``current`` gave node voltages ``v``; None
         when ``current`` is on its curves (within :data:`DROOP_TOL`). :class:`DroopNotConverged`
-        after :data:`MAX_DROOP_ITER` steps."""
+        after :data:`MAX_DROOP_ITER` steps or when the damping falls below :data:`MIN_OMEGA`."""
         p, q = self.control.targets(v, self.drawn, tripped)
         scale = np.maximum(self.control.outputs.rated, 1.0)
         off = np.r_[current.p_w - p, current.q_var - q] / np.r_[scale, scale]
@@ -543,6 +549,11 @@ class DroopLoop:
             self.omega /= 2
         else:
             self.omega = min(1.0, 1.25 * self.omega)
+        if self.omega < MIN_OMEGA:
+            raise DroopNotConverged(
+                f"volt-var/volt-watt damping below {MIN_OMEGA:g} after {self.iterations} steps "
+                f"(a setpoint {worst:.1e} of its rating off its curve): the loop oscillates"
+            )
         self.iterations += 1
         w = self.omega
         return replace(

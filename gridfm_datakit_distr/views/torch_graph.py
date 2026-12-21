@@ -16,7 +16,8 @@ PyG's batching offsets all of them. Labels:
   ``p_avail_pu``, ``s_rated_pu``, ``q_max_pu``, ``c1_pu``, ``c2_pu``;
 - the graph (tensors of one value): ``scenario_id``, ``s_base_va``, ``has_pf_label``; with OPF
   targets ``objective``, ``source_p_pu``, ``source_c1_pu``, ``source_c2_pu``,
-  ``source_c1_export_pu``, ``source_c2_export_pu``.
+  ``source_c1_export_pu``, ``source_c2_export_pu``, ``zip_objective``, ``source_power_at``,
+  ``controls_hold`` (-1: None, no controls); ``device.cq_pu`` with the reactive tie-break.
 
 :class:`TorchFactorGraphDataset` is a map-style dataset of them (``torch.utils.data.DataLoader``
 and ``torch_geometric.loader.DataLoader`` take it); its ``__getitems__`` reads a batch's
@@ -108,6 +109,17 @@ def to_hetero_data(graph: FactorGraph, *, dtype: str = "float32") -> Any:
         c2e = o.source_c2_pu if o.source_c2_export_pu is None else o.source_c2_export_pu
         data.source_c1_export_pu = tensor(np.array([c1e]))
         data.source_c2_export_pu = tensor(np.array([c2e]))
+        # The remaining OPF metadata: the reactive tie-break per control, the ZIP objective,
+        # where the source's power is read, and whether the label's controls hold.
+        if o.cq_pu is not None:
+            data["device"].cq_pu = per_device(o.cq_pu)
+        data.zip_objective = o.zip_objective
+        data.source_power_at = o.source_power_at
+        data.controls_hold = (
+            torch.as_tensor([o.controls_hold], dtype=torch.long)
+            if o.controls_hold is not None
+            else torch.as_tensor([-1], dtype=torch.long)
+        )
     return data
 
 

@@ -353,15 +353,28 @@ def with_state_yprims(
 ) -> ElectricalModel:
     """``base`` (:func:`from_tables` without a state) with the tap-dependent Yprims of
     ``state_id`` from ``state``, its ``states/yprim_state`` rows (None: none stored), as
-    :func:`from_tables` would rebuild it at that state; the other elements are shared."""
+    :func:`from_tables` would rebuild it at that state; the other elements are shared. A
+    switched capacitor open at the state has no rows (its Yprim is all zero, filled in here);
+    a transformer's Yprim is never all zero, so every enabled tap-dependent transformer must
+    have rows in ``state``: ``ValueError`` naming the state and the element otherwise (a
+    non-empty table missing one transformer's rows would otherwise open-circuit it
+    silently)."""
     if state is None:
         state = schema.YPRIM_STATE.empty_table()
     schema.check_schema(state, schema.YPRIM_STATE, YPRIM_STATE)
-    if not state.num_rows and any(
-        e.element_class == "transformer" and e.is_tap_dependent and e.enabled for e in base.elements
-    ):  # a transformer's Yprim is never all zero: the state is not in the tables
-        raise ValueError(f"{base.variant_id}: no stored Yprim for state {state_id!r}")
     yprims = _yprims(state, {e.idx: e.n_positions for e in base.elements})
+    lost = [
+        e.name
+        for e in base.elements
+        if e.element_class == "transformer"
+        and e.is_tap_dependent
+        and e.enabled
+        and e.idx not in yprims
+    ]
+    if lost:  # a transformer's Yprim is never all zero: its rows are not in the state
+        raise ValueError(
+            f"{base.variant_id}: no stored Yprim for state {state_id!r} ({lost[0]} missing)"
+        )
 
     def at_state(e: Element) -> Element:
         y = yprims.get(e.idx)

@@ -53,7 +53,9 @@ import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.pairs import unit_power
 from gridfm_datakit_distr.model.topology import is_open
 from gridfm_datakit_distr.model.units import ALPHA, PHASES, SQRT3, wrap_deg
@@ -351,7 +353,7 @@ class StateModel:
 @dataclass(frozen=True, slots=True, eq=False)
 class VariantStatic:
     """What datakit's tables of a variant repeat in every scenario: the buses and branches, and
-    the model of every network state solved when it was taken (:meth:`PosSeqView.static_data`)."""
+    the model of each requested network state (:meth:`PosSeqView.static_data`)."""
 
     variant_id: str
     n_buses: int
@@ -468,7 +470,9 @@ class PosSeqView:
             if abs(vf - vt) > READBACK_TOL * max(vf, vt):
                 raise PosSeqError(f"{bb.groups[j].from_bus}-{bb.groups[j].to_bus}: a line between "
                                   f"voltage bases {vf:g} V and {vt:g} V")  # fmt: skip
-        self._exports: dict[str, Export] = {}
+        self._exports: BoundedCache[str, Export] = BoundedCache(MAX_CACHED_STATES)
+        """The per-state exports (each holds an LU factorisation): bounded, so a long export
+        does not keep every state's factorisation alive."""
 
     # ---------------------------------------------------------------------------- set-up
 
@@ -579,11 +583,10 @@ class PosSeqView:
     # ------------------------------------------------------------------------------- per state
 
     def _export_at(self, state_id: str) -> Export:
-        """The per-unit model at ``state_id`` (cached)."""
-        if state_id not in self._exports:
-            export = self._build_export(ModelIndex(self.source.state_model(state_id)))
-            self._exports[state_id] = export
-        return self._exports[state_id]
+        """The per-unit model at ``state_id`` (cached, bounded); an evicted state is rebuilt."""
+        return self._exports.get_or_set(
+            state_id, lambda: self._build_export(ModelIndex(self.source.state_model(state_id)))
+        )
 
     def _build_export(self, ix: ModelIndex) -> Export:
         """Per-unit model of the view at the network state of ``ix``: lines from their sequence
@@ -697,9 +700,10 @@ class PosSeqView:
             schema=schema.POSSEQ_MAPPING,
         )
 
-    def static_data(self) -> VariantStatic:
-        """The variant's buses and branches, and the model of every state solved so far (a copy:
-        take another after solving new states)."""
+    def static_data(self, state_ids: Sequence[str]) -> VariantStatic:
+        """The variant's buses and branches, and the model of each of ``state_ids``. Only plain
+        arrays cross the process boundary, never a factorisation: an evicted state's export is
+        rebuilt here, so the cache stays bounded whatever the number of states."""
         return VariantStatic(
             variant_id=self.variant_id,
             n_buses=len(self.backbone.buses),
@@ -711,7 +715,7 @@ class PosSeqView:
             rate_mva=self.rate_mva,
             phi_deg=self._phi,
             s_base_mva=self.s_base_va / 1e6,
-            states={sid: e.model for sid, e in self._exports.items()},
+            states={sid: self._export_at(sid).model for sid in dict.fromkeys(state_ids)},
         )
 
     def solve_batch(self, scenarios: Sequence[StoredScenario]) -> tuple[SolvedBatch, pa.Table]:

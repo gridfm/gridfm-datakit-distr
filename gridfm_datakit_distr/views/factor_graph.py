@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -95,6 +95,7 @@ from gridfm_datakit_distr.model.units import (
 from gridfm_datakit_distr.opf.support import (
     ObjectiveSettings,
     ZIPObjective,
+    ideal_grounds,
     is_opf_label,
     opf_label_mask,
     source_cost,
@@ -963,8 +964,10 @@ class FactorGraphDataset:
         self._meta_sids = sids[self._meta_order]
         self.scenario_ids: IntArray = self._select(split, splits, scenario_ids)
         if require_controls_hold:  # after the label check: a left-out scenario is labelled
-            columns = ["scenario_id", "controls_hold"]
-            hold = read_table(self.root / "opf" / "opf_meta", columns=columns)
+            # through the reader: a dataset before schema 2.3.0 has no controls_hold column,
+            # read as nulls (no controls, nothing to hold: none is left out)
+            ids = [int(s) for s in reader.meta.column("scenario_id").to_numpy()]
+            hold = reader.rows("opf/opf_meta", ids, ["scenario_id", "controls_hold"])
             moved = hold.filter(pc.equal(hold["controls_hold"], pa.scalar(False)))
             self.scenario_ids = np.setdiff1d(
                 self.scenario_ids, np.asarray(moved["scenario_id"].to_numpy(), dtype=np.int64)
@@ -1038,11 +1041,11 @@ class FactorGraphDataset:
             (variant_id, state_id), lambda: self._build(variant_id, state_id)
         )
 
-    def _variant_arrays(self, variant_id: str, state_id: str) -> _VariantArrays:
-        """The variant's conductors and devices; the conductors' limits from its bounded pairs
-        at ``state_id``, the first state read (its Yprims tell which zones have no ground
-        reference; taps and capacitor steps leave the zones as they are, unless a switched
-        grounded capacitor is all that ties one to ground)."""
+    def _variant_arrays(self, variant_id: str) -> _VariantArrays:
+        """The variant's conductors and devices (state-independent parts). The conductors'
+        ``v_limit_mask``, ``vmin_pu`` and ``vmax_pu`` are state-dependent (a switched grounded
+        capacitor can toggle a zone's ground reference across states) and are computed per
+        state in :meth:`_build`."""
         variant = self.reader.variant(variant_id)
         convention = pq.read_table(
             self.root / NODES / f"part-{variant.part_key}.parquet",
@@ -1055,23 +1058,36 @@ class FactorGraphDataset:
         row = pq.read_table(self.root / VARIANTS / f"part-{variant.part_key}.parquet",
                             columns=["variant_id", "perturbation"]).to_pydict()  # fmt: skip
         perturbation = dict(zip(row["variant_id"], row["perturbation"], strict=True))[variant_id]
-        model = self.reader.model_at(variant_id, state_id)
+        n_nodes = variant.model.n_nodes
+        return _VariantArrays(
+            variant=variant,
+            conductors=_conductors(
+                variant.model, gbc, np.zeros(n_nodes, dtype=bool), self.vmin_pu, self.vmax_pu
+            ),
+            devices=_devices(variant, placed_units(perturbation)),
+        )
+
+    def _state_conductors(self, arrays: _VariantArrays, model: ElectricalModel) -> Conductors:
+        """The conductors of ``arrays`` with the voltage limits of ``model``'s state: the
+        bounded pairs at this state's Yprims tell which nodes are bounded to their neutral or
+        to ground (:attr:`Conductors.v_limit_mask`)."""
+        base = arrays.conductors
         pairs = voltage_bound_pairs(model)
         conductor = np.array([n.conductor for n in model.nodes])
         q = pairs[:, 1]
         to_reference = pairs[(q == GROUND) | (conductor[np.maximum(q, 0)] == "n"), 0]
         bounded = np.zeros(model.n_nodes, dtype=bool)
         bounded[to_reference] = True
-        return _VariantArrays(
-            variant=variant,
-            conductors=_conductors(variant.model, gbc, bounded, self.vmin_pu, self.vmax_pu),
-            devices=_devices(variant, placed_units(perturbation)),
+        ratio = base.nominal_ratio
+        return replace(
+            base,
+            v_limit_mask=bounded,
+            vmin_pu=np.where(bounded, self.vmin_pu * ratio, 0.0),
+            vmax_pu=np.where(bounded, self.vmax_pu * ratio, 0.0),
         )
 
     def _build(self, variant_id: str, state_id: str) -> FactorGraphStatic:
-        arrays = self._variants.get_or_set(
-            variant_id, lambda: self._variant_arrays(variant_id, state_id)
-        )
+        arrays = self._variants.get_or_set(variant_id, lambda: self._variant_arrays(variant_id))
         variant = arrays.variant
         network_id, _ = split_variant_id(variant_id)
         s_base = self.s_base_va(network_id)
@@ -1079,19 +1095,27 @@ class FactorGraphDataset:
         base = variant.base_v
         pd = _pd_elements(model, base, s_base)
         pairs, lo, hi = vpn_bounds(model, self.vmin_pu, self.vmax_pu, self.v_nev_max_v)
-        b_s = base[variant.source_nodes]
+        conductors = self._state_conductors(arrays, model)
+        # Strip the source nodes tied to ideal ground (:func:`live_source` in opf.support):
+        # the OPF and the evaluation see the source without them.
+        grounds = ideal_grounds(model)
+        live = ~np.isin(variant.source_nodes, grounds)
+        src_nodes = np.asarray(variant.source_nodes[live], dtype=np.int64)
+        b_s = base[src_nodes]
+        y_s = variant.y_s[np.ix_(live, live)]
+        e_v = variant.e_v[live]
         return FactorGraphStatic(
             network_id=network_id,
             variant_id=variant_id,
             state_id=state_id,
             s_base_va=s_base,
             base_v=base,
-            conductors=arrays.conductors,
+            conductors=conductors,
             pd_elements=pd,
             devices=arrays.devices,
-            source_nodes=np.asarray(variant.source_nodes, dtype=np.int64),
-            y_s_pu=variant.y_s * np.outer(b_s, b_s) / s_base,
-            e_pu=variant.e_v / b_s,
+            source_nodes=src_nodes,
+            y_s_pu=y_s * np.outer(b_s, b_s) / s_base,
+            e_pu=e_v / b_s,
             y_state_pu=y_state_pu(pd, model.n_nodes),
             bounded_pairs=pairs,
             pair_vmin_pu=lo / base[pairs[:, 0]],
@@ -1196,6 +1220,15 @@ class FactorGraphDataset:
         at = _devices_of(dev, der.of(sid, "element_idx"), sid)
         p_avail[at] = der.of(sid, "p_avail_w").astype(np.float64)
         s_rated[at] = der.of(sid, "s_rated_va").astype(np.float64)
+        # A DG's capability circle at the scenario's availability (inverter_kva_per_kw times
+        # its available capacity), not its rating at availability 1: the circle the OPF
+        # bounded |p + jq| by, as OPFScenarioSpec.from_dataset computes it.
+        dg_kind = DEVICE_KINDS.index("dg")
+        dg_mask = dev.kind == dg_kind
+        if dg_mask.any():
+            kva_per_kw = (self.reader.manifest.config.get("dg") or {}).get("inverter_kva_per_kw")
+            if kva_per_kw is not None:
+                s_rated[dg_mask] = float(kva_per_kw) * p_avail[dg_mask]
 
         def column(name: str) -> FloatArray:
             return np.asarray(opf_der.of(sid, name), dtype=np.float64)

@@ -13,6 +13,7 @@ setpoint check covers them.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -65,7 +66,12 @@ def normalize_loads(
         with ctx.engine_call(f"Loads {name}"):
             api.Loads.Name(name)
             got = (int(api.Loads.Model()), float(api.Loads.Vminpu()), float(api.Loads.Vmaxpu()))
-        if got != want:  # an Edit of a missing element is silent
+        if (
+            got[0] != want[0]
+            or not math.isclose(got[1], want[1], rel_tol=1e-12, abs_tol=1e-15)
+            or not math.isclose(got[2], want[2], rel_tol=1e-12, abs_tol=1e-15)
+        ):
+            # an Edit of a missing element is silent
             raise LoadNormalisationError(f"{command}: Load.{name} reads {got}, expected {want}")
     return LoadNormalisation(
         vminpu=vminpu,

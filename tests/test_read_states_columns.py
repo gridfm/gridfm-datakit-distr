@@ -8,9 +8,11 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import pytest
 
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.writer import read_states
+from gridfm_datakit_distr.io.reader import DatasetReader, VariantTables
+from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.solve.executor import generate
 from tests.test_executor import catalog, config
 
@@ -53,3 +55,33 @@ def test_the_consolidated_file_and_a_part_of_a_resumed_run_read_together(tmp_pat
     everything = read_states(out, "states/states")
     assert everything is not None
     assert everything.num_rows == before.num_rows + 1
+
+
+def test_a_variant_without_its_state_yprims_is_refused(tmp_path: Path) -> None:
+    """Deleting a variant's ``states/yprim_state`` parts must not read as open circuits: the
+    model at a state always goes through :func:`with_state_yprims`, which refuses a missing
+    tap-dependent transformer (t/reg's regulators) and reads a variant without tap-dependent
+    elements (t/feeder) as its base."""
+    out = tmp_path / "out"
+    generate(config(), out, catalog=catalog(tmp_path), root=tmp_path)
+    reader = DatasetReader(out)
+    meta = reader.meta.to_pylist()
+    reg_state = next(
+        r["state_id"] for r in meta if r["variant_id"].startswith("t/reg/") and r["state_id"]
+    )
+    feeder_state = next(
+        r["state_id"] for r in meta if r["variant_id"].startswith("t/feeder/") and r["state_id"]
+    )
+    reg_key, feeder_key = part_key(1, 0), part_key(0, 0)
+    assert VariantTables(out, reg_key).model(reg_state).variant_id == "t/reg/v0000"
+    parts = sorted((out / "states" / "yprim_state").glob(f"part-{reg_key}*.parquet"))
+    assert parts  # t/reg's regulators are tap-dependent transformers: their Yprims are stored
+    for part in parts:
+        part.unlink()
+    with pytest.raises(ValueError, match="no stored Yprim"):
+        VariantTables(out, reg_key).model(reg_state)
+    with pytest.raises(ValueError, match="no stored Yprim"):
+        DatasetReader(out).model_at("t/reg/v0000", reg_state)
+    # t/feeder has no tap-dependent element: no yprim_state parts, and its model reads as base
+    assert not list((out / "states" / "yprim_state").glob(f"part-{feeder_key}*.parquet"))
+    assert VariantTables(out, feeder_key).model(feeder_state).variant_id == "t/feeder/v0000"

@@ -41,6 +41,7 @@ from gridfm_datakit_distr.views.posseq import (
 from gridfm_datakit_distr.views.stored import PosSeqSettings, StoredScenario, StoredVariant
 from tests.balance import power_balance
 from tests.circuits import VARIANT_FEEDER, write_circuit
+from tests.test_executor import REGULATED
 
 CONFIG: dict[str, Any] = {
     "dataset_name": "t",
@@ -280,7 +281,7 @@ def datakit_of(view: PosSeqView, pairs: list[tuple[Any, Any]]) -> dict[str, Any]
     """datakit's tables of the view's scenarios, as the export composes them."""
     batch, _ = view.solve_batch([o for o, _ in pairs])
     indices = np.arange(batch.scenario_id.size, dtype=np.int64)
-    return compose_batch(view.static_data(), batch, indices)
+    return compose_batch(view.static_data(batch.state_id), batch, indices)
 
 
 @pytest.mark.parametrize("circuit", [VARIANT_FEEDER, BANK], ids=["variant_feeder", "bank"])
@@ -398,20 +399,46 @@ def test_the_truth_is_rotated_by_the_vector_group(tmp_path: Path) -> None:
         assert p.truth[0] == pytest.approx(abs(p.truth[0]))  # the source at angle 0
 
 
-def test_static_data_is_a_snapshot_of_the_states_solved(tmp_path: Path) -> None:
-    """``VariantStatic`` does not change after it is taken: solving new states shows in the next
-    one only, and it pickles (the parallel export's meta file)."""
+def test_the_export_cache_is_bounded_and_rebuilds_evicted_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-state exports (each an LU factorisation) are bounded: with a cache smaller than
+    the number of states, solving stays correct and an evicted state is rebuilt on demand."""
+    monkeypatch.setattr(posseq, "MAX_CACHED_STATES", 2)
+    runner, cfg = runner_of(
+        tmp_path,
+        REGULATED,
+        scenarios={"n_scenarios_per_variant": 8, "controls": {"tap_jitter_steps": 1}},
+    )
+    view = view_of(runner, cfg)
+    pairs = []
+    for s in range(8):
+        o = stored(runner, runner.run(s))
+        pairs.append((o, view.solve(o)))
+    assert all(p.status == "converged" for _, p in pairs)
+    state_ids = {o.state_id for o, _ in pairs}
+    assert len(state_ids) > 2  # more states than the cache holds
+    assert len(view._exports) <= 2  # bounded: not one entry per state met
+    # every state is still available: the evicted ones are rebuilt on demand
+    static = view.static_data([o.state_id for o, _ in pairs])
+    assert set(static.states) == state_ids
+    # and solving again after the evictions reproduces the same voltages
+    again = view.solve(pairs[0][0])
+    np.testing.assert_allclose(again.v, pairs[0][1].v, rtol=1e-10, atol=1e-12)
+
+
+def test_static_data_holds_the_states_asked_for(tmp_path: Path) -> None:
+    """``VariantStatic`` holds the model of each state asked for (an evicted one is rebuilt), and
+    it pickles (the parallel export's chunk files)."""
     runner, cfg = runner_of(tmp_path, BANK)
     view = view_of(runner, cfg)
-    before = view.static_data()
     o = stored(runner, runner.run(0))
     view.solve(o)
-    after = view.static_data()
-    assert dict(before.states) == {}
-    assert set(after.states) == {o.state_id}
-    restored = pickle.loads(pickle.dumps(after))
+    static = view.static_data([o.state_id])
+    assert set(static.states) == {o.state_id}
+    restored = pickle.loads(pickle.dumps(static))
     np.testing.assert_array_equal(
-        restored.states[o.state_id].ybus_g, after.states[o.state_id].ybus_g
+        restored.states[o.state_id].ybus_g, static.states[o.state_id].ybus_g
     )
 
 

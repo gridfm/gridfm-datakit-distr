@@ -574,6 +574,11 @@ def test_representations() -> None:
         "networks.include[0]",
         "ieee8500 has no representation 'unbalanced'",
     )
+    one_issue(  # a trailing @ with an empty representation is malformed, not the default model
+        with_("networks.include", ["ieee13@"]),
+        "networks.include[0]",
+        "'ieee13@': an empty representation after '@'",
+    )
 
 
 def test_a_representation_carries_its_own_neutral_expectation() -> None:
@@ -676,6 +681,43 @@ def test_every_field_is_documented() -> None:
     assert "## `storage`" in text
     assert "Optional: off when null" in text
     assert "TODO" not in text
+
+
+def test_load_config_refuses_a_directory(tmp_path: Path) -> None:
+    """A directory — an empty path is one — is a config error, not an IsADirectoryError
+    traceback."""
+    for path in (tmp_path, Path("")):
+        with pytest.raises(ConfigError, match="no such file"):
+            load_config(path)
+
+
+def test_inspect_refuses_an_empty_representation() -> None:
+    """A trailing '@' with no representation is refused, not read as the default model."""
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    result = CliRunner().invoke(app, ["inspect", "ieee13@"])
+    assert result.exit_code == 2
+    assert "an empty representation after '@'" in result.output
+
+
+def test_generate_refuses_an_override_that_breaks_the_schema(tmp_path: Path) -> None:
+    """An override that breaks the Settings schema is refused as a config error, not applied
+    unvalidated the way ``model_copy(update=...)`` would (typer's own range check keeps this
+    from the command line; the call must not bypass it either)."""
+    import typer
+
+    from gridfm_datakit_distr.cli import generate
+
+    config = tmp_path / "c.yaml"
+    config.write_text(
+        "dataset_name: d\nscenarios: {n_scenarios_per_variant: 1}\nsettings: {seed: 1}\n"
+        "networks:\n  include: [ieee13]\n"
+    )
+    with pytest.raises(typer.Exit) as info:
+        generate(config, processes=0, cache=tmp_path / "cache")
+    assert info.value.exit_code == 2
 
 
 def test_generate_notes_networks_without_an_explicit_neutral(tmp_path: Path) -> None:

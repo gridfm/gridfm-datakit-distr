@@ -10,7 +10,7 @@ import pytest
 
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import extract_electrical
-from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.electrical import ElectricalModel, Element
 from gridfm_datakit_distr.model.ground import floating_zones, tied_to_ground
 from gridfm_datakit_distr.normalize.neutral import NeutralError, check_neutral, classify_neutral
 from gridfm_datakit_distr.normalize.phases import phase_consistency
@@ -171,3 +171,56 @@ def test_an_open_switch_separates_what_it_would_join(tmp_path: Path) -> None:
     assert set(phase_consistency(model).islanded) == behind
     assert [{model.nodes[i].opendss_node for i in z} for z in floating_zones(model)] == [behind]
     assert ("b2.4",) in classify_neutral(model).floating_islands  # its neutral floats too
+
+
+# --------------------------------------------------------------------------- Bug 4 regression
+
+
+def _transformer_with_neutral_ground(r_neut_s: float) -> Element:
+    """A two-winding transformer, 3 phases + neutral per terminal. The secondary neutral
+    (position 7) carries only its shunt to ground (``r_neut_s`` S): within its galvanic group
+    (the secondary terminal) its row's largest entry is the shunt alone, against the stiff
+    150 S of the phase windings. This is the Bug 4 layout: the old relative threshold
+    (1e-3 * 150 = 0.15 S) hid a 0.1 S (10 ohm) resistive ground."""
+    n_cond = 4  # 3 phases + neutral per terminal
+    n_pos = 2 * n_cond
+    y = np.zeros((n_pos, n_pos), dtype=np.complex128)
+    y_stiff = 150.0
+    # Primary terminal (positions 0-3): stiff diagonal
+    for i in range(n_cond):
+        y[i, i] = y_stiff
+    # Secondary phases (positions 4-6): stiff diagonal
+    for i in range(3):
+        y[n_cond + i, n_cond + i] = y_stiff
+    # Secondary neutral (position 7): ONLY the shunt to ground, no coupling to the phases
+    y[n_cond + 3, n_cond + 3] = r_neut_s
+    # Magnetic coupling between the phase positions of the two terminals
+    for i in range(3):
+        y[i, n_cond + i] = -y_stiff
+        y[n_cond + i, i] = -y_stiff
+    return Element(
+        0,
+        "Transformer.t1",
+        "transformer",
+        True,
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        y,
+    )
+
+
+def test_tied_to_ground_resistive_neutral_on_stiff_transformer() -> None:
+    """Bug 4: a resistive neutral ground (Rneut = 10 or 100 ohm -> 0.1 or 0.01 S) on a stiff
+    transformer (winding admittance ~150 S) is grounded, not floating. The old relative
+    threshold (1e-3 * rows.max() = 0.15 S) misclassified it."""
+    for r_neut_s, label in ((0.1, "10 ohm"), (0.01, "100 ohm")):
+        element = _transformer_with_neutral_ground(r_neut_s)
+        tied = tied_to_ground(element)
+        # The secondary neutral (position 7) must be tied to ground
+        assert tied[7], f"Rneut={label}: neutral not detected as grounded"
+
+
+def test_tied_to_ground_anti_float_not_grounded() -> None:
+    """Bug 4: OpenDSS's anti-float admittance (~1e-12 S) does not count as grounded."""
+    element = _transformer_with_neutral_ground(1e-12)
+    tied = tied_to_ground(element)
+    assert not tied[7], "anti-float admittance must not count as grounded"

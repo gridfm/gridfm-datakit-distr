@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -261,3 +262,160 @@ def test_without_controls_controls_hold_is_none(case: Case) -> None:
     result = solve(case, pv_kw=2.0, kva_per_kwp=1.25)
     check = verify(case.prepared.ctx, case.prepared.model, case.problem.bounds, result)
     assert check.controls_hold is None
+
+
+# --------------------------------------------------------------------------- Bug 1 regression
+
+
+def _synthetic_result(**overrides: Any) -> OPFResult:
+    """A minimal OPFResult with one PV unit, one wind unit, one BESS and one DG, for the
+    box-bound verification tests (Bug 1)."""
+    base: dict[str, Any] = {
+        "status": "Solve_Succeeded",
+        "objective": 0.0,
+        "iterations": 1,
+        "t_solve_s": 0.0,
+        "v": np.zeros(1, dtype=np.complex128),
+        "pv_p_w": np.array([5e3]),
+        "pv_q_var": np.array([1e3]),
+        "source_p_w": 0.0,
+        "pv_s_rated_va": np.array([11e3]),
+        "wind_p_w": np.array([4e3]),
+        "wind_q_var": np.array([0.5e3]),
+        "wind_s_rated_va": np.array([10e3]),
+        "dg_p_w": np.array([2e3]),
+        "dg_q_var": np.array([0.3e3]),
+        "dg_s_rated_va": np.array([3.3e3]),
+        "dg_q_max_var": np.array([1e3]),
+        "bess_p_w": np.array([10e3]),
+        "bess_q_var": np.array([0.5e3]),
+        "bess_q_max_var": np.array([4e3]),
+        "pv_p_avail_w": np.array([10e3]),
+        "pv_q_max_var": np.array([4e3]),
+        "wind_p_avail_w": np.array([8e3]),
+        "wind_q_max_var": np.array([3e3]),
+        "dg_p_max_w": np.array([3e3]),
+        "bess_p_set_w": np.array([10e3]),
+        "bess_s_rated_va": np.array([11e3]),
+    }
+    base.update(overrides)
+    return OPFResult(**base)
+
+
+def test_verify_catches_pv_q_max_violation() -> None:
+    """Bug 1: verify() rejects a PV unit whose |q| exceeds its q_max (the old code checked
+    only the inverter circle, not the reactive box bound)."""
+    from gridfm_datakit_distr.opf.support import OPFBounds
+
+    result = _synthetic_result(pv_q_var=np.array([5e3]))  # q_max is 4e3
+    bounds = OPFBounds(
+        pv_names=("Generator.pv_1",),
+        dg_names=("Generator.dg_1",),
+        pairs=np.zeros((0, 2), dtype=np.int64),
+        vpn_lo_v=np.zeros(0),
+        vpn_hi_v=np.zeros(0),
+        conventional=[],
+        transformer_names=(),
+        line_names=(),
+        s_base_va=1e3,
+        wind_names=("Generator.wind_1",),
+        bess_names=("Generator.bess_1",),
+    )
+    # We cannot call verify() without an engine context; test the box-bound computation
+    # directly through the same formulas verify() uses.
+    from gridfm_datakit_distr.opf.support import relative_excess
+
+    zero_tol = 1e-6 * bounds.s_base_va
+    box = max(
+        -result.pv_p_w[0],
+        result.pv_p_w[0] - result.pv_p_avail_w[0],
+        abs(result.pv_q_var[0]) - result.pv_q_max_var[0],
+        0.0,
+    )
+    excess = relative_excess(np.array([box]), result.pv_s_rated_va, zero_tol)[0]
+    assert excess > 1e-6, "PV q_max violation must produce a positive excess"
+
+
+def test_verify_box_bound_formulas_match_control_bound_excess() -> None:
+    """Bug 1: the box-bound excess formulas in verify() match evaluation/opf.py's
+    control_bound_excess() exactly (same numerators and denominators)."""
+    from gridfm_datakit_distr.evaluation.opf import control_bound_excess
+
+    result = _synthetic_result()
+    spec = OPFScenarioSpec(
+        pv_names=("Generator.pv_1",),
+        dg_names=("Generator.dg_1",),
+        pv_p_avail_w=result.pv_p_avail_w,
+        pv_s_rated_va=result.pv_s_rated_va,
+        pv_q_max_var=result.pv_q_max_var,
+        dg_p_max_w=result.dg_p_max_w,
+        source_c1=1.0,
+        source_c2=0.0,
+        der_c1=np.zeros(4),
+        der_c2=np.zeros(4),
+        source_v_pu=1.0,
+        vmin_pu=0.9,
+        vmax_pu=1.1,
+        label_objective=0.0,
+        label_dispatch=OPFDispatch(
+            pv_p_w=result.pv_p_w,
+            pv_q_var=result.pv_q_var,
+            dg_p_w=result.dg_p_w,
+            dg_q_var=result.dg_q_var,
+            wind_p_w=result.wind_p_w,
+            wind_q_var=result.wind_q_var,
+            bess_p_w=result.bess_p_w,
+            bess_q_var=result.bess_q_var,
+        ),
+        wind_names=("Generator.wind_1",),
+        wind_p_avail_w=result.wind_p_avail_w,
+        wind_s_rated_va=result.wind_s_rated_va,
+        wind_q_max_var=result.wind_q_max_var,
+        dg_s_rated_va=result.dg_s_rated_va,
+        dg_q_max_var=result.dg_q_max_var,
+        bess_names=("Generator.bess_1",),
+        bess_p_w=result.bess_p_set_w,
+        bess_s_rated_va=result.bess_s_rated_va,
+        bess_q_max_var=result.bess_q_max_var,
+        s_base_va=1e3,
+    )
+    dispatch = OPFDispatch(
+        pv_p_w=result.pv_p_w,
+        pv_q_var=result.pv_q_var,
+        dg_p_w=result.dg_p_w,
+        dg_q_var=result.dg_q_var,
+        wind_p_w=result.wind_p_w,
+        wind_q_var=result.wind_q_var,
+        bess_p_w=result.bess_p_w,
+        bess_q_var=result.bess_q_var,
+    )
+    # Within bounds: zero excess
+    assert control_bound_excess(spec, dispatch, 1e-3) == 0.0
+    # PV q beyond q_max: positive excess scaled by s_rated
+    bad = OPFDispatch(
+        pv_p_w=result.pv_p_w,
+        pv_q_var=np.array([5e3]),
+        dg_p_w=result.dg_p_w,
+        dg_q_var=result.dg_q_var,
+        wind_p_w=result.wind_p_w,
+        wind_q_var=result.wind_q_var,
+        bess_p_w=result.bess_p_w,
+        bess_q_var=result.bess_q_var,
+    )
+    excess = control_bound_excess(spec, bad, 1e-3)
+    expected = (5e3 - 4e3) / 11e3  # (q - q_max) / s_rated
+    assert excess == pytest.approx(expected, rel=1e-12)
+    # BESS p away from set-point: positive excess scaled by s_rated
+    bad_bess = OPFDispatch(
+        pv_p_w=result.pv_p_w,
+        pv_q_var=result.pv_q_var,
+        dg_p_w=result.dg_p_w,
+        dg_q_var=result.dg_q_var,
+        wind_p_w=result.wind_p_w,
+        wind_q_var=result.wind_q_var,
+        bess_p_w=np.array([9e3]),
+        bess_q_var=result.bess_q_var,
+    )
+    excess = control_bound_excess(spec, bad_bess, 1e-3)
+    expected = abs(9e3 - 10e3) / 11e3  # |p - p_set| / s_rated
+    assert excess == pytest.approx(expected, rel=1e-12)

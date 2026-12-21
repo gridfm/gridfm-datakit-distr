@@ -677,3 +677,19 @@ def test_the_evaluation_imports_no_engine() -> None:
         "assert not bad, bad\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_an_earlier_schema_without_controls_hold(tmp_path: Path) -> None:
+    """A dataset before schema 2.3.0 has no ``opf_meta.controls_hold`` column: the splits read
+    the OPF labels without it, and ``require_controls_hold`` leaves no scenario out (against the
+    dataset with the column, it does)."""
+    root = write_dataset(tmp_path / "old", NETWORKS)
+    part = root / "opf" / "opf_meta" / "part-0.parquet"
+    pq.write_table(pq.read_table(part).drop_columns(["controls_hold"]), part)
+    labelled = make_splits(root, task="opf")
+    assert labelled.num_rows
+    held = make_splits(root, task="opf", require_controls_hold=True)
+    assert held.equals(labelled)  # no column: no scenario is left out
+    with_hold = write_dataset(tmp_path / "new", NETWORKS)
+    fewer = make_splits(with_hold, task="opf", require_controls_hold=True)
+    assert fewer.num_rows < make_splits(with_hold, task="opf").num_rows
