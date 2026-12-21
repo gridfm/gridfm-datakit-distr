@@ -486,6 +486,7 @@ MANIFEST_CASES: dict[str, tuple[Callable[[dict[str, Any]], None], str]] = {
     "schema": (lambda m: m.update(schema_version="2.0.0"), "schema 2.0.0"),
     "opf": (setting("opf", {}), "OPF labels"),
     "versions": (lambda m: m["versions"].update(generator="0.0.1"), "other versions"),
+    "published 2.4.0": (lambda m: m["versions"].update(generator="2.4.0"), "other versions"),
     "seed": (setting("settings.seed", 12), r"settings\.seed differ"),
     "chunk_size": (setting("settings.chunk_size", 3), r"settings\.chunk_size differ"),
     "pv": (setting("pv.penetration", 0.25), r"pv\.penetration differ"),

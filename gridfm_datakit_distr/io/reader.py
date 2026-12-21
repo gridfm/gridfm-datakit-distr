@@ -13,7 +13,7 @@ Nothing here imports the engine (a test checks it).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -204,7 +204,8 @@ def unit_rows(root: Path, key: str, schema_version: str) -> UnitRows:
     scenarios whose draws were made: its enabled loads in ``scenarios/loads``, its other enabled
     units (:func:`unit_classes`) in ``scenarios/der``, before schema 2.3.0 only the generators
     it placed (its ``perturbation``), the network's own having none. Read from the variant's
-    rows of ``variants/elements`` alone, not its model."""
+    rows of ``variants/elements`` alone, not its model. ``ValueError`` if that table has a null
+    or a duplicate ``element_idx``: the units would read misaligned."""
     columns = ["element_idx", "name", "element_class", "enabled"]
     elements = pq.read_table(root / ELEMENTS / f"part-{key}.parquet", columns=columns).to_pydict()
     classes, placed = unit_classes(schema_version), None
@@ -214,7 +215,14 @@ def unit_rows(root: Path, key: str, schema_version: str) -> UnitRows:
         placed = {generator_name(prefix, load).lower() for prefix, k in PLACED.items()
                   for load in drawn.get(k) or {}}  # fmt: skip
     out: UnitRows = {table: {} for table in UNIT_TABLES}
+    seen: set[int] = set()
     for idx, name, cls, enabled in zip(*(elements[c] for c in columns), strict=True):
+        if idx is None or idx in seen:
+            raise ValueError(
+                f"{root}: variants/elements part {key} has a "
+                f"{'null' if idx is None else 'duplicate'} element_idx {idx}"
+            )
+        seen.add(idx)
         if enabled and cls in classes:
             if cls == "load":
                 out[UNIT_TABLES[0]][idx] = (cls, name)
@@ -224,19 +232,71 @@ def unit_rows(root: Path, key: str, schema_version: str) -> UnitRows:
 
 
 def check_unit_rows(
-    root: Path, table: str, scenario_id: int, expected: UnitRows, found: Iterable[int]
-) -> None:
-    """``ValueError`` naming scenario ``scenario_id`` and the class of its units of ``table``
-    (``expected``, :func:`unit_rows`) without a row in ``found`` (its rows' ``element_idx``
-    there): a part lost, or rows of it, would read as units that draw nothing."""
+    root: Path, table: str, scenario_id: int, expected: UnitRows, found: Iterable[int | None]
+) -> list[int]:
+    """Exact membership of scenario ``scenario_id``'s rows of ``table``: every unit of
+    ``expected[table]`` (:func:`unit_rows`) has exactly one row among ``found`` (their
+    ``element_idx``), and no row names another index. Returns the validated indices.
+    ``ValueError`` naming the scenario, the table and the offending unit or index otherwise:
+    a missing row (a part lost, or rows of it, would read as units that draw nothing), an extra
+    one (a null, negative or unknown index, a unit of the other table), or a duplicate (two rows
+    of one unit, with the same or with different set-points: a count-preserving duplicate
+    replaces another unit's row)."""
     units = expected[table]
-    missing = sorted(set(units).difference(found))
+    other_table = next(t for t in UNIT_TABLES if t != table)
+    other = expected[other_table]
+    where = f"{root}: scenario {scenario_id} has a {table} row with"
+    seen: set[int] = set()
+    validated: list[int] = []
+    for raw in found:
+        if raw is None:
+            raise ValueError(f"{where} a null element_idx")
+        idx = int(raw)
+        if idx < 0:
+            raise ValueError(f"{where} a negative element_idx {idx}")
+        if idx in seen:
+            raise ValueError(f"{where} a duplicate element_idx {idx} ({units[idx][1]})")
+        if idx not in units:
+            if idx in other:
+                cls, name = other[idx]
+                raise ValueError(
+                    f"{where} element_idx {idx} ({name}), a {cls} unit that belongs to "
+                    f"{other_table}"
+                )
+            raise ValueError(f"{where} an unknown element_idx {idx} (no unit of its variant)")
+        seen.add(idx)
+        validated.append(idx)
+    missing = sorted(i for i in units if i not in seen)
     if missing:
         classes = "/".join(sorted({units[i][0] for i in missing}))
         raise ValueError(
             f"{root}: scenario {scenario_id} has no {table} row for {len(missing)} {classes} "
             f"unit(s) of its variant, e.g. {units[missing[0]][1]}: the dataset is incomplete"
         )
+    return validated
+
+
+def _variant_n_nodes(root: Path, key: str) -> tuple[str, int]:
+    """The ``variant_id`` and node count (``n_nodes``) of the single row of the
+    ``variants/variants`` part ``key`` (:func:`part_key`): a variant-level part holds the rows of
+    one variant alone, so its ``n_nodes`` is the expected row count of the variant's
+    node-results tables, never inferred from their own rows. ``ValueError`` naming the part on
+    an unreadable file, a row count other than one, or a null, empty or non-positive value."""
+    where = f"{root}: variants/variants part {key}"
+    try:
+        rows = pq.read_table(
+            root / VARIANTS / f"part-{key}.parquet", columns=["variant_id", "n_nodes"]
+        ).to_pylist()
+    except (OSError, pa.ArrowException) as exc:
+        raise ValueError(f"{where}: unreadable ({exc})") from exc
+    if len(rows) != 1:
+        raise ValueError(f"{where}: {len(rows)} rows, one variant per part expected")
+    variant_id, n_nodes = rows[0]["variant_id"], rows[0]["n_nodes"]
+    if not isinstance(variant_id, str) or not variant_id:
+        raise ValueError(f"{where}: a missing or invalid variant_id {variant_id!r}")
+    if not isinstance(n_nodes, int) or n_nodes <= 0:
+        raise ValueError(f"{where}: variant {variant_id} has an invalid n_nodes {n_nodes!r}")
+    return variant_id, n_nodes
 
 
 def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
@@ -270,14 +330,51 @@ def _spans(sids: NDArray[np.int64]) -> tuple[NDArray[np.intp], dict[int, slice]]
     }
 
 
-def _voltages(nodes: pa.Table) -> dict[int, NDArray[np.complex128]]:
-    """Each scenario's node voltages (V) in node order, from rows of a node-results table."""
-    nodes = nodes.sort_by([("scenario_id", "ascending"), ("node_idx", "ascending")])
-    sids = nodes.column("scenario_id").to_numpy()
-    v_all = nodes.column("v_re").to_numpy() + 1j * nodes.column("v_im").to_numpy()
-    found, starts = np.unique(sids, return_index=True)  # sorted: one block per scenario
-    blocks = np.split(v_all, starts[1:]) if found.size else []  # split of nothing: one block
-    return {int(sid): block for sid, block in zip(found, blocks, strict=True)}
+def voltage_block(rows: pa.Table | None, n_nodes: int, where: str) -> NDArray[np.complex128]:
+    """One scenario's node voltages (V) in node order, from its rows of a node-results table:
+    exactly one row per node ``0..n_nodes-1``, placed by ``node_idx`` (the rows in any order).
+    ``ValueError`` naming ``where`` on no rows (``rows`` None or empty), a wrong row count, a
+    node without a row or with several, a null ``node_idx``, ``v_re`` or ``v_im``, or a negative
+    or out-of-range ``node_idx``."""
+    if rows is None or rows.num_rows == 0:
+        raise ValueError(f"{where}: no row for any of the {n_nodes} nodes")
+    for name in ("node_idx", "v_re", "v_im"):
+        if rows.column(name).null_count:
+            raise ValueError(f"{where}: a null {name}")
+    idx = np.asarray(rows.column("node_idx").to_numpy(), dtype=np.int64)
+    outside = idx[(idx < 0) | (idx >= n_nodes)]
+    if outside.size:
+        raise ValueError(f"{where}: node_idx {outside[:5].tolist()} outside 0..{n_nodes - 1}")
+    if idx.size != n_nodes:
+        raise ValueError(f"{where}: {idx.size} rows for {n_nodes} nodes, one per node expected")
+    per_node = np.bincount(idx, minlength=n_nodes)
+    missing = np.flatnonzero(per_node == 0).tolist()
+    duplicated = np.flatnonzero(per_node > 1).tolist()
+    if missing or duplicated:
+        raise ValueError(
+            f"{where}: nodes {missing[:5]} without a row, nodes {duplicated[:5]} with several"
+        )
+    v = np.empty(n_nodes, dtype=np.complex128)
+    v[idx] = np.asarray(rows.column("v_re").to_numpy(), dtype=np.float64) + 1j * np.asarray(
+        rows.column("v_im").to_numpy(), dtype=np.float64
+    )
+    return v
+
+
+def _voltages(
+    nodes: pa.Table, expected: Mapping[int, int], where: str
+) -> dict[int, NDArray[np.complex128]]:
+    """The node voltages (V) of each scenario of ``expected`` (scenario_id -> its variant's node
+    count), in node order, from the rows of the node-results table ``where`` names:
+    :func:`voltage_block` of each, so a label has exactly one row per node before indexing. Rows
+    of scenarios without a label of this table (absent from ``expected``) are ignored."""
+    if not expected:
+        return {}
+    found = rows_by_key(nodes, "scenario_id")
+    return {
+        sid: voltage_block(found.get(sid), n, f"{where}: scenario {sid}")
+        for sid, n in expected.items()
+    }
 
 
 class VariantTables:
@@ -434,6 +531,9 @@ class DatasetReader:
         )
         self._unit_rows: BoundedCache[str, UnitRows] = BoundedCache(MAX_CACHED_STATES)
         """:func:`unit_rows` by part key: cheap to keep, so that a check costs no rebuilt model."""
+        self._variant_rows: BoundedCache[str, tuple[str, int]] = BoundedCache(MAX_CACHED_VARIANTS)
+        """(variant_id, node count) by part key (:func:`_variant_n_nodes`): the expected rows of
+        a node-results table, read once per part from its single ``variants/variants`` row."""
         drawn = self.meta.filter(pc.is_valid(self.meta["source_v_pu"]))["scenario_id"]
         self._drawn = np.sort(np.asarray(drawn.to_numpy(), dtype=np.int64))
         """The scenarios whose draws were made (``source_v_pu`` not null), sorted."""
@@ -503,8 +603,8 @@ class DatasetReader:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
         them (``part_key`` of each id's network, variant and chunk). A nullable column of this
         schema that a dataset of an earlier one lacks is read as nulls. For a table of
-        :data:`UNIT_TABLES`, ``ValueError`` if a scenario of ``ids`` whose draws were made lacks
-        the row of a unit (:func:`check_unit_rows`)."""
+        :data:`UNIT_TABLES`, ``ValueError`` unless each scenario of ``ids`` whose draws were
+        made has exactly the rows of its variant's units (:func:`check_unit_rows`)."""
         by_key: dict[str, list[int]] = {}
         for sid in ids:
             i, k, s = split_scenario_id(int(sid))
@@ -541,8 +641,26 @@ class DatasetReader:
             key = part_key(i, k)
             expected = self._unit_rows.get_or_set(key, partial(unit_rows, self.root, key, version))
             have = found.get(sid)
-            idx = [] if have is None else [int(e) for e in have["element_idx"].to_numpy()]
+            idx = [] if have is None else have["element_idx"].to_pylist()
             check_unit_rows(self.root, table, sid, expected, idx)
+
+    def _n_nodes(self, sid: int, variant_id: str | None = None) -> int:
+        """The node count of the variant of scenario ``sid``, from the cached ``variants/variants``
+        row of its part (:func:`_variant_n_nodes`; ``sid`` names the part, :func:`part_key`):
+        the expected rows of a node-results table are never inferred from its own rows.
+        ``variant_id`` (the scenario's in ``scenarios/scenario_meta``), when given, must be the
+        row's own: ``ValueError`` on a missing, unreadable or invalid row, or on a mismatch."""
+        i, k, _ = split_scenario_id(sid)
+        key = part_key(i, k)
+        stored_id, n_nodes = self._variant_rows.get_or_set(
+            key, partial(_variant_n_nodes, self.root, key)
+        )
+        if variant_id is not None and stored_id != variant_id:
+            raise ValueError(
+                f"{self.root}: scenario {sid} names variant {variant_id}, but its "
+                f"variants/variants part {key} holds {stored_id}"
+            )
+        return n_nodes
 
     def opf(self, ids: Sequence[int]) -> dict[str, pa.Table]:
         """The OPF tables of scenarios ``ids`` (a dataset with ``opf``):
@@ -551,11 +669,37 @@ class DatasetReader:
         arrays: :meth:`opf_scenarios`."""
         return {name: self.rows(name, ids) for name in OPF_TABLES}
 
+    def opf_voltages(
+        self, ids: Sequence[int], variants: Mapping[int, str] | None = None
+    ) -> dict[int, NDArray[np.complex128]]:
+        """The stored OPF node voltages (V) of the scenarios ``ids``, in node order, from
+        ``opf/opf_node_results``: exactly one row per node of each scenario's variant
+        (:func:`voltage_block`), ``ValueError`` naming the table and the scenario otherwise.
+        ``ids`` already hold a verified OPF label
+        (:func:`~gridfm_datakit_distr.opf.support.is_opf_label`), so no ``opf/opf_meta`` row is
+        read here. ``variants`` (scenario_id -> its ``variant_id`` in
+        ``scenarios/scenario_meta``), when given, is checked against the variant's own part
+        (:meth:`_n_nodes`); a scenario absent from it is validated against its part alone."""
+        sids = list(dict.fromkeys(int(i) for i in ids))
+        expected = {
+            sid: self._n_nodes(
+                sid, None if variants is None or sid not in variants else str(variants[sid])
+            )
+            for sid in sids
+        }
+        return _voltages(
+            self.rows("opf/opf_node_results", sids, NODE_COLUMNS),
+            expected,
+            f"{self.root}: opf/opf_node_results",
+        )
+
     def scenarios(self, ids: Sequence[int], *, opf_state: bool = False) -> Iterator[ScenarioData]:
         """The scenarios ``ids`` (in that order); with ``opf_state``, each at the network state
         of its OPF (:attr:`OPFData.opf_state_id`; a dataset with ``opf``), which a class-C
         scenario without a state of its own has apart (:attr:`ScenarioData.state_id`,
-        :attr:`ScenarioData.y_state`)."""
+        :attr:`ScenarioData.y_state`). ``ValueError`` for a converged scenario without exactly
+        one ``scenarios/node_results`` row per node of its variant (:func:`voltage_block`); the
+        rows of a scenario without a converged power flow are ignored."""
         wanted = pc.is_in(self.meta["scenario_id"], pa.array([int(i) for i in ids], pa.int64()))
         meta = self.meta.filter(wanted).to_pydict()  # by column: no dict per row
         row = {sid: n for n, sid in enumerate(meta["scenario_id"])}
@@ -578,7 +722,18 @@ class DatasetReader:
         drawn = {
             sid: dict(zip(idx_all[span], s_all[span], strict=True)) for sid, span in spans.items()
         }
-        stored = _voltages(self.rows("scenarios/node_results", ids, NODE_COLUMNS))
+        # a converged power flow expects one row per node ("converged" is the status the writer
+        # stores node results for, solve/tables.py); the rows of any other scenario are ignored
+        expected = {
+            int(sid): self._n_nodes(int(sid), str(meta["variant_id"][n]))
+            for n, sid in enumerate(meta["scenario_id"])
+            if meta["pf_status"][n] == "converged"
+        }
+        stored = _voltages(
+            self.rows("scenarios/node_results", ids, NODE_COLUMNS),
+            expected,
+            f"{self.root}: scenarios/node_results",
+        )
         for sid in (int(i) for i in ids):
             n = row[sid]  # KeyError: not a scenario of the dataset
             variant = self.variant(meta["variant_id"][n])
@@ -599,7 +754,9 @@ class DatasetReader:
     def opf_scenarios(self, ids: Sequence[int]) -> Iterator[OPFData]:
         """The OPF labels of scenarios ``ids`` (in that order; a dataset with ``opf``), one per
         scenario, labelled or not. ``ValueError`` for a scenario without an ``opf/opf_meta``
-        row."""
+        row, and for a labelled scenario without exactly one ``opf/opf_node_results`` row per
+        node of its variant (:func:`voltage_block`); the rows of a scenario without a verified
+        label (an earlier version's unverified dispatch) are ignored."""
         ids = [int(i) for i in ids]
         meta = self.rows("opf/opf_meta", ids, list(OPF_META_COLUMNS)).to_pydict()
         row = {sid: n for n, sid in enumerate(meta["scenario_id"])}
@@ -611,10 +768,21 @@ class DatasetReader:
         idx = der["element_idx"].to_numpy()[order].astype(np.int64)
         p, q, q_max, c1, c2 = (der[c].to_numpy()[order].astype(np.float64)
                                for c in OPF_DER_COLUMNS[1:])  # fmt: skip
-        stored = _voltages(self.rows("opf/opf_node_results", ids, NODE_COLUMNS))
         wanted = pc.is_in(self.meta["scenario_id"], pa.array(ids, pa.int64()))
-        found = self.meta.filter(wanted).select(["scenario_id", "state_id"]).to_pydict()
+        found = (
+            self.meta.filter(wanted).select(["scenario_id", "state_id", "variant_id"]).to_pydict()
+        )
         state = dict(zip(found["scenario_id"], found["state_id"], strict=True))
+        variant = dict(zip(found["scenario_id"], found["variant_id"], strict=True))
+        # a verified OPF label expects one row per node, validated even when scenario_meta
+        # unexpectedly lacks the scenario (the count then comes from its variant's part alone);
+        # the rows of any other scenario are ignored
+        labelled = [
+            sid
+            for sid in dict.fromkeys(ids)
+            if is_opf_label(meta["opf_status"][row[sid]], meta["verified"][row[sid]])
+        ]
+        stored = self.opf_voltages(labelled, variant)
         for sid in ids:
             n = row[sid]
             label = is_opf_label(meta["opf_status"][n], meta["verified"][n])

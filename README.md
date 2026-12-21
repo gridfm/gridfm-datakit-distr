@@ -59,7 +59,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   verified in OpenDSS.
 * **Evaluation protocol**: `gridfm_datakit_distr.evaluation` gives deterministic train/val/test
   splits in six regimes (in distribution; held-out variants, feeders, sources, wiring and PV
-  penetration) and power-flow and OPF metrics ([Evaluation](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/evaluation.md)).
+  penetration), with an option to keep the catalog's network groups together (the feeders of a
+  CSIRO network, `ieee_eulv` with ENWL's `n01_f1`), and power-flow and OPF metrics
+  ([Evaluation](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/evaluation.md)).
 * **Factor-graph view for ML**: `gridfm_datakit_distr.views.factor_graph` reads a split as
   per-unit conductor, element and device arrays with PF and OPF targets, checks Kirchhoff's law
   in NumPy and maps predictions back to the evaluation; an optional PyTorch Geometric wrapper
@@ -77,15 +79,15 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
 
 1. Make sure you have Python 3.11, 3.12 or 3.13.
 
-2. Install gridfm-datakit-distr
+2. Install gridfm-datakit-distr from PyPI
 
     ```bash
     pip install gridfm-datakit-distr
     ```
 
-    `v2.4.0` is the latest release on PyPI, which this documentation describes; it writes data
-    schema 2.4.0: 2.3.0 plus the network's own PV systems and storage units, and it reads 2.0.0 to
-    2.3.0 datasets.
+    To install this 2.5.0 checkout instead, run `pip install .` from the checkout root and
+    verify with `gridfm_datakit_distr version`. It writes data schema 2.4.0 and reads valid
+    2.0.0 to 2.4.0 datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 

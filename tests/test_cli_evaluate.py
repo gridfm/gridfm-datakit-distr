@@ -8,6 +8,7 @@ import errno
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,28 @@ def labelled_ids(root: Path, task: str) -> list[int]:
         return sorted(r["scenario_id"] for r in meta if r["pf_status"] == "converged")
     meta = pq.read_table(root / "opf" / "opf_meta").to_pylist()
     return sorted(r["scenario_id"] for r in meta if r["opf_status"] in LABEL_STATUSES)
+
+
+def copied(root: Path, name: str, tmp_path: Path) -> Path:
+    """A temporary copy of the dataset ``root`` under ``tmp_path``, its stored labels free to
+    mutate (the original keeps serving as predictions)."""
+    out = tmp_path / name
+    shutil.copytree(root, out)
+    return out
+
+
+def drop_label_rows(root: Path, table: str, sid: int, everything: bool) -> None:
+    """Remove scenario ``sid``'s rows from the part of ``table`` that holds them in the copied
+    dataset ``root``: all of them, or just one (a corrupted block)."""
+    for part in sorted((root / table).glob("*.parquet")):
+        t = pq.read_table(part)
+        mine = np.flatnonzero(np.asarray(t["scenario_id"].to_numpy()) == sid)
+        if mine.size == 0:
+            continue
+        drop = mine if everything else mine[:1]
+        pq.write_table(t.take(np.delete(np.arange(t.num_rows), drop)), part)
+        return
+    raise AssertionError(f"no part of {table} holds scenario {sid}")
 
 
 ERRORS = ("customer_vm_pu", "customer_v_complex_pu", "all_vm_pu", "all_v_complex_pu",
@@ -391,6 +414,18 @@ def test_the_ids_of_every_part_are_checked(pf_root: Path, tmp_path: Path) -> Non
     message = rf"no predictions for scenarios \[{train[0]}, {train[1]}\] \(2 of {len(train)}\)"
     with pytest.raises(ValueError, match=message):
         evaluate_predictions(pf_root, path, split="train")
+
+
+def test_a_corrupted_stored_pf_label_is_refused(pf_root: Path, tmp_path: Path) -> None:
+    """A converged scenario whose ``scenarios/node_results`` rows are corrupted or missing in a
+    copy of the dataset is refused, not scored: the original labels, unmodified, are the
+    predictions, so the failure comes from the stored label alone."""
+    sid = labelled_ids(pf_root, "pf")[0]
+    for everything in (False, True):
+        root = copied(pf_root, f"pf_{everything}", tmp_path)
+        drop_label_rows(root, "scenarios/node_results", sid, everything)
+        with pytest.raises(ValueError, match=rf"scenarios/node_results: scenario {sid}"):
+            evaluate_predictions(root, pf_root / "scenarios" / "node_results")
 
 
 def test_json_and_out(pf_root: Path, tmp_path: Path) -> None:
@@ -743,6 +778,23 @@ def test_invalid_dispatches_exit_2(opf_root: Path, tmp_path: Path) -> None:
         result = cli(opf_root, pred, "--task", "opf", *args)
         assert result.exit_code == 2, (case, result.output)
         assert message in result.output, (case, result.output)
+
+
+def test_a_corrupted_stored_opf_label_is_refused(opf_root: Path, tmp_path: Path) -> None:
+    """A verified OPF label whose ``opf/opf_node_results`` rows are corrupted or entirely
+    missing in a copy of the dataset is refused, not silently scored: the original
+    ``opf/opf_der``, unmodified, are the predictions, so the failure comes from the stored
+    label alone. The scenario picked has units."""
+    sid = int(opf_der(opf_root)["scenario_id"][0].as_py())
+    for everything in (False, True):
+        root = copied(opf_root, f"opf_{everything}", tmp_path)
+        drop_label_rows(root, "opf/opf_node_results", sid, everything)
+        with pytest.raises(ValueError, match=rf"opf/opf_node_results: scenario {sid}"):
+            evaluate_predictions(root, opf_root / "opf" / "opf_der", "opf")
+        result = cli(root, opf_root / "opf" / "opf_der", "--task", "opf")
+        assert result.exit_code == 2, result.output
+        assert "opf/opf_node_results" in result.output
+        assert f"scenario {sid}" in result.output
 
 
 def test_the_opf_runner_imports_no_engine_or_casadi(opf_root: Path) -> None:

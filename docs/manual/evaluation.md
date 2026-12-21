@@ -126,7 +126,10 @@ the catalog, such as a custom network built from a catalog one, are not detected
 
 A network to which the catalog gives no group gets the split it has without `grouped`. The groups
 are those of the installed package's catalog, not a column of the dataset, so a dataset made by an
-earlier version splits the same way.
+earlier version splits the same way. Save the split Parquet with `write_splits` and record the
+installed catalog and package version alongside it. Rebuild the splits after a merge, since a
+merge can change the `scenario_id` values a saved split refers to. The group assignments do not
+change.
 
 ### What a regime measures
 

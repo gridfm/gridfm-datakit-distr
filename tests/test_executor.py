@@ -290,13 +290,15 @@ def test_another_config_needs_overwrite(tmp_path: Path) -> None:
     assert (stray / "notes.txt").read_text() == "mine"
 
 
+@pytest.mark.parametrize("earlier", ["2.2.0", "2.4.0"])
 def test_a_dataset_of_an_earlier_build_needs_overwrite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str
 ) -> None:
-    """Same schema version, earlier generator: the build 2.2.0 wrote schema 2.2.0 without the
-    network's own generators in ``scenarios/der``, so its datasets are not resumed. Refused
-    untouched, replaced with overwrite, and the replacement, stopped part-way, resumes."""
-    earlier = "2.2.0"
+    """Same schema version, earlier generator, so its datasets are not resumed. 2.2.0 wrote
+    schema 2.2.0 without the network's own generators in ``scenarios/der``. 2.4.0 is the last
+    published release and wrote the same schema 2.4.0 this build writes, the upgrade case of
+    this release. Refused untouched, replaced with overwrite, and the replacement, stopped
+    part-way, resumes."""
     assert __version__ != earlier  # a later build carries its own version
     cat, out = catalog(tmp_path), tmp_path / "out"
     generate(config(), out, catalog=cat, root=tmp_path)

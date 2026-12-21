@@ -301,6 +301,26 @@ def test_a_dataset_of_an_earlier_minor_schema_reads(
         assert closed_loop(sc).max_dv_pu <= 1e-6
 
 
+def test_a_dataset_of_the_published_2_4_0_reads(dataset: Path, tmp_path: Path) -> None:
+    """2.4.0, the last published release, wrote the same schema 2.4.0 this build writes. The
+    generator version is part of a dataset's identity, not of its readability: the reader checks
+    the schema's major version only. The dataset reads and every converged scenario solves back
+    to its stored voltages. A resume under this build and a merge with its datasets are refused
+    (tests/test_executor.py, tests/test_merge.py)."""
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    path = copy / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == schema.SCHEMA_VERSION == "2.4.0"
+    manifest["versions"]["generator"] = "2.4.0"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    reader = DatasetReader(copy)
+    ids = [r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged"]
+    assert ids
+    for sc in reader.scenarios(ids):
+        assert closed_loop(sc).max_dv_pu <= 1e-6
+
+
 def _null_connection(t: pa.Table) -> pa.Table:
     unit = pc.equal(t["element_class"], "load")
     for name in schema.CONNECTION_COLUMNS:
@@ -379,14 +399,34 @@ def test_with_zip_columns_adds_the_zip_columns_alone(dataset: Path) -> None:
     assert with_zip_columns(t) is t
 
 
+def _failed_power_flow(root: Path, ids: list[int]) -> None:
+    """Mark ``ids`` as failed power flows and drop their ``scenarios/node_results`` rows: no
+    label expects voltages for them. The parts keep their stored schema (``seed`` included)."""
+    wanted = pa.array([int(i) for i in ids], type=pa.int64())
+    for part in sorted((root / "scenarios" / "scenario_meta").glob("part-*.parquet")):
+        meta = pq.read_table(part)
+        failed = pc.is_in(meta["scenario_id"], wanted)
+        if pc.any(failed).as_py():
+            status = pc.if_else(failed, pa.scalar("not_converged"), meta["pf_status"])
+            at = meta.schema.get_field_index("pf_status")
+            pq.write_table(meta.set_column(at, meta.schema.field(at), status), part)
+    for part in sorted((root / "scenarios" / "node_results").glob("part-*.parquet")):
+        nodes = pq.read_table(part)
+        kept = nodes.filter(pc.invert(pc.is_in(nodes["scenario_id"], wanted)))
+        if kept.num_rows:
+            pq.write_table(kept, part)
+        else:
+            part.unlink()
+
+
 def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:
     """No ids, or only ids without node results (failed power flows): no voltages, no error."""
     assert list(DatasetReader(dataset).scenarios([])) == []
-    shutil.copytree(dataset, tmp_path / "d")
-    shutil.rmtree(tmp_path / "d" / "scenarios" / "node_results")
-    reader = DatasetReader(tmp_path / "d")
-    ids = reader.meta.column("scenario_id").to_pylist()[:2]
-    assert [s.v for s in reader.scenarios(ids)] == [None, None]
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    ids = DatasetReader(copy).meta.column("scenario_id").to_pylist()[:2]
+    _failed_power_flow(copy, ids)
+    assert [s.v for s in DatasetReader(copy).scenarios(ids)] == [None, None]
 
 
 def scattered(reader: DatasetReader) -> list[int]:
@@ -466,15 +506,33 @@ LABELS = ("Solve_Succeeded", "fixed_feasible")
 OPF_STATUSES = (*LABELS, "Infeasible_Problem_Detected")
 
 
+def node_counts(root: Path) -> dict[str, int]:
+    """variant_id -> its node count, from the ``variants/variants`` parts (``n_nodes``)."""
+    counts: dict[str, int] = {}
+    for part in sorted((root / "variants" / "variants").glob("part-*.parquet")):
+        t = pq.read_table(part, columns=["variant_id", "n_nodes"])
+        counts.update(zip(t["variant_id"].to_pylist(), t["n_nodes"].to_pylist(), strict=True))
+    return counts
+
+
 @pytest.fixture(scope="module")
 def opf_dataset(dataset: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The dataset with OPF tables written by hand, one part per chunk, as the generator does:
     statuses cycling over the two labels and an infeasible scenario; a label's units out of
-    element order, its node rows in reverse node order; every other row without the columns of
-    schema 2.3.0 (null), the others with an export price and a state of their own."""
+    element order, its node rows in reverse node order (every node of its variant); every other
+    row without the columns of schema 2.3.0 (null), the others with an export price and a state
+    of their own."""
     root = tmp_path_factory.mktemp("opf") / "d"
     shutil.copytree(dataset, root)
     reader = DatasetReader(root)
+    counts = node_counts(root)
+    variant = dict(
+        zip(
+            reader.meta["scenario_id"].to_pylist(),
+            reader.meta["variant_id"].to_pylist(),
+            strict=True,
+        )
+    )
     parts: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for n, sid in enumerate(reader.meta.column("scenario_id").to_pylist()):
         i, k, s = split_scenario_id(sid)
@@ -496,9 +554,14 @@ def opf_dataset(dataset: Path, tmp_path_factory: pytest.TempPathFactory) -> Path
                     "scenario_id": sid, "element_idx": idx, "p_w": 100.0 * n + j,
                     "q_var": -j - 0.5, "q_max_var": 4.0 + j, "c1": 0.1 * j, "c2": 0.01 * n,
                 })  # fmt: skip
-            for node in (3, 2, 1, 0):
+            for node in range(counts[variant[sid]] - 1, -1, -1):  # reverse node order
                 rows["opf/opf_node_results"].append(
-                    {"scenario_id": sid, "node_idx": node, "v_re": 230.0 + n, "v_im": -node}
+                    {
+                        "scenario_id": sid,
+                        "node_idx": node,
+                        "v_re": 230.0 + n,
+                        "v_im": -float(node),
+                    }
                 )
     for key, tables in parts.items():
         for name, rows_ in tables.items():
@@ -514,6 +577,14 @@ def test_the_opf_labels_of_each_scenario(opf_dataset: Path) -> None:
     the units in stored order, the voltages in node order."""
     reader = DatasetReader(opf_dataset)
     ids = scattered(reader)
+    counts = node_counts(opf_dataset)
+    variant = dict(
+        zip(
+            reader.meta["scenario_id"].to_pylist(),
+            reader.meta["variant_id"].to_pylist(),
+            strict=True,
+        )
+    )
     tables = reader.opf(ids)
     meta = {r["scenario_id"]: r for r in tables["opf/opf_meta"].to_pylist()}
     der = tables["opf/opf_der"].to_pylist()
@@ -544,8 +615,9 @@ def test_the_opf_labels_of_each_scenario(opf_dataset: Path) -> None:
             assert len(units) == 3
             assert o.der_element_idx[0] > o.der_element_idx[1]  # stored order, not element order
             assert o.v is not None
-            assert o.v.tolist() == [x for _, x in v]
-            assert [n for n, _ in v] == [0, 1, 2, 3]
+            n_nodes = counts[variant[o.scenario_id]]
+            assert [node for node, _ in v] == list(range(n_nodes))  # every node, once
+            assert o.v.tolist() == [x for _, x in v]  # stored in reverse, read in node order
         else:
             assert not units
             assert o.der_p_w.size == 0

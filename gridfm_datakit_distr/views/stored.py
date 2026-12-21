@@ -35,6 +35,7 @@ from gridfm_datakit_distr.io.model_parquet import NODES
 from gridfm_datakit_distr.io.reader import (
     UNIT_TABLES,
     StatePlanCache,
+    UnitRows,
     VariantTables,
     check_unit_rows,
     node_voltages,
@@ -138,6 +139,19 @@ class VariantStore:
         older ones stored the auto base even with a configured one)."""
         self.tolerance = settings.validation_tolerance
         self._meta_parts = sorted((root / "scenarios/scenario_meta").glob(f"part-{key}-*.parquet"))
+        self._orders: dict[str, list[int]] = {}
+        """The reference row order of each unit table (:meth:`_order`), read once."""
+        self._units: UnitRows | None = None
+        """The variant's units per table (:func:`unit_rows`); None until first read."""
+
+    @property
+    def _expected_units(self) -> UnitRows:
+        """The variant's units per table, read once on first use — lazily, so a store asked
+        only for its model reads no manifest."""
+        if self._units is None:
+            version = Manifest.load(self.root).schema_version
+            self._units = unit_rows(self.root, part_key(self.i, self.k), version)
+        return self._units
 
     def _catalog_s_base(self) -> float:
         row = read_table(
@@ -184,17 +198,31 @@ class VariantStore:
 
     def _order(self, table: str) -> list[int]:
         """Element indices of the first scenario with rows in ``table`` (every scenario of a
-        variant has the same rows in the same order: its customers, its DER units)."""
+        variant has the same rows in the same order: its customers, its DER units), validated
+        against the variant's units by :func:`check_unit_rows` — which names the scenario, the
+        table and the offending unit or index — and cached."""
+        cached = self._orders.get(table)
+        if cached is not None:
+            return cached
+        order: list[int] = []
         for meta in self._meta_parts:
             path = self.root / table / meta.name
             if not path.is_file():
                 continue
             rows = pq.read_table(path, columns=["scenario_id", "element_idx"])
             if rows.num_rows:
-                sids = rows.column("scenario_id").to_numpy()
-                first = sids == sids[0]
-                return [int(e) for e in rows.column("element_idx").to_numpy()[first]]
-        return []
+                sid = int(rows.column("scenario_id")[0].as_py())
+                first = rows.filter(pc.equal(rows.column("scenario_id"), pa.scalar(sid)))
+                order = check_unit_rows(
+                    self.root,
+                    table,
+                    sid,
+                    self._expected_units,
+                    first.column("element_idx").to_pylist(),
+                )
+                break
+        self._orders[table] = order
+        return order
 
     # ------------------------------------------------------------------------ its scenarios
 
@@ -226,23 +254,26 @@ class VariantStore:
         if not np.array_equal(np.sort(sids), np.sort(stored)):
             raise ValueError(f"{where}: not the converged scenarios of the chunk")
         row_of = {int(s): r for r, s in enumerate(stored.tolist())}
-        loads = _by_scenario(self.root / "scenarios/loads" / name, ["p_w", "q_var", "element_idx"])
-        der = _by_scenario(
-            self.root / "scenarios/der" / name, ["p_w", "q_var", "p_avail_w", "element_idx"]
-        )
-        version = Manifest.load(self.root).schema_version
-        expected = unit_rows(self.root, part_key(self.i, self.k), version)
+        loads = _by_scenario(self.root / "scenarios/loads" / name, ["p_w", "q_var"])
+        der = _by_scenario(self.root / "scenarios/der" / name, ["p_w", "q_var", "p_avail_w"])
+        expected = self._expected_units
+        reference = {table: self._order(table) for table in UNIT_TABLES}  # validated themselves
         for sid, state in sorted(zip(sids.tolist(), states, strict=True)):
+            sid = int(sid)
+            aligned: dict[str, tuple[NDArray[np.float64], ...]] = {}
             for table, rows in zip(UNIT_TABLES, (loads, der), strict=True):
-                have = rows.get(int(sid))
-                found = [] if have is None else have[-1].astype(np.int64).tolist()
-                check_unit_rows(self.root, table, int(sid), expected, found)
-            v = v_all[row_of[int(sid)]]
+                have = rows.get(sid)
+                values, found = have if have is not None else ((), [])
+                validated = check_unit_rows(self.root, table, sid, expected, found)
+                aligned[table] = _realign(values, validated, reference[table])
+            v = v_all[row_of[sid]]
             _, plan = self.at_state(state)
-            p, q, _ = loads.get(int(sid), (np.zeros(0),) * 3)
-            d = der.get(int(sid))
+            lvalues = aligned[UNIT_TABLES[0]]
+            p, q = lvalues if lvalues else (np.zeros(0), np.zeros(0))
+            dvalues = aligned[UNIT_TABLES[1]]
+            d = dvalues if dvalues else None
             yield StoredScenario(
-                scenario_id=int(sid),
+                scenario_id=sid,
                 variant_id=self.variant_id,
                 state_id=state,
                 v=np.asarray(v, dtype=np.complex128),
@@ -255,12 +286,31 @@ class VariantStore:
             )
 
 
-def _by_scenario(path: Path, columns: list[str]) -> dict[int, tuple[NDArray[np.float64], ...]]:
-    """``columns`` of each scenario's rows of a part (float64), in the stored row order."""
+def _realign(
+    values: tuple[NDArray[np.float64], ...], found: list[int], reference: list[int]
+) -> tuple[NDArray[np.float64], ...]:
+    """``values`` reordered from the stored row order ``found`` to the reference ``reference``
+    (the first scenario's, :meth:`VariantStore._order`): per-unit values stay aligned with the
+    names when a scenario's row order differs from it. Both have exact membership
+    (:func:`check_unit_rows`), so the permutation is well defined; identical orders cost
+    nothing."""
+    if not values or found == reference:
+        return values
+    pos = {idx: j for j, idx in enumerate(found)}
+    perm = np.array([pos[idx] for idx in reference], dtype=np.intp)
+    return tuple(a[perm] for a in values)
+
+
+def _by_scenario(
+    path: Path, columns: list[str]
+) -> dict[int, tuple[tuple[NDArray[np.float64], ...], list[int | None]]]:
+    """``columns`` of each scenario's rows of a part (float64) and their ``element_idx`` (None
+    for a null), in the stored row order."""
     if not path.is_file():
         return {}
-    table = pq.read_table(path, columns=["scenario_id", *columns])  # no rows: no DER unit
-    return {
-        int(sid): tuple(rows.column(c).to_numpy().astype(np.float64) for c in columns)
-        for sid, rows in rows_by_key(table, "scenario_id").items()
-    }
+    table = pq.read_table(path, columns=["scenario_id", *columns, "element_idx"])
+    out: dict[int, tuple[tuple[NDArray[np.float64], ...], list[int | None]]] = {}
+    for sid, rows in rows_by_key(table, "scenario_id").items():
+        values = tuple(np.asarray(rows.column(c).to_numpy(), dtype=np.float64) for c in columns)
+        out[int(sid)] = (values, rows.column("element_idx").to_pylist())
+    return out

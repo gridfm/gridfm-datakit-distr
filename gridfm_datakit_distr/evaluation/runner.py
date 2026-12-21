@@ -295,7 +295,12 @@ def _pf(
 def _opf(
     reader: DatasetReader, batch: list[int], rows: _Rows, tol_pu: float
 ) -> list[OPFScenarioEvaluation]:
+    """Score the batch's dispatches. :meth:`OPFScenarioSpec.from_dataset` verifies the labels,
+    and their stored node voltages are then read and validated as
+    :meth:`DatasetReader.opf_scenarios` validates them, so a verified label whose
+    ``opf/opf_node_results`` rows are corrupted or missing is refused, not silently scored."""
     specs = OPFScenarioSpec.from_dataset(reader, batch)
+    reader.opf_voltages(batch)
     out = []
     for sc in reader.scenarios(batch, opf_state=True):  # the state of its OPF
         spec, model = specs[sc.scenario_id], reader.state_model(sc)

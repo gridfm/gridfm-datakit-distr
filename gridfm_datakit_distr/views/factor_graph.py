@@ -77,6 +77,8 @@ from gridfm_datakit_distr.io.reader import (
     ScenarioData,
     VariantData,
     read_table,
+    rows_by_key,
+    voltage_block,
 )
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
@@ -1121,7 +1123,7 @@ class FactorGraphDataset:
         unit = ["scenario_id", "element_idx", "p_w", "q_var"]
         loads = _Rows(reader.rows("scenarios/loads", ids, unit))
         der = _Rows(reader.rows("scenarios/der", ids, [*unit, "p_avail_w", "s_rated_va"]))
-        nodes = _Rows(reader.rows("scenarios/node_results", ids, NODE_COLUMNS))
+        nodes = rows_by_key(reader.rows("scenarios/node_results", ids, NODE_COLUMNS), "scenario_id")
         if opf:
             columns = ["scenario_id", "opf_status", "verified", "controls_hold", "objective",
                        "source_p_w", "source_c1", "source_c2", "source_c1_export",
@@ -1129,7 +1131,9 @@ class FactorGraphDataset:
             opf_meta = reader.rows("opf/opf_meta", ids, columns).to_pydict()
             opf_row = {sid: n for n, sid in enumerate(opf_meta["scenario_id"])}
             opf_der = _Rows(reader.rows("opf/opf_der", ids))
-            opf_nodes = _Rows(reader.rows("opf/opf_node_results", ids, NODE_COLUMNS))
+            opf_nodes = rows_by_key(
+                reader.rows("opf/opf_node_results", ids, NODE_COLUMNS), "scenario_id"
+            )
         out = []
         for n, sid in enumerate(ids):
             state = m["state_id"][n]
@@ -1148,7 +1152,7 @@ class FactorGraphDataset:
             v_pu = float(m["source_v_pu"][n])
             targets, v_pf = None, None
             if m["pf_status"][n] == PF_LABEL_STATUS:
-                v_pf = _pairs(_voltages(nodes, sid, st) / st.base_v)
+                v_pf = _pairs(_voltages(nodes, sid, st, "scenarios/node_results") / st.base_v)
             if opf:
                 targets = self._opf_targets(sid, st, opf_meta, opf_row, opf_der, der, opf_nodes)
             out.append(
@@ -1175,7 +1179,7 @@ class FactorGraphDataset:
         row: dict[int, int],
         opf_der: _Rows,
         der: _Rows,
-        nodes: _Rows,
+        nodes: dict[int, pa.Table],
     ) -> OPFTargets:
         n = row.get(sid)
         status = None if n is None else meta["opf_status"][n]
@@ -1216,7 +1220,7 @@ class FactorGraphDataset:
             c2_pu=column("c2") * s_base**2,
             p_pu=column("p_w") / s_base,
             q_pu=column("q_var") / s_base,
-            v_pu=_pairs(_voltages(nodes, sid, st) / st.base_v),
+            v_pu=_pairs(_voltages(nodes, sid, st, "opf/opf_node_results") / st.base_v),
             controls_hold=meta["controls_hold"][n],
             cq_pu=tiebreak(settings.q_tiebreak_pu, s_rated[unit]) * s_base**2,
             zip_objective=settings.zip_objective,
@@ -1270,17 +1274,11 @@ def _devices_of(dev: Devices, element_idx: NDArray[np.generic], sid: int) -> Int
     return np.asarray(at, dtype=np.int64)
 
 
-def _voltages(nodes: _Rows, sid: int, st: FactorGraphStatic) -> ComplexArray:
-    """A scenario's stored node voltages (V), node order; ``ValueError`` unless every node has
-    one row."""
-    idx = np.asarray(nodes.of(sid, "node_idx"), dtype=np.int64)
-    n = st.n_nodes
-    seen = np.zeros(n, dtype=bool)
-    seen[idx] = True
-    if idx.size != n or not seen.all():
-        raise ValueError(f"scenario {sid}: {idx.size} node voltages for {n} nodes")
-    v = np.zeros(n, dtype=np.complex128)
-    v[idx] = np.asarray(nodes.of(sid, "v_re"), np.float64) + 1j * np.asarray(
-        nodes.of(sid, "v_im"), np.float64
-    )
-    return v
+def _voltages(
+    nodes: dict[int, pa.Table], sid: int, st: FactorGraphStatic, table: str
+) -> ComplexArray:
+    """A scenario's stored node voltages (V) in node order, from its rows of ``table`` grouped by
+    scenario: one row per node (:func:`~gridfm_datakit_distr.io.reader.voltage_block`, which
+    names ``table`` and the scenario on a missing, extra, duplicate, null, negative or
+    out-of-range row)."""
+    return voltage_block(nodes.get(sid), st.n_nodes, f"{table}: scenario {sid}")

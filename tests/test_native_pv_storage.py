@@ -258,6 +258,11 @@ EARLIER = {
 """The ``variants/elements`` columns each earlier schema lacks."""
 
 
+def _before(version: str, other: str) -> bool:
+    """Whether schema ``version`` predates ``other``."""
+    return tuple(map(int, version.split("."))) < tuple(map(int, other.split(".")))
+
+
 def _without_own_connection(t: pa.Table) -> pa.Table:
     own = pc.is_in(t["element_class"], pa.array(OWN_CLASSES))
     for name in schema.CONNECTION_COLUMNS:
@@ -269,17 +274,22 @@ def _without_own_connection(t: pa.Table) -> pa.Table:
 
 def as_written_by(dataset: Path, out: Path, version: str | None) -> Path:
     """``dataset`` as a writer of schema ``version`` left it: no phases and connection of the own
-    PV systems and storage units, no rows of theirs in ``scenarios/der``, without the columns the
-    schema lacks; None: as this schema, its own units' connection lost."""
+    PV systems and storage units, no rows of theirs in ``scenarios/der`` (before 2.3.0 none of
+    the own generators' either), without the columns the schema lacks; None: as this schema, its
+    own units' connection lost."""
     shutil.copytree(dataset, out)
     for part in sorted((out / "variants" / "elements").glob("*.parquet")):
         t = _without_own_connection(pq.read_table(part))
         pq.write_table(t.drop_columns(list(EARLIER[version])) if version else t, part)
     if version is None:
         return out
+    # the rows a writer of ``version`` did not store: the own PV systems and storage units before
+    # 2.4.0, the own generators before 2.3.0 (der_type is the native class; the placed units
+    # store their kind, "pv" &c., and keep their rows)
+    native = ("generator", *OWN_CLASSES) if _before(version, "2.3.0") else OWN_CLASSES
     for part in sorted((out / "scenarios" / "der").glob("*.parquet")):
         t = pq.read_table(part)
-        pq.write_table(t.filter(pc.invert(pc.is_in(t["der_type"], pa.array(OWN_CLASSES)))), part)
+        pq.write_table(t.filter(pc.invert(pc.is_in(t["der_type"], pa.array(native)))), part)
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     manifest["schema_version"] = version
     (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -291,14 +301,22 @@ def test_an_earlier_dataset_reads_without_its_own_pv_and_storage(
     dataset: Path, tmp_path: Path, version: str
 ) -> None:
     """Before schema 2.4.0 a network's own PV systems and storage units were no units: no
-    phases and connection, no output stored. Such a dataset reads as before, they draw nothing
-    and are no devices of the factor graph; its closed loop misses their output, as it did."""
+    phases and connection, no output stored; before 2.3.0 its own generators had no stored
+    output either, only the placed units had rows. Such a dataset reads as before, they draw
+    nothing and are no devices of the factor graph; its closed loop misses their output, as it
+    did."""
     from gridfm_datakit_distr.stats.physics import physics
     from gridfm_datakit_distr.views.factor_graph import DEVICE_KINDS, FactorGraphDataset
 
     old = DatasetReader(as_written_by(dataset, tmp_path / "old", version))
     now = DatasetReader(dataset)
     ids = now.meta["scenario_id"].to_pylist()
+    # the own generators' rows (der_type "generator", a native class; the placed units store
+    # their kind, "pv" &c.), which a writer before 2.3.0 did not store
+    own_gen: dict[int, set[int]] = {}
+    for r in read_table(dataset / "scenarios/der").to_pylist():
+        if r["der_type"] == "generator":
+            own_gen.setdefault(r["scenario_id"], set()).add(r["element_idx"])
     for sc, current in zip(old.scenarios(ids), now.scenarios(ids), strict=True):
         model = current.variant.model
         own = {e.idx for e in model.elements if e.element_class in OWN_CLASSES}
@@ -307,7 +325,18 @@ def test_an_earlier_dataset_reads_without_its_own_pv_and_storage(
         assert own <= current.s_drawn.keys()
         units = {k: b for k, b in current.variant.branches.items() if k not in own}
         assert sc.variant.branches == units
-        assert sc.s_drawn == {k: s for k, s in current.s_drawn.items() if k not in own}
+        missed = set(own)
+        if _before(version, "2.3.0"):
+            # the own generators drew nothing either; the placed ones still draw, their rows kept
+            native = own_gen.get(sc.scenario_id, set())
+            assert native
+            placed = {
+                e.idx for e in model.elements if e.enabled and e.element_class == "generator"
+            } - native
+            assert placed
+            assert placed <= sc.s_drawn.keys()
+            missed |= native
+        assert sc.s_drawn == {k: s for k, s in current.s_drawn.items() if k not in missed}
         assert closed_loop(sc).max_dv_pu > 1e-3
     kinds = {DEVICE_KINDS[k] for g in FactorGraphDataset(old.root) for k in g.static.devices.kind}
     assert not kinds & set(OWN_CLASSES)
@@ -323,15 +352,18 @@ def test_own_generators_have_rows_from_schema_2_3(
     scenario without its own generator's row is refused, naming the class."""
     out = as_written_by(dataset, tmp_path / "old", version)
     parts = sorted((out / "scenarios" / "der").glob("*.parquet"))
-    for part in parts:
-        t = pq.read_table(part)
-        pq.write_table(t.filter(pc.not_equal(t["der_type"], "generator")), part)
+    if version == "2.3.0":
+        # 2.3.0 wrote the own generators' rows (as_written_by keeps them): without them, refused
+        for part in parts:
+            t = pq.read_table(part)
+            pq.write_table(t.filter(pc.not_equal(t["der_type"], "generator")), part)
+        reader = DatasetReader(out)
+        with pytest.raises(ValueError, match=r"has no scenarios/der row for 1 generator unit"):
+            list(reader.scenarios(reader.meta["scenario_id"].to_pylist()))
+        return
+    # 2.1.0 wrote no rows of the own generators (as_written_by drops them): the dataset reads
     reader = DatasetReader(out)
     ids = reader.meta["scenario_id"].to_pylist()
-    if version == "2.3.0":
-        with pytest.raises(ValueError, match=r"has no scenarios/der row for 1 generator unit"):
-            list(reader.scenarios(ids))
-        return
     assert all(len(sc.s_drawn) > 1 for sc in reader.scenarios(ids))
     t = pq.read_table(parts[0])
     pq.write_table(t.filter(pc.not_equal(t["der_type"], "pv")), parts[0])

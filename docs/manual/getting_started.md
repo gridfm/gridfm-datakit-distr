@@ -59,6 +59,19 @@ Running the same `generate` again **resumes**: finished units are kept, the othe
 interrupted run loses nothing. A changed config or version is refused unless you pass
 `--overwrite`, which deletes the old dataset ([rules](cli.md#generate)).
 
+### Train, val and test splits
+
+The 8 variants let `held_out_variants` fill all three splits. Make the split and save it:
+
+```bash
+uv run gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants \
+    --out data/ieee13_small/splits/held_out_variants.parquet
+```
+
+It prints `held_out_variants (pf): train 30, val 5, test 5 of 40 scenarios`. The split keeps all
+five scenarios of each variant together. Score predictions against the test split with `evaluate`
+([Evaluation](evaluation.md)).
+
 ## 3. What was written
 
 ```text

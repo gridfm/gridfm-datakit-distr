@@ -7,6 +7,54 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-21
+
+Schema 2.4.0, unchanged. The reader reads 2.0.0 to 2.4.0 datasets.
+
+### Added
+
+- Network groups in the catalog. `Network.group` and `group` in `catalog.yaml` give the feeders
+  of one CSIRO network one group and put `ieee_eulv` with `csiro_enwl/n01`. A network without a
+  group is alone in one named by its id. [Networks](docs/manual/networks.md),
+  [Evaluation](docs/manual/evaluation.md#network-groups).
+- Grouped benchmark splits. `make_splits(..., grouped=True)` and `splits --grouped` keep network
+  groups together in `held_out_feeders`, `held_out_source` and `wiring`. The last two warn and
+  leave out networks outside the test set that share a group with one of them. Without `grouped`
+  nothing moves. [Evaluation](docs/manual/evaluation.md#network-groups),
+  [CLI](docs/manual/cli.md#splits).
+- Refusal of an empty train or test part. `allow_empty=True` returns it, for the split of a part
+  of a dataset before a merge. [Evaluation](docs/manual/evaluation.md#splits).
+
+### Changed
+
+- The IEEE 13 example asks 8 variants of 5 scenarios instead of 2 of 20. The total stays 40 and
+  `held_out_variants` puts 30, 5 and 5 in train, val and test.
+  [Getting started](docs/manual/getting_started.md).
+
+### Fixed
+
+- `generate` and `--dry-run` refuse a custom network's own two- or three-phase OpenDSS generator
+  at `model=2` or `model=5` and a three-phase one at `model=7` with `balanced=yes`, since its
+  power does not split equally over its branches.
+  [Networks](docs/manual/networks.md#custom-networks).
+- The reader refuses a scenario whose draws lack a unit's row or carry duplicated or unexpected
+  unit indices, and one with missing, duplicate or invalid node rows in `scenarios/node_results`
+  and in the `opf/opf_node_results` of a verified OPF label. Every enabled unit needs its draw
+  row exactly once, and voltages once per node of a converged PF or verified OPF. Shuffled valid
+  node indices remain readable. [Outputs](docs/manual/outputs.md).
+- A dispatchable generator's `scenarios/der.s_rated_va` is `dg.inverter_kva_per_kw` times `P^max`,
+  not `P^max` as documented. [Scenarios](docs/manual/scenarios.md).
+
+### Migration from 2.4.0 to 2.5.0
+
+`SCHEMA_VERSION` stays 2.4.0. A 2.4.0 dataset reads under 2.5.0. A dataset begun with
+2.4.0 does not resume under 2.5.0, since the generator version is part of a dataset's identity.
+Finish an interrupted run with the version that began it, or regenerate with
+`settings.overwrite`. Datasets of different generator versions do not merge. A dataset of a
+custom network with a generator this release refuses, and one whose rows the new reader checks
+refuse, needs regeneration. Review the physical generator model first and regenerate the
+affected data with a supported model. Valid older data needs no regeneration.
+
 ## [2.4.0] - 2026-12-19
 
 Schema 2.4.0: the network's own OpenDSS `PVSystem` and `Storage` elements are units, as its own
@@ -971,7 +1019,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.1.0...v2.2.0

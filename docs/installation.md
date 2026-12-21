@@ -12,15 +12,15 @@ pip install gridfm-datakit-distr
 gridfm_datakit_distr version
 ```
 
-`v2.4.0` is the latest release on PyPI, which this documentation describes; it
-writes data schema 2.4.0: 2.3.0 plus the network's own PV systems and storage
-units, and it reads 2.0.0 to 2.3.0 datasets.
-
 To install an unreleased commit from GitHub instead:
 
 ```bash
 pip install "gridfm-datakit-distr @ git+https://github.com/gridfm/gridfm-datakit-distr.git"
 ```
+
+To install this 2.5.0 checkout, run `pip install .` from the checkout root and verify with
+`gridfm_datakit_distr version`. It writes data schema 2.4.0 and reads valid 2.0.0 to 2.4.0
+datasets.
 
 ## For developers
 
