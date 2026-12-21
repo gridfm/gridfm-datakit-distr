@@ -1,103 +1,32 @@
 """The OPF problem of one network state: a nodal current-voltage NLP solved with Ipopt (CasADi).
 
-Unknowns: the node voltages in rectangular coordinates, one current per branch of every load, unit
-of the network's own (:func:`~gridfm_datakit_distr.opf.support.own_units`: its generators, PV
-systems and storage units), PV unit, wind unit, storage unit and dispatchable generator (DG), the
-active and reactive power of each PV unit, wind unit, storage unit and DG (the controls, in that
-order), the source's current ``I_s`` into each of its nodes, and the current ``I_e`` through
-each conductor of every closed switch, then, when the source's cost splits, its import and
-export. A storage unit's active power is fixed at its set-point
-by equal bounds. The network's own units are held at the power they deliver in the scenario's power
-flow: each enters as a load of constant power drawing minus its output, never a ZIP load, and none
-is a control. Constraints:
+Unknowns: the node voltages in rectangular coordinates, one current per branch of every load and
+of the network's own units, of every control (PV, wind, storage, DG), the controls' active and
+reactive powers, the source's current ``I_s`` into each of its nodes, the current ``I_e`` through
+each conductor of every closed switch and, when the source's cost splits, its import and export.
+Constraints: Kirchhoff's current law at every node but an ideal ground; the source and each closed
+switch in impedance form; each device branch's constant-power (or ZIP) row; the controls' boxes
+and inverter circles; the bounded voltage pairs, neutral-to-earth caps, transformer thermal rows
+and line ampacities. Objective: ``sum_k (c2_k p_k^2 + c1_k p_k) + sum_j cq_j q_j^2`` over the
+source and the controls, the source's term convex piecewise on import and export. The model is
+built once per network state; each scenario is one Ipopt solve from a flat start or a power-flow
+start, scaled to per unit on each node's base voltage and a power base (:func:`power_base`);
+inputs and results are SI.
 
-- Kirchhoff's current law at every node but an ideal ground
-  (:func:`~gridfm_datakit_distr.opf.support.ideal_grounds`, voltage 0 in the NLP; the result sets
-  it from its own row on ``Y_state``, ``OPFProblem._grounded_voltages``),
-  ``Y_state V + C_e I_e = C_g I_g - C_l I_l + I_s``, ``I_s`` at the source nodes alone, linear,
-  entered as one constant sparse matrix: ``Y_state`` is :meth:`ElectricalModel.ybus` (lines,
-  switches, transformers at their taps, capacitors, reactors) without the series part of the
-  closed switches, ``C_e`` places each ``I_e`` at its two ends;
-- the source (:class:`Source`), an ideal voltage ``E`` behind its admittance ``Y_s``, in
-  impedance form: ``E - V_s - Z_s I_s = 0``, ``Z_s = Y_s^-1``. Its coefficients are of order 1:
-  ``Y_s`` itself, stiff, would turn a power-flow solution's rounding into residuals far above the
-  solver's tolerance, and in the objective's gradient would set the objective's scale (below).
-  In a zone tied to ground only through physical
-  shunts (:func:`~gridfm_datakit_distr.model.ground.capacitive_zones`, IEEE 37 behind its
-  delta-delta substation) one row is the zone's net current (:func:`_zone_rows`), so that its
-  weakly held common-mode voltage meets the tolerance too;
-- each closed switch (:func:`_closed_switches`) in impedance form,
-  ``V_a - V_b - Z_e I_e = 0`` with ``Z_e = Y_e^-1``, ``Y_e`` its series admittance, as
-  PowerModelsDistribution's IVR formulation writes a branch; its shunt part stays in ``Y_state``.
-  A switch is a line of near-zero impedance (OpenDSS's default 1.4 milliohm, 1 microohm on
-  IEEE 123): its admittance in a Kirchhoff row (5.8e7 per unit on IEEE 123) leaves a rounding
-  floor of about 1e-8 there, and Ipopt, which scales such a row down to a largest gradient of
-  100, accepts residuals in it that move the voltages beyond the verification's tolerance;
-- each branch ``i, j`` of a device (:func:`~gridfm_datakit_distr.model.pairs.unit_branches`: wye or
-  delta on one to three phases): ``(V_i - V_j) conj(I) = (P + jQ) / n_branches``, the load's
-  constant power, the control's ``p + jq``, minus the output of a unit of the network's own; a ZIP
-  load's (``Element.zip``) ``(P f_p(u) + jQ f_q(u)) / n_branches`` with ``f(u) = z u^2 + i u + p``
-  at ``u = |V_i - V_j| / V_0``, its share ``(P + jQ) / n_branches`` a parameter;
-- PV and wind units (inverters): ``0 <= p <= p_avail``, ``p^2 + q^2 <= s_rated^2``,
-  ``|q| <= q_max`` (the unit's reactive limit);
-- DG: ``0 <= p <= p_max``, ``|q| <= q_max`` and ``p^2 + q^2 <= s^2``; ``p_max`` is the
-  scenario's available capacity ``a · P^max`` (0: out of service, fixed at zero as a PV unit at
-  night), ``s`` its capability circle at that availability;
-- storage units: ``p`` at the set-point (equal bounds), ``|q| <= q_max``, a box within the
-  inverter's circle at that ``p`` (0: the reactive power fixed at zero);
-- ``v_min <= |V_p - V_n| <= v_max`` at every phase node of every bus (``|V_p|`` where the bus
-  has no neutral node; in a zone without a ground reference, the bus's phase-to-phase voltages
-  instead), and on every phase-to-phase branch of a load or DER unit (delta, open delta,
-  split-phase), per unit of the pair's nominal voltage
-  (:func:`~gridfm_datakit_distr.model.pairs.voltage_bound_pairs`);
-- with a neutral-to-earth cap ``v_nev`` (V), ``|V_n| <= v_nev`` at every explicit neutral node
-  but an ideal ground and a node grounded by convention
-  (:func:`~gridfm_datakit_distr.opf.support.nev_nodes`): its row's lower bound is minus
-  infinity, not 0, so that the constraint is inactive at ``V_n = 0``, where its gradient
-  vanishes;
-- on every transformer with a rating, in ``trafo_thermal_mode``
-  (:func:`~gridfm_datakit_distr.opf.support.transformer_loading`): ``|I_coil| <= I_rated`` on
-  every coil of every winding and ``|I| <= √3 I_rated`` on every terminal of a delta winding
-  (``current``, linear rows in the current block below), ``n |V_coil| |I_coil| <= rating`` on
-  every coil alone, ``n`` the phases of the winding (``power``: a delta terminal has no share of
-  the rating), or both; the currents ``I = T V`` of
-  :func:`~gridfm_datakit_distr.opf.support.thermal_rows`. ``|S|`` into a winding is only a lower
-  bound of the loading, phases cancel;
-- ``|I_k| <= rating_a`` on every conductor, phases and neutral, at both ends of every line and
-  switch with a declared ampacity (:func:`~gridfm_datakit_distr.opf.support.rated_lines`),
-  ``I = Y_prim V`` (:func:`_line_current_matrix`); through a closed switch ``±I_e`` plus its
-  shunt's current.
+The formulation is split over four modules, and the exact position of every block of the flat
+vectors ``x``, ``p`` and ``g`` is specified once, in
+:class:`~gridfm_datakit_distr.opf.layout.NLPLayout`:
 
-Objective: ``sum_k (c2_k p_k^2 + c1_k p_k) + sum_j cq_j q_j^2`` over the source and the controls
-(:class:`Costs`), ``p_k`` the active power element ``k`` delivers, ``q_j`` the reactive power of
-control ``j``. The source's term is convex piecewise
-(:func:`~gridfm_datakit_distr.opf.support.source_cost`): ``c2 p^2 + c1 p`` on import ``p >= 0``,
-``c2_export p^2 + c1_export p`` on export, ``0 <= c1_export <= c1``. Unless it is ``c1 p`` on
-both sides, ``p`` splits into import and export, ``p = p_imp - p_exp``, both nonnegative, with
-the cost ``c2 p_imp^2 + c1 p_imp - c1_export p_exp + c2_export p_exp^2`` (two variables after the
-switch currents and one equality row): its derivative along ``(d, d)``,
-``2 c2 p_imp + c1 - c1_export + 2 c2_export p_exp``, is positive wherever both are, so an optimum
-has one of them at 0. The source's ``p`` is read at its terminal, ``Re(V_s^H I_s)``
-(``source_power_at="terminal"``), or at its ideal voltages behind its impedance, ``Re(E^H I_s)``
-(``"ideal"``, PowerModelsDistribution's reference generator, larger by the source impedance's
-loss), ``I_s`` the source's current variable: the objective's gradient holds voltages and
-currents, no admittance. Ipopt scales the objective by ``min(1, 100 / max|grad f(x0)|)``; written
-as ``Y_s (E - V_s)``, or from the network's side of the source rows, the stiff source's or the
-source bus's admittance (EDP industrial: 1.46e5 per unit) entered that gradient and shrank the
-objective until Ipopt stalled short of its tolerance. With
-``zip_objective="loss_aware"`` the objective also has minus the source's ``c1`` times the ZIP
-loads' deviation from their set-points, ``sum_branches (P_0 / n) (z_p u^2 + i_p u + p_p - 1)``:
-the power a lower voltage sheds counts as no saving. The model is built once per network state;
-the source voltage and the costs are CasADi parameters, the loads (a ZIP load's: parameters too),
-PV limits and ratings enter as the bounds of the call, so each scenario is one Ipopt solve from a
-flat start.
-``E`` is the scenario's (:func:`~gridfm_datakit_distr.model.source.scenario_e`):
-``v_pu e + w n``, ``e`` the ideal voltages at 1 pu, ``n`` their negative sequence and
-``w = v_pu u2 exp(j angle)``, so its parameters are ``v_pu`` and the real and imaginary parts of
-``w`` (exact zeros for a balanced source, which then gives the problem it gave before the
-negative sequence existed). The NLP is
-scaled to per unit on each node's base voltage and a power base (:func:`power_base`); inputs and
-results are SI.
+- :mod:`~gridfm_datakit_distr.opf.costs` — :class:`Costs`, :func:`economic` and their validation;
+- :mod:`~gridfm_datakit_distr.opf.layout` — :class:`NLPLayout`, the named slices of ``x``, ``p``
+  and ``g`` (which block lives where, in which order);
+- :mod:`~gridfm_datakit_distr.opf.matrices` — the CasADi-free assembly helpers (the scaled
+  source, the closed switches, the incidence and current matrices, the zone rows, the flat start);
+- this module — :class:`OPFProblem` (the orchestration), :class:`SolveInputs`,
+  :class:`OPFResult`, :class:`PowerFlowStart`, :func:`power_base` and the ZIP loads'
+  ``ca.sqrt(u2)`` zero-derivative guard (:func:`_zip_magnitude`).
+
+Names importable from here before the split are re-exported for backward compatibility.
 
 Requires the ``opf`` extra (CasADi).
 """
@@ -106,8 +35,8 @@ from __future__ import annotations
 
 import itertools
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import casadi as ca
@@ -117,9 +46,35 @@ from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import capacitive_zones
-from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.source import Source, SourcePowerAt, negative_sequence
-from gridfm_datakit_distr.model.topology import is_open
+from gridfm_datakit_distr.opf.costs import DG_C1 as DG_C1
+from gridfm_datakit_distr.opf.costs import Costs
+from gridfm_datakit_distr.opf.costs import economic as economic
+from gridfm_datakit_distr.opf.layout import NLPLayout
+from gridfm_datakit_distr.opf.matrices import (
+    PARALLEL_REL as PARALLEL_REL,
+)
+from gridfm_datakit_distr.opf.matrices import (
+    _branch_currents,
+    _branches,
+    _closed_switches,
+    _flat_start,
+    _incidence,
+    _line_current_matrix,
+    _own_units,
+    _ScaledSource,
+    _shares,
+    _shunts_only,
+    _trafo_current_matrix,
+    _vector,
+    _zone_rows,
+)
+from gridfm_datakit_distr.opf.matrices import (
+    _largest_of_parallel as _largest_of_parallel,
+)
+from gridfm_datakit_distr.opf.matrices import (
+    _shunt_yprim as _shunt_yprim,
+)
 from gridfm_datakit_distr.opf.support import (
     SOLVED,
     ThermalRows,
@@ -127,7 +82,6 @@ from gridfm_datakit_distr.opf.support import (
     ZIPObjective,
     build_bounds,
     enabled_by_name,
-    export_split,
     generator_units,
     ideal_grounds,
     live_source,
@@ -136,6 +90,9 @@ from gridfm_datakit_distr.opf.support import (
     rated_transformers,
     thermal_rows,
     unsupported_reason,
+)
+from gridfm_datakit_distr.opf.support import (
+    export_split as export_split,
 )
 
 S_BASE_VA = 1e3
@@ -148,61 +105,6 @@ power base (5.6e-4 on ``|S|`` for 30 kVA under 10 MVA). Writing the circle per u
 instead cost EDP rural 11 of its 139 solved labels; unrelaxed, 153 of 200 solve (job 130114)."""
 
 FloatArray = NDArray[np.float64]
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class Costs:
-    """Coefficients of ``c2 p^2 + c1 p`` per controllable element: the source, then the PV units
-    in :attr:`OPFProblem.pv_names` order, the wind units in :attr:`OPFProblem.wind_names` order,
-    the storage units in :attr:`OPFProblem.bess_names` order, then the DG in
-    :attr:`OPFProblem.dg_names` order; ``p`` in W, ``c1`` per W, ``c2`` per W^2. ``cq``: the
-    coefficient of ``q^2`` (per var^2) of each control, without the source; None: none. The
-    source's ``c1`` and ``c2`` price its import; ``source_c1_export`` (None: its ``c1``) and
-    ``source_c2_export`` its export, ``0 <= source_c1_export <= c1``, ``source_c2_export >= 0``,
-    the source's ``c2 >= 0`` (:func:`~gridfm_datakit_distr.opf.support.source_cost`)."""
-
-    c1: FloatArray
-    c2: FloatArray
-    cq: FloatArray | None = None
-    source_c1_export: float | None = None
-    source_c2_export: float = 0.0
-
-    def __post_init__(self) -> None:
-        if not float(self.c2[0]) >= 0.0:  # a concave import cost: the two-piece cost not convex
-            raise ValueError(f"source c2 {self.c2[0]} is negative")
-        c1e = self.source_c1_export
-        if c1e is not None and not 0.0 <= c1e <= float(self.c1[0]):
-            raise ValueError(f"source_c1_export {c1e} outside [0, source c1 {self.c1[0]}]")
-        if not self.source_c2_export >= 0.0:
-            raise ValueError(f"source_c2_export {self.source_c2_export} is negative")
-
-    @property
-    def c1_export(self) -> float:
-        """The source's ``c1`` of export."""
-        c1e = self.source_c1_export
-        return float(self.c1[0]) if c1e is None else float(c1e)
-
-    @property
-    def export_split(self) -> bool:
-        """Whether the source's cost needs import and export apart: anything but ``c1 p``
-        (:func:`~gridfm_datakit_distr.opf.support.export_split`)."""
-        return export_split(float(self.c1[0]), float(self.c2[0]), self.c1_export,
-                            self.source_c2_export)  # fmt: skip
-
-
-DG_C1 = 0.1
-"""``c1`` of a DG in the preset ``economic``: a tenth of the source's, as Geth, Claeys and
-Deconinck (PSCC 2022, DG case study: "ten times smaller than the generation cost of the reference
-bus generator")."""
-
-
-def economic(n_pv: int, n_dg: int = 0, n_bess: int = 0) -> Costs:
-    """Preset ``economic`` without its tie-break: source ``c1 = 1``, DG ``c1 = DG_C1``,
-    everything else 0 (``n_pv``: the PV and wind units, both free; ``n_bess``: the storage units,
-    between them and the DG). Without DG the objective is the power the source delivers (W): the
-    minimum import. Export counts as negative import: with DG the optimum can export."""
-    c1 = np.r_[1.0, np.zeros(n_pv + n_bess), np.full(n_dg, DG_C1)]
-    return Costs(c1=c1, c2=np.zeros(1 + n_pv + n_bess + n_dg))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -325,10 +227,7 @@ class OPFProblem:
         thermal = [(e, thermal_rows(e)) for e in rated_transformers(model)]
         power = thermal if trafo_thermal_mode in ("power", "both") else []
         self._source = scaled
-        x, par, f, h = self._device_rows(scaled, cl, cg, pv_share, power)
-        a_kcl, b_kcl = self._kcl(model, scaled, cl, cg, y_net)
-        if export_split:  # p_imp, p_exp: no KCL coefficient
-            a_kcl = sp.hstack([a_kcl, sp.csr_matrix((a_kcl.shape[0], 2))], format="csr")
+        # the rated-current rows before the NLP: their count is a block of the layout
         first = np.cumsum([0] + [e.n_conductors for e in self._switches])[:-1]
         series = {e.name: int(o) for e, o in zip(self._switches, first, strict=True)}
         ne = self._ne
@@ -337,6 +236,23 @@ class OPFProblem:
             current = _trafo_current_matrix(thermal, vb, n)
             no_e = sp.csc_matrix((current.shape[0], ne), dtype=np.complex128)
             m_rated = sp.vstack([sp.hstack([current, no_e]), m_rated], format="csc")
+        k = scaled.nodes.size
+        self.layout = NLPLayout.build(
+            n_nodes=n, n_load_branches=self._nlb, n_gen_branches=self._ngb,
+            n_controls=self._ng, n_source_nodes=k, n_switch_currents=ne,
+            n_zip_branches=self._zip.size, n_pairs=self.pairs.shape[0],
+            n_circles=self._circle.size,
+            n_trafo_power_rows=sum(int(np.count_nonzero(rows.share_va > 0))
+                                   for _, rows in power),
+            n_kcl_rows=2 * (n - self._grounded.size) + 2 * k + 2 * ne,
+            n_line_rows=m_rated.shape[0], export_split=export_split,
+        )  # fmt: skip
+        """The exact slices of the NLP's vectors ``x``, ``p`` and ``g`` (:class:`NLPLayout`)."""
+        x, par, f, h = self._device_rows(scaled, cl, cg, pv_share, power)
+        a_kcl, b_kcl = self._kcl(model, scaled, cl, cg, y_net)
+        assert a_kcl.shape[0] == self.layout.g_kcl.stop
+        if export_split:  # p_imp, p_exp: no KCL coefficient
+            a_kcl = sp.hstack([a_kcl, sp.csr_matrix((a_kcl.shape[0], 2))], format="csr")
         self._solver = self._nlp(x, par, f, h, a_kcl, b_kcl, m_rated, time_limit_s)
         g = self._grounded
         if g.size:  # an ideal ground's KCL row on the full Y_state (switches included), per unit
@@ -502,33 +418,27 @@ class OPFProblem:
         """The NLP's variables ``x`` and parameters in SX, its objective and its device rows
         (branch powers, voltage magnitudes, inverter circles, the power rows of the ``rated``
         transformers); also the source's active power as a function of both."""
-        n, nlb, ngb, ng, vb = self._n, self._nlb, self._ngb, self._ng, self._vb
+        layout = self.layout
+        n, vb = self._n, self._vb
         d = _incidence(n, self.pairs, vb).T  # (V_p - V_n) / base_p per pair
         # Device rows, bounds and objective in SX; KCL and the line currents as sparse constants
         # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
         # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
-        # the source's current, the switch currents, then the source's import and export
-        k = s.nodes.size
-        nx = 2 * n + 2 * nlb + 2 * ngb + 2 * ng + 2 * k + 2 * self._ne + 2 * self.export_split
         nz = self._zip.size
-        x = ca.SX.sym("x", nx)
-        par = ca.SX.sym("p", 3 + 2 * (1 + ng) + ng + 2 * nz + 2)
-        vr, vi = x[:n], x[n : 2 * n]
-        o = 2 * n
-        lr, li = x[o : o + nlb], x[o + nlb : o + 2 * nlb]
-        o += 2 * nlb
-        gr, gi = x[o : o + ngb], x[o + ngb : o + 2 * ngb]
-        o += 2 * ngb
-        gp, gq = x[o : o + ng], x[o + ng : o + 2 * ng]
-        o += 2 * ng
-        self._o_s = o
-        isr, isi = x[o : o + k], x[o + k : o + 2 * k]  # I_s
+        x = ca.SX.sym("x", layout.nx)
+        par = ca.SX.sym("p", layout.n_par)
+        vr, vi = x[layout.x_vr], x[layout.x_vi]
+        lr, li = x[layout.x_lr], x[layout.x_li]
+        gr, gi = x[layout.x_gr], x[layout.x_gi]
+        gp, gq = x[layout.x_gp], x[layout.x_gq]
+        self._o_s = layout.x_isr.start
+        isr, isi = x[layout.x_isr], x[layout.x_isi]  # I_s
         ulr, uli = ca.mtimes(_dm(cl.T), vr), ca.mtimes(_dm(cl.T), vi)
         ugr, ugi = ca.mtimes(_dm(cg.T), vr), ca.mtimes(_dm(cg.T), vi)
         dvr, dvi = ca.mtimes(_dm(d), vr), ca.mtimes(_dm(d), vi)
         share = _dm(pv_share)
         e, en, src = s.e, s.en, s.nodes
-        v_pu, wr, wi = par[0], par[1], par[2]
+        v_pu, wr, wi = par[layout.p_v_pu], par[layout.p_wr], par[layout.p_wi]
         er = v_pu * ca.DM(e.real) + wr * ca.DM(en.real) - wi * ca.DM(en.imag)
         ei = v_pu * ca.DM(e.imag) + wr * ca.DM(en.imag) + wi * ca.DM(en.real)
         ks = src.tolist()
@@ -536,14 +446,15 @@ class OPFProblem:
         terminal = self.source_power_at == "terminal"
         vsr, vsi = (vr[ks], vi[ks]) if terminal else (er, ei)
         p_src = ca.dot(vsr, isr) + ca.dot(vsi, isi)
-        c1, c2 = par[3 : 4 + ng], par[4 + ng : 5 + 2 * ng]
-        cq = par[5 + 2 * ng : 5 + 3 * ng]
+        c1, c2 = par[layout.p_c1], par[layout.p_c2]
+        cq = par[layout.p_cq]
         split = []
         if self.export_split:  # p_src = p_imp - p_exp, both >= 0
-            p_imp, p_exp = x[nx - 2], x[nx - 1]
-            c1e, c2e = par[-2], par[-1]
+            p_imp, p_exp = x[layout.x_p_imp], x[layout.x_p_exp]
+            c1e, c2e = par[layout.p_c1_export], par[layout.p_c2_export]
             f = c2[0] * p_imp**2 + c1[0] * p_imp - c1e * p_exp + c2e * p_exp**2
-            c1g, c2g = par[4 : 4 + ng], par[5 + ng : 5 + 2 * ng]  # c1[1:] is 1x0 when ng = 0
+            c1g = par[layout.p_c1_controls]  # the controls' coefficients, without the source's
+            c2g = par[layout.p_c2_controls]  # (empty slices when ng = 0: slice par, not c1)
             f += ca.dot(c1g, gp) + ca.dot(c2g, gp**2) + ca.dot(cq, gq**2)
             split = [p_imp - p_exp - p_src]
         else:
@@ -552,16 +463,15 @@ class OPFProblem:
         phases = [_power_loadings2(e, rows, vb, vr, vi) for e, rows in rated]
         p_l, q_l = ulr * lr + uli * li, uli * lr - ulr * li  # load branch P, Q
         if nz:  # minus a ZIP branch's f_p(u) P_0, f_q(u) Q_0: rows of 0 (parameters P_0, Q_0)
-            k = self._zip.tolist()
-            u2 = (ulr[k] ** 2 + uli[k] ** 2) * ca.DM(self._zip_scale**2)
-            u = ca.sqrt(u2)
+            kzip = self._zip.tolist()
+            u2 = (ulr[kzip] ** 2 + uli[kzip] ** 2) * ca.DM(self._zip_scale**2)
+            u = _zip_magnitude(u2)
             w = [ca.DM(col) for col in self._zip_w.T]
-            o = 5 + 3 * ng
             fp = w[0] * u2 + w[1] * u + w[2]
-            p_l[k] = p_l[k] - par[o : o + nz] * fp
-            q_l[k] = q_l[k] - par[o + nz : o + 2 * nz] * (w[3] * u2 + w[4] * u + w[5])
+            p_l[kzip] = p_l[kzip] - par[layout.p_zip_p] * fp
+            q_l[kzip] = q_l[kzip] - par[layout.p_zip_q] * (w[3] * u2 + w[4] * u + w[5])
             if self.zip_objective == "loss_aware":  # minus c1 times the loads' deviation
-                f -= c1[0] * ca.dot(par[o : o + nz], fp - 1)
+                f -= c1[0] * ca.dot(par[layout.p_zip_p], fp - 1)
         h = ca.vertcat(
             p_l, q_l,  # load branch P, Q
             ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
@@ -572,6 +482,7 @@ class OPFProblem:
             *split,  # p_imp - p_exp - p_src = 0
         )  # fmt: skip
         self._nt = sum(p.numel() for p in phases)
+        assert self._nt == layout.g_trafo_power.stop - layout.g_trafo_power.start
         self._p_source = ca.Function("p_source", [x, par], [p_src])
         self._f = ca.Function("f", [x, par], [f])
         return x, par, f, h
@@ -641,13 +552,18 @@ class OPFProblem:
         closed switches' currents ``I_e``: transformer coils and terminals in ``current`` mode,
         then line and switch conductors) as sparse constants, the device rows of
         :meth:`_device_rows`."""
-        n, nx, ne = self._n, x.numel(), self._ne
+        layout = self.layout
+        n, nx = self._n, x.numel()
         self._nl_lim = m_line.shape[0]
+        assert layout.nx == nx
+        assert layout.n_par == par.numel()
+        assert layout.n_g == a_kcl.shape[0] + h.numel() + self._nl_lim
         xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
         f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
         a_keep = _dm(a_kcl)
-        kcl = ca.mtimes(a_keep, xm) - pm[0] * ca.DM(b_kcl[0])
-        g = ca.vertcat(kcl - pm[1] * ca.DM(b_kcl[1]) - pm[2] * ca.DM(b_kcl[2]), h_m)
+        kcl = ca.mtimes(a_keep, xm) - pm[layout.p_v_pu] * ca.DM(b_kcl[0])
+        g = ca.vertcat(kcl - pm[layout.p_wr] * ca.DM(b_kcl[1])
+                       - pm[layout.p_wi] * ca.DM(b_kcl[2]), h_m)  # fmt: skip
         # Exact derivatives written out (KCL constant, device rows by SX AD): CasADi's MX AD of g
         # colours the whole Jacobian, most of the build, memory and solve time (EDP rural: 16.5 s,
         # 2.8 GiB, 387 ms a Jacobian call).
@@ -656,22 +572,19 @@ class OPFProblem:
         hess_h = ca.Function(
             "hess_h", [x, par, sig, lam_h], [ca.triu(ca.hessian(sig * f + ca.dot(lam_h, h), x)[0])]
         )
-        r_h = a_kcl.shape[0]
-        r_line = r_h + h.numel()  # first rows of h and of the line block
-        sig_m, lam_m = ca.MX.sym("sig"), ca.MX.sym("lam_g", r_line + self._nl_lim)
+        sig_m, lam_m = ca.MX.sym("sig"), ca.MX.sym("lam_g", layout.n_g)
         jac = ca.vertcat(a_keep, jac_h(xm, pm))
-        hess = hess_h(xm, pm, sig_m, lam_m[r_h:r_line])
+        hess = hess_h(xm, pm, sig_m, lam_m[layout.g_device])
         if self._nl_lim:  # (|I_k| / limit)^2 = (A x)^2 + (B x)^2, from V and I_e
             mv, me = m_line[:, :n], m_line[:, n:]
-            n_pe = 2 * self.export_split  # p_imp, p_exp: after I_e
-            pad = sp.csc_matrix((self._nl_lim, nx - 2 * n - 2 * ne - n_pe))
-            tail = sp.csc_matrix((self._nl_lim, n_pe))
+            pad = sp.csc_matrix((self._nl_lim, layout.x_ier.start - layout.x_vi.stop))
+            tail = sp.csc_matrix((self._nl_lim, layout.x_p_exp.stop - layout.x_p_imp.start))
             a = _dm(sp.hstack([mv.real, -mv.imag, pad, me.real, -me.imag, tail]))
             b = _dm(sp.hstack([mv.imag, mv.real, pad, me.imag, me.real, tail]))
             irm, iim = ca.mtimes(a, xm), ca.mtimes(b, xm)
             g = ca.vertcat(g, irm**2 + iim**2)
             jac = ca.vertcat(jac, 2 * (ca.mtimes(ca.diag(irm), a) + ca.mtimes(ca.diag(iim), b)))
-            lam = ca.diag(lam_m[r_line:])
+            lam = ca.diag(lam_m[layout.g_line])
             hess += ca.triu(2 * (ca.mtimes([a.T, lam, a]) + ca.mtimes([b.T, lam, b])))
         opts: dict[str, Any] = {"print_time": False, "error_on_fail": False}
         opts["jac_g"] = ca.Function("jac_g", [xm, pm], [g, jac])
@@ -705,8 +618,19 @@ class OPFProblem:
         if z.size != self._zip.size:
             raise ValueError(f"zip_pu: expected {self._zip.size} values, got {z.size}")
         q2 = np.zeros(self._ng) if cq is None else _vector(cq, self._ng, "cq")
-        par = np.r_[source_v_pu, w.real, w.imag, c1, c2, q2, z.real, z.imag, export]
-        return np.asarray(par, np.float64)
+        layout = self.layout
+        par = np.zeros(layout.n_par)
+        par[layout.p_v_pu] = source_v_pu
+        par[layout.p_wr] = w.real
+        par[layout.p_wi] = w.imag
+        par[layout.p_c1] = c1
+        par[layout.p_c2] = c2
+        par[layout.p_cq] = q2
+        par[layout.p_zip_p] = z.real
+        par[layout.p_zip_q] = z.imag
+        par[layout.p_c1_export] = export[0]
+        par[layout.p_c2_export] = export[1]
+        return par
 
     def _zip_powers(self, share: NDArray[np.complex128], dv: NDArray[np.complex128]) -> None:
         """The load branches' shares ``share`` at their per-unit voltages ``dv``, in place: a ZIP
@@ -717,7 +641,9 @@ class OPFProblem:
     def _source_e(self, par: FloatArray) -> NDArray[np.complex128]:
         """The source's ideal voltages (pu) at the parameters ``par`` (:meth:`parameters`)."""
         s = self._source
-        return np.asarray(par[0] * s.e + complex(par[1], par[2]) * s.en, dtype=np.complex128)
+        layout = self.layout
+        w = par[layout.p_wr] + 1j * par[layout.p_wi]
+        return np.asarray(par[layout.p_v_pu] * s.e + w * s.en, dtype=np.complex128)
 
     def _source_current(
         self, v: NDArray[np.complex128], e: NDArray[np.complex128]
@@ -737,6 +663,7 @@ class OPFProblem:
         (``load_pu``: the loads' and own units' drawn powers); the storage units at their
         set-points ``bess_pu`` and no reactive power, as in the power flow; the source's current
         ``Y_s (E - V_s)`` at the source's ideal voltages ``e`` (pu, :meth:`_source_e`)."""
+        layout = self.layout
         v = start.v / self._vb
         il = _branch_currents(
             v, self._vb, self._lb, load_pu, self._zip_powers if self._zip.size else None
@@ -751,9 +678,14 @@ class OPFProblem:
         ig = _branch_currents(v, self._vb, self._gb, g)
         i_e = self._y_e @ (self._c_e.T @ v)  # Y_e (V_a - V_b), per unit of a's base
         i_s = self._source_current(v, e)
-        parts = [v.real, v.imag, il.real, il.imag, ig.real, ig.imag, g.real, g.imag]
-        parts += [i_s.real, i_s.imag, i_e.real, i_e.imag]
-        return np.asarray(np.concatenate(parts), dtype=np.float64)
+        x0 = np.zeros(layout.nx)
+        x0[layout.x_vr], x0[layout.x_vi] = v.real, v.imag
+        x0[layout.x_lr], x0[layout.x_li] = il.real, il.imag
+        x0[layout.x_gr], x0[layout.x_gi] = ig.real, ig.imag
+        x0[layout.x_gp], x0[layout.x_gq] = g.real, g.imag
+        x0[layout.x_isr], x0[layout.x_isi] = i_s.real, i_s.imag
+        x0[layout.x_ier], x0[layout.x_iei] = i_e.real, i_e.imag
+        return x0
 
     def solve(
         self,
@@ -798,37 +730,66 @@ class OPFProblem:
         power flow. The status is returned, never raised; ``ValueError`` on costs whose
         :attr:`Costs.export_split` is not the problem's ``export_split``.
         """
+        return self._solve(
+            SolveInputs(
+                source_v_pu=source_v_pu, load_p_w=load_p_w, load_q_var=load_q_var,
+                pv_p_avail_w=pv_p_avail_w, pv_s_rated_va=pv_s_rated_va, costs=costs,
+                pv_q_max_var=pv_q_max_var, start=start, bess_p_w=bess_p_w,
+                dg_p_max_w=dg_p_max_w, source_u2=source_u2,
+                source_u2_angle_rad=source_u2_angle_rad, wind_p_avail_w=wind_p_avail_w,
+                wind_s_rated_va=wind_s_rated_va, wind_q_max_var=wind_q_max_var,
+                dg_s_rated_va=dg_s_rated_va, dg_q_max_var=dg_q_max_var,
+                bess_q_max_var=bess_q_max_var, bess_s_rated_va=bess_s_rated_va,
+                p_fixed_w=p_fixed_w, q_fixed_var=q_fixed_var,
+            )
+        )  # fmt: skip
+
+    def _solve(self, inputs: SolveInputs) -> OPFResult:
+        """One solve from structured :class:`SolveInputs` (:meth:`solve` builds them)."""
+        costs = inputs.costs
         if costs.export_split != self.export_split:
             raise ValueError(f"costs with export_split={costs.export_split} on a problem built "
                              f"with export_split={self.export_split}")  # fmt: skip
         n, nc, ng, s = self._n, self._n_loads, self._ng, self.s_base_va
         nb, npv, ninv = self._n_bess, self._n_pv, self._n_inv
         nw, nd, nf = ninv - npv, ng - ninv - nb, self._nl - nc
-        p_own, q_own = _vector(p_fixed_w, nf, "p_fixed_w"), _vector(q_fixed_var, nf, "q_fixed_var")
-        pl = np.r_[_vector(load_p_w, nc, "load_p_w"), -p_own] / s  # an own unit draws -output
-        ql = np.r_[_vector(load_q_var, nc, "load_q_var"), -q_own] / s
-        p_bess = _vector(bess_p_w, nb, "bess_p_w") / s
-        q_bess = np.zeros(nb) if bess_q_max_var is None else _vector(
-            bess_q_max_var, nb, "bess_q_max_var") / s  # fmt: skip
-        if bess_s_rated_va is None:
+        p_own = _vector(inputs.p_fixed_w, nf, "p_fixed_w")
+        q_own = _vector(inputs.q_fixed_var, nf, "q_fixed_var")
+        # an own unit draws minus its output
+        pl = np.r_[_vector(inputs.load_p_w, nc, "load_p_w"), -p_own] / s
+        ql = np.r_[_vector(inputs.load_q_var, nc, "load_q_var"), -q_own] / s
+        p_bess = _vector(inputs.bess_p_w, nb, "bess_p_w") / s
+        q_bess = np.zeros(nb) if inputs.bess_q_max_var is None else _vector(
+            inputs.bess_q_max_var, nb, "bess_q_max_var") / s  # fmt: skip
+        if inputs.bess_s_rated_va is None:
             # not given: a storage unit's rating covers its set-point and reactive bound
             bess_rated = np.maximum(np.abs(p_bess), q_bess)
         else:
-            bess_rated = _vector(bess_s_rated_va, nb, "bess_s_rated_va") / s
-        p_max = _vector(dg_p_max_w, nd, "dg_p_max_w") / s
-        dg_rated = p_max if dg_s_rated_va is None else _vector(
-            dg_s_rated_va, nd, "dg_s_rated_va") / s  # fmt: skip
-        q_dg = dg_rated if dg_q_max_var is None else _vector(dg_q_max_var, nd, "dg_q_max_var") / s
-        pv_rated = _vector(pv_s_rated_va, npv, "pv_s_rated_va") / s
-        w_rated = _vector(wind_s_rated_va, nw, "wind_s_rated_va") / s
-        q_pv = pv_rated if pv_q_max_var is None else _vector(pv_q_max_var, npv, "pv_q_max_var") / s
+            bess_rated = _vector(inputs.bess_s_rated_va, nb, "bess_s_rated_va") / s
+        p_max = _vector(inputs.dg_p_max_w, nd, "dg_p_max_w") / s
+        dg_rated = p_max if inputs.dg_s_rated_va is None else _vector(
+            inputs.dg_s_rated_va, nd, "dg_s_rated_va") / s  # fmt: skip
+        q_dg = (
+            dg_rated
+            if inputs.dg_q_max_var is None
+            else _vector(inputs.dg_q_max_var, nd, "dg_q_max_var") / s
+        )
+        pv_rated = _vector(inputs.pv_s_rated_va, npv, "pv_s_rated_va") / s
+        w_rated = _vector(inputs.wind_s_rated_va, nw, "wind_s_rated_va") / s
+        q_pv = (
+            pv_rated
+            if inputs.pv_q_max_var is None
+            else _vector(inputs.pv_q_max_var, npv, "pv_q_max_var") / s
+        )
         q_w = (
-            w_rated if wind_q_max_var is None else _vector(wind_q_max_var, nw, "wind_q_max_var") / s
+            w_rated
+            if inputs.wind_q_max_var is None
+            else _vector(inputs.wind_q_max_var, nw, "wind_q_max_var") / s
         )
         p_lo = np.r_[np.zeros(ninv), p_bess, np.zeros(nd)]
         p_hi = np.r_[
-            _vector(pv_p_avail_w, npv, "pv_p_avail_w") / s,
-            _vector(wind_p_avail_w, nw, "wind_p_avail_w") / s,
+            _vector(inputs.pv_p_avail_w, npv, "pv_p_avail_w") / s,
+            _vector(inputs.wind_p_avail_w, nw, "wind_p_avail_w") / s,
             p_bess,
             p_max,
         ]
@@ -841,40 +802,45 @@ class OPFProblem:
         # a control fixed at zero has no circle: a row of zero gradient at its bound of 0
         free_ctl = (p_hi[circle] > 0) | (q_hi[circle] > 0)
         circle_hi = np.where(free_ctl, s_rated**2, np.inf)
-        c1, c2 = _vector(costs.c1, 1 + ng, "c1"), _vector(costs.c2, 1 + ng, "c2") * s
+        c1 = _vector(costs.c1, 1 + ng, "c1")
+        c2 = _vector(costs.c2, 1 + ng, "c2") * s
         cq = None if costs.cq is None else _vector(costs.cq, ng, "cq") * s
-        free = np.full(2 * n + 2 * self._nlb + 2 * self._ngb, np.inf)
-        free_e = np.full(2 * self._source.nodes.size + 2 * self._ne, np.inf)  # I_s, I_e
-        n_split = int(self.export_split)  # p_imp, p_exp in [0, inf); their row at 0
+        layout = self.layout
         plb, qlb = self._load_share @ pl, self._load_share @ ql
         zip_pu = plb[self._zip] + 1j * qlb[self._zip]
         plb[self._zip] = qlb[self._zip] = 0.0  # a ZIP branch's row: its power minus f(u) P_0
         lo, hi = self._vpn2
-        n_src = 2 * self._source.nodes.size  # KCL, source and switch rows
-        zeros = np.zeros(2 * n - 2 * self._grounded.size + n_src + 2 * self._ne)
-        pv_rows = np.zeros(2 * self._ngb)
-        n_up = circle.size + self._nt  # circles, transformer power rows: up to a bound
-        bounds = {
-            "lbx": np.r_[-free, p_lo, -q_hi, -free_e, np.zeros(2 * n_split)],
-            "ubx": np.r_[free, p_hi, q_hi, free_e, np.full(2 * n_split, np.inf)],
-            "lbg": np.r_[zeros, plb, qlb, pv_rows, lo, np.full(n_up, -np.inf), np.zeros(n_split),
-                         np.full(self._nl_lim, -np.inf)],
-            "ubg": np.r_[zeros, plb, qlb, pv_rows, hi, circle_hi, np.ones(self._nt),
-                         np.zeros(n_split), np.ones(self._nl_lim)],
-        }  # fmt: skip
+        lbx = np.full(layout.nx, -np.inf)
+        ubx = np.full(layout.nx, np.inf)
+        lbx[layout.x_gp], ubx[layout.x_gp] = p_lo, p_hi
+        lbx[layout.x_gq], ubx[layout.x_gq] = -q_hi, q_hi
+        lbx[layout.x_p_imp] = lbx[layout.x_p_exp] = 0.0  # import and export nonnegative
+        lbg = np.full(layout.n_g, -np.inf)
+        ubg = np.full(layout.n_g, np.inf)
+        lbg[layout.g_kcl] = ubg[layout.g_kcl] = 0.0
+        lbg[layout.g_load_p] = ubg[layout.g_load_p] = plb
+        lbg[layout.g_load_q] = ubg[layout.g_load_q] = qlb
+        lbg[layout.g_gen_p] = ubg[layout.g_gen_p] = 0.0
+        lbg[layout.g_gen_q] = ubg[layout.g_gen_q] = 0.0
+        lbg[layout.g_vpn2], ubg[layout.g_vpn2] = lo, hi
+        ubg[layout.g_circle] = circle_hi
+        ubg[layout.g_trafo_power] = 1.0
+        lbg[layout.g_split] = ubg[layout.g_split] = 0.0
+        ubg[layout.g_line] = 1.0
+        bounds = {"lbx": lbx, "ubx": ubx, "lbg": lbg, "ubg": ubg}
         export = (costs.c1_export, costs.source_c2_export * s)
-        par = self.parameters(source_v_pu, source_u2, source_u2_angle_rad, c1, c2, zip_pu, cq,
-                              export)  # fmt: skip
+        par = self.parameters(inputs.source_v_pu, inputs.source_u2, inputs.source_u2_angle_rad,
+                              c1, c2, zip_pu, cq, export)  # fmt: skip
         e = self._source_e(par)
-        if start is None:  # I_e = 0: a switch's ends start at the same voltage
-            v0 = source_v_pu * self._e_node
-            v0[self._source.nodes] = e  # with its negative sequence: I_s = 0, no Y_s in ∇f(x0)
+        if inputs.start is None:  # I_e = 0: a switch's ends start at the same voltage
+            v0 = inputs.source_v_pu * self._e_node
+            v0[self._source.nodes] = e  # with its negative sequence: I_s = 0, no Y_s in ∎f(x0)
             i_s = self._source_current(v0, e)
-            x0 = np.r_[v0.real, v0.imag, np.zeros(2 * self._nlb + 2 * self._ngb + 2 * ng)]
-            x0 = np.r_[x0, i_s.real, i_s.imag, np.zeros(2 * self._ne)]
+            x0 = np.zeros(layout.nx)
+            x0[layout.x_vr], x0[layout.x_vi] = v0.real, v0.imag
+            x0[layout.x_isr], x0[layout.x_isi] = i_s.real, i_s.imag
         else:
-            x0 = self._start_from(start, pl + 1j * ql, p_bess, e)
-        x0 = np.r_[x0, np.zeros(2 * n_split)]
+            x0 = self._start_from(inputs.start, pl + 1j * ql, p_bess, e)
         tied = np.r_[self._grounded, n + self._grounded]
         x0[tied] = bounds["lbx"][tied] = bounds["ubx"][tied] = 0.0  # V = 0 at an ideal ground
         t0 = time.perf_counter()
@@ -886,10 +852,10 @@ class OPFProblem:
         objective = sol["f"]
         if self.export_split:  # the source's cost of p alone, without the barrier's slack
             xf = x.copy()
-            xf[-2:] = max(p_src, 0.0), max(-p_src, 0.0)
+            xf[layout.x_p_imp] = max(p_src, 0.0)
+            xf[layout.x_p_exp] = max(-p_src, 0.0)
             objective = self._f(xf, par)
-        o = 2 * n + 2 * self._nlb + 2 * self._ngb
-        p, q = x[o : o + ng] * s, x[o + ng : o + 2 * ng] * s
+        p, q = x[layout.x_gp] * s, x[layout.x_gq] * s
         kinds = np.cumsum([0, npv, nw, nb, nd])
         pv, wind, bess, dg = (slice(a, b) for a, b in itertools.pairwise(kinds))
         return OPFResult(
@@ -912,9 +878,9 @@ class OPFProblem:
             bess_p_w=p[bess],
             bess_q_var=q[bess],
             bess_q_max_var=q_bess * s,
-            pv_p_avail_w=_vector(pv_p_avail_w, npv, "pv_p_avail_w"),
+            pv_p_avail_w=_vector(inputs.pv_p_avail_w, npv, "pv_p_avail_w"),
             pv_q_max_var=q_pv * s,
-            wind_p_avail_w=_vector(wind_p_avail_w, nw, "wind_p_avail_w"),
+            wind_p_avail_w=_vector(inputs.wind_p_avail_w, nw, "wind_p_avail_w"),
             wind_q_max_var=q_w * s,
             dg_p_max_w=p_max * s,
             bess_p_set_w=p_bess * s,
@@ -927,28 +893,16 @@ class OPFProblem:
         NLP holds it at 0 without a row, the stored ``Y_state`` keeps its grounding element, so
         at 0 the stored label would miss Kirchhoff's law there by the whole ground current. The
         voltage moves by that current times the element's impedance (nV)."""
-        n, nlb, ngb, g = self._n, self._nlb, self._ngb, self._grounded
-        v = (x[:n] + 1j * x[n : 2 * n]).astype(np.complex128)
+        g = self._grounded
+        layout = self.layout
+        v = (x[layout.x_vr] + 1j * x[layout.x_vi]).astype(np.complex128)
         if g.size:
             y, cl, cg = self._ground_rows
-            o = 2 * n
-            il = x[o : o + nlb] + 1j * x[o + nlb : o + 2 * nlb]
-            o += 2 * nlb
-            ig = x[o : o + ngb] + 1j * x[o + ngb : o + 2 * ngb]
+            il = x[layout.x_lr] + 1j * x[layout.x_li]
+            ig = x[layout.x_gr] + 1j * x[layout.x_gi]
             r = y @ v + cl @ il - cg @ ig
             v[g] -= np.linalg.solve(y[:, g].toarray(), r)  # the rows are linear in v
         return v
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class _ScaledSource:
-    """The source the NLP sees, per unit: its nodes, admittance ``Y_s`` (on the nodes' bases and
-    the power base), ideal voltages ``e`` at 1 pu and their negative sequence ``en``."""
-
-    nodes: NDArray[np.int64]
-    ys: NDArray[np.complex128]
-    e: NDArray[np.complex128]
-    en: NDArray[np.complex128]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -965,6 +919,71 @@ class PowerFlowStart:
     wind_q_var: FloatArray = field(default_factory=lambda: np.zeros(0))
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SolveInputs:
+    """The inputs of one :meth:`OPFProblem.solve`, structured: the source's voltage and negative
+    sequence, the loads' and the own units' powers, each kind of control's limits, the costs and
+    the optional power-flow start. :meth:`OPFProblem.solve` keeps its keyword arguments and
+    builds one of these to delegate, so existing callers are unchanged."""
+
+    source_v_pu: float
+    """The source's voltage magnitude (pu)."""
+    load_p_w: ArrayLike
+    """Each load's active power (W), in :attr:`OPFProblem.load_names` order."""
+    load_q_var: ArrayLike
+    """Each load's reactive power (var)."""
+    pv_p_avail_w: ArrayLike
+    """Each PV unit's available power (W), in :attr:`OPFProblem.pv_names` order."""
+    pv_s_rated_va: ArrayLike
+    """Each PV unit's inverter rating (VA)."""
+    costs: Costs
+    """The objective's coefficients (:class:`Costs`)."""
+    pv_q_max_var: ArrayLike | None = None
+    """Each PV unit's reactive limit (var); None: the rating alone."""
+    start: PowerFlowStart | None = None
+    """A power-flow solution of the same scenario to start from; None: the flat start."""
+    bess_p_w: ArrayLike = ()
+    """Each storage unit's active set-point (W), in :attr:`OPFProblem.bess_names` order."""
+    dg_p_max_w: ArrayLike = ()
+    """Each DG's available capacity (W), in :attr:`OPFProblem.dg_names` order."""
+    source_u2: float = 0.0
+    """The source's negative-sequence ratio (0: balanced)."""
+    source_u2_angle_rad: float | None = None
+    """The negative sequence's angle (rad); None: 0."""
+    wind_p_avail_w: ArrayLike = ()
+    """Each wind unit's available power (W), in :attr:`OPFProblem.wind_names` order."""
+    wind_s_rated_va: ArrayLike = ()
+    """Each wind unit's inverter rating (VA)."""
+    wind_q_max_var: ArrayLike | None = None
+    """Each wind unit's reactive limit (var); None: the rating alone."""
+    dg_s_rated_va: ArrayLike | None = None
+    """Each DG's capability circle (VA); None: ``dg_p_max_w``."""
+    dg_q_max_var: ArrayLike | None = None
+    """Each DG's reactive limit (var); None: the circle alone."""
+    bess_q_max_var: ArrayLike | None = None
+    """Each storage unit's reactive limit (var); None: 0."""
+    bess_s_rated_va: ArrayLike | None = None
+    """Each storage unit's rating (VA); None: covers set-point and reactive bound."""
+    p_fixed_w: ArrayLike = ()
+    """Each own unit's active output (W), in :attr:`OPFProblem.fixed_names` order."""
+    q_fixed_var: ArrayLike = ()
+    """Each own unit's reactive output (var)."""
+
+
+_ZIP_SQRT_EPS = 1e-12
+"""Squared-voltage floor of the ZIP loads' ``sqrt`` (:func:`_zip_magnitude`), in pu^2. At
+``u2 = 0`` the derivative of ``sqrt(u2)`` is infinite and Ipopt would read NaN derivatives of a
+ZIP row there; ``sqrt(u2 + eps)`` keeps it finite (at most ``1 / (2 sqrt(eps))``) while moving
+``u`` by about ``eps / 2`` at 1 pu, far below the solver's tolerance."""
+
+
+def _zip_magnitude(u2: ca.SX) -> ca.SX:
+    """``u = sqrt(u2)`` of a ZIP load's branch voltage, guarded at ``u2 = 0``
+    (:data:`_ZIP_SQRT_EPS`): the derivative stays finite everywhere, so Ipopt never sees NaN
+    derivatives at zero voltage."""
+    return ca.sqrt(u2 + _ZIP_SQRT_EPS)
+
+
 def power_base(load_va: ArrayLike) -> float:
     """Power base (VA) of the NLP's scaling: the power of ten at or below a tenth of the total
     nominal load, at least 1 kVA. Measured: with the median load, MV networks of small
@@ -978,97 +997,6 @@ def power_base(load_va: ArrayLike) -> float:
     if total <= 0:
         return S_BASE_VA
     return max(S_BASE_VA, 10.0 ** np.floor(np.log10(total / 10.0)))
-
-
-def _branch_currents(
-    v: NDArray[np.complex128],
-    vb: FloatArray,
-    branches: NDArray[np.int64],
-    power: ArrayLike,
-    at_voltage: Callable[[NDArray[np.complex128], NDArray[np.complex128]], None] | None = None,
-) -> NDArray[np.complex128]:
-    """Per-unit branch currents at per-unit node voltages ``v`` for devices of per-unit powers
-    ``power`` (an equal share per branch), as the NLP defines them; ``at_voltage(share, dv)``
-    turns the shares into the powers at the branch voltages ``dv`` in place (ZIP loads)."""
-    s = np.asarray(power, dtype=np.complex128)
-    owner = branches[:, 2]
-    counts = np.bincount(owner, minlength=s.size)
-    a, b = branches[:, 0], branches[:, 1]
-    ground = b == GROUND
-    vb_b = np.where(ground, 1.0, vb[np.maximum(b, 0)])
-    dv = v[a] - np.where(ground, 0.0, vb_b / vb[a] * v[np.maximum(b, 0)])
-    share = s[owner] / counts[owner]
-    if at_voltage is not None:
-        at_voltage(share, dv)
-    return np.asarray(np.conj(share / dv), dtype=np.complex128)
-
-
-def _own_units(model: ElectricalModel, names: Sequence[str]) -> list[Element]:
-    """The enabled generators, PV systems and storage units ``names``, in that order;
-    ``ValueError`` on any other name."""
-    units = {e.name: e for e in model.elements
-             if e.enabled and e.element_class in ("generator", "pvsystem", "storage")}  # fmt: skip
-    unknown = [name for name in names if name not in units]
-    if unknown:
-        raise ValueError(f"fixed_der: {', '.join(unknown[:3])} not an enabled generator, PV "
-                         "system or storage unit")  # fmt: skip
-    return [units[name] for name in names]
-
-
-def _branches(model: ElectricalModel, devices: list[Element]) -> NDArray[np.int64]:
-    """``(m, 3)``: the two nodes of every branch of the devices and the device's position."""
-    rows = []
-    for j, e in enumerate(devices):
-        branches = unit_branches(model, e)
-        if branches is None:  # unsupported_reason has refused the network
-            raise ValueError(f"{e.name}: connection not covered")
-        rows += [(a, b, j) for a, b in branches]
-    return np.array(rows, dtype=np.int64).reshape(-1, 3)
-
-
-def _shares(branches: NDArray[np.int64], n_devices: int) -> sp.csr_matrix:
-    """``(branches, devices)``: 1 / (number of branches of the device) where the branch is its."""
-    owner = branches[:, 2]
-    counts = np.bincount(owner, minlength=n_devices)
-    return sp.csr_matrix(
-        (1.0 / counts[owner], (np.arange(len(owner)), owner)), shape=(len(owner), n_devices)
-    )
-
-
-def _zone_rows(
-    a: sp.csr_matrix, zones: Sequence[Sequence[int]], vb: FloatArray, n: int
-) -> sp.csr_matrix:
-    """The KCL matrix ``a`` (real form, the real parts of the ``n`` complex rows first, then
-    the imaginary parts) with the rows of each zone's
-    first node ``k`` replaced by the zone's net current, the sum of its rows in amperes (weights
-    ``vb[k] / vb[i]``), over its common-mode self-admittance ``y_cm`` (the net current of a unit
-    shift of every voltage of the zone): the row's residual is the zone's common-mode voltage
-    error, per unit of ``vb[k]``. An invertible row operation: the same solutions.
-
-    In a :func:`~gridfm_datakit_distr.model.ground.capacitive_zones` zone the common mode hangs
-    on a weak shunt alone. Ipopt scales each row down to a largest gradient of 100 and asks the
-    scaled rows to meet its tolerance, so a KCL row of coefficients up to 7.8e4 (IEEE 37, power
-    base 100 kVA) does not see a common-mode shift below 2.6e-6 pu; such residuals moved the
-    common mode by up to 9e-6 pu, beyond the verification's 1e-6. In the net-current row series
-    admittances and two-node device branches cancel, and over ``y_cm`` (0.067 pu there) its
-    tolerance bounds the common-mode error at 1e-9 pu, however weak the shunt (up to the
-    rounding of the series terms that cancel)."""
-    if not zones:
-        return a
-    keep = np.ones(2 * n)
-    rows, cols, vals = [], [], []
-    for zone in zones:
-        z = np.asarray(zone, dtype=np.int64)
-        k = int(z[0])
-        w = vb[k] / vb[z]  # amperes and volts on k's base
-        y_cm = w @ (a[z][:, z] + 1j * a[n + z][:, z]).toarray() @ w
-        keep[[k, n + k]] = 0.0
-        rows += [np.full(z.size, k), np.full(z.size, n + k)]
-        cols += [z, n + z]
-        vals += [w / abs(y_cm)] * 2
-    data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
-    t = sp.diags(keep, format="csr") + sp.csr_matrix(data, shape=(2 * n, 2 * n))
-    return sp.csr_matrix(t @ a)
 
 
 def _power_loadings2(
@@ -1088,176 +1016,6 @@ def _power_loadings2(
     ir, ii = ca.mtimes(g, ar) - ca.mtimes(b, ai), ca.mtimes(b, ar) + ca.mtimes(g, ai)
     dr, di = ca.mtimes(u, ar), ca.mtimes(u, ai)
     return (dr**2 + di**2) * (ir**2 + ii**2)
-
-
-def _trafo_current_matrix(
-    rated: Sequence[tuple[Element, ThermalRows]], vb: FloatArray, n: int
-) -> sp.csc_matrix:
-    """``(m, n)``, complex: the coil and terminal currents of the rated transformers per unit of
-    their rated currents (:class:`~gridfm_datakit_distr.opf.support.ThermalRows`), from the node
-    voltages per unit of their bases ``vb``. No row where the rating is 0 (no limit); of rows
-    parallel to within :data:`PARALLEL_REL` (a two-winding transformer's coils without
-    magnetising current carry the same loading) the largest alone: the same constraint twice
-    would leave the constraint Jacobian rank-deficient where it binds."""
-    blocks = []
-    for e, rows in rated:
-        keep = rows.rated_a() > 0  # a winding rated 0: no limit
-        loc = np.array(e.local_nodes(), dtype=np.int64)
-        on = loc >= 0  # ground: no voltage
-        nodes, at = np.unique(loc[on], return_inverse=True)
-        m = np.zeros((int(keep.sum()), nodes.size), dtype=np.complex128)
-        scaled = rows.current[keep][:, on] * vb[loc[on]] / rows.rating_a[keep][:, None]
-        np.add.at(m.T, at, scaled.T)  # positions on one node add up
-        m = _largest_of_parallel(m)
-        at_rows = (np.repeat(np.arange(len(m)), nodes.size), np.tile(nodes, len(m)))
-        blocks.append(sp.csr_matrix((m.ravel(), at_rows), shape=(len(m), n)))
-    return sp.vstack(blocks, format="csc") if blocks else sp.csc_matrix((0, n), dtype=complex)
-
-
-PARALLEL_REL = 1e-9
-"""Distance of two unit rated-current rows (up to a complex factor) at which they count as
-parallel (:func:`_trafo_current_matrix`)."""
-
-
-def _largest_of_parallel(m: NDArray[np.complex128]) -> NDArray[np.complex128]:
-    """The rows of ``m`` without zero rows and without any row parallel (:data:`PARALLEL_REL`)
-    to a row of larger norm, or of equal norm earlier: ``|r V| <= 1`` for the row kept implies it
-    for the rows dropped, up to that distance."""
-    norm = np.linalg.norm(m, axis=1)
-    order = [k for k in np.argsort(-norm, kind="stable").tolist() if norm[k] > 0]
-    kept: list[NDArray[np.complex128]] = []
-    rows: list[int] = []
-    for k in order:
-        u = m[k] / norm[k]
-        if all(np.linalg.norm(u - np.vdot(j, u) / max(abs(np.vdot(j, u)), 1e-300) * j)
-               > PARALLEL_REL for j in kept):  # fmt: skip
-            kept.append(u)
-            rows.append(k)
-    return m[sorted(rows)]
-
-
-def _closed_switches(model: ElectricalModel) -> list[Element]:
-    """The switches written in impedance form, in element order: every enabled ``switch``
-    (OpenDSS's ``Switch=yes`` lines, whatever their impedance) that is closed (not
-    :func:`~gridfm_datakit_distr.model.topology.is_open`), with two terminals, no conductor at
-    ground and a series block ``Y_e = -Yprim_ab = -Yprim_ba`` of full rank, so that
-    ``Z_e = Y_e^-1`` exists and the impedance form is the same element. Any other switch stays an
-    admittance, as every other element: exact too, only stiffer."""
-    found = []
-    for e in model.pd_elements():
-        if e.element_class != "switch" or e.n_terminals != 2 or is_open(e):
-            continue
-        assert e.yprim is not None  # pd_elements checked it
-        m, y = e.n_conductors, e.yprim
-        if GROUND in e.local_nodes() or not np.array_equal(y[:m, m:], y[m:, :m]):
-            continue
-        if np.linalg.matrix_rank(y[:m, m:]) == m:
-            found.append(e)
-    return found
-
-
-def _shunt_yprim(element: Element) -> NDArray[np.complex128]:
-    """The Yprim of a two-terminal element without its series part ``-Yprim_ab``: its shunts
-    ``Yprim_aa + Yprim_ab`` and ``Yprim_bb + Yprim_ba`` (zero for a switch without capacitance),
-    with ``Yprim_ab = Yprim_ba``; no series term is subtracted, none is left by rounding."""
-    assert element.yprim is not None
-    m, y = element.n_conductors, element.yprim
-    shunt = np.zeros_like(y)
-    shunt[:m, :m] = y[:m, :m] + y[:m, m:]
-    shunt[m:, m:] = y[m:, m:] + y[m:, :m]
-    return shunt
-
-
-def _shunts_only(model: ElectricalModel, elements: Sequence[Element]) -> ElectricalModel:
-    """``model`` with each of ``elements`` reduced to its shunts (:func:`_shunt_yprim`)."""
-    if not elements:
-        return model
-    names = {e.name for e in elements}
-    return replace(
-        model,
-        elements=[replace(e, yprim=_shunt_yprim(e)) if e.name in names else e
-                  for e in model.elements],
-    )  # fmt: skip
-
-
-def _line_current_matrix(
-    lines: Sequence[Element],
-    vb: FloatArray,
-    n: int,
-    series: dict[str, int],
-    s_base_va: float,
-    n_e: int,
-) -> sp.csc_matrix:
-    """``(m, n + n_e)``, complex: the conductor currents of ``lines`` per unit of their ampacity,
-    ``I / rating_a``, from the node voltages per unit of their bases ``vb`` and the ``n_e``
-    switch currents ``I_e`` per unit of their first nodes' bases (power base ``s_base_va``): a
-    closed switch in impedance form (its first conductor at ``series[name]``) carries ``±I_e``
-    plus its shunt's current, any other element ``Yprim V``. One row per conductor at both ends;
-    at one end only for a two-terminal element without shunt admittance (its ends carry opposite
-    currents: the same constraint twice would leave the constraint Jacobian rank-deficient where
-    it binds); no row where the current is zero (no coupling to a node)."""
-    rows, cols, vals = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0, complex)]
-    m = 0
-    for e in lines:
-        assert e.yprim is not None
-        assert e.rating_a
-        first = series.get(e.name)
-        y = e.yprim if first is None else _shunt_yprim(e)
-        loc = np.array(e.local_nodes(), dtype=np.int64)
-        keep = loc >= 0  # ground: no voltage
-        nodes = loc[keep]
-        ym = y[:, keep] * (vb[nodes][None, :] / e.rating_a)
-        c = e.n_conductors
-        if first is not None:  # +I_e at the first end, -I_e at the second (A per pu: s / vb_a)
-            amps = np.diag(s_base_va / vb[loc[:c]] / e.rating_a)
-            ym = np.hstack([ym, np.vstack([amps, -amps])])
-            nodes = np.r_[nodes, n + first + np.arange(c)]
-        if e.n_terminals == 2 and np.array_equal(y[:c], -y[c:]):
-            ym = ym[:c]
-        ym = ym[np.any(ym != 0, axis=1)]
-        k = len(nodes)
-        rows.append(np.repeat(np.arange(m, m + len(ym)), k))
-        cols.append(np.tile(nodes, len(ym)))
-        vals.append(ym.ravel())
-        m += len(ym)
-    data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
-    return sp.csc_matrix(data, shape=(m, n + n_e))
-
-
-def _incidence(n: int, ends: NDArray[np.int64], vb: FloatArray) -> sp.csc_matrix:
-    """``n x m``: +1 at the first node ``a`` of each pair, ``-vb[b] / vb[a]`` at its second ``b``
-    (-1 on one voltage level); nothing at ground. Its transpose gives ``(V_a - V_b) / vb[a]`` in
-    per unit; its columns put a current per unit of ``vb[a]`` into the per-unit KCL rows."""
-    ends = ends[:, :2]
-    m = len(ends)
-    a, b = ends[:, 0], ends[:, 1]
-    keep = b != GROUND
-    rows = np.r_[a, b[keep]]
-    cols = np.r_[np.arange(m), np.arange(m)[keep]]
-    vals = np.r_[np.ones(m), -vb[b[keep]] / vb[a[keep]]]
-    return sp.csc_matrix((vals, (rows, cols)), shape=(n, m))
-
-
-def _flat_start(
-    model: ElectricalModel, source: Source, e: NDArray[np.complex128]
-) -> NDArray[np.complex128]:
-    """Per node, the ideal source voltage of its conductor (pu of the node's base, at 1 pu): the
-    source's angle and 1 pu on every phase node, 0 on neutrals."""
-    by_conductor = {
-        model.nodes[int(i)].conductor: ek for i, ek in zip(source.nodes, e, strict=True)
-    }
-    # A centre-tap secondary has two opposite legs. Starting both at zero makes the
-    # derivative of a ZIP load's voltage magnitude undefined at the first iteration.
-    by_conductor.setdefault("s1", e[0])
-    by_conductor.setdefault("s2", -by_conductor["s1"])
-    return np.array([by_conductor.get(node.conductor, 0.0) for node in model.nodes], dtype=complex)
-
-
-def _vector(values: ArrayLike, n: int, name: str) -> FloatArray:
-    out = np.asarray(values, dtype=np.float64).ravel()
-    if out.shape != (n,):
-        raise ValueError(f"{name}: expected {n} values, got {out.size}")
-    return out
 
 
 def _dm(a: sp.spmatrix) -> ca.DM:

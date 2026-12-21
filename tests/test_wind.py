@@ -674,9 +674,12 @@ def beyond(spec: Any, scale: float) -> Any:
 
     n_pv, n_dg, n_wind = len(spec.pv_names), len(spec.dg_names), len(spec.wind_names)
     dg = np.where(spec.dg_p_max_w > 0, spec.dg_p_max_w, 1e3)
-    return OPFDispatch(scale * spec.pv_s_rated_va, np.zeros(n_pv), scale * dg, np.zeros(n_dg),
-                       scale * spec.wind_s_rated_va, np.zeros(n_wind), spec.bess_p_w,
-                       np.zeros(len(spec.bess_names)))  # fmt: skip
+    return OPFDispatch(
+        pv_p_w=scale * spec.pv_s_rated_va, pv_q_var=np.zeros(n_pv),
+        dg_p_w=scale * dg, dg_q_var=np.zeros(n_dg),
+        wind_p_w=scale * spec.wind_s_rated_va, wind_q_var=np.zeros(n_wind),
+        bess_p_w=spec.bess_p_w, bess_q_var=np.zeros(len(spec.bess_names)),
+    )  # fmt: skip
 
 
 @pytest.fixture
@@ -760,23 +763,29 @@ def test_the_bounds_of_a_wind_unit_in_the_evaluation() -> None:
         pv_names=(), dg_names=(), pv_p_avail_w=z, pv_s_rated_va=z, pv_q_max_var=z, dg_p_max_w=z,
         source_c1=1.0, source_c2=0.0, der_c1=np.zeros(2), der_c2=np.zeros(2), source_v_pu=1.0,
         vmin_pu=0.94, vmax_pu=1.1, label_objective=0.0,
-        label_dispatch=OPFDispatch(z, z, wind_p_w=np.zeros(2), wind_q_var=np.zeros(2)),
+        label_dispatch=OPFDispatch(
+            pv_p_w=z, pv_q_var=z, wind_p_w=np.zeros(2), wind_q_var=np.zeros(2)
+        ),
         wind_names=("Generator.wind_a", "Generator.wind_b"), wind_p_avail_w=np.array([4e3, 0.0]),
         wind_s_rated_va=np.array([5e3, 0.0]), wind_q_max_var=np.array([2e3, 0.0]),
     )  # fmt: skip
     assert spec.names == spec.wind_names
-    inside = OPFDispatch(z, z, wind_p_w=np.array([4e3, 0.0]), wind_q_var=np.array([-2e3, 0.0]))
+    inside = OPFDispatch(
+        pv_p_w=z, pv_q_var=z, wind_p_w=np.array([4e3, 0.0]), wind_q_var=np.array([-2e3, 0.0])
+    )
     assert inverter_excess(spec, inside) == control_bound_excess(spec, inside) == 0.0
-    over = OPFDispatch(z, z, wind_p_w=np.array([4.5e3, 0.0]), wind_q_var=np.array([3e3, 0.0]))
+    over = OPFDispatch(
+        pv_p_w=z, pv_q_var=z, wind_p_w=np.array([4.5e3, 0.0]), wind_q_var=np.array([3e3, 0.0])
+    )
     assert inverter_excess(spec, over) == pytest.approx(math.hypot(4.5e3, 3e3) / 5e3 - 1)
     assert control_bound_excess(spec, over) == pytest.approx(1e3 / 5e3)  # |q| 1 kvar too much
-    off = OPFDispatch(z, z, wind_p_w=np.array([0.0, 1.0]), wind_q_var=np.zeros(2))
+    off = OPFDispatch(pv_p_w=z, pv_q_var=z, wind_p_w=np.array([0.0, 1.0]), wind_q_var=np.zeros(2))
     assert inverter_excess(spec, off) == math.inf  # a unit rated 0 VA delivers nothing
     assert inverter_excess(spec, off, zero_tol_va=2.0) == 0.0
     from gridfm_datakit_distr.evaluation.opf import _check
 
     with pytest.raises(ValueError, match=r"predicted\.wind_p_w"):
-        _check(spec, OPFDispatch(z, z), "predicted")
+        _check(spec, OPFDispatch(pv_p_w=z, pv_q_var=z), "predicted")
 
 
 def test_stored_wind_labels_evaluate_without_engine_or_casadi(stored: Stored) -> None:

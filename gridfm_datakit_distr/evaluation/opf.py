@@ -60,6 +60,13 @@ from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, 
 from gridfm_datakit_distr.io.reader import ScenarioData, rows_by_key
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source, SourcePowerAt, source_active_power
+from gridfm_datakit_distr.model.units import (
+    DER_ORDER,
+    DERControls,
+    DERDispatch,
+    UnitBounds,
+    UnitDispatch,
+)
 from gridfm_datakit_distr.opf.constraints import (
     bess_box_excess,
     capability_circle_excess,
@@ -95,31 +102,43 @@ def _empty() -> FloatArray:
     return np.zeros(0)
 
 
-@dataclass(frozen=True, slots=True, eq=False)
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
 class OPFDispatch:
-    """Set-points of the PV units, dispatchable generators, wind units and storage units (W, var),
-    in the order of :attr:`OPFScenarioSpec.pv_names`, :attr:`OPFScenarioSpec.dg_names`,
-    :attr:`OPFScenarioSpec.wind_names` and :attr:`OPFScenarioSpec.bess_names`."""
+    """Set-points of the PV units, wind units, storage units and dispatchable generators (W, var),
+    each kind in the order of its names in :attr:`OPFScenarioSpec` (``pv_names``, ``wind_names``,
+    ``bess_names``, ``dg_names``), the kinds in :data:`DER_ORDER`. Keyword-only: with eight
+    same-shaped array fields a positional construction could silently swap two kinds' arrays — the
+    old field order was ``(pv, dg, wind, bess)``."""
 
     pv_p_w: FloatArray
     pv_q_var: FloatArray
-    dg_p_w: FloatArray = field(default_factory=_empty)
-    dg_q_var: FloatArray = field(default_factory=_empty)
     wind_p_w: FloatArray = field(default_factory=_empty)
     wind_q_var: FloatArray = field(default_factory=_empty)
     bess_p_w: FloatArray = field(default_factory=_empty)
     bess_q_var: FloatArray = field(default_factory=_empty)
+    dg_p_w: FloatArray = field(default_factory=_empty)
+    dg_q_var: FloatArray = field(default_factory=_empty)
+
+    @property
+    def der(self) -> DERDispatch:
+        """The dispatch as per-kind containers, in :data:`DER_ORDER`."""
+        return DERDispatch(
+            pv=UnitDispatch(self.pv_p_w, self.pv_q_var),
+            wind=UnitDispatch(self.wind_p_w, self.wind_q_var),
+            bess=UnitDispatch(self.bess_p_w, self.bess_q_var),
+            dg=UnitDispatch(self.dg_p_w, self.dg_q_var),
+        )
 
     @property
     def p_w(self) -> FloatArray:
         """Active powers in the OPF's order (:attr:`OPFScenarioSpec.names`): PV units, wind
-        units, storage units, then generators."""
-        return np.concatenate([self.inverter_p_w, self.bess_p_w, self.dg_p_w]).astype(np.float64)
+        units, storage units, then generators (:data:`DER_ORDER`)."""
+        return self.der.p_w
 
     @property
     def q_var(self) -> FloatArray:
-        parts = [self.inverter_q_var, self.bess_q_var, self.dg_q_var]
-        return np.concatenate(parts).astype(np.float64)
+        """Reactive powers in the OPF's order (:attr:`OPFScenarioSpec.names`)."""
+        return self.der.q_var
 
     @property
     def inverter_p_w(self) -> FloatArray:
@@ -128,94 +147,401 @@ class OPFDispatch:
 
     @property
     def inverter_q_var(self) -> FloatArray:
+        """Reactive powers of the units with an inverter rating: PV, then wind."""
         return np.concatenate([self.pv_q_var, self.wind_q_var]).astype(np.float64)
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class OPFScenarioSpec:
-    """One scenario's OPF: its controls, their limits and costs, the voltage bounds and its
-    label (all stored in the dataset: ``scenarios/der``, ``opf/opf_der``, ``opf/opf_meta``,
-    ``scenarios/scenario_meta``)."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CostTerms:
+    """The objective's cost terms: the source's (import and export) and the controls'."""
 
-    pv_names: tuple[str, ...]
-    """Generator names of the PV units, e.g. ``Generator.pv_h2``."""
-    dg_names: tuple[str, ...]
-    pv_p_avail_w: FloatArray
-    pv_s_rated_va: FloatArray
-    pv_q_max_var: FloatArray
-    dg_p_max_w: FloatArray
-    """Each generator's available capacity ``a · P^max`` (W), the bound of its p."""
     source_c1: float
+    """The source's ``c1`` (per W)."""
     source_c2: float
+    """The source's ``c2`` (per W^2)."""
     der_c1: FloatArray
     """``c1`` of the PV units, the wind units, the storage units, then the generators (per W):
-    :attr:`names`' order."""
+    :attr:`OPFScenarioSpec.names`' order."""
     der_c2: FloatArray
-    source_v_pu: float
-    vmin_pu: float
-    vmax_pu: float
-    label_objective: float
-    label_dispatch: OPFDispatch
-    source_u2: float = 0.0
-    source_u2_angle_rad: float | None = None
-    s_base_va: float | None = None
-    """Power base (VA) of the label's NLP (``opf.problem.power_base`` of the customers' nominal
-    ``|S|``): a unit of scale 0 passes with an output up to ``tol_pu`` times it, the round-off
-    the NLP leaves there and the label's verification accepts; None: none passes."""
-    wind_names: tuple[str, ...] = ()
-    """Generator names of the wind units, e.g. ``Generator.wind_h2``."""
-    wind_p_avail_w: FloatArray = field(default_factory=_empty)
-    wind_s_rated_va: FloatArray = field(default_factory=_empty)
-    wind_q_max_var: FloatArray = field(default_factory=_empty)
-    controls_hold: bool | None = None
-    """``opf_meta.controls_hold`` of the label: whether the network's regulators and switched
-    capacitors would keep the scenario's taps and steps at the label's dispatch; None without
-    controls. The label, and the evaluation, are at those taps and steps either way."""
-    v_nev_max_v: float | None = None
-    """The cap (V) on each neutral's voltage to earth, None for none
-    (``networks.voltage_limits.v_nev_max_v``)."""
-    dg_s_rated_va: FloatArray = field(default_factory=_empty)
-    """Each generator's capability circle at its availability (VA)."""
-    dg_q_max_var: FloatArray = field(default_factory=_empty)
-    """Each generator's reactive limit (var): ``|q| <= q_max``."""
-    bess_names: tuple[str, ...] = ()
-    """Generator names of the storage units, e.g. ``Generator.bess_h2``."""
-    bess_p_w: FloatArray = field(default_factory=_empty)
-    """Each storage unit's set-point (W): its fixed active power."""
-    bess_s_rated_va: FloatArray = field(default_factory=_empty)
-    bess_q_max_var: FloatArray = field(default_factory=_empty)
+    """``c2`` of the controls (per W^2), :attr:`OPFScenarioSpec.names`' order."""
     der_cq: FloatArray | None = None
-    """``cq`` of each control (per var^2), :attr:`names`' order: the reactive tie-break; None:
-    none."""
-    zip_objective: ZIPObjective = "import_cost"
-    """``opf.zip_objective``: with ``loss_aware``, the objective has minus ``source_c1`` times the
-    ZIP loads' deviation (:attr:`load_names`, :attr:`load_p_w`)."""
-    load_names: tuple[str, ...] = ()
-    """The loads, e.g. ``Load.h2``, whose ZIP deviation enters a ``loss_aware`` objective."""
-    load_p_w: FloatArray = field(default_factory=_empty)
-    """Their set-points (W)."""
-    source_power_at: SourcePowerAt = "terminal"
-    """``opf.source_power_at``: where the source's power is read
-    (:func:`~gridfm_datakit_distr.model.source.source_active_power`)."""
+    """``cq`` of each control (per var^2), :attr:`OPFScenarioSpec.names`' order: the reactive
+    tie-break; None: none."""
     source_c1_export: float | None = None
     """The source's ``c1`` of export (:func:`~gridfm_datakit_distr.opf.support.source_cost`);
     None: :attr:`source_c1`, as a dataset made before export had its own price."""
     source_c2_export: float | None = None
     """Its ``c2`` of export; None: :attr:`source_c2` (the one quadratic of such a dataset)."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SourceSpec:
+    """The scenario's source: its voltage set-point and where its power is read."""
+
+    source_v_pu: float
+    """The source's voltage set-point (pu)."""
+    source_u2: float = 0.0
+    """Negative-sequence ratio of the source's ideal voltage."""
+    source_u2_angle_rad: float | None = None
+    """Angle of its negative sequence relative to the positive one (rad); None when not drawn."""
+    source_power_at: SourcePowerAt = "terminal"
+    """``opf.source_power_at``: where the source's power is read
+    (:func:`~gridfm_datakit_distr.model.source.source_active_power`)."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Limits:
+    """The voltage and thermal limits a dispatch is measured against."""
+
+    vmin_pu: float
+    vmax_pu: float
+    v_nev_max_v: float | None = None
+    """The cap (V) on each neutral's voltage to earth, None for none
+    (``networks.voltage_limits.v_nev_max_v``)."""
     trafo_thermal_mode: TrafoThermalMode = "current"
     """``networks.trafo_thermal_mode``: what holds a transformer to its ratings
     (:func:`~gridfm_datakit_distr.opf.support.thermal_mode_of`)."""
 
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Label:
+    """The scenario's OPF label: its objective and dispatch, and whether its controls hold."""
+
+    label_objective: float
+    """The label's objective value."""
+    label_dispatch: OPFDispatch
+    """The label's dispatch."""
+    controls_hold: bool | None = None
+    """``opf_meta.controls_hold`` of the label: whether the network's regulators and switched
+    capacitors would keep the scenario's taps and steps at the label's dispatch; None without
+    controls. The label, and the evaluation, are at those taps and steps either way."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OpfSettings:
+    """The evaluation settings stored with the label."""
+
+    s_base_va: float | None = None
+    """Power base (VA) of the label's NLP (``opf.problem.power_base`` of the customers' nominal
+    ``|S|``): a unit of scale 0 passes with an output up to ``tol_pu`` times it, the round-off
+    the NLP leaves there and the label's verification accepts; None: none passes."""
+    zip_objective: ZIPObjective = "import_cost"
+    """``opf.zip_objective``: with ``loss_aware``, the objective has minus ``source_c1`` times
+    the ZIP loads' deviation (:attr:`load_names`, :attr:`load_p_w`)."""
+    load_names: tuple[str, ...] = ()
+    """The loads, e.g. ``Load.h2``, whose ZIP deviation enters a ``loss_aware`` objective."""
+    load_p_w: FloatArray = field(default_factory=_empty)
+    """Their set-points (W)."""
+
+
+_GROUP_CLASSES: dict[str, Any] = {
+    "controls": DERControls,
+    "costs": CostTerms,
+    "source": SourceSpec,
+    "limits": Limits,
+    "label": Label,
+    "settings": OpfSettings,
+}
+"""The groups of :class:`OPFScenarioSpec`, in their field order, with their classes."""
+
+_LEGACY_FIELDS: dict[str, tuple[str, str]] = {
+    "pv_names": ("controls", "pv_names"),
+    "wind_names": ("controls", "wind_names"),
+    "bess_names": ("controls", "bess_names"),
+    "dg_names": ("controls", "dg_names"),
+    "pv_p_avail_w": ("controls", "pv.p_avail_w"),
+    "pv_s_rated_va": ("controls", "pv.s_rated_va"),
+    "pv_q_max_var": ("controls", "pv.q_max_var"),
+    "wind_p_avail_w": ("controls", "wind.p_avail_w"),
+    "wind_s_rated_va": ("controls", "wind.s_rated_va"),
+    "wind_q_max_var": ("controls", "wind.q_max_var"),
+    "bess_p_w": ("controls", "bess.p_avail_w"),
+    "bess_s_rated_va": ("controls", "bess.s_rated_va"),
+    "bess_q_max_var": ("controls", "bess.q_max_var"),
+    "dg_p_max_w": ("controls", "dg.p_avail_w"),
+    "dg_s_rated_va": ("controls", "dg.s_rated_va"),
+    "dg_q_max_var": ("controls", "dg.q_max_var"),
+    "source_c1": ("costs", "source_c1"),
+    "source_c2": ("costs", "source_c2"),
+    "der_c1": ("costs", "der_c1"),
+    "der_c2": ("costs", "der_c2"),
+    "der_cq": ("costs", "der_cq"),
+    "source_c1_export": ("costs", "source_c1_export"),
+    "source_c2_export": ("costs", "source_c2_export"),
+    "source_v_pu": ("source", "source_v_pu"),
+    "source_u2": ("source", "source_u2"),
+    "source_u2_angle_rad": ("source", "source_u2_angle_rad"),
+    "source_power_at": ("source", "source_power_at"),
+    "vmin_pu": ("limits", "vmin_pu"),
+    "vmax_pu": ("limits", "vmax_pu"),
+    "v_nev_max_v": ("limits", "v_nev_max_v"),
+    "trafo_thermal_mode": ("limits", "trafo_thermal_mode"),
+    "label_objective": ("label", "label_objective"),
+    "label_dispatch": ("label", "label_dispatch"),
+    "controls_hold": ("label", "controls_hold"),
+    "s_base_va": ("settings", "s_base_va"),
+    "zip_objective": ("settings", "zip_objective"),
+    "load_names": ("settings", "load_names"),
+    "load_p_w": ("settings", "load_p_w"),
+}
+"""The flat field name of the old layout -> (group, path inside the group). The controls' bounds
+map onto the per-kind :class:`UnitBounds` (a storage unit's active bound is its set-point, a
+generator's its available capacity and capability circle); the other groups keep their names."""
+
+
+def _build_group(cls: type[Any], sub: dict[str, Any], base: Any) -> Any:
+    """The group ``cls``: ``base`` with the legacy overrides ``sub`` applied, or built from
+    ``sub`` — whose missing required fields raise ``TypeError``, as the old flat constructor
+    did."""
+    if base is None:
+        return cls(**sub)
+    return replace(base, **sub) if sub else base
+
+
+def _build_controls(sub: dict[str, Any], base: DERControls | None) -> DERControls:
+    """The controls group from legacy flat names: the kind names and, per kind, the
+    :class:`UnitBounds` fields (``pv_p_avail_w`` -> ``pv.p_avail_w`` and so on)."""
+    names: dict[str, Any] = {
+        key: sub.pop(key)
+        for key in ("pv_names", "wind_names", "bess_names", "dg_names")
+        if key in sub
+    }
+    bounds: dict[str, dict[str, Any]] = {}
+    for path, value in sub.items():
+        kind, _, bound = path.partition(".")
+        bounds.setdefault(kind, {})[bound] = value
+    kwargs: dict[str, Any] = dict(names)
+    for kind, fields in bounds.items():
+        kwargs[kind] = UnitBounds(**fields) if base is None else replace(base.of(kind), **fields)
+    if base is None:
+        return DERControls(**kwargs)
+    return replace(base, **kwargs) if kwargs else base
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class OPFScenarioSpec:
+    """One scenario's OPF: its controls, their costs, the source, the limits, its label and the
+    evaluation settings (all stored in the dataset: ``scenarios/der``, ``opf/opf_der``,
+    ``opf/opf_meta``, ``scenarios/scenario_meta``), grouped into cohesive frozen dataclasses.
+
+    The constructor takes the six groups (keyword-only) and, for backward compatibility, the flat
+    field names of the old layout as keywords — mapped into their group, which also keeps
+    ``dataclasses.replace(spec, <old name>=...)`` working. The old flat names remain readable as
+    properties (the flat compat view below).
+    """
+
+    controls: DERControls
+    """The DER controls: each kind's unit names and bounds, in :data:`DER_ORDER`."""
+    costs: CostTerms
+    """The objective's cost terms."""
+    source: SourceSpec
+    """The scenario's source."""
+    limits: Limits
+    """The voltage and thermal limits."""
+    label: Label
+    """The scenario's OPF label."""
+    settings: OpfSettings
+    """The evaluation settings."""
+
+    def __init__(
+        self,
+        *,
+        controls: DERControls | None = None,
+        costs: CostTerms | None = None,
+        source: SourceSpec | None = None,
+        limits: Limits | None = None,
+        label: Label | None = None,
+        settings: OpfSettings | None = None,
+        **flat: Any,
+    ) -> None:
+        per_group: dict[str, dict[str, Any]] = {name: {} for name in _GROUP_CLASSES}
+        for key in list(flat):
+            target = _LEGACY_FIELDS.get(key)
+            if target is None:
+                raise TypeError(f"unexpected keyword argument {key!r}")
+            group, path = target
+            per_group[group][path] = flat.pop(key)
+        object.__setattr__(self, "controls", _build_controls(per_group["controls"], controls))
+        object.__setattr__(self, "costs", _build_group(CostTerms, per_group["costs"], costs))
+        object.__setattr__(self, "source", _build_group(SourceSpec, per_group["source"], source))
+        object.__setattr__(self, "limits", _build_group(Limits, per_group["limits"], limits))
+        object.__setattr__(self, "label", _build_group(Label, per_group["label"], label))
+        object.__setattr__(
+            self, "settings", _build_group(OpfSettings, per_group["settings"], settings)
+        )
+
+    # ------------------------------------------- flat compat view (the old field names)
+
+    @property
+    def pv_names(self) -> tuple[str, ...]:
+        return self.controls.pv_names
+
+    @property
+    def wind_names(self) -> tuple[str, ...]:
+        return self.controls.wind_names
+
+    @property
+    def bess_names(self) -> tuple[str, ...]:
+        return self.controls.bess_names
+
+    @property
+    def dg_names(self) -> tuple[str, ...]:
+        return self.controls.dg_names
+
+    @property
+    def pv_p_avail_w(self) -> FloatArray:
+        return self.controls.pv.p_avail_w
+
+    @property
+    def pv_s_rated_va(self) -> FloatArray:
+        return self.controls.pv.s_rated_va
+
+    @property
+    def pv_q_max_var(self) -> FloatArray:
+        return self.controls.pv.q_max_var
+
+    @property
+    def wind_p_avail_w(self) -> FloatArray:
+        return self.controls.wind.p_avail_w
+
+    @property
+    def wind_s_rated_va(self) -> FloatArray:
+        return self.controls.wind.s_rated_va
+
+    @property
+    def wind_q_max_var(self) -> FloatArray:
+        return self.controls.wind.q_max_var
+
+    @property
+    def bess_p_w(self) -> FloatArray:
+        """Each storage unit's set-point (W): its fixed active power."""
+        return self.controls.bess.p_avail_w
+
+    @property
+    def bess_s_rated_va(self) -> FloatArray:
+        return self.controls.bess.s_rated_va
+
+    @property
+    def bess_q_max_var(self) -> FloatArray:
+        return self.controls.bess.q_max_var
+
+    @property
+    def dg_p_max_w(self) -> FloatArray:
+        """Each generator's available capacity ``a · P^max`` (W), the bound of its p."""
+        return self.controls.dg.p_avail_w
+
+    @property
+    def dg_s_rated_va(self) -> FloatArray:
+        """Each generator's capability circle at its availability (VA)."""
+        return self.controls.dg.s_rated_va
+
+    @property
+    def dg_q_max_var(self) -> FloatArray:
+        """Each generator's reactive limit (var): ``|q| <= q_max``."""
+        return self.controls.dg.q_max_var
+
+    @property
+    def source_c1(self) -> float:
+        return self.costs.source_c1
+
+    @property
+    def source_c2(self) -> float:
+        return self.costs.source_c2
+
+    @property
+    def der_c1(self) -> FloatArray:
+        return self.costs.der_c1
+
+    @property
+    def der_c2(self) -> FloatArray:
+        return self.costs.der_c2
+
+    @property
+    def der_cq(self) -> FloatArray | None:
+        return self.costs.der_cq
+
+    @property
+    def source_c1_export(self) -> float | None:
+        return self.costs.source_c1_export
+
+    @property
+    def source_c2_export(self) -> float | None:
+        return self.costs.source_c2_export
+
+    @property
+    def source_v_pu(self) -> float:
+        return self.source.source_v_pu
+
+    @property
+    def source_u2(self) -> float:
+        return self.source.source_u2
+
+    @property
+    def source_u2_angle_rad(self) -> float | None:
+        return self.source.source_u2_angle_rad
+
+    @property
+    def source_power_at(self) -> SourcePowerAt:
+        return self.source.source_power_at
+
+    @property
+    def vmin_pu(self) -> float:
+        return self.limits.vmin_pu
+
+    @property
+    def vmax_pu(self) -> float:
+        return self.limits.vmax_pu
+
+    @property
+    def v_nev_max_v(self) -> float | None:
+        return self.limits.v_nev_max_v
+
+    @property
+    def trafo_thermal_mode(self) -> TrafoThermalMode:
+        return self.limits.trafo_thermal_mode
+
+    @property
+    def label_objective(self) -> float:
+        return self.label.label_objective
+
+    @property
+    def label_dispatch(self) -> OPFDispatch:
+        return self.label.label_dispatch
+
+    @property
+    def controls_hold(self) -> bool | None:
+        return self.label.controls_hold
+
+    @property
+    def s_base_va(self) -> float | None:
+        return self.settings.s_base_va
+
+    @property
+    def zip_objective(self) -> ZIPObjective:
+        return self.settings.zip_objective
+
+    @property
+    def load_names(self) -> tuple[str, ...]:
+        return self.settings.load_names
+
+    @property
+    def load_p_w(self) -> FloatArray:
+        return self.settings.load_p_w
+
+    # ------------------------------------------------------------------ derived views
+
     @property
     def names(self) -> tuple[str, ...]:
         """Every control, in the OPF's order: PV units, wind units, storage units, then
-        generators."""
-        return self.pv_names + self.wind_names + self.bess_names + self.dg_names
+        generators (:data:`DER_ORDER`)."""
+        return self.controls.names
 
     @property
     def inverter_s_rated_va(self) -> FloatArray:
         """Inverter ratings (VA): PV, then wind (:attr:`OPFDispatch.inverter_p_w`)."""
-        return np.concatenate([self.pv_s_rated_va, self.wind_s_rated_va]).astype(np.float64)
+        return np.concatenate([self.controls.pv.s_rated_va, self.controls.wind.s_rated_va]).astype(
+            np.float64
+        )
 
     def objective(
         self, p_source_w: float, p_w: FloatArray, q_var: FloatArray, zip_deviation_w: float = 0.0
@@ -272,22 +598,21 @@ class OPFScenarioSpec:
         wanted = pc.is_in(reader.meta["scenario_id"], pa.array(ids, pa.int64()))
         meta = {r["scenario_id"]: r for r in reader.meta.filter(wanted).to_pylist()}
         config = reader.manifest.config
-        limits = config["networks"]["voltage_limits"]
-        v_nev = resolve_v_nev_max_v(limits.get("v_nev_max_v"))  # absent before it existed
-        settings = ObjectiveSettings.from_config(config)
+        v_limits = config["networks"]["voltage_limits"]
+        v_nev = resolve_v_nev_max_v(v_limits.get("v_nev_max_v"))  # absent before it existed
+        obj_settings = ObjectiveSettings.from_config(config)
         thermal = thermal_mode_of(config)
         kva_per_kw = (config.get("dg") or {}).get("inverter_kva_per_kw")
-        loss_aware = settings.zip_objective == "loss_aware"
+        loss_aware = obj_settings.zip_objective == "loss_aware"
         loads = (rows_by_key(reader.rows("scenarios/loads", ids, ["scenario_id", "element_idx",
                  "p_w"]), "scenario_id") if loss_aware else {})  # fmt: skip
         out: dict[int, OPFScenarioSpec] = {}
         for sid in ids:
-            m, label = meta[sid], labels[sid]
+            m, lab = meta[sid], labels[sid]
             der = {r["element_idx"]: r for r in units[sid].to_pylist()} if sid in units else {}
             rows = dispatch[sid].to_pylist() if sid in dispatch else []
             pv, wind, bess, dg = (
-                [r for r in rows if der[r["element_idx"]]["der_type"] == kind]
-                for kind in ("pv", "wind", "bess", "dg")
+                [r for r in rows if der[r["element_idx"]]["der_type"] == kind] for kind in DER_ORDER
             )
             pv_units, wind_units, bess_units, dg_units = (
                 [der[r["element_idx"]] for r in kind] for kind in (pv, wind, bess, dg)
@@ -300,54 +625,76 @@ class OPFScenarioSpec:
             p_max = _column(dg_units, "p_avail_w")
             load_rows = loads[sid].to_pylist() if sid in loads else []
             out[sid] = cls(
-                pv_names=tuple(elements[r["element_idx"]].name for r in pv),
-                dg_names=tuple(elements[r["element_idx"]].name for r in dg),
-                pv_p_avail_w=_column(pv_units, "p_avail_w"),
-                pv_s_rated_va=_column(pv_units, "s_rated_va"),
-                pv_q_max_var=_column(pv, "q_max_var"),
-                dg_p_max_w=p_max,
-                source_c1=float(label["source_c1"]),
-                source_c2=float(label["source_c2"]),
-                der_c1=_column(controls, "c1"),
-                der_c2=_column(controls, "c2"),
-                source_v_pu=float(m["source_v_pu"]),
-                vmin_pu=float(limits["vmin_pu"]),
-                vmax_pu=float(limits["vmax_pu"]),
-                label_objective=float(label["objective"]),
-                label_dispatch=OPFDispatch(
-                    _column(pv, "p_w"),
-                    _column(pv, "q_var"),
-                    _column(dg, "p_w"),
-                    _column(dg, "q_var"),
-                    _column(wind, "p_w"),
-                    _column(wind, "q_var"),
-                    _column(bess, "p_w"),
-                    _column(bess, "q_var"),
+                controls=DERControls(
+                    pv_names=tuple(elements[r["element_idx"]].name for r in pv),
+                    wind_names=tuple(elements[r["element_idx"]].name for r in wind),
+                    bess_names=tuple(elements[r["element_idx"]].name for r in bess),
+                    dg_names=tuple(elements[r["element_idx"]].name for r in dg),
+                    pv=UnitBounds(
+                        p_avail_w=_column(pv_units, "p_avail_w"),
+                        s_rated_va=_column(pv_units, "s_rated_va"),
+                        q_max_var=_column(pv, "q_max_var"),
+                    ),
+                    wind=UnitBounds(
+                        p_avail_w=_column(wind_units, "p_avail_w"),
+                        s_rated_va=_column(wind_units, "s_rated_va"),
+                        q_max_var=_column(wind, "q_max_var"),
+                    ),
+                    bess=UnitBounds(
+                        p_avail_w=_column(bess_units, "p_avail_w"),  # its set-point
+                        s_rated_va=_column(bess_units, "s_rated_va"),
+                        q_max_var=_column(bess, "q_max_var"),
+                    ),
+                    dg=UnitBounds(
+                        p_avail_w=p_max,
+                        s_rated_va=float(kva_per_kw or 0.0) * p_max,
+                        q_max_var=_column(dg, "q_max_var"),
+                    ),
                 ),
-                source_u2=float(m["source_u2"] or 0.0),
-                source_u2_angle_rad=m["source_u2_angle_rad"],
-                wind_names=tuple(elements[r["element_idx"]].name for r in wind),
-                wind_p_avail_w=_column(wind_units, "p_avail_w"),
-                wind_s_rated_va=_column(wind_units, "s_rated_va"),
-                wind_q_max_var=_column(wind, "q_max_var"),
-                controls_hold=label["controls_hold"],
-                v_nev_max_v=v_nev,
-                dg_s_rated_va=float(kva_per_kw or 0.0) * p_max,
-                dg_q_max_var=_column(dg, "q_max_var"),
-                bess_names=tuple(elements[r["element_idx"]].name for r in bess),
-                bess_p_w=_column(bess_units, "p_avail_w"),  # a storage unit's: its set-point
-                bess_s_rated_va=_column(bess_units, "s_rated_va"),
-                bess_q_max_var=_column(bess, "q_max_var"),
-                der_cq=tiebreak(settings.q_tiebreak_pu,
-                                _column([der[r["element_idx"]] for r in controls], "s_rated_va")),
-                zip_objective=settings.zip_objective,
-                load_names=tuple(elements[r["element_idx"]].name for r in load_rows),
-                load_p_w=_column(load_rows, "p_w"),
-                source_power_at=settings.source_power_at,
-                source_c1_export=label["source_c1_export"],  # null before schema 2.3.0
-                source_c2_export=label["source_c2_export"],
-                trafo_thermal_mode=thermal,
-            )  # fmt: skip
+                costs=CostTerms(
+                    source_c1=float(lab["source_c1"]),
+                    source_c2=float(lab["source_c2"]),
+                    der_c1=_column(controls, "c1"),
+                    der_c2=_column(controls, "c2"),
+                    der_cq=tiebreak(
+                        obj_settings.q_tiebreak_pu,
+                        _column([der[r["element_idx"]] for r in controls], "s_rated_va"),
+                    ),
+                    source_c1_export=lab["source_c1_export"],  # null before schema 2.3.0
+                    source_c2_export=lab["source_c2_export"],
+                ),
+                source=SourceSpec(
+                    source_v_pu=float(m["source_v_pu"]),
+                    source_u2=float(m["source_u2"] or 0.0),
+                    source_u2_angle_rad=m["source_u2_angle_rad"],
+                    source_power_at=obj_settings.source_power_at,
+                ),
+                limits=Limits(
+                    vmin_pu=float(v_limits["vmin_pu"]),
+                    vmax_pu=float(v_limits["vmax_pu"]),
+                    v_nev_max_v=v_nev,
+                    trafo_thermal_mode=thermal,
+                ),
+                label=Label(
+                    label_objective=float(lab["objective"]),
+                    label_dispatch=OPFDispatch(
+                        pv_p_w=_column(pv, "p_w"),
+                        pv_q_var=_column(pv, "q_var"),
+                        wind_p_w=_column(wind, "p_w"),
+                        wind_q_var=_column(wind, "q_var"),
+                        bess_p_w=_column(bess, "p_w"),
+                        bess_q_var=_column(bess, "q_var"),
+                        dg_p_w=_column(dg, "p_w"),
+                        dg_q_var=_column(dg, "q_var"),
+                    ),
+                    controls_hold=lab["controls_hold"],
+                ),
+                settings=OpfSettings(
+                    zip_objective=obj_settings.zip_objective,
+                    load_names=tuple(elements[r["element_idx"]].name for r in load_rows),
+                    load_p_w=_column(load_rows, "p_w"),
+                ),
+            )
         return out
 
 

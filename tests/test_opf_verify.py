@@ -174,7 +174,7 @@ def test_a_verified_label_with_a_unit_rated_at_zero_is_feasible(
     result = replace(result, pv_q_var=q)
     ctx, model = case.prepared.ctx, case.prepared.model
     assert verify(ctx, model, problem.bounds, result).verified
-    label = OPFDispatch(result.pv_p_w, result.pv_q_var)
+    label = OPFDispatch(pv_p_w=result.pv_p_w, pv_q_var=result.pv_q_var)
     spec = OPFScenarioSpec(
         pv_names=problem.pv_names, dg_names=(), pv_p_avail_w=np.array([2e3, 2e3]),
         pv_s_rated_va=result.pv_s_rated_va, pv_q_max_var=result.pv_s_rated_va,
@@ -447,7 +447,7 @@ def test_verification_and_evaluation_share_the_constraint_core(case: Case) -> No
             "vmin_pu": VMIN_PU,
             "vmax_pu": VMAX_PU,
             "label_objective": result.objective,
-            "label_dispatch": OPFDispatch(result.pv_p_w, result.pv_q_var),
+            "label_dispatch": OPFDispatch(pv_p_w=result.pv_p_w, pv_q_var=result.pv_q_var),
             "s_base_va": S_BASE_VA,
         }
         fields.update(overrides)
@@ -466,7 +466,7 @@ def test_verification_and_evaluation_share_the_constraint_core(case: Case) -> No
         model,
         case.source,
         spec_with(pv_s_rated_va=derated.pv_s_rated_va),
-        OPFDispatch(derated.pv_p_w, derated.pv_q_var),
+        OPFDispatch(pv_p_w=derated.pv_p_w, pv_q_var=derated.pv_q_var),
     )
     assert e.inverter_excess_pu == pytest.approx(float(np.max(circle)), rel=1e-9)
     assert e.inverter_excess_pu > TOLERANCE_PU
@@ -482,6 +482,10 @@ def test_verification_and_evaluation_share_the_constraint_core(case: Case) -> No
     assert check.reason is not None
     assert "inverter box bound exceeded" in check.reason
     e = evaluate_opf_dispatch(
-        ctx, model, case.source, spec_with(pv_q_max_var=q_max), OPFDispatch(result.pv_p_w, q_over)
+        ctx,
+        model,
+        case.source,
+        spec_with(pv_q_max_var=q_max),
+        OPFDispatch(pv_p_w=result.pv_p_w, pv_q_var=q_over),
     )
     assert e.control_bound_excess_pu == pytest.approx(500.0 / result.pv_s_rated_va[0], rel=1e-9)

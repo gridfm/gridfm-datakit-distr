@@ -1043,7 +1043,9 @@ def test_a_neutral_to_earth_cap_is_labelled_evaluated_and_exported(tmp_path: Pat
     assert evaluate_opf_scenario(sc, spec, spec.label_dispatch, model_at_state=model).feasible
     n_pv = len(spec.pv_names)
     # the power flow's start: the available power clipped at the rating
-    uncontrolled = OPFDispatch(np.minimum(spec.pv_p_avail_w, spec.pv_s_rated_va), np.zeros(n_pv))
+    uncontrolled = OPFDispatch(
+        pv_p_w=np.minimum(spec.pv_p_avail_w, spec.pv_s_rated_va), pv_q_var=np.zeros(n_pv)
+    )
     e = evaluate_opf_scenario(sc, spec, uncontrolled, model_at_state=model)
     nominal = model.nodes[int(nev[0])].nominal_v_ln
     excess = (np.abs(sc.v[nev]).max() - NEV_CAP_V) / nominal

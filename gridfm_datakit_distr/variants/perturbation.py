@@ -70,14 +70,23 @@ from gridfm_datakit_distr.config.schema import (
 )
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
-from gridfm_datakit_distr.model.perturbation import Perturbation as Perturbation
+from gridfm_datakit_distr.model.perturbation import (
+    DGSection,
+    GroundingSection,
+    LinesSection,
+    LoadsSection,
+    PVSection,
+    StorageSection,
+    TopologySection,
+    WindSection,
+)
+from gridfm_datakit_distr.model.perturbation import (
+    Perturbation as Perturbation,
+)
 from gridfm_datakit_distr.model.seeds import variant_rng, variant_sub_rngs
 from gridfm_datakit_distr.model.topology import SwitchingGraph
 from gridfm_datakit_distr.model.units import (
-    BESS_PREFIX,
-    DG_PREFIX,
-    PV_PREFIX,
-    WIND_PREFIX,
+    DER_ORDER,
     generator_name,
     lower_triangle_str,
 )
@@ -125,10 +134,12 @@ def sample_perturbation(
     """Draw the perturbation of variant ``k`` of the network of key ``net`` (attempt
     ``attempt``)."""
     spec = variant.variants
+    drawn: set[str] = set()
     feeder = 1.0
     if spec.feeder_length_scale != _IDENTITY:
         rng = variant_rng(seed, net, k, "feeder_length", attempt)
         feeder = float(spec.feeder_length_scale.sample(rng))
+        drawn.add("feeder_length")
     line_length: dict[str, float] = {}
     if spec.line_length_scale != _IDENTITY:
         rng = variant_rng(seed, net, k, "line_length", attempt)
@@ -147,7 +158,11 @@ def sample_perturbation(
         grounding = {
             g.key: float(spec.grounding_resistance_ohm.sample(rng)) for g in targets.groundings
         }
-    earthing_share, earthing = _earthing(spec.neutral_earthing, targets, seed, net, k, attempt)
+    earthing_share, earthing, earthing_drawn = _earthing(
+        spec.neutral_earthing, targets, seed, net, k, attempt
+    )
+    if earthing_drawn:
+        drawn.add("earthing_share")
     phases: dict[str, tuple[str, str]] = {}
     fraction = spec.phase_reallocation_fraction
     if fraction > 0 and targets.loads:
@@ -158,14 +173,22 @@ def sample_perturbation(
             t = targets.loads[c]
             new = t.candidates[int(rng.integers(len(t.candidates)))]
             phases[t.element] = (t.bus1(t.phase), t.bus1(new))
-    rho, kwp, pf, q_fraction, threshold = _pv(variant.pv, targets, seed, net, k, attempt)
+    rho, kwp, pf, q_fraction, threshold, pv_drawn = _pv(variant.pv, targets, seed, net, k, attempt)
+    if pv_drawn:
+        drawn.add("pv_penetration")
     wind = variant.wind
-    w_rho, wind_kw, w_pf, w_fraction, w_threshold = (
+    w_rho, wind_kw, w_pf, w_fraction, w_threshold, wind_drawn = (
         _inverter_units(wind, wind.kw, "wind", targets, seed, net, k, attempt)
         if wind is not None
-        else (0.0, {}, {}, {}, {})
+        else (0.0, {}, {}, {}, {}, False)
     )
-    share, storage_kw = _storage(variant.storage, targets, kwp, seed, net, k, attempt)
+    if wind_drawn:
+        drawn.add("wind_penetration")
+    share, storage_kw, storage_drawn = _storage(
+        variant.storage, targets, kwp, seed, net, k, attempt
+    )
+    if storage_drawn:
+        drawn.add("storage_share")
     dg_kw = variant.dg_kw
     dg = {c.element: dg_kw for c in dg_sites(targets)} if dg_kw is not None else {}
     q_spec = variant.storage.reactive_fraction if variant.storage else None
@@ -179,10 +202,12 @@ def sample_perturbation(
     if spec.source_impedance_scale != _IDENTITY:
         rng = variant_rng(seed, net, k, "source_impedance", attempt)
         source = float(spec.source_impedance_scale.sample(rng))
+        drawn.add("source_impedance")
     level = 1.0
     load_level = variant.load_level
     if load_level is not None and load_level != _IDENTITY:
         level = float(load_level.sample(variant_rng(seed, net, k, "load_level", attempt)))
+        drawn.add("variant_scale")
     latitude = None
     if variant.pv is not None:
         latitude = float(
@@ -198,35 +223,38 @@ def sample_perturbation(
     load_zip = _load_zip(variant.load_zip, targets, seed, net, k, attempt)
     return Perturbation(
         attempt=attempt,
-        line_length=line_length,
-        feeder_length=feeder,
-        neutral_impedance=neutral,
-        grounding_ohm=grounding,
-        earthing_share=earthing_share,
-        earthing_ohm=earthing,
-        phases=phases,
-        pv_penetration=rho,
-        pv_kwp=kwp,
-        pv_power_factor=pf,
-        pv_reactive_fraction=q_fraction,
-        pv_reactive_threshold=threshold,
-        wind_penetration=w_rho,
-        wind_kw=wind_kw,
-        wind_power_factor=w_pf,
-        wind_reactive_fraction=w_fraction,
-        wind_reactive_threshold=w_threshold,
-        storage_share=share,
-        storage_kw=storage_kw,
-        storage_reactive_fraction=storage_q,
-        dg_kw=dg,
-        dg_reactive_fraction=dg_q,
-        source_impedance=source,
-        variant_scale=level,
-        pv_latitude=latitude,
-        pv_trip=trip,
-        topology_closed=closed,
-        topology_opened=opened,
-        load_zip=load_zip,
+        lines=LinesSection(
+            line_length=line_length, feeder_length=feeder, neutral_impedance=neutral
+        ),
+        grounding=GroundingSection(
+            grounding_ohm=grounding,
+            earthing_share=earthing_share,
+            earthing_ohm=earthing,
+            source_impedance=source,
+        ),
+        loads=LoadsSection(phases=phases, variant_scale=level, load_zip=load_zip),
+        pv=PVSection(
+            pv_penetration=rho,
+            pv_kwp=kwp,
+            pv_power_factor=pf,
+            pv_reactive_fraction=q_fraction,
+            pv_reactive_threshold=threshold,
+            pv_latitude=latitude,
+            pv_trip=trip,
+        ),
+        wind=WindSection(
+            wind_penetration=w_rho,
+            wind_kw=wind_kw,
+            wind_power_factor=w_pf,
+            wind_reactive_fraction=w_fraction,
+            wind_reactive_threshold=w_threshold,
+        ),
+        storage=StorageSection(
+            storage_share=share, storage_kw=storage_kw, storage_reactive_fraction=storage_q
+        ),
+        dg=DGSection(dg_kw=dg, dg_reactive_fraction=dg_q),
+        topology=TopologySection(topology_closed=closed, topology_opened=opened),
+        drawn=frozenset(drawn),
     )
 
 
@@ -248,13 +276,10 @@ def _load_zip(
 
 
 def placed_units(p: Perturbation) -> tuple[tuple[str, dict[str, float]], ...]:
-    """Each kind of generator ``p`` places, with its customers: PV, wind, storage, then DG."""
-    return (
-        (PV_PREFIX, p.pv_kwp),
-        (WIND_PREFIX, p.wind_kw),
-        (BESS_PREFIX, p.storage_kw),
-        (DG_PREFIX, p.dg_kw),
-    )
+    """Each kind of generator ``p`` places, with its customers, in :data:`DER_ORDER` (the name
+    prefixes are the kind names)."""
+    by_kind = {"pv": p.pv_kwp, "wind": p.wind_kw, "bess": p.storage_kw, "dg": p.dg_kw}
+    return tuple((kind, by_kind[kind]) for kind in DER_ORDER)
 
 
 def _topology(
@@ -335,18 +360,19 @@ def _earthing(
     net: int,
     k: int,
     attempt: int,
-) -> tuple[float, dict[str, float]]:
+) -> tuple[float, dict[str, float], bool]:
     """Share, then one uniform draw and one resistance per neutral node whatever the share: a
-    node with an electrode at one share has it, with the same resistance, at every higher one."""
+    node with an electrode at one share has it, with the same resistance, at every higher one.
+    The flag says whether the share was drawn (False on the early return)."""
     if spec is None or spec.share == _NO_PV or not targets.neutrals:
-        return 0.0, {}
+        return 0.0, {}, False
     rng = variant_rng(seed, net, k, "neutral_earthing_placement", attempt)
     share = float(spec.share.sample(rng))
     chosen = rng.random(len(targets.neutrals)) < share
     rng = variant_rng(seed, net, k, "neutral_earthing_resistance", attempt)
     ohm = [float(spec.resistance_ohm.sample(rng)) for _ in targets.neutrals]
     placed = zip(targets.neutrals, ohm, chosen, strict=True)
-    return share, {t.element: r for t, r, on in placed if on}
+    return share, {t.element: r for t, r, on in placed if on}, True
 
 
 def _storage(
@@ -357,12 +383,13 @@ def _storage(
     net: int,
     k: int,
     attempt: int,
-) -> tuple[float, dict[str, float]]:
+) -> tuple[float, dict[str, float], bool]:
     """Share, then one uniform draw per customer whatever the share and the PV placement; the
     rating from the customer's PV (``kw`` null) or drawn, one per customer: a unit at one share
-    is there, with the same rating, at every higher one."""
+    is there, with the same rating, at every higher one. The flag says whether the share was
+    drawn (False on the early return)."""
     if spec is None or spec.share == _NO_PV or not pv:
-        return 0.0, {}
+        return 0.0, {}, False
     rng = variant_rng(seed, net, k, "storage_placement", attempt)
     share = float(spec.share.sample(rng))
     chosen = rng.random(len(targets.customers)) < share
@@ -370,10 +397,10 @@ def _storage(
         c.element for c, on in zip(targets.customers, chosen, strict=True) if on and c.element in pv
     ]
     if spec.kw is None:
-        return share, {e: storage_kw_for_pv(pv[e]) for e in placed}
+        return share, {e: storage_kw_for_pv(pv[e]) for e in placed}, True
     rng = variant_rng(seed, net, k, "storage_size", attempt)
     sizes = {c.element: float(spec.kw.sample(rng)) for c in targets.customers}
-    return share, {e: sizes[e] for e in placed}
+    return share, {e: sizes[e] for e in placed}, True
 
 
 def _per_customer(
@@ -396,7 +423,7 @@ def _per_customer(
     return {c.element: v for c, v in kept if c.element in placed}
 
 
-_Units = tuple[float, dict[str, float], dict[str, float], dict[str, float], dict[str, float]]
+_Units = tuple[float, dict[str, float], dict[str, float], dict[str, float], dict[str, float], bool]
 
 
 def _pv(
@@ -404,7 +431,7 @@ def _pv(
 ) -> _Units:
     """The PV units (:func:`_inverter_units`, streams ``der_*``)."""
     if der is None:
-        return 0.0, {}, {}, {}, {}
+        return 0.0, {}, {}, {}, {}, False
     return _inverter_units(der, der.kwp, "der", targets, seed, net, k, attempt)
 
 
@@ -421,16 +448,17 @@ def _inverter_units(
     """Penetration, then one uniform draw and one ``size`` per customer whatever the
     penetration: a customer with a unit at one penetration has it, with the same size, at every
     higher one; then the drawn power factors and reactive limits, one per customer. Each from its
-    own stream, ``<stream>_placement``, ``<stream>_size``, ..."""
+    own stream, ``<stream>_placement``, ``<stream>_size``, ... The flag says whether the
+    penetration was drawn (False on the early return)."""
     if der.penetration == _NO_PV or not targets.customers:
-        return 0.0, {}, {}, {}, {}
+        return 0.0, {}, {}, {}, {}, False
     rng = variant_rng(seed, net, k, f"{stream}_placement", attempt)
     rho = float(der.penetration.sample(rng))
     chosen = rng.random(len(targets.customers)) < rho
     rng = variant_rng(seed, net, k, f"{stream}_size", attempt)
     sizes = [float(size.sample(rng)) for _ in targets.customers]
     kw = {c.element: s for c, s, on in zip(targets.customers, sizes, chosen, strict=True) if on}
-    drawn: list[dict[str, float]] = []
+    reactive: list[dict[str, float]] = []
     for spec, name in (
         (der.power_factor, "power_factor"),
         (der.reactive_fraction, "reactive_fraction"),
@@ -445,8 +473,8 @@ def _inverter_units(
                 for c, v, on in zip(targets.customers, draws, chosen, strict=True)
                 if on
             }
-        drawn.append(values)
-    return rho, kw, drawn[0], drawn[1], drawn[2]
+        reactive.append(values)
+    return rho, kw, reactive[0], reactive[1], reactive[2], True
 
 
 def edit_script(

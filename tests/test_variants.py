@@ -596,3 +596,49 @@ def test_perturbation_json_round_trip() -> None:
     )
     assert Perturbation.from_json(p.to_json()) == p
     assert Perturbation.from_json("{}") == Perturbation(0)
+
+
+def test_perturbation_json_is_lossless_for_drawn_defaults() -> None:
+    """A scalar drawn at its default value (0.0, 1.0) is written all the same, so the round trip
+    keeps it distinguishable from one not drawn; equality ignores the drawn-ness."""
+    from gridfm_datakit_distr.model.perturbation import Perturbation as ModelPerturbation
+
+    drawn = ModelPerturbation(
+        0,
+        feeder_length=1.0,
+        pv_penetration=0.0,
+        variant_scale=1.0,
+        drawn=frozenset({"feeder_length", "pv_penetration", "variant_scale"}),
+    )
+    record = json.loads(drawn.to_json())
+    assert record["feeder_length_scale"] == 1.0
+    assert record["pv_penetration"] == 0.0
+    assert record["variant_scale"] == 1.0
+    back = ModelPerturbation.from_json(drawn.to_json())
+    assert back == drawn  # the same values
+    assert back.drawn == drawn.drawn  # and the drawn-ness survives the round trip
+    assert json.loads(back.to_json()) == record
+
+    plain = ModelPerturbation(0, feeder_length=1.0, pv_penetration=0.0, variant_scale=1.0)
+    assert plain == drawn  # equality ignores which scalars were drawn
+    record = json.loads(plain.to_json())
+    assert "feeder_length_scale" not in record  # not drawn: omitted, as before
+    assert "pv_penetration" not in record
+    assert "variant_scale" not in record
+    back = ModelPerturbation.from_json(plain.to_json())
+    assert back == plain
+    assert back.drawn == frozenset()
+
+
+def test_a_drawn_default_survives_the_record(targets: VariantTargets) -> None:
+    """The sampling marks the scalars it draws: a drawn load level forced back to 1.0 is still
+    written, where a variant without the draw omits the key."""
+    spec = LogUniform(1 / 2.64, 2.64)
+    p = sample_perturbation(VariantSpec(variants(), load_level=spec), targets, SEED, 0, 0)
+    assert "variant_scale" in p.drawn
+    forced = dataclasses.replace(p, variant_scale=1.0)
+    assert json.loads(forced.to_json())["variant_scale"] == 1.0  # drawn, so written
+    without = sample_perturbation(VariantSpec(variants()), targets, SEED, 0, 0)
+    assert "variant_scale" not in without.drawn
+    assert "variant_scale" not in json.loads(without.to_json())  # not drawn, so omitted
+    assert forced == without  # the same values: equality ignores the drawn-ness

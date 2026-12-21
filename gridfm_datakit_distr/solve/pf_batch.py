@@ -31,7 +31,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -233,37 +233,53 @@ class ChunkLayout:
     """PV units: the first ``n_pv`` DER generators."""
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class ScenarioOutcome:
-    scenario_id: int
-    network_id: str
-    variant_id: str
-    seed: int
-    """Fingerprint of the scenario's seed sequence."""
-    pf_status: PFStatus
-    state_id: str | None
-    origin: Origin | None
-    """How this scenario's controls reached its state (null with the state)."""
-    profile_source: str
-    profile_time_s: int | None
-    der_penetration: float
-    source_v_pu: float
-    load_p_w: NDArray[np.float64]
-    load_q_var: NDArray[np.float64]
-    """Setpoints of the enabled loads ordered by name (``VariantRunner.load_elements``)."""
-    pv_p_w: NDArray[np.float64] | None
-    pv_q_var: NDArray[np.float64] | None
-    pv_p_avail_w: NDArray[np.float64] | None
-    bess_p_w: NDArray[np.float64] | None = None
-    """Storage set-points (W, discharging positive; q = 0), in ``runner.storage.units`` order."""
-    dg_p_w: NDArray[np.float64] | None = None
-    """DG set-points (W; q = 0), in ``runner.dg.units`` order."""
-    dg_p_avail_w: NDArray[np.float64] | None = None
-    """DG available capacities ``a · P^max`` (W), the OPF's bound of their ``p`` and ``q``."""
+def _empty_array() -> NDArray[np.float64]:
+    return np.zeros(0)
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class ScenarioDraws:
+    """The scenario's drawn inputs: what was drawn and set on the engine."""
+
+    profile_source: str = ""
+    """The profile provider's name."""
+    profile_time_s: int | None = None
+    """The profile's time of day (s)."""
+    der_penetration: float = 0.0
+    """The realised share of customers with a PV unit."""
+    source_v_pu: float = 0.0
+    """The source's voltage set-point (pu)."""
     source_u2: float = 0.0
     """Negative-sequence ratio of the source's ideal voltage (:func:`scenario_e`)."""
     source_u2_angle_rad: float | None = None
     """Angle of its negative sequence relative to the positive one (rad); None when not drawn."""
+    load_p_w: NDArray[np.float64] = field(default_factory=_empty_array)
+    load_q_var: NDArray[np.float64] = field(default_factory=_empty_array)
+    """Setpoints of the enabled loads ordered by name (``VariantRunner.load_elements``)."""
+    pv_p_w: NDArray[np.float64] | None = None
+    pv_q_var: NDArray[np.float64] | None = None
+    wind_p_w: NDArray[np.float64] | None = None
+    """Wind set-points (W), in ``runner.wind.units`` order; None without wind units."""
+    wind_q_var: NDArray[np.float64] | None = None
+    bess_p_w: NDArray[np.float64] | None = None
+    """Storage set-points (W, discharging positive; q = 0), in ``runner.storage.units`` order."""
+    dg_p_w: NDArray[np.float64] | None = None
+    """DG set-points (W; q = 0), in ``runner.dg.units`` order."""
+    inputs_drawn: bool = True
+    """False on failure before the draws. A network without loads still draws its source."""
+    pv_tripped: NDArray[np.bool_] | None = None
+    """Per PV unit: tripped in the label (its ``pv_p_w``, ``pv_q_var`` are 0); None without
+    ``pv.trip`` or when the scenario failed before its draws."""
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class PFResult:
+    """How the scenario's power flow went."""
+
+    pf_status: PFStatus = "error"
+    state_id: str | None = None
+    origin: Origin | None = None
+    """How this scenario's controls reached its state (null with the state)."""
     n_off_setpoint: int = 0
     pf_iterations: int = 0
     residual_rel: float | None = None
@@ -272,27 +288,244 @@ class ScenarioOutcome:
     v: NDArray[np.complex128] | None = None
     """Node voltages (V) in the model's node order; only when converged at the setpoints."""
     t_extract_s: float = 0.0
-    pv_tripped: NDArray[np.bool_] | None = None
-    """Per PV unit: tripped in the label (its ``pv_p_w``, ``pv_q_var`` are 0); None without
-    ``pv.trip`` or when the scenario failed before its draws."""
     droop_iterations: int = 0
     """Damped volt-var/volt-watt steps the scenario took (0 without them; not stored)."""
-    wind_p_w: NDArray[np.float64] | None = None
-    """Wind set-points (W), in ``runner.wind.units`` order; None without wind units."""
-    wind_q_var: NDArray[np.float64] | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class OPFInputs:
+    """The per-unit bounds and native outputs the OPF labeller reads."""
+
+    pv_p_avail_w: NDArray[np.float64] | None = None
+    pv_q_max_var: NDArray[np.float64] | None = None
     wind_p_avail_w: NDArray[np.float64] | None = None
     """Wind available powers (W), the OPF's bound of their ``p``."""
-    inputs_drawn: bool = True
-    """False on failure before the draws. A network without loads still draws its source."""
-    pv_q_max_var: NDArray[np.float64] | None = None
     wind_q_max_var: NDArray[np.float64] | None = None
     """Reactive bounds (var) at the drawn availability, before any control or curtailment."""
+    dg_p_avail_w: NDArray[np.float64] | None = None
+    """DG available capacities ``a · P^max`` (W), the OPF's bound of their ``p`` and ``q``."""
     native_p_w: NDArray[np.float64] | None = None
     """The network's own units (:attr:`VariantRunner.native_units`): OpenDSS's ``kW`` and
     ``kvar`` after the scenario's last solve, the setpoints the setpoint check holds them to (W,
     var; generation positive, a charging storage unit's ``kW`` negative); None without such
     units."""
     native_q_var: NDArray[np.float64] | None = None
+
+
+_OUTCOME_GROUPS: dict[str, Any] = {
+    "draws": ScenarioDraws,
+    "pf": PFResult,
+    "opf_inputs": OPFInputs,
+}
+"""The groups of :class:`ScenarioOutcome`, in their field order, with their classes."""
+
+_OUTCOME_LEGACY: dict[str, str] = {
+    name: group for group, cls in _OUTCOME_GROUPS.items() for name in cls.__dataclass_fields__
+}
+"""The flat field name of the old layout -> the group that holds it (the names are unchanged
+inside the groups, so the map is name -> group)."""
+
+
+def _build_outcome_group(cls: type[Any], sub: dict[str, Any], base: Any) -> Any:
+    """The group ``cls``: ``base`` with the legacy overrides ``sub`` applied, or built from
+    ``sub``."""
+    if base is None:
+        return cls(**sub)
+    return replace(base, **sub) if sub else base
+
+
+@dataclass(frozen=True, slots=True, eq=False, init=False)
+class ScenarioOutcome:
+    """The outcome of one scenario: its identity, its draws, how the power flow went and the
+    inputs the OPF labeller reads, grouped into cohesive frozen dataclasses.
+
+    The constructor takes the identity fields and the three groups (keyword-only) and, for
+    backward compatibility, the flat field names of the old layout as keywords — mapped into
+    their group, which also keeps ``dataclasses.replace(o, <old name>=...)`` working. The old
+    flat names remain readable as properties (the flat compat view below).
+    """
+
+    scenario_id: int
+    network_id: str
+    variant_id: str
+    seed: int
+    """Fingerprint of the scenario's seed sequence."""
+    draws: ScenarioDraws
+    """The scenario's drawn inputs."""
+    pf: PFResult
+    """How the power flow went."""
+    opf_inputs: OPFInputs
+    """The inputs the OPF labeller reads."""
+
+    def __init__(
+        self,
+        scenario_id: int,
+        network_id: str,
+        variant_id: str,
+        seed: int,
+        *,
+        draws: ScenarioDraws | None = None,
+        pf: PFResult | None = None,
+        opf_inputs: OPFInputs | None = None,
+        **flat: Any,
+    ) -> None:
+        per_group: dict[str, dict[str, Any]] = {name: {} for name in _OUTCOME_GROUPS}
+        for key in list(flat):
+            group = _OUTCOME_LEGACY.get(key)
+            if group is None:
+                raise TypeError(f"unexpected keyword argument {key!r}")
+            per_group[group][key] = flat.pop(key)
+        object.__setattr__(self, "scenario_id", scenario_id)
+        object.__setattr__(self, "network_id", network_id)
+        object.__setattr__(self, "variant_id", variant_id)
+        object.__setattr__(self, "seed", seed)
+        object.__setattr__(
+            self, "draws", _build_outcome_group(ScenarioDraws, per_group["draws"], draws)
+        )
+        object.__setattr__(self, "pf", _build_outcome_group(PFResult, per_group["pf"], pf))
+        object.__setattr__(
+            self,
+            "opf_inputs",
+            _build_outcome_group(OPFInputs, per_group["opf_inputs"], opf_inputs),
+        )
+
+    # ------------------------------------------- flat compat view (the old field names)
+
+    @property
+    def profile_source(self) -> str:
+        return self.draws.profile_source
+
+    @property
+    def profile_time_s(self) -> int | None:
+        return self.draws.profile_time_s
+
+    @property
+    def der_penetration(self) -> float:
+        return self.draws.der_penetration
+
+    @property
+    def source_v_pu(self) -> float:
+        return self.draws.source_v_pu
+
+    @property
+    def source_u2(self) -> float:
+        return self.draws.source_u2
+
+    @property
+    def source_u2_angle_rad(self) -> float | None:
+        return self.draws.source_u2_angle_rad
+
+    @property
+    def load_p_w(self) -> NDArray[np.float64]:
+        return self.draws.load_p_w
+
+    @property
+    def load_q_var(self) -> NDArray[np.float64]:
+        return self.draws.load_q_var
+
+    @property
+    def pv_p_w(self) -> NDArray[np.float64] | None:
+        return self.draws.pv_p_w
+
+    @property
+    def pv_q_var(self) -> NDArray[np.float64] | None:
+        return self.draws.pv_q_var
+
+    @property
+    def wind_p_w(self) -> NDArray[np.float64] | None:
+        return self.draws.wind_p_w
+
+    @property
+    def wind_q_var(self) -> NDArray[np.float64] | None:
+        return self.draws.wind_q_var
+
+    @property
+    def bess_p_w(self) -> NDArray[np.float64] | None:
+        return self.draws.bess_p_w
+
+    @property
+    def dg_p_w(self) -> NDArray[np.float64] | None:
+        return self.draws.dg_p_w
+
+    @property
+    def inputs_drawn(self) -> bool:
+        return self.draws.inputs_drawn
+
+    @property
+    def pv_tripped(self) -> NDArray[np.bool_] | None:
+        return self.draws.pv_tripped
+
+    @property
+    def pf_status(self) -> PFStatus:
+        return self.pf.pf_status
+
+    @property
+    def state_id(self) -> str | None:
+        return self.pf.state_id
+
+    @property
+    def origin(self) -> Origin | None:
+        return self.pf.origin
+
+    @property
+    def n_off_setpoint(self) -> int:
+        return self.pf.n_off_setpoint
+
+    @property
+    def pf_iterations(self) -> int:
+        return self.pf.pf_iterations
+
+    @property
+    def residual_rel(self) -> float | None:
+        return self.pf.residual_rel
+
+    @property
+    def t_solve_s(self) -> float:
+        return self.pf.t_solve_s
+
+    @property
+    def message(self) -> str | None:
+        return self.pf.message
+
+    @property
+    def v(self) -> NDArray[np.complex128] | None:
+        return self.pf.v
+
+    @property
+    def t_extract_s(self) -> float:
+        return self.pf.t_extract_s
+
+    @property
+    def droop_iterations(self) -> int:
+        return self.pf.droop_iterations
+
+    @property
+    def pv_p_avail_w(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.pv_p_avail_w
+
+    @property
+    def pv_q_max_var(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.pv_q_max_var
+
+    @property
+    def wind_p_avail_w(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.wind_p_avail_w
+
+    @property
+    def wind_q_max_var(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.wind_q_max_var
+
+    @property
+    def dg_p_avail_w(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.dg_p_avail_w
+
+    @property
+    def native_p_w(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.native_p_w
+
+    @property
+    def native_q_var(self) -> NDArray[np.float64] | None:
+        return self.opf_inputs.native_q_var
 
 
 class VariantRunner:
@@ -769,40 +1002,46 @@ class VariantRunner:
             network_id=self.network_id,
             variant_id=self.variant_id,
             seed=scenario_seed(self.config.settings.seed, self.net, self.k, s),
-            pf_status=status,
-            state_id=None if state is None else state.state_id,
-            origin=None if state is None else state.origin,
-            profile_source=self.loads.name,
-            profile_time_s=draws.time_s,
-            der_penetration=self.der_penetration,
-            source_v_pu=draws.v_src,
-            inputs_drawn=inputs_drawn,
-            load_p_w=draws.p_w,
-            load_q_var=draws.q_var,
-            pv_p_w=None if pv is None else pv.p_w,
-            pv_q_var=None if pv is None else pv.q_var,
-            pv_p_avail_w=None if pv is None else pv.p_avail_w,
-            pv_q_max_var=None if pv is None else pv.q_max_var,
-            bess_p_w=draws.bess,
-            dg_p_w=draws.dg,
-            dg_p_avail_w=draws.dg_avail,
-            source_u2=draws.u2,
-            source_u2_angle_rad=draws.u2_angle,
-            n_off_setpoint=n_off,
-            pf_iterations=iterations,
-            residual_rel=rel,
-            t_solve_s=time.perf_counter() - start if t_solve_s is None else t_solve_s,
-            message=message,
-            v=v,
-            t_extract_s=t_extract_s,
-            pv_tripped=None if tripped is None else tripped.copy(),
-            droop_iterations=droop,
-            wind_p_w=None if wind is None else wind.p_w,
-            wind_q_var=None if wind is None else wind.q_var,
-            wind_p_avail_w=None if wind is None else wind.p_avail_w,
-            wind_q_max_var=None if wind is None else wind.q_max_var,
-            native_p_w=native_p,
-            native_q_var=native_q,
+            draws=ScenarioDraws(
+                profile_source=self.loads.name,
+                profile_time_s=draws.time_s,
+                der_penetration=self.der_penetration,
+                source_v_pu=draws.v_src,
+                source_u2=draws.u2,
+                source_u2_angle_rad=draws.u2_angle,
+                load_p_w=draws.p_w,
+                load_q_var=draws.q_var,
+                pv_p_w=None if pv is None else pv.p_w,
+                pv_q_var=None if pv is None else pv.q_var,
+                wind_p_w=None if wind is None else wind.p_w,
+                wind_q_var=None if wind is None else wind.q_var,
+                bess_p_w=draws.bess,
+                dg_p_w=draws.dg,
+                inputs_drawn=inputs_drawn,
+                pv_tripped=None if tripped is None else tripped.copy(),
+            ),
+            pf=PFResult(
+                pf_status=status,
+                state_id=None if state is None else state.state_id,
+                origin=None if state is None else state.origin,
+                n_off_setpoint=n_off,
+                pf_iterations=iterations,
+                residual_rel=rel,
+                t_solve_s=time.perf_counter() - start if t_solve_s is None else t_solve_s,
+                message=message,
+                v=v,
+                t_extract_s=t_extract_s,
+                droop_iterations=droop,
+            ),
+            opf_inputs=OPFInputs(
+                pv_p_avail_w=None if pv is None else pv.p_avail_w,
+                pv_q_max_var=None if pv is None else pv.q_max_var,
+                wind_p_avail_w=None if wind is None else wind.p_avail_w,
+                wind_q_max_var=None if wind is None else wind.q_max_var,
+                dg_p_avail_w=draws.dg_avail,
+                native_p_w=native_p,
+                native_q_var=native_q,
+            ),
         )
 
 

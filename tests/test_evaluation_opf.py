@@ -6,6 +6,7 @@ tests against an OPF label need CasADi to solve it (skipped without the ``opf`` 
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import subprocess
@@ -32,6 +33,7 @@ from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import pair_nominal_v
 from gridfm_datakit_distr.model.source import Source, source_active_power
+from gridfm_datakit_distr.model.units import DER_ORDER
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import PreparedNetwork, customers_of, prepare_network
 from gridfm_datakit_distr.opf.support import line_loading, transformer_loading, vpn_bounds
@@ -67,18 +69,87 @@ def make_spec(**overrides: Any) -> OPFScenarioSpec:
         "vmin_pu": VMIN_PU,
         "vmax_pu": VMAX_PU,
         "label_objective": 0.0,
-        "label_dispatch": OPFDispatch(arr(3e3, 0.0), arr(1e3, 0.0), arr(5e3, 0.0), arr(2e3, 0.0)),
+        "label_dispatch": OPFDispatch(
+            pv_p_w=arr(3e3, 0.0),
+            pv_q_var=arr(1e3, 0.0),
+            dg_p_w=arr(5e3, 0.0),
+            dg_q_var=arr(2e3, 0.0),
+        ),
     }
     fields.update(overrides)
     return OPFScenarioSpec(**fields)
+
+
+# ----------------------------------------------------------------- canonical DER order
+
+
+def test_opf_dispatch_is_keyword_only_and_in_der_order() -> None:
+    """``OPFDispatch`` refuses positional construction — the old field order ``(pv, dg, wind,
+    bess)`` could silently swap two kinds' arrays — and stores its fields in ``DER_ORDER``."""
+    with pytest.raises(TypeError):
+        OPFDispatch(arr(1.0), arr(0.0))  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        OPFDispatch(arr(1.0), arr(0.0), arr(2.0), arr(0.0))  # type: ignore[call-arg]
+    names = [f.name for f in dataclasses.fields(OPFDispatch)]
+    assert names == [
+        "pv_p_w", "pv_q_var", "wind_p_w", "wind_q_var",
+        "bess_p_w", "bess_q_var", "dg_p_w", "dg_q_var",
+    ]  # fmt: skip
+    d = OPFDispatch(
+        pv_p_w=arr(1.0), pv_q_var=arr(10.0), wind_p_w=arr(2.0), wind_q_var=arr(20.0),
+        bess_p_w=arr(3.0), bess_q_var=arr(30.0), dg_p_w=arr(4.0), dg_q_var=arr(40.0),
+    )  # fmt: skip
+    assert list(d.p_w) == [1.0, 2.0, 3.0, 4.0]  # PV, wind, storage, generators: DER_ORDER
+    assert list(d.q_var) == [10.0, 20.0, 30.0, 40.0]
+    assert [kind for kind, _ in d.der.items()] == list(DER_ORDER)
+    assert list(d.der.of("dg").p_w) == [4.0]
+
+
+def test_scenario_spec_groups_and_flat_compat() -> None:
+    """``OPFScenarioSpec`` groups its fields into ``controls``/``costs``/``source``/``limits``/
+    ``label``/``settings``; the old flat names still read, construct and ``replace``."""
+    spec = make_spec()
+    # the groups hold the same values the flat properties read
+    assert spec.controls.pv_names == spec.pv_names
+    assert spec.controls.pv.p_avail_w is spec.pv_p_avail_w
+    assert spec.controls.dg.p_avail_w is spec.dg_p_max_w
+    assert spec.controls.bess.p_avail_w is spec.bess_p_w
+    assert spec.costs.source_c1 == spec.source_c1
+    assert spec.costs.der_c1 is spec.der_c1
+    assert spec.source.source_v_pu == spec.source_v_pu
+    assert spec.limits.vmin_pu == spec.vmin_pu
+    assert spec.label.label_dispatch is spec.label_dispatch
+    assert spec.settings.s_base_va == spec.s_base_va
+    assert spec.names == spec.controls.names
+    # new-style construction from the groups gives the same spec
+    nested = OPFScenarioSpec(
+        controls=spec.controls, costs=spec.costs, source=spec.source,
+        limits=spec.limits, label=spec.label, settings=spec.settings,
+    )  # fmt: skip
+    assert nested.controls is spec.controls
+    assert nested.label_dispatch is spec.label_dispatch
+    assert nested.names == spec.names
+    # the legacy flat construction and replace keep working
+    moved = replace(spec, pv_q_max_var=arr(30e3, 0.0), s_base_va=None)
+    assert moved.controls.pv.q_max_var is moved.pv_q_max_var
+    assert list(moved.pv_q_max_var) == [30e3, 0.0]
+    assert moved.s_base_va is None
+    assert moved.settings.s_base_va is None
+    assert moved.pv_names == spec.pv_names
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        OPFScenarioSpec(bogus=1)  # type: ignore[call-arg]
 
 
 # ----------------------------------------------------------------- without engine or CasADi
 
 
 def test_dispatch_error_against_the_label() -> None:
-    label = OPFDispatch(arr(1e3, 2e3), arr(0.0, 0.0), arr(4e3), arr(1e3))
-    predicted = OPFDispatch(arr(1.5e3, 2e3), arr(300.0, -400.0), arr(3e3), arr(1e3))
+    label = OPFDispatch(
+        pv_p_w=arr(1e3, 2e3), pv_q_var=arr(0.0, 0.0), dg_p_w=arr(4e3), dg_q_var=arr(1e3)
+    )
+    predicted = OPFDispatch(
+        pv_p_w=arr(1.5e3, 2e3), pv_q_var=arr(300.0, -400.0), dg_p_w=arr(3e3), dg_q_var=arr(1e3)
+    )
     e = dispatch_error(predicted, label)
     assert e.p_mae_w == pytest.approx(500.0)  # |dp| = 500, 0, 1000
     assert e.p_rmse_w == pytest.approx(math.sqrt((500.0**2 + 1000.0**2) / 3))
@@ -91,18 +162,22 @@ def test_dispatch_error_against_the_label() -> None:
 
 
 def test_dispatch_error_edge_cases() -> None:
-    none = OPFDispatch(ZERO, ZERO)
+    none = OPFDispatch(pv_p_w=ZERO, pv_q_var=ZERO)
     assert dispatch_error(none, none) == DispatchError(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    night = OPFDispatch(arr(0.0, 0.0), arr(0.0, 0.0))
+    night = OPFDispatch(pv_p_w=arr(0.0, 0.0), pv_q_var=arr(0.0, 0.0))
     assert dispatch_error(night, night).p_rel_l1 == 0.0
-    assert math.isnan(dispatch_error(OPFDispatch(arr(1.0, 0.0), arr(0.0, 0.0)), night).p_rel_l1)
+    assert math.isnan(
+        dispatch_error(OPFDispatch(pv_p_w=arr(1.0, 0.0), pv_q_var=arr(0.0, 0.0)), night).p_rel_l1
+    )
     with pytest.raises(ValueError, match="different sizes"):
-        dispatch_error(OPFDispatch(arr(1.0), arr(0.0)), night)
+        dispatch_error(OPFDispatch(pv_p_w=arr(1.0), pv_q_var=arr(0.0)), night)
 
 
 def test_inverter_and_control_bounds() -> None:
     spec = make_spec()
-    inside = OPFDispatch(arr(4e3, 0.0), arr(-2e3, 0.0), arr(10e3, 0.0), arr(0.0, 0.0))
+    inside = OPFDispatch(
+        pv_p_w=arr(4e3, 0.0), pv_q_var=arr(-2e3, 0.0), dg_p_w=arr(10e3, 0.0), dg_q_var=arr(0.0, 0.0)
+    )
     assert inverter_excess(spec, inside) == 0.0  # |S| = 4.47 kVA of 5
     assert control_bound_excess(spec, inside) == 0.0
     beyond_circle = replace(inside, pv_q_var=arr(3e3, 0.0))  # |S| = 5 kVA, |q| 1 kvar too much
@@ -150,8 +225,14 @@ def test_storage_bounds() -> None:
             "bess_s_rated_va": arr(5.5e3), "bess_q_max_var": arr(2e3),
             "der_c1": arr(0.0, 0.0, 0.0, 0.1, 0.1), "der_c2": np.zeros(5)}  # fmt: skip
     spec = make_spec(**bess)
-    inside = OPFDispatch(arr(4e3, 0.0), arr(-2e3, 0.0), arr(10e3, 0.0), arr(0.0, 0.0),
-                         bess_p_w=arr(-3e3), bess_q_var=arr(-2e3))  # fmt: skip
+    inside = OPFDispatch(
+        pv_p_w=arr(4e3, 0.0),
+        pv_q_var=arr(-2e3, 0.0),
+        dg_p_w=arr(10e3, 0.0),
+        dg_q_var=arr(0.0, 0.0),
+        bess_p_w=arr(-3e3),
+        bess_q_var=arr(-2e3),
+    )
     assert control_bound_excess(spec, inside) == 0.0
     assert inverter_excess(spec, inside) == 0.0
     moved = replace(inside, bess_p_w=arr(-2.9e3))
@@ -335,7 +416,7 @@ def lv_spec(**overrides: Any) -> OPFScenarioSpec:
         "vmin_pu": VMIN_PU,
         "vmax_pu": VMAX_PU,
         "label_objective": 0.0,
-        "label_dispatch": OPFDispatch(np.zeros(n), np.zeros(n)),
+        "label_dispatch": OPFDispatch(pv_p_w=np.zeros(n), pv_q_var=np.zeros(n)),
     }
     fields.update(overrides)
     return OPFScenarioSpec(**fields)
@@ -366,7 +447,7 @@ def voltage_excess(model: ElectricalModel, v: np.ndarray) -> float:
 
 
 def test_a_line_above_its_ampacity(lv: Feeder) -> None:
-    low = OPFDispatch(np.full(2, 2e3), np.zeros(2))
+    low = OPFDispatch(pv_p_w=np.full(2, 2e3), pv_q_var=np.zeros(2))
     v = lv.solve_with(PV, low)
     line = next(e for e in lv.model.elements if e.name == "Line.l2")
     amps = line_loading(replace(line, rating_a=1.0), v)  # the largest conductor current (A)
@@ -389,7 +470,9 @@ def test_a_transformer_above_its_rating(devices: Feeder) -> None:
     pv = [e.name for e in model.elements if e.name.lower().startswith("generator.pv_")]
     assert sorted(pv) == list(names)
     outputs = devices.outputs(names)
-    d = OPFDispatch(arr(*(1e3 * kw for kw, _ in outputs)), arr(*(1e3 * kv for _, kv in outputs)))
+    d = OPFDispatch(
+        pv_p_w=arr(*(1e3 * kw for kw, _ in outputs)), pv_q_var=arr(*(1e3 * kv for _, kv in outputs))
+    )
     v = devices.solve_with(names, d)
     t = next(e for e in model.elements if e.name == "Transformer.t")
     assert t.rating_va == 250e3
@@ -399,7 +482,7 @@ def test_a_transformer_above_its_rating(devices: Feeder) -> None:
     spec = replace(
         lv_spec(), pv_names=names, pv_p_avail_w=np.full(n, 20e3), pv_s_rated_va=np.full(n, 20e3),
         pv_q_max_var=np.full(n, 20e3), der_c1=np.zeros(n), der_c2=np.zeros(n),
-        label_dispatch=OPFDispatch(np.zeros(n), np.zeros(n)),
+        label_dispatch=OPFDispatch(pv_p_w=np.zeros(n), pv_q_var=np.zeros(n)),
     )  # fmt: skip
     e = evaluate_opf_dispatch(devices.prepared.ctx, small, devices.source, spec, d)
     assert e.converged
@@ -413,13 +496,17 @@ def test_a_transformer_above_its_rating(devices: Feeder) -> None:
 
 def test_inverter_and_control_bounds_after_the_power_flow(lv: Feeder) -> None:
     spec = lv_spec(pv_p_avail_w=arr(2e3, 2e3), pv_s_rated_va=arr(2.5e3, 0.0))
-    d = OPFDispatch(arr(3e3, 0.0), arr(0.0, 0.0))  # 3 kW on a 2.5 kVA unit, 2 kW available
+    d = OPFDispatch(
+        pv_p_w=arr(3e3, 0.0), pv_q_var=arr(0.0, 0.0)
+    )  # 3 kW on a 2.5 kVA unit, 2 kW available
     e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, d)
     assert e.converged
     assert not e.feasible
     assert e.inverter_excess_pu == pytest.approx(0.2)
     assert e.control_bound_excess_pu == pytest.approx(1e3 / 2.5e3)
-    zero_rated = OPFDispatch(arr(1e3, 0.0), arr(0.0, 1.0))  # 1 var on the unit rated 0 VA
+    zero_rated = OPFDispatch(
+        pv_p_w=arr(1e3, 0.0), pv_q_var=arr(0.0, 1.0)
+    )  # 1 var on the unit rated 0 VA
     e = evaluate_opf_dispatch(lv.prepared.ctx, lv.model, lv.source, spec, zero_rated)
     assert e.inverter_excess_pu == math.inf
     assert e.control_bound_excess_pu == 0.0  # |q| within its 30 kvar limit: the circle fails
@@ -435,7 +522,7 @@ def test_the_outputs_come_back_also_without_convergence(lv: Feeder) -> None:
     ctx.command("Set Mode=Snap")
     assert ctx.solve().converged
     v_before = lv.voltages()
-    d = OPFDispatch(arr(25e3, 25e3), arr(1e3, -1e3))
+    d = OPFDispatch(pv_p_w=arr(25e3, 25e3), pv_q_var=arr(1e3, -1e3))
     e = evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), d)
     assert e.converged
     assert lv.outputs(PV) == before
@@ -469,7 +556,7 @@ def test_the_outputs_come_back_also_on_an_error(
         raise RuntimeError("engine failure")
 
     monkeypatch.setattr(ctx, "solve", broken)
-    d = OPFDispatch(arr(25e3, 25e3), arr(1e3, -1e3))
+    d = OPFDispatch(pv_p_w=arr(25e3, 25e3), pv_q_var=arr(1e3, -1e3))
     with pytest.raises(RuntimeError, match="engine failure"):
         evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), d)
     assert lv.outputs(PV) == before
@@ -478,11 +565,15 @@ def test_the_outputs_come_back_also_on_an_error(
 def test_dispatches_of_the_wrong_size_are_refused(lv: Feeder) -> None:
     ctx = lv.prepared.ctx
     with pytest.raises(ValueError, match=r"predicted\.pv_p_w"):
-        evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), OPFDispatch(arr(1.0), arr(0.0)))
-    extra_dg = OPFDispatch(arr(1.0, 1.0), arr(0.0, 0.0), arr(1.0), arr(0.0))
+        evaluate_opf_dispatch(
+            ctx, lv.model, lv.source, lv_spec(), OPFDispatch(pv_p_w=arr(1.0), pv_q_var=arr(0.0))
+        )
+    extra_dg = OPFDispatch(
+        pv_p_w=arr(1.0, 1.0), pv_q_var=arr(0.0, 0.0), dg_p_w=arr(1.0), dg_q_var=arr(0.0)
+    )
     with pytest.raises(ValueError, match=r"predicted\.dg_p_w"):
         evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(), extra_dg)
-    fine = OPFDispatch(arr(1.0, 1.0), arr(0.0, 0.0))
+    fine = OPFDispatch(pv_p_w=arr(1.0, 1.0), pv_q_var=arr(0.0, 0.0))
     with pytest.raises(ValueError, match=r"spec\.der_c1"):
         evaluate_opf_dispatch(ctx, lv.model, lv.source, lv_spec(der_c1=np.zeros(3)), fine)
 
@@ -517,9 +608,9 @@ def labelled(lv: Feeder) -> Labelled:
     assert result.solved
     spec = lv_spec(
         label_objective=result.objective,
-        label_dispatch=OPFDispatch(result.pv_p_w, result.pv_q_var),
+        label_dispatch=OPFDispatch(pv_p_w=result.pv_p_w, pv_q_var=result.pv_q_var),
     )
-    return Labelled(spec, OPFDispatch(available, np.zeros(2)))
+    return Labelled(spec, OPFDispatch(pv_p_w=available, pv_q_var=np.zeros(2)))
 
 
 def test_the_label_is_feasible_at_its_objective(lv: Feeder, labelled: Labelled) -> None:
@@ -677,10 +768,10 @@ def beyond(spec: OPFScenarioSpec, scale: float) -> OPFDispatch:
     n_pv, n_dg = len(spec.pv_names), len(spec.dg_names)
     dg = np.where(spec.dg_p_max_w > 0, spec.dg_p_max_w, 1e3)
     return OPFDispatch(
-        scale * spec.pv_s_rated_va,
-        np.zeros(n_pv),
-        scale * dg,
-        np.zeros(n_dg),
+        pv_p_w=scale * spec.pv_s_rated_va,
+        pv_q_var=np.zeros(n_pv),
+        dg_p_w=scale * dg,
+        dg_q_var=np.zeros(n_dg),
         bess_p_w=spec.bess_p_w,
         bess_q_var=np.zeros(len(spec.bess_names)),
     )

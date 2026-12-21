@@ -322,6 +322,26 @@ def test_outcome_fields(tmp_path: Path) -> None:
     assert o.pf_status == "converged"
 
 
+def test_outcome_groups_and_flat_compat(tmp_path: Path) -> None:
+    """``ScenarioOutcome`` groups its fields into ``draws``/``pf``/``opf_inputs``; the old flat
+    names still read, and ``dataclasses.replace`` with them still works."""
+    o: ScenarioOutcome = runner(tmp_path, CONTROLLED, config()).run(3)
+    assert o.draws.load_p_w is o.load_p_w
+    assert o.draws.source_v_pu == o.source_v_pu
+    assert o.pf.pf_status == o.pf_status == "converged"
+    assert o.pf.v is o.v
+    assert o.opf_inputs.pv_p_avail_w is o.pv_p_avail_w
+    assert o.opf_inputs.native_p_w is o.native_p_w
+    moved = dataclasses.replace(o, pf_status="error", state_id=None, v=None, message="boom")
+    assert moved.pf_status == "error"
+    assert moved.pf.pf_status == "error"
+    assert moved.state_id is None
+    assert moved.pf.state_id is None
+    assert moved.message == "boom"
+    assert moved.draws.load_p_w is o.load_p_w  # the other groups are carried over
+    assert moved.scenario_id == o.scenario_id
+
+
 # --------------------------------------------------------------------------- Bug 6 regression
 
 
