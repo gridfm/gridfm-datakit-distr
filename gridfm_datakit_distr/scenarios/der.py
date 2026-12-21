@@ -1,7 +1,8 @@
 """PV units, wind units, storage units and dispatchable generators of a variant and their output
 per scenario.
 
-Placement is part of the variant (``variants/perturbation.py``): ``Generator.pv_<load>`` on its
+Placement is part of the variant, recorded in ``model/perturbation.py`` and sampled in
+``variants/perturbation.py``: ``Generator.pv_<load>`` on its
 customer's nodes, ``model=1`` (constant P and Q within the load window).
 
 Output per scenario: ``p_avail = kWp · clear_sky(hour, day, latitude) · cloud_factor(cloudiness) ·
@@ -68,7 +69,6 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -84,6 +84,7 @@ from gridfm_datakit_distr.config.schema import (
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element
 from gridfm_datakit_distr.model.pairs import branch_nominal_v, pair_voltages, unit_branches
+from gridfm_datakit_distr.model.perturbation import Perturbation
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.model.units import (
     BESS_PREFIX,
@@ -92,9 +93,6 @@ from gridfm_datakit_distr.model.units import (
     WIND_PREFIX,
     generator_name,
 )
-
-if TYPE_CHECKING:  # variants.perturbation imports the engine (variants.targets): not at run time
-    from gridfm_datakit_distr.variants.perturbation import Perturbation
 
 DAY_S = 86400
 

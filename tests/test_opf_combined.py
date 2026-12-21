@@ -18,6 +18,7 @@ pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_predictions, make_splits
+from gridfm_datakit_distr.evaluation.factor_graph import evaluate_opf
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.source import SourcePowerAt, source_active_power
@@ -282,7 +283,7 @@ def test_class_c_labels_and_an_unverified_solve_are_told_apart_everywhere(mixed:
         assert g.opf is not None
         assert g.opf.state_id == meta[g.scenario_id]["opf_state_id"]
         assert g.opf.controls_hold is (False if g.scenario_id == mixed.moving else None)
-        assert graphs.evaluate_opf(g, g.opf.p_pu, g.opf.q_pu).feasible
+        assert evaluate_opf(graphs, g, g.opf.p_pu, g.opf.q_pu).feasible
     with pytest.raises(ValueError, match="without a opf label"):
         FactorGraphDataset(mixed.out, task="opf", scenario_ids=[mixed.unverified])
     # specs and the reader

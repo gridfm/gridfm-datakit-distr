@@ -76,7 +76,7 @@ from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
 
 if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels
-    from gridfm_datakit_distr.opf.labels import OPFLabeller, OPFRow
+    from gridfm_datakit_distr.solve.opf_labeller import OPFLabeller, OPFRow
 
 
 class GenerationError(RuntimeError):
@@ -631,7 +631,7 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
         slot.runner = runner
         if config.opf is not None:
-            from gridfm_datakit_distr.opf.labels import OPFLabeller
+            from gridfm_datakit_distr.solve.opf_labeller import OPFLabeller
 
             slot.opf = OPFLabeller(runner, config)
     _SLOT = slot

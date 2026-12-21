@@ -21,6 +21,7 @@ pytest.importorskip("casadi")
 from gridfm_datakit_distr.config.load import validate_config
 from gridfm_datakit_distr.engine.context import DssContext, complex_from_interleaved
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_predictions
+from gridfm_datakit_distr.evaluation.factor_graph import denormalize_opf_dispatch
 from gridfm_datakit_distr.evaluation.opf import evaluate_opf_scenario
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io.manifest import Manifest
@@ -47,7 +48,6 @@ from gridfm_datakit_distr.validate.closed_loop import closed_loop
 from gridfm_datakit_distr.views.factor_graph import (
     DEVICE_KINDS,
     FactorGraphDataset,
-    denormalize_opf_dispatch,
     kcl_residual,
     opf_objective,
     source_power_pu,

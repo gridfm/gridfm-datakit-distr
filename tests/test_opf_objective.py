@@ -19,6 +19,7 @@ pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario
+from gridfm_datakit_distr.evaluation.factor_graph import denormalize_opf_dispatch, evaluate_opf
 from gridfm_datakit_distr.evaluation.opf import control_bound_excess, inverter_excess
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
@@ -50,7 +51,6 @@ from gridfm_datakit_distr.views.factor_graph import (
     DEVICE_KINDS,
     FactorGraph,
     FactorGraphDataset,
-    denormalize_opf_dispatch,
     opf_objective,
     source_power_pu,
 )
@@ -678,7 +678,7 @@ def test_storage_dispatches_reactive_power_at_its_setpoint(storage: Labelled) ->
         d = denormalize_opf_dispatch(g, o.p_pu, o.q_pu)
         np.testing.assert_allclose(d.bess_p_w, spec.label_dispatch.bess_p_w, rtol=1e-15)
         np.testing.assert_allclose(d.bess_q_var, spec.label_dispatch.bess_q_var, rtol=1e-15)
-        assert graphs.evaluate_opf(g, o.p_pu, o.q_pu).feasible
+        assert evaluate_opf(graphs, g, o.p_pu, o.q_pu).feasible
         model = reader.state_model(sc)
         label = spec.label_dispatch
         assert evaluate_opf_scenario(sc, spec, label, model_at_state=model).feasible

@@ -29,6 +29,7 @@ from gridfm_datakit_distr.variants.generate import (
     readback_mismatches,
 )
 from gridfm_datakit_distr.variants.perturbation import (
+    Perturbation,
     VariantSpec,
     check_edits,
     edit_script,
@@ -552,3 +553,46 @@ def test_zip_weights_allclose_tolerance() -> None:
     got_bad = drawn.copy()
     got_bad[2] = 1.0 + 1e-6
     assert not np.allclose(got_bad, drawn, rtol=EDIT_TOL, atol=1e-15)
+
+
+def test_perturbation_json_round_trip() -> None:
+    """The perturbation record is pure data in ``model/perturbation.py``, re-exported by
+    ``variants/perturbation.py``: ``from_json`` inverts ``to_json`` value for value, and the
+    keys ``to_json`` omits (empty mappings, default scalars) take their field defaults."""
+    from gridfm_datakit_distr.model.perturbation import Perturbation as ModelPerturbation
+
+    assert ModelPerturbation is Perturbation
+    p = Perturbation(
+        attempt=2,
+        line_length={"Line.a": 1.5},
+        feeder_length=0.8,
+        neutral_impedance={"Line.a": 2.0},
+        grounding_ohm={"Grid.a": 0.5},
+        earthing_share=0.25,
+        earthing_ohm={"pme_b_1": 1.5},
+        phases={"Load.a": ("b.1", "b.2")},
+        pv_penetration=0.5,
+        pv_kwp={"Load.a": 4.0},
+        pv_power_factor={"Load.a": 0.9},
+        pv_reactive_fraction={"Load.a": 0.4},
+        pv_reactive_threshold={"Load.a": 0.1},
+        wind_penetration=0.3,
+        wind_kw={"Load.b": 10.0},
+        wind_power_factor={"Load.b": 0.95},
+        wind_reactive_fraction={"Load.b": 0.3},
+        wind_reactive_threshold={"Load.b": 0.2},
+        storage_share=0.5,
+        storage_kw={"Load.a": 8.0},
+        storage_reactive_fraction={"Load.a": 0.4},
+        dg_kw={"Load.c": 10.0},
+        dg_reactive_fraction={"Load.c": 0.5},
+        source_impedance=1.2,
+        variant_scale=0.9,
+        pv_latitude=45.0,
+        pv_trip=(1.1, 0.9),
+        topology_closed=("Switch.a",),
+        topology_opened=("Line.b",),
+        load_zip={"Load.a": (0.1, 0.2, 0.7, 0.1, 0.2, 0.7)},
+    )
+    assert Perturbation.from_json(p.to_json()) == p
+    assert Perturbation.from_json("{}") == Perturbation(0)

@@ -22,6 +22,11 @@ import scipy.sparse as sp
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, dispatch_error, make_splits
+from gridfm_datakit_distr.evaluation.factor_graph import (
+    denormalize_opf_dispatch,
+    evaluate_opf,
+    evaluate_pf,
+)
 from gridfm_datakit_distr.evaluation.splits import write_splits
 from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.model.electrical import GROUND, zip_power
@@ -43,7 +48,6 @@ from gridfm_datakit_distr.views.factor_graph import (
     Y_STATE,
     FactorGraph,
     FactorGraphDataset,
-    denormalize_opf_dispatch,
     denormalize_v,
     kcl_residual,
     opf_objective,
@@ -367,11 +371,11 @@ def test_the_voltages_go_back_to_the_label_exactly(
         )
     assert worst <= 1e-15  # measured 2.5e-16
     for g in pf_graphs[::4]:
-        e = pf.evaluate_pf(g, g.v_pf_pu)
+        e = evaluate_pf(pf, g, g.v_pf_pu)
         assert e.all_v_complex.max(initial=0.0) <= 1e-15
         assert e.all_vm.max(initial=0.0) <= 1e-15
         assert e.predicted == e.actual
-        off = pf.evaluate_pf(g, g.v_pf_pu * 1.01)  # a falsifier: 1 % off is seen as such
+        off = evaluate_pf(pf, g, g.v_pf_pu * 1.01)  # a falsifier: 1 % off is seen as such
         assert off.all_vm.max() > 5e-3
     with pytest.raises(ValueError, match="voltages"):
         denormalize_v(pf_graphs[0], pf_graphs[0].v_pf_pu[1:])
@@ -682,7 +686,7 @@ def test_the_opf_labels_go_back_feasible(opf: FactorGraphDataset) -> None:
             for name in (f"{kind}_p_w", f"{kind}_q_var"):
                 label = getattr(spec.label_dispatch, name)
                 assert np.allclose(getattr(d, name), label, rtol=1e-15, atol=0)
-        e = opf.evaluate_opf(g, o.p_pu, o.q_pu)
+        e = evaluate_opf(opf, g, o.p_pu, o.q_pu)
         assert e.feasible, e
         assert abs(e.objective_gap_rel) <= 1e-5  # measured 3e-7
         k = kcl_residual(g, o.v_pu, *g.opf_device_power())
@@ -703,7 +707,7 @@ def test_the_opf_labels_go_back_feasible(opf: FactorGraphDataset) -> None:
     assert set(kinds) == {"pv", "wind", "bess", "dg"}
     g = graphs[0]
     beyond = g.opf.p_avail_pu * 1.5 + 0.5  # type: ignore[union-attr]
-    assert not opf.evaluate_opf(g, beyond, g.opf.q_pu).feasible  # type: ignore[union-attr]
+    assert not evaluate_opf(opf, g, beyond, g.opf.q_pu).feasible  # type: ignore[union-attr]
     with pytest.raises(ValueError, match="controls"):
         denormalize_opf_dispatch(g, beyond[1:], g.opf.q_pu)  # type: ignore[union-attr]
 

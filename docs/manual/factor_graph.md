@@ -185,19 +185,23 @@ its stiff source's float32 voltage sets it). The residual can serve as a physics
 prediction before it is scored.
 
 ```python
+from gridfm_datakit_distr.evaluation.factor_graph import evaluate_opf, evaluate_pf
+
 r = kcl_residual(g, g.v_pf_pu, g.p0_pu, g.q0_pu)
 assert r.backward() < 1e-6
 
-e = train.evaluate_pf(g, v_pred_pu)  # evaluate_pf_scenario at the dataset's limits and state
+e = evaluate_pf(train, g, v_pred_pu)  # evaluate_pf_scenario at the dataset's limits and state
 opf = FactorGraphDataset(root, task="opf", split="test")
 h = opf[0]
-e = opf.evaluate_opf(h, p_pred_pu, q_pred_pu)  # evaluate_opf_scenario of OPFDispatch in SI
+e = evaluate_opf(opf, h, p_pred_pu, q_pred_pu)  # evaluate_opf_scenario of OPFDispatch in SI
 ```
 
 `denormalize_v(g, v_pu)` returns the complex SI voltages that `evaluate_pf_scenario` takes.
 `denormalize_opf_dispatch(g, p_pu, q_pu)` returns the `OPFDispatch` (W, var) that
-`evaluate_opf_scenario` takes. `evaluate_pf` and `evaluate_opf` combine them with the scenario's
-stored data. The labels go back to their stored values to float64 round-off, about 1e-16
+`evaluate_opf_scenario` takes. `evaluate_pf(dataset, g, v_pu)` and
+`evaluate_opf(dataset, g, p_pu, q_pu)` combine them with the scenario's stored data; all three
+live in `gridfm_datakit_distr.evaluation.factor_graph` (the views themselves never import the
+evaluation). The labels go back to their stored values to float64 round-off, about 1e-16
 relative in voltage and in dispatch.
 
 The source voltage is stored in float32, and a stiff source amplifies its rounding.
@@ -254,4 +258,4 @@ read of each table, not one per scenario.
   `source_p_pu`, `source_c1_pu`, `source_c2_pu`, `source_c1_export_pu`, `source_c2_export_pu`.
 
 A prediction per device `(D,)` of one graph, gathered at `g.opf.unit_device`, goes back through
-`denormalize_opf_dispatch`.
+`denormalize_opf_dispatch` (`gridfm_datakit_distr.evaluation.factor_graph`).

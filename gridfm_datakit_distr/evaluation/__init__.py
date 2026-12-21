@@ -4,6 +4,11 @@
 Importing this package imports neither the engine nor CasADi.
 """
 
+from gridfm_datakit_distr.evaluation.factor_graph import (
+    denormalize_opf_dispatch,
+    evaluate_opf,
+    evaluate_pf,
+)
 from gridfm_datakit_distr.evaluation.metrics import (
     ConfusionCounts,
     ErrorSummary,
@@ -57,9 +62,12 @@ __all__ = [
     "ValueSummary",
     "aggregate_opf",
     "aggregate_pf",
+    "denormalize_opf_dispatch",
     "dispatch_error",
+    "evaluate_opf",
     "evaluate_opf_dispatch",
     "evaluate_opf_scenario",
+    "evaluate_pf",
     "evaluate_pf_scenario",
     "evaluate_predictions",
     "make_splits",

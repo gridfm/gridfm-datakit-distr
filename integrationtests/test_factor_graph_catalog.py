@@ -15,6 +15,7 @@ import scipy.sparse as sp
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import OPFScenarioSpec, evaluate_opf_scenario
+from gridfm_datakit_distr.evaluation.factor_graph import evaluate_opf, evaluate_pf
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.views.bus_graph import to_bus_graph
 from gridfm_datakit_distr.views.factor_graph import (
@@ -63,7 +64,7 @@ def test_factor_graphs_of_catalog_networks(
         assert abs(st.y_state_pu - ref).max() <= 1e-14 * abs(ref).max()
         k = kcl_residual(g, g.v_pf_pu, g.p0_pu, g.q0_pu)
         assert k.backward() <= 1e-6, (st.network_id, k.backward())  # measured <= 2.5e-8
-        e = ds.evaluate_pf(g, g.v_pf_pu)
+        e = evaluate_pf(ds, g, g.v_pf_pu)
         assert e.all_v_complex.max() <= 1e-14  # measured 2.5e-16
         assert e.predicted == e.actual
         seen[st.network_id] = {CONDUCTOR_CLASSES[c] for c in st.conductors.conductor}
@@ -101,7 +102,7 @@ def test_opf_labels_of_catalog_networks(
         o, network = g.opf, g.static.network_id
         assert o is not None
         labelled[network] = labelled.get(network, 0) + 1
-        e = ds.evaluate_opf(g, o.p_pu, o.q_pu)
+        e = evaluate_opf(ds, g, o.p_pu, o.q_pu)
         assert e.feasible, (network, e)
         # the label back to rounding (measured <= 1e-12 W), and the evaluator's objective that of
         # the stored label itself: its gap (7e-5 on one ieee123 label, the float32 source voltage

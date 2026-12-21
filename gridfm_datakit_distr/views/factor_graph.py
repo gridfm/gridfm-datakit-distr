@@ -30,9 +30,9 @@ so that ``i = y v`` and ``s_i = v_i conj(i_i)`` hold in per unit as in SI (``Y_s
 and ``Y_s`` alike; a Yprim position on ground takes the base of its terminal's first position on a
 node, so each winding of a transformer keeps its own scale). Costs follow the powers:
 ``c1_pu = c1 S_b``, ``c2_pu = c2 S_b²``, so the objective keeps its value. Every map is a
-scaling by a nonzero factor: :func:`denormalize_v` and :func:`denormalize_opf_dispatch` invert
-them to float64 round-off, into the inputs of
-:func:`~gridfm_datakit_distr.evaluation.evaluate_pf_scenario` and
+scaling by a nonzero factor: :func:`denormalize_v` inverts it to float64 round-off, and the
+evaluation bridges (:mod:`gridfm_datakit_distr.evaluation.factor_graph`) denormalize the per-unit
+arrays into the inputs of :func:`~gridfm_datakit_distr.evaluation.evaluate_pf_scenario` and
 :func:`~gridfm_datakit_distr.evaluation.evaluate_opf_scenario`.
 
 **Kirchhoff.** :func:`kcl_residual` evaluates the network's current balance on the per-unit graph
@@ -40,8 +40,8 @@ alone, ``(Y_state + Y_s) v - Y_s e_s + Σ_branches i_drawn(v) = 0`` at every nod
 included, ZIP loads at their voltages: the stored labels satisfy it to the precision of the stored
 setpoints.
 
-:class:`FactorGraphDataset` reads the scenarios of a split (:func:`~gridfm_datakit_distr.
-evaluation.make_splits`) in batches, one read of each table's parts per batch, and keeps the arrays
+:class:`FactorGraphDataset` reads the scenarios of a split (:func:`~gridfm_datakit_distr.io.splits.
+make_splits`) in batches, one read of each table's parts per batch, and keeps the arrays
 of each ``(variant_id, state_id)``, which the scenarios sharing it share.
 """
 
@@ -61,15 +61,8 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
-from gridfm_datakit_distr.evaluation.metrics import PFScenarioEvaluation, evaluate_pf_scenario
-from gridfm_datakit_distr.evaluation.opf import (
-    OPFDispatch,
-    OPFScenarioEvaluation,
-    OPFScenarioSpec,
-    evaluate_opf_scenario,
-)
-from gridfm_datakit_distr.evaluation.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
 from gridfm_datakit_distr.io.model_parquet import NODES
+from gridfm_datakit_distr.io.opf_status import is_opf_label, opf_label_mask
 from gridfm_datakit_distr.io.reader import (
     NODE_COLUMNS,
     VARIANTS,
@@ -80,6 +73,7 @@ from gridfm_datakit_distr.io.reader import (
     rows_by_key,
     voltage_block,
 )
+from gridfm_datakit_distr.io.splits import PF_LABEL_STATUS, SPLITS, select_scenarios
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ids import split_variant_id
@@ -96,10 +90,7 @@ from gridfm_datakit_distr.opf.support import (
     ObjectiveSettings,
     ZIPObjective,
     ideal_grounds,
-    is_opf_label,
-    opf_label_mask,
     source_cost,
-    thermal_mode_of,
     tiebreak,
     vpn_bounds,
 )
@@ -421,32 +412,6 @@ def denormalize_v(graph: FactorGraph, v_pu: FloatArray) -> ComplexArray:
     if v.size != graph.static.n_nodes:
         raise ValueError(f"{v.size} voltages for {graph.static.n_nodes} nodes")
     return np.asarray(v * graph.static.base_v, dtype=np.complex128)
-
-
-def denormalize_opf_dispatch(graph: FactorGraph, p_pu: FloatArray, q_pu: FloatArray) -> OPFDispatch:
-    """The :class:`~gridfm_datakit_distr.evaluation.OPFDispatch` (W, var) of a per-unit dispatch
-    of the OPF's controls (:attr:`OPFTargets.unit_device` order): the ``predicted`` of
-    :func:`~gridfm_datakit_distr.evaluation.evaluate_opf_scenario` against
-    ``OPFScenarioSpec.from_dataset``."""
-    if graph.opf is None:
-        raise ValueError(f"scenario {graph.scenario_id} has no OPF targets (task 'pf')")
-    p, q = np.asarray(p_pu, dtype=np.float64), np.asarray(q_pu, dtype=np.float64)
-    n = graph.opf.unit_device.size
-    if p.shape != (n,) or q.shape != (n,):
-        raise ValueError(f"expected {n} controls, got shapes {p.shape}, {q.shape}")
-    s_base = graph.static.s_base_va
-    kind = graph.static.devices.kind[graph.opf.unit_device]
-    of = {k: kind == DEVICE_KINDS.index(k) for k in OPF_KINDS}
-    return OPFDispatch(
-        pv_p_w=p[of["pv"]] * s_base,
-        pv_q_var=q[of["pv"]] * s_base,
-        dg_p_w=p[of["dg"]] * s_base,
-        dg_q_var=q[of["dg"]] * s_base,
-        wind_p_w=p[of["wind"]] * s_base,
-        wind_q_var=q[of["wind"]] * s_base,
-        bess_p_w=p[of["bess"]] * s_base,
-        bess_q_var=q[of["bess"]] * s_base,
-    )
 
 
 def source_power_pu(graph: FactorGraph, v_pu: FloatArray, at: SourcePowerAt | None = None) -> float:
@@ -907,17 +872,17 @@ class _Rows:
 class FactorGraphDataset:
     """The scenarios of a dataset as :class:`FactorGraph`, those with a label of ``task``
     (``pf``: a converged power flow; ``opf``: a verified OPF label,
-    :func:`~gridfm_datakit_distr.opf.support.is_opf_label`, with the PF label too where there is
+    :func:`~gridfm_datakit_distr.io.opf_status.is_opf_label`, with the PF label too where there is
     one: a class-C scenario has none, :attr:`FactorGraph.v_pf_pu` None, and its graph is at the
     state of its OPF, :attr:`OPFTargets.state_id`).
 
     Selection: ``scenario_ids`` (``ValueError`` with ``split`` or ``splits``); else the rows of
-    ``splits`` (a :data:`~gridfm_datakit_distr.evaluation.splits.SPLIT_SCHEMA` table or the path of
-    one, :func:`~gridfm_datakit_distr.evaluation.write_splits`), those of ``split`` if given; else,
+    ``splits`` (a :data:`~gridfm_datakit_distr.io.splits.SPLIT_SCHEMA` table or the path of
+    one, :func:`~gridfm_datakit_distr.io.splits.write_splits`), those of ``split`` if given; else,
     with ``split`` alone, that split of ``make_splits(root, task=task)`` (``in_distribution``);
     else every labelled scenario. ``ValueError`` if a selected scenario has no label of ``task``,
     or ``splits`` has a row that names no scenario of the dataset or a scenario in two splits
-    (:func:`~gridfm_datakit_distr.evaluation.splits.select_scenarios`). With
+    (:func:`~gridfm_datakit_distr.io.splits.select_scenarios`). With
     ``require_controls_hold`` (``opf`` only), the selected scenarios whose
     ``opf_meta.controls_hold`` is False are left out: those without controls (None) and those
     whose controls hold stay. Scenarios are held in ``scenario_id`` order, which groups them by
@@ -1264,37 +1229,13 @@ class FactorGraphDataset:
             state_id=st.state_id,
         )
 
-    # --------------------------------------------------------------- evaluation
+    # ------------------------------------------------------------ scenario data
 
     def scenario(self, graph: FactorGraph) -> ScenarioData:
         """The reader's :class:`~gridfm_datakit_distr.io.reader.ScenarioData` of ``graph``, at
         the network state of its OPF with task ``opf``."""
         opf_state = self.task == "opf"
         return next(iter(self.reader.scenarios([graph.scenario_id], opf_state=opf_state)))
-
-    def evaluate_pf(self, graph: FactorGraph, v_pu: FloatArray) -> PFScenarioEvaluation:
-        """:func:`~gridfm_datakit_distr.evaluation.evaluate_pf_scenario` of predicted per-unit
-        voltages ``(N, 2)``, at the dataset's voltage limits and transformer thermal mode and the
-        scenario's network state."""
-        sc = next(iter(self.reader.scenarios([graph.scenario_id])))
-        v = denormalize_v(graph, v_pu)
-        model = self.reader.state_model(sc)
-        mode = thermal_mode_of(self.reader.manifest.config)
-        return evaluate_pf_scenario(sc, v, self.vmin_pu, self.vmax_pu, model_at_state=model,
-                                    trafo_thermal_mode=mode)  # fmt: skip
-
-    def evaluate_opf(
-        self, graph: FactorGraph, p_pu: FloatArray, q_pu: FloatArray
-    ) -> OPFScenarioEvaluation:
-        """:func:`~gridfm_datakit_distr.evaluation.evaluate_opf_scenario` of a predicted per-unit
-        dispatch (:attr:`OPFTargets.unit_device` order) against the scenario's
-        ``OPFScenarioSpec.from_dataset``."""
-        sid = graph.scenario_id
-        spec = OPFScenarioSpec.from_dataset(self.reader, [sid])[sid]
-        sc = self.scenario(graph)
-        predicted = denormalize_opf_dispatch(graph, p_pu, q_pu)
-        model = self.reader.state_model(sc)
-        return evaluate_opf_scenario(sc, spec, predicted, model_at_state=model)
 
 
 def _devices_of(dev: Devices, element_idx: NDArray[np.generic], sid: int) -> IntArray:

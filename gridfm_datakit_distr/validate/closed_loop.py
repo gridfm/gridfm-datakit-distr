@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import scipy.sparse as sp
@@ -31,6 +29,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig, UniformReactive
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, read_table
 from gridfm_datakit_distr.model.electrical import GROUND, zip_power
 from gridfm_datakit_distr.model.ids import network_key, split_scenario_id
+from gridfm_datakit_distr.model.perturbation import Perturbation
 from gridfm_datakit_distr.model.seeds import scenario_rng
 from gridfm_datakit_distr.scenarios.der import (
     DroopLoop,
@@ -39,9 +38,6 @@ from gridfm_datakit_distr.scenarios.der import (
     PVOutputs,
     pv_units,
 )
-
-if TYPE_CHECKING:
-    from gridfm_datakit_distr.variants.perturbation import Perturbation
 
 TOL_PU = 1e-13
 """Fixed point: stop when no node moves more than this (pu) in one iteration..."""
@@ -196,10 +192,8 @@ def stored_pv(reader: DatasetReader, sc: ScenarioData) -> StoredPV:
     path, wanted = reader.root / "variants" / "variants", sc.variant.variant_id
     columns = ["network_id", "perturbation"]
     (row,) = read_table(path, [("variant_id", "==", wanted)], columns).to_pylist()
-    drawn = json.loads(row["perturbation"])
-    # the perturbation's PV fields, all pv_units reads (variants.perturbation imports the engine)
-    keys = ("pv_kwp", "pv_power_factor", "pv_reactive_fraction", "pv_reactive_threshold")
-    placed = cast("Perturbation", SimpleNamespace(**{k: drawn.get(k, {}) for k in keys}))
+    # the variant's stored perturbation, read back through the engine-free model/perturbation.py
+    placed = Perturbation.from_json(row["perturbation"])
     outputs = PVOutputs(pv_units(placed, spec), spec)
     if not outputs.units:
         raise ValueError(f"scenario {sc.scenario_id} has no PV unit")

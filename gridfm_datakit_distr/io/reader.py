@@ -38,6 +38,7 @@ from gridfm_datakit_distr.io.model_parquet import (
     source_from_row,
     with_state_yprims,
 )
+from gridfm_datakit_distr.io.opf_status import is_opf_label
 from gridfm_datakit_distr.io.writer import part_key, read_states
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.classes import UNIT_CLASSES
@@ -53,7 +54,6 @@ from gridfm_datakit_distr.model.units import (
     WIND_PREFIX,
     generator_name,
 )
-from gridfm_datakit_distr.opf.support import is_opf_label
 
 VARIANTS = "variants/variants"
 VARIANT_TABLES = (VARIANTS, NODES, ELEMENTS, TERMINALS, YPRIM)
@@ -149,7 +149,7 @@ class ScenarioData:
 class OPFData:
     """A scenario's OPF label: its ``opf/opf_meta`` row (these columns), the dispatch of its
     controllable DER units (``opf/opf_der``) and its node voltages (``opf/opf_node_results``).
-    Without a label (:func:`~gridfm_datakit_distr.opf.support.is_opf_label`: ``opf_status``
+    Without a label (:func:`~gridfm_datakit_distr.io.opf_status.is_opf_label`: ``opf_status``
     ``Solve_Succeeded`` or ``fixed_feasible`` and ``verified``) the ``der_`` arrays are empty and
     :attr:`v` is None, also on a dataset of an earlier version that stored an unverified
     dispatch."""
@@ -689,7 +689,7 @@ class DatasetReader:
         ``opf/opf_node_results``: exactly one row per node of each scenario's variant
         (:func:`voltage_block`), ``ValueError`` naming the table and the scenario otherwise.
         ``ids`` already hold a verified OPF label
-        (:func:`~gridfm_datakit_distr.opf.support.is_opf_label`), so no ``opf/opf_meta`` row is
+        (:func:`~gridfm_datakit_distr.io.opf_status.is_opf_label`), so no ``opf/opf_meta`` row is
         read here. ``variants`` (scenario_id -> its ``variant_id`` in
         ``scenarios/scenario_meta``), when given, is checked against the variant's own part
         (:meth:`_n_nodes`); a scenario absent from it is validated against its part alone."""

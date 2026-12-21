@@ -24,7 +24,7 @@ and ``torch_geometric.loader.DataLoader`` take it); its ``__getitems__`` reads a
 scenarios at once.
 
 Back to the evaluation: a prediction per device ``(D,)`` of one graph, gathered at
-``FactorGraph.opf.unit_device``, goes to :func:`~gridfm_datakit_distr.views.factor_graph.
+``FactorGraph.opf.unit_device``, goes to :func:`~gridfm_datakit_distr.evaluation.factor_graph.
 denormalize_opf_dispatch`; voltages ``(N, 2)`` to :func:`~gridfm_datakit_distr.views.
 factor_graph.denormalize_v`.
 """

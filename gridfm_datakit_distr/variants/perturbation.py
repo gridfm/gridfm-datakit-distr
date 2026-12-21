@@ -44,12 +44,16 @@ Dispatchable generators are not drawn: one at every :data:`DG_EVERY`-th customer
 (:func:`dg_sites`), at the network's capacity (``variants/dg.py``), the same in every variant.
 
 :func:`check_edits` compares the line Yprims of the realised variant with the perturbation.
+
+The :class:`Perturbation` record itself is pure data and lives in
+:mod:`gridfm_datakit_distr.model.perturbation` (no engine, no internal imports), re-exported
+here for backward compatibility; this module adds the sampling that draws it and the OpenDSS
+edit script that realises it.
 """
 
 from __future__ import annotations
 
 import bisect
-import json
 import math
 from dataclasses import dataclass, field
 
@@ -66,6 +70,7 @@ from gridfm_datakit_distr.config.schema import (
 )
 from gridfm_datakit_distr.config.value_spec import Fixed, ValueSpec
 from gridfm_datakit_distr.model.electrical import ComplexMatrix, ElectricalModel
+from gridfm_datakit_distr.model.perturbation import Perturbation as Perturbation
 from gridfm_datakit_distr.model.seeds import variant_rng, variant_sub_rngs
 from gridfm_datakit_distr.model.topology import SwitchingGraph
 from gridfm_datakit_distr.model.units import (
@@ -85,133 +90,6 @@ DG_EVERY = 4
 _PV_KWP_BOUNDS = (4.0, 10.0, 150.0)
 _STORAGE_KW = (4.0, 8.0, 25.0, 100.0)
 """SMART-DS customer batteries: the rating (kW) in each band of PV kWp between the bounds."""
-
-
-@dataclass(frozen=True, slots=True)
-class Perturbation:
-    """The sampled parameters of one attempt at a variant."""
-
-    attempt: int
-    line_length: dict[str, float] = field(default_factory=dict)
-    """Line -> length factor (times :attr:`feeder_length`)."""
-    feeder_length: float = 1.0
-    """Factor on every line's length (1: not drawn)."""
-    neutral_impedance: dict[str, float] = field(default_factory=dict)
-    """Line -> neutral impedance factor."""
-    grounding_ohm: dict[str, float] = field(default_factory=dict)
-    """Grounding point -> resistance (ohm)."""
-    earthing_share: float = 0.0
-    """Drawn share of the neutral nodes with an added electrode."""
-    earthing_ohm: dict[str, float] = field(default_factory=dict)
-    """Added electrode (``Reactor.pme_<bus>_<node>``) -> resistance (ohm)."""
-    phases: dict[str, tuple[str, str]] = field(default_factory=dict)
-    """Load -> (old bus1, new bus1)."""
-    pv_penetration: float = 0.0
-    """Drawn share of customers with PV (the realised share is ``len(pv_kwp) / customers``)."""
-    pv_kwp: dict[str, float] = field(default_factory=dict)
-    """Customer load -> peak power of its PV unit (kW)."""
-    pv_power_factor: dict[str, float] = field(default_factory=dict)
-    """Customer load -> power factor of its inverter, when drawn (a fixed spec is not stored per
-    unit)."""
-    pv_reactive_fraction: dict[str, float] = field(default_factory=dict)
-    """Customer load -> largest |q| of its inverter in the OPF (fraction of the rating), when
-    drawn (a fixed spec is not stored per unit)."""
-    pv_reactive_threshold: dict[str, float] = field(default_factory=dict)
-    """Customer load -> available power (fraction of the rating) below which its inverter gives
-    no reactive power in the OPF, when drawn."""
-    wind_penetration: float = 0.0
-    """Drawn share of customers with a wind unit (the realised share is ``len(wind_kw) /
-    customers``)."""
-    wind_kw: dict[str, float] = field(default_factory=dict)
-    """Customer load -> rated power of its wind unit (kW)."""
-    wind_power_factor: dict[str, float] = field(default_factory=dict)
-    """Customer load -> power factor of its wind unit's inverter, when drawn."""
-    wind_reactive_fraction: dict[str, float] = field(default_factory=dict)
-    """Customer load -> reactive limit of its wind unit (fraction of the rating), when drawn."""
-    wind_reactive_threshold: dict[str, float] = field(default_factory=dict)
-    """Customer load -> available power (fraction of the rating) below which its wind unit gives
-    no reactive power, when drawn."""
-    storage_share: float = 0.0
-    """Drawn share of the PV customers with a storage unit."""
-    storage_kw: dict[str, float] = field(default_factory=dict)
-    """Customer load -> power rating of its storage unit (kW)."""
-    storage_reactive_fraction: dict[str, float] = field(default_factory=dict)
-    """Customer load -> reactive limit of its storage unit in the OPF (fraction of the inverter
-    rating), when drawn."""
-    dg_kw: dict[str, float] = field(default_factory=dict)
-    """Customer load -> capacity ``P^max`` of its dispatchable generator (kW), not drawn: the
-    network's."""
-    dg_reactive_fraction: dict[str, float] = field(default_factory=dict)
-    """Customer load -> reactive limit of its dispatchable generator in the OPF (fraction of its
-    rating), when drawn."""
-    source_impedance: float = 1.0
-    """Factor on the source's impedance (1: not drawn)."""
-    variant_scale: float = 1.0
-    """Load level ``L``: factor on every nominal load of the variant (1: not drawn)."""
-    pv_latitude: float | None = None
-    """Latitude of the variant's PV units (degrees north); None: no ``pv`` config."""
-    pv_trip: tuple[float, float] | None = None
-    """Over- and under-voltage trip thresholds of the variant's PV units (pu of nominal);
-    None: no trip."""
-    topology_closed: tuple[str, ...] = ()
-    """Open switches the topology edits close, in name order."""
-    topology_opened: tuple[str, ...] = ()
-    """Closed lines and switches the topology edits open, in name order."""
-    load_zip: dict[str, tuple[float, float, float, float, float, float]] = field(
-        default_factory=dict
-    )
-    """Customer load -> its ZIP weights ``(z_p, i_p, p_p, z_q, i_q, p_q)``; empty: constant
-    power."""
-
-    def to_json(self) -> str:
-        """The ``perturbation`` column of ``variants.parquet``: the drawn quantities only."""
-        data: dict[str, object] = {"attempt": self.attempt}
-        for key, values in (
-            ("line_length_scale", self.line_length),
-            ("neutral_impedance_scale", self.neutral_impedance),
-            ("grounding_resistance_ohm", self.grounding_ohm),
-            ("neutral_earthing_ohm", self.earthing_ohm),
-            ("phase_reallocation", {k: list(v) for k, v in self.phases.items()}),
-            ("pv_kwp", self.pv_kwp),
-            ("pv_power_factor", self.pv_power_factor),
-            ("pv_reactive_fraction", self.pv_reactive_fraction),
-            ("pv_reactive_threshold", self.pv_reactive_threshold),
-            ("wind_kw", self.wind_kw),
-            ("wind_power_factor", self.wind_power_factor),
-            ("wind_reactive_fraction", self.wind_reactive_fraction),
-            ("wind_reactive_threshold", self.wind_reactive_threshold),
-            ("storage_kw", self.storage_kw),
-            ("storage_reactive_fraction", self.storage_reactive_fraction),
-            ("dg_kw", self.dg_kw),
-            ("dg_reactive_fraction", self.dg_reactive_fraction),
-            ("load_zip", {k: list(v) for k, v in self.load_zip.items()}),
-        ):
-            if values:
-                data[key] = values
-        if self.pv_penetration:
-            data["pv_penetration"] = self.pv_penetration
-        if self.wind_penetration:
-            data["wind_penetration"] = self.wind_penetration
-        if self.storage_share:
-            data["storage_share"] = self.storage_share
-        if self.earthing_share:
-            data["neutral_earthing_share"] = self.earthing_share
-        if self.feeder_length != 1.0:
-            data["feeder_length_scale"] = self.feeder_length
-        if self.source_impedance != 1.0:
-            data["source_impedance_scale"] = self.source_impedance
-        if self.variant_scale != 1.0:
-            data["variant_scale"] = self.variant_scale
-        if self.pv_latitude is not None:
-            data["pv_latitude_deg"] = self.pv_latitude
-        if self.pv_trip is not None:
-            data["pv_trip"] = {"ov_pu": self.pv_trip[0], "uv_pu": self.pv_trip[1]}
-        if self.topology_closed or self.topology_opened:
-            data["topology"] = {
-                "closed": list(self.topology_closed),
-                "opened": list(self.topology_opened),
-            }
-        return json.dumps(data, sort_keys=True)
 
 
 @dataclass(frozen=True, slots=True)

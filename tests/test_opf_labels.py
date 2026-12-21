@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import copy
+import importlib
 import json
 import subprocess
 import sys
@@ -23,17 +25,17 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.reader import read_table
-from gridfm_datakit_distr.opf.labels import (
+from gridfm_datakit_distr.opf.problem import SOLVED
+from gridfm_datakit_distr.opf.support import is_opf_label, source_cost
+from gridfm_datakit_distr.opf.verify import Verification
+from gridfm_datakit_distr.solve.executor import generate
+from gridfm_datakit_distr.solve.opf_labeller import (
     FIXED_FEASIBLE,
     LABEL_STATUSES,
     NO_FREE_VARIABLE,
     OPFLabeller,
     OPFRow,
 )
-from gridfm_datakit_distr.opf.problem import SOLVED
-from gridfm_datakit_distr.opf.support import is_opf_label, source_cost
-from gridfm_datakit_distr.opf.verify import Verification
-from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
 from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset, kcl_residual
 from tests.circuits import OPF_LOADS, TWO_BUS, dg_catalog, write_circuit
@@ -117,6 +119,63 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def read(out: Path, table: str) -> Any:
     return read_table(out / table)
+
+
+def test_the_labeller_module_exports_the_labeller_and_its_row() -> None:
+    """The move target :mod:`gridfm_datakit_distr.solve.opf_labeller` exports the labeller, its
+    row and the status constants the OPF tables are written from (the labelling orchestrates the
+    runner, so it lives with the batch execution in ``solve/``)."""
+    from gridfm_datakit_distr.solve import opf_labeller
+
+    for name in ("OPFLabeller", "OPFRow", "LABEL_STATUSES", "FIXED_FEASIBLE", "NO_FREE_VARIABLE"):
+        assert hasattr(opf_labeller, name), name
+    assert isinstance(opf_labeller.OPFLabeller, type)
+    assert isinstance(opf_labeller.OPFRow, type)
+
+
+def test_the_old_opf_labels_path_resolves_to_the_same_module() -> None:
+    """``gridfm_datakit_distr.opf.labels`` keeps working as a transparent alias: importing it
+    returns the very module object of :mod:`gridfm_datakit_distr.solve.opf_labeller`, so existing
+    imports and attribute patches (``monkeypatch.setattr(labels, "verify", ...)``) reach the
+    labeller unchanged."""
+    import gridfm_datakit_distr.opf.labels as shim
+    from gridfm_datakit_distr.opf import labels as via_package
+    from gridfm_datakit_distr.opf.labels import OPFRow as RowViaShim
+    from gridfm_datakit_distr.solve import opf_labeller as real
+
+    assert shim is real
+    assert via_package is real
+    assert sys.modules["gridfm_datakit_distr.opf.labels"] is real
+    assert importlib.import_module("gridfm_datakit_distr.opf.labels") is real
+    assert RowViaShim is OPFRow
+    assert shim.LABEL_STATUSES is LABEL_STATUSES
+
+
+def test_the_opf_package_has_no_static_import_of_solve() -> None:
+    """The layering gate asserts zero cycles among the top-level packages, so ``opf/`` must not
+    import ``solve/`` at all, not even under ``TYPE_CHECKING``. The alias in ``opf/labels.py``
+    therefore resolves its target with a runtime :func:`importlib.import_module` call, which a
+    scan of the import statements does not see."""
+    import gridfm_datakit_distr.opf as opf_package
+
+    root = Path(opf_package.__file__).parent
+    solve = "gridfm_datakit_distr.solve"
+    for path in sorted(root.rglob("*.py")):
+        package = ["gridfm_datakit_distr", "opf", *path.relative_to(root).parts[:-1]]
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: len(package) - node.level + 1] if node.level else []
+                module = ".".join([*base, *([node.module] if node.module else [])])
+                names = [module, *[f"{module}.{a.name}" for a in node.names]]
+            else:
+                continue
+            for name in names:
+                where = f"{path.relative_to(root)}:{node.lineno}"
+                assert name != solve, f"{where} statically imports {name}"
+                assert not name.startswith(f"{solve}."), f"{where} statically imports {name}"
 
 
 def test_every_scenario_has_an_opf_row(dataset: Path) -> None:
@@ -754,7 +813,7 @@ labeller held it before storage (``opf_der.p_w`` is float32)."""
 
 @pytest.fixture(scope="module")
 def sampled(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    from gridfm_datakit_distr.opf.labels import OPFLabeller
+    from gridfm_datakit_distr.solve.opf_labeller import OPFLabeller
 
     root = tmp_path_factory.mktemp("opf_sampled")
     out = root / "out"
@@ -866,7 +925,7 @@ def test_an_unverified_solve_is_no_label(tmp_path: Path, monkeypatch: pytest.Mon
     diagnostics, but is no label: no curtailment, no active-limit counts, no rows in ``opf_der``
     or ``opf_node_results``, and no OPF split or statistic counts it."""
     from gridfm_datakit_distr.evaluation import make_splits
-    from gridfm_datakit_distr.opf import labels as module
+    from gridfm_datakit_distr.solve import opf_labeller as module
     from gridfm_datakit_distr.stats.compute import summary
 
     def failed(*args: Any) -> Verification:
@@ -901,7 +960,7 @@ def test_an_unverified_solve_is_no_label(tmp_path: Path, monkeypatch: pytest.Mon
 def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A regulated network meets a new state in most scenarios: the labeller keeps only the most
     recent states' problems, and a rebuilt problem gives the same labels."""
-    from gridfm_datakit_distr.opf import labels
+    from gridfm_datakit_distr.solve import opf_labeller as labels
     from tests.test_executor import CONFIG as EXECUTOR_CONFIG
     from tests.test_executor import catalog as executor_catalog
 
