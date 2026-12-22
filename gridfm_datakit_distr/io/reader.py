@@ -27,6 +27,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.layout import PartLayout
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.model_parquet import (
     ELEMENTS,
@@ -598,6 +599,8 @@ class DatasetReader:
         check_publication(manifest, root)
         self.meta = read_table(root / "scenarios" / "scenario_meta", columns=list(META_COLUMNS))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
+        self.layout = PartLayout.of(manifest.config)
+        """Which chunk part holds a scenario (per trajectory in a QSTS dataset)."""
         self._variants: BoundedCache[str, VariantData] = BoundedCache(MAX_CACHED_VARIANTS)
         self._ybus: BoundedCache[tuple[str, str], sp.csr_matrix] = BoundedCache(MAX_CACHED_STATES)
         self._tables: BoundedCache[str, VariantTables] = BoundedCache(MAX_CACHED_VARIANTS)
@@ -752,14 +755,14 @@ class DatasetReader:
 
     def rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
-        them (``part_key`` of each id's network, variant and chunk). A nullable column of this
-        schema that a dataset of an earlier one lacks is read as nulls. For a table of
-        :data:`UNIT_TABLES`, ``ValueError`` unless each scenario of ``ids`` whose draws were
-        made has exactly the rows of its variant's units (:func:`check_unit_rows`)."""
+        them (``part_key`` of each id's network, variant and chunk, :class:`PartLayout`). A
+        nullable column of this schema that a dataset of an earlier one lacks is read as nulls.
+        For a table of :data:`UNIT_TABLES`, ``ValueError`` unless each scenario of ``ids`` whose
+        draws were made has exactly the rows of its variant's units (:func:`check_unit_rows`)."""
         by_key: dict[str, list[int]] = {}
         for sid in ids:
             i, k, s = split_scenario_id(int(sid))
-            by_key.setdefault(part_key(i, k, s // self.chunk_size), []).append(int(sid))
+            by_key.setdefault(part_key(i, k, self.layout.chunk(s)), []).append(int(sid))
         pieces = []
         full = schema.SCENARIO_TABLES[table]
         wanted = columns if columns is not None else full.names
