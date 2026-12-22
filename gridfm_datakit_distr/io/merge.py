@@ -11,6 +11,10 @@ bits of ``scenario_id`` rewritten; ``chunk_size`` is the inputs' (equal), so eve
 scenarios. ``residual_rel`` stays as generated: its sample is drawn from the scenario id at
 generation, so a fresh run of the merged config can sample other scenarios.
 
+QSTS datasets are cut per trajectory (:class:`~gridfm_datakit_distr.io.layout.PartLayout`) and
+copy their ``trajectories/paths`` parts (keyed by network and variant id, no ``scenario_id``);
+they may differ only by whole paths appended at the end (:mod:`.merge_paths`).
+
 Nothing here imports the engine (a test checks it).
 """
 
@@ -35,7 +39,9 @@ import pyarrow.parquet as pq
 from gridfm_datakit_distr.config.schema import DATASET_NAME
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
+from gridfm_datakit_distr.io.layout import PartLayout
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, config_hash
+from gridfm_datakit_distr.io.merge_paths import check_paths, same_paths
 from gridfm_datakit_distr.io.model_parquet import ELEMENTS, YPRIM_STATE
 from gridfm_datakit_distr.io.reader import (
     OPF_TABLES,
@@ -54,15 +60,21 @@ MERGEABLE = (
     ("networks", "custom"),
     ("variants", "n_variants"),
     ("scenarios", "n_scenarios_per_variant"),
+    ("scenarios", "trajectories", "start_indices"),
     ("settings", "data_dir"),
     ("settings", "num_processes"),
     ("settings", "overwrite"),
 )
-"""The config keys in which the inputs may differ; every other one must be equal."""
+"""The config keys in which the inputs may differ; every other one must be equal. QSTS inputs may
+differ in their trajectories only by whole paths appended at the end (:mod:`.merge_paths`)."""
 VARIANT_KEYS = ["seed", "perturbation", "perturbation_script_sha1"]
 """The columns of ``variants/variants`` that the copies of a variant must agree on."""
-COPIED = [*(t for t in schema.TABLES if t != "catalog/networks"), *schema.SCENARIO_TABLES]
-"""The tables copied per variant: variant, state and scenario level."""
+COPIED = [
+    *(t for t in schema.TABLES if t != "catalog/networks"),
+    *schema.SCENARIO_TABLES,
+    *schema.TRAJECTORY_TABLES,
+]
+"""The tables copied per variant: variant, state, scenario and (QSTS) trajectory level."""
 _MISSING = object()
 
 
@@ -113,6 +125,10 @@ def merge(inputs: Sequence[Path], out: Path, *, overwrite: bool = False) -> Mani
     config["networks"]["custom"] = _custom(roots, manifests)
     config["variants"]["n_variants"] = n_variants
     config["scenarios"]["n_scenarios_per_variant"] = n_scenarios
+    if "trajectories" in config["scenarios"]:  # QSTS: the longest list, the others its prefixes
+        starts = max((m.config["scenarios"]["trajectories"]["start_indices"] for m in manifests),
+                     key=len)  # fmt: skip
+        config["scenarios"]["trajectories"]["start_indices"] = list(starts)
     config["settings"]["data_dir"] = str(out.parent)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -123,8 +139,7 @@ def merge(inputs: Sequence[Path], out: Path, *, overwrite: bool = False) -> Mani
         for (network_id, k), j in sorted(source.items()):
             i_src, i = _idx(manifests[j], network_id), index[network_id]
             _copy_variant(roots[j], tmp, i_src, i, k)
-            size = int(config["settings"]["chunk_size"])
-            for c in range(-(-n_scenarios // size)):  # the source holds all n_scenarios
+            for c in range(PartLayout.of(config).n_chunks):  # the source holds all n_scenarios
                 moved = replace(manifests[j].units[part_key(i_src, k, c)], network_idx=i)
                 units[moved.key] = moved
         writer = DatasetWriter(tmp)
@@ -269,8 +284,8 @@ def _check_data(root: Path, manifest: Manifest) -> None:
 def _part_keys(manifest: Manifest) -> dict[str, list[str]]:
     """The part key of each variant of the dataset and those of its chunks: the units of
     ``solve.executor.plan_units``."""
-    n_variants, n_scenarios = _counts(manifest)
-    chunks = range(-(-n_scenarios // int(manifest.config["settings"]["chunk_size"])))
+    n_variants, _ = _counts(manifest)
+    chunks = range(PartLayout.of(manifest.config).n_chunks)
     return {
         part_key(int(n["network_idx"]), k): [part_key(int(n["network_idx"]), k, c) for c in chunks]
         for n in manifest.networks
@@ -305,6 +320,12 @@ def _check_parts(root: Path, manifest: Manifest) -> None:
         for t in schema.SCENARIO_TABLES
         if t not in OPF_TABLES or manifest.config.get("opf") is not None
     }
+    first_chunks = PartLayout.of(manifest.config).path_chunks()  # one paths row per trajectory
+    if first_chunks:
+        expected |= {
+            t: [f"{key}-{c:05d}" for key in parts for c in first_chunks]
+            for t in schema.TRAJECTORY_TABLES
+        }
     held = {table: {p.name for p in (root / table).glob("part-*.parquet")} for table in expected}
     missing = [
         f"{table}/{name}"
@@ -407,7 +428,9 @@ def _zero_states(
 
 def _check_compatible(roots: Sequence[Path], manifests: Sequence[Manifest]) -> None:
     """``ValueError`` unless every input has the first's schema, OPF labels or none, versions
-    and config but for :data:`MERGEABLE`."""
+    and config but for :data:`MERGEABLE`, QSTS trajectories but for paths appended
+    (:func:`~gridfm_datakit_distr.io.merge_paths.check_paths`)."""
+    check_paths(roots, manifests)
     first, ref = roots[0], manifests[0]
     fixed = _fixed(ref.config)
     for root, m in zip(roots[1:], manifests[1:], strict=True):
@@ -466,6 +489,13 @@ def _sources(roots: Sequence[Path], manifests: Sequence[Manifest]) -> dict[tuple
                     raise ValueError(
                         f"{network_id}/v{k:04d}: a network state differs between {roots[s]} and "
                         f"{roots[j]} (states/states taps or capacitor_states)"
+                    )
+                ours_key = part_key(_idx(m, network_id), k)
+                theirs_key = part_key(_idx(manifests[s], network_id), k)
+                if not same_paths(roots[j], ours_key, roots[s], theirs_key):
+                    raise ValueError(
+                        f"{network_id}/v{k:04d}: a trajectory differs between {roots[s]} and "
+                        f"{roots[j]} (trajectories/paths: inputs, assignments or outcome)"
                     )
     return source
 
