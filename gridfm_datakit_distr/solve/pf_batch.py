@@ -41,6 +41,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.config.schema import (
     AsIsControls,
     GenerationConfig,
+    SnapshotScenarios,
     StaticSettleControls,
 )
 from gridfm_datakit_distr.engine.context import DssContext, SolveStatus, engine_indices
@@ -545,7 +546,13 @@ class VariantRunner:
         taken over with its context; None compiles it again."""
         if variant.perturbation is None:
             raise ValueError(f"{variant.variant_id} failed: no scenarios to run")
+        if not isinstance(config.scenarios, SnapshotScenarios):
+            raise ValueError(
+                f"{variant.variant_id}: QSTS execution is not implemented yet (B13 A07-A10)"
+            )
         self.config = config
+        self.scenarios = config.scenarios
+        """The snapshot scenarios (QSTS is refused above: execution is a later stage)."""
         self.i, self.k = i, variant.variant_idx
         self.net = network_key(network.id)
         """Key of the network's draws (the index ``i`` only numbers its scenario ids)."""
@@ -664,7 +671,7 @@ class VariantRunner:
         self._source = str(self.ctx.api.Vsources.Name())
         self.unbalance = (
             add_negative_sequence_source(self.ctx, self.model)
-            if config.scenarios.source_unbalance.support()[1] > 0
+            if self.scenarios.source_unbalance.support()[1] > 0
             else None
         )
         """The source, when the circuit holds its negative-sequence current source."""
@@ -702,11 +709,11 @@ class VariantRunner:
             p_w, q_var = loads.p_w, loads.q_var
             pv = self.pv.draw(seed, net, k, s, loads.time_s) if self.pv is not None else None
             rng = scenario_rng(seed, net, k, s, "source_voltage")
-            v_src = float(self.config.scenarios.source_voltage_pu.sample(rng))
+            v_src = float(self.scenarios.source_voltage_pu.sample(rng))
             u2, angle = 0.0, None
             if self.unbalance is not None:
                 rng = scenario_rng(seed, net, k, s, "source_unbalance")
-                u2 = float(self.config.scenarios.source_unbalance.sample(rng))
+                u2 = float(self.scenarios.source_unbalance.sample(rng))
                 angle = float(rng.uniform(0.0, 2.0 * np.pi))
             bess = self.storage.draw(seed, net, k, s) if self.storage is not None else None
             dg, dg_avail = self.dg.draw(seed, net, k, s) if self.dg is not None else (None, None)
@@ -875,7 +882,7 @@ class VariantRunner:
     ) -> tuple[NetworkState, SolveStatus | None, str | None]:
         """The state the scenario's controls reach, the status of the last settling solve (None
         without one) and, when they did not settle, why (``pf_message``)."""
-        controls, seed = self.config.scenarios.controls, self.config.settings.seed
+        controls, seed = self.scenarios.controls, self.config.settings.seed
         if not self._settles:
             origin: Origin = "as_is" if controls.mode == "as_is" else "static_settle"
             return replace(self.initial_state, origin=origin), None, None
@@ -902,7 +909,7 @@ class VariantRunner:
         with the controls active, the taps carried from step to step; then the controls settle
         as usual from the taps reached. Only the scenario's own draws enter: order-independent.
         A failure comes with its reason (the scenario's ``pf_message``)."""
-        controls, seed, ctx = self.config.scenarios.controls, self.config.settings.seed, self.ctx
+        controls, seed, ctx = self.scenarios.controls, self.config.settings.seed, self.ctx
         apply_state(ctx, self.initial_state)
         ctx.command("Set Mode=Snap")
         ctx.command(f"Set ControlMode=STATIC MaxControlIter={MAX_CONTROL_ITER}")

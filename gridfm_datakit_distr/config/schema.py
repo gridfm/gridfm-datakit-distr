@@ -12,110 +12,52 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import (
-    BaseModel,
-    BeforeValidator,
-    ConfigDict,
     Field,
-    GetCoreSchemaHandler,
     PlainValidator,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
-from pydantic_core import CoreSchema, core_schema
 
+from gridfm_datakit_distr.config._base import (
+    MAX_SCENARIOS_PER_VARIANT,
+    MAX_TOLERANCE,
+    MAX_VARIANTS,
+    FractionSpec,
+    LatitudeSpec,
+    NonNegativeSpec,
+    PositiveSpec,
+    PowerFactorSpec,
+    SBase,
+    SignedFractionSpec,
+    _Config,
+    _tag_default,
+)
+from gridfm_datakit_distr.config._base import (
+    DocType as DocType,
+)
+from gridfm_datakit_distr.config._base import SpecRange as SpecRange
+from gridfm_datakit_distr.config.temporal import (
+    QstsScenarios,
+)
+from gridfm_datakit_distr.config.temporal import (
+    QstsTimeControls as QstsTimeControls,
+)
+from gridfm_datakit_distr.config.temporal import (
+    QstsTrajectories as QstsTrajectories,
+)
 from gridfm_datakit_distr.config.value_spec import (
-    NON_NEGATIVE,
-    POSITIVE,
     Choice,
     Fixed,
-    Floor,
     LogUniform,
     Uniform,
     ValueSpec,
-    parse_spec,
 )
-from gridfm_datakit_distr.model.ids import MAX_SCENARIO_INDEX, MAX_VARIANT_INDEX
-
-MAX_VARIANTS = MAX_VARIANT_INDEX + 1
-"""Variant ids keep four digits (``v{k:04d}``)."""
-MAX_SCENARIOS_PER_VARIANT = MAX_SCENARIO_INDEX + 1
-"""Scenario ids hold 31 bits of scenario index."""
-MAX_TOLERANCE = 1e-8
-"""The setpoint check needs ``Tolerance`` ≤ its relative tolerance (1e-6) / 100."""
-
-
-@dataclass(frozen=True, slots=True)
-class SpecRange:
-    """Range of a value-spec field (:func:`parse_spec`), as the annotation that validates it and
-    dumps its config form."""
-
-    floor: Floor | None = None
-    ceiling: float | None = None
-
-    def parse(self, value: object) -> ValueSpec:
-        return parse_spec(value, self.floor, self.ceiling)
-
-    def __get_pydantic_core_schema__(
-        self, source: Any, handler: GetCoreSchemaHandler
-    ) -> CoreSchema:
-        return core_schema.no_info_plain_validator_function(
-            self.parse,
-            serialization=core_schema.plain_serializer_function_ser_schema(_to_config),
-        )
-
-
-def _to_config(spec: ValueSpec) -> float | dict[str, Any]:
-    return spec.to_config()
-
-
-@dataclass(frozen=True, slots=True)
-class DocType:
-    """Type label for the reference doc of a field validated by a custom validator."""
-
-    text: str
-
-
-PositiveSpec = Annotated[ValueSpec, SpecRange(POSITIVE)]
-NonNegativeSpec = Annotated[ValueSpec, SpecRange(NON_NEGATIVE)]
-FractionSpec = Annotated[ValueSpec, SpecRange(NON_NEGATIVE, 1.0)]
-PowerFactorSpec = Annotated[ValueSpec, SpecRange(POSITIVE, 1.0)]
-SignedFractionSpec = Annotated[ValueSpec, SpecRange(Floor(-1.0, strict=False), 1.0)]
-LatitudeSpec = Annotated[ValueSpec, SpecRange(Floor(-90.0, strict=False), 90.0)]
-
-
-def _s_base(value: object) -> str | float:
-    if value == "auto":
-        return "auto"
-    if (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and value > 0
-    ):
-        return float(value)
-    raise ValueError(f"must be 'auto' or a number > 0 (VA), got {value!r}")
-
-
-SBase = Annotated[
-    Literal["auto"] | float, DocType("`auto` or a number > 0 (VA)"), PlainValidator(_s_base)
-]
-
-
-def _tag_default(key: str, default: str) -> BeforeValidator:
-    """Fills in a discriminated union's tag ``key`` when omitted: its default member."""
-    return BeforeValidator(lambda v: {key: default, **v} if isinstance(v, Mapping) else v)
-
-
-class _Config(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
-
 
 # ------------------------------------------------------------------------------------ networks
 
@@ -787,10 +729,12 @@ Controls = Annotated[
 ]
 
 
-class Scenarios(_Config):
-    """Operating points of each variant ([Scenarios](scenarios.md)); each scenario draws from its
-    own streams."""
+class SnapshotScenarios(_Config):
+    """Independent operating points of each variant ([Scenarios](scenarios.md)); each scenario
+    draws from its own streams. The default temporal mode (``mode: snapshot``, omitted from the
+    hashed dump so existing snapshot runs keep their ``config_hash``)."""
 
+    mode: Literal["snapshot"] = "snapshot"
     n_scenarios_per_variant: int = Field(
         ge=1, le=MAX_SCENARIOS_PER_VARIANT, description="Scenarios per variant of each network."
     )
@@ -810,6 +754,22 @@ class Scenarios(_Config):
         description="Regulator taps and capacitor states per scenario; ignored on a network "
         "without them.",
     )
+
+    @model_serializer(mode="wrap")
+    def _omit_snapshot_mode(self, handler: Any) -> dict[str, Any]:
+        """Drop ``"mode": "snapshot"`` from the dump: the pre-A01 hashed shape is unchanged."""
+        data: dict[str, Any] = handler(self)
+        if data.get("mode") == "snapshot":
+            data.pop("mode")
+        return data
+
+
+Scenarios = Annotated[
+    SnapshotScenarios | QstsScenarios,
+    Field(discriminator="mode"),
+    _tag_default("mode", "snapshot"),
+]
+"""The temporal branch: independent snapshots (default) or QSTS trajectories (B13 A01)."""
 
 
 # ------------------------------------------------------------------------------------- OPF
@@ -979,4 +939,23 @@ class GenerationConfig(_Config):
             raise ValueError("pv.reactive.mode volt_var and opf cannot both be set")
         if self.pv.volt_watt is not None:
             raise ValueError("pv.volt_watt and opf cannot both be set")
+        return self
+
+    @model_validator(mode="after")
+    def _qsts_restrictions(self) -> GenerationConfig:
+        """Q1 QSTS admits only the combinations developed so far: coincident load profiles, no
+        voltage-dependent device behaviour (trip, volt-var, volt-watt) and no static settling or
+        tap jitter (the QSTS controls are the external time clock)."""
+        if not isinstance(self.scenarios, QstsScenarios):
+            return self
+        if isinstance(self.loads, LoadshapeLoads) and not self.loads.same_timestamp:
+            raise ValueError("scenarios.mode qsts needs loads.same_timestamp: true")
+        if self.pv.trip is not None:
+            raise ValueError("pv.trip is not supported with scenarios.mode qsts in Q1")
+        if isinstance(self.pv.reactive, VoltVarReactive):
+            raise ValueError(
+                "pv.reactive.mode volt_var is not supported with scenarios.mode qsts in Q1"
+            )
+        if self.pv.volt_watt is not None:
+            raise ValueError("pv.volt_watt is not supported with scenarios.mode qsts in Q1")
         return self

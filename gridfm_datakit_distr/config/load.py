@@ -207,16 +207,33 @@ def _opf_requirements(config: GenerationConfig) -> list[Issue]:
 _NO_INPUT = {"missing", "extra_forbidden", "value_error", "assertion_error", "union_tag_invalid"}
 
 
+def _tag_value(model: type[BaseModel], key: str) -> str | None:
+    """The literal tag value of a discriminated union member (None if not a single literal)."""
+    field = model.model_fields.get(key)
+    if field is None:
+        return None
+    args = get_args(field.annotation)
+    return args[0] if len(args) == 1 and isinstance(args[0], str) else None
+
+
 def _unions(model: type[BaseModel], path: tuple[str, ...] = ()) -> set[tuple[str, ...]]:
-    """Paths of the discriminated unions: pydantic puts the member's tag after them in an error's
-    location, which is not a key of the config."""
+    """Paths of the discriminated unions: pydantic puts the member's tag value after them in an
+    error's location, which is not a key of the config. Each member is recursed into with its
+    tag value in the path, so nested unions inside a member are found at the loc pydantic
+    actually produces."""
     found: set[tuple[str, ...]] = set()
     for name, field in model.model_fields.items():
         if field.discriminator is not None:
             found.add((*path, name))
-        for sub in (field.annotation, *get_args(field.annotation)):
-            if isinstance(sub, type) and issubclass(sub, BaseModel):
-                found |= _unions(sub, (*path, name))
+            for sub in get_args(field.annotation):
+                if isinstance(sub, type) and issubclass(sub, BaseModel):
+                    disc = field.discriminator
+                    tag = _tag_value(sub, disc if isinstance(disc, str) else "")
+                    found |= _unions(sub, (*path, name, tag) if tag else (*path, name))
+        else:
+            for sub in (field.annotation, *get_args(field.annotation)):
+                if isinstance(sub, type) and issubclass(sub, BaseModel):
+                    found |= _unions(sub, (*path, name))
     return found
 
 

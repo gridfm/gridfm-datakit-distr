@@ -365,8 +365,13 @@ circle `p² + q² <= S²`, `S = a · inverter_kva_per_kw · P^max`,
 
 ## `scenarios`
 
-Operating points of each variant ([Scenarios](scenarios.md)); each scenario draws from its
-own streams.
+None One of the following, by `mode` (default `snapshot` when omitted).
+
+### `scenarios` with `mode: snapshot`
+
+Independent operating points of each variant ([Scenarios](scenarios.md)); each scenario
+draws from its own streams. The default temporal mode (``mode: snapshot``, omitted from the
+hashed dump so existing snapshot runs keep their ``config_hash``).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -391,6 +396,52 @@ fallback ([Scenarios](scenarios.md#controls)).
 #### `scenarios.controls` with `mode: as_is`
 
 The taps and capacitor states as compiled.
+
+### `scenarios` with `mode: qsts`
+
+Chronological trajectories of each variant (QSTS); selected by ``mode: qsts``.
+
+The source voltage and unbalance are drawn per input interval from the trajectory seed
+streams (B13 A03), not per independent scenario. The path count ``R`` and the total
+observations ``R * T`` are derived from ``trajectories``; ``n_scenarios_per_variant`` is
+the derived ``R * T`` in the resolved config, for existing consumers.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.source_voltage_pu` | value spec, > 0 | `1.0` | Positive-sequence magnitude of the source's ideal voltage, drawn per input interval. |
+| `scenarios.source_unbalance` | value spec, ≥ 0 and ≤ 1 | `0.0` | Ratio of the negative- to the positive-sequence magnitude of the source's ideal voltage, drawn per input interval with a uniform angle. |
+
+### `scenarios.trajectories`
+
+The trajectory plan of a QSTS run: ``R`` equal-length paths over one source profile.
+
+``start_indices[r]`` is the first warm-up source row (zero-based) of path ``r``; each path
+then consumes ``warmup_steps`` warm-up rows and reports ``steps`` outputs, one input row
+per output in Q1. All durations are integer seconds; ``input_step_s`` must be a multiple of
+the control tick (``scenarios.controls.step_s``) and ``output_step_s`` must equal
+``input_step_s`` in Q1 (output thinning is a later stage).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.trajectories.start_indices` | list of integers, at least 1 item | required | First warm-up source row (zero-based) of each trajectory; its length is the path count R. Non-negative, non-empty. |
+| `scenarios.trajectories.warmup_steps` | integer ≥ 0 | `0` | Warm-up input rows per path, consumed but never reported (W). |
+| `scenarios.trajectories.steps` | integer ≥ 1 | required | Reported outputs per path (T >= 1). |
+| `scenarios.trajectories.input_step_s` | integer > 0 | required | Duration of one input row in seconds (d); a multiple of the control tick. |
+| `scenarios.trajectories.output_step_s` | integer > 0 | required | Duration of one output step in seconds; equal to `input_step_s` in Q1. |
+
+### `scenarios.controls`
+
+The external control clock of a QSTS run: fixed ticks of ``step_s`` seconds.
+
+``mode: time`` advances the engine clock by integer ticks; ``adaptive`` (event-driven
+wake-up) is refused in Q1. Static settling and tap jitter are snapshot controls and are
+rejected on the QSTS path.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.controls.mode` | one of `time` | `time` |  |
+| `scenarios.controls.step_s` | integer > 0 | required | Control tick in seconds (h); `trajectories.input_step_s` must be a multiple of it. |
+| `scenarios.controls.adaptive` | one of `False` | `false` | Event-driven clock; refused in Q1 (fixed ticks only). |
 
 ## `opf`
 

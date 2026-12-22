@@ -173,11 +173,24 @@ def _section(
             and all(name in m.model_fields and m.model_fields[name].annotation == f.annotation
                     for m in members[1:])
         }  # fmt: skip
+        if field.default is PydanticUndefined:
+            # A required choice: the default tag comes from the _tag_default validator, which
+            # fills in the first member's tag when omitted. Read it from the members.
+            tag_default = next(
+                (
+                    str(get_args(m.model_fields[key].annotation)[0])
+                    for m in members
+                    if get_args(m.model_fields[key].annotation)
+                ),
+                "?",
+            )
+            default_note = f" (default `{tag_default}` when omitted)"
+        else:
+            default_note = f" (default `{getattr(field.default, key)}`)"
         out += [
             f"{'#' * (2 + dotted.count('.'))} `{dotted}`",
             "",
-            f"{field.description} One of the following, by `{key}` "
-            f"(default `{getattr(field.default, key)}`).",
+            f"{field.description} One of the following, by `{key}`{default_note}.",
             "",
         ]
         for member in members:
