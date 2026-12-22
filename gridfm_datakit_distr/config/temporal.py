@@ -29,6 +29,7 @@ from gridfm_datakit_distr.config._base import (
     _Config,
 )
 from gridfm_datakit_distr.config.value_spec import Fixed
+from gridfm_datakit_distr.model.trajectory import TrajectoryPlan
 
 __all__ = ["QstsScenarios", "QstsTimeControls", "QstsTrajectories"]
 
@@ -151,3 +152,16 @@ class QstsScenarios(_Config):
     def n_scenarios_per_variant(self) -> int:
         """``R * T``: the derived scenario count, kept for existing consumers."""
         return len(self.trajectories.start_indices) * self.trajectories.steps
+
+    def plan(self, chunk_size: int) -> TrajectoryPlan:
+        """The integer time contract of these trajectories with parts of ``chunk_size`` outputs."""
+        t = self.trajectories
+        return TrajectoryPlan(
+            start_indices=tuple(t.start_indices),
+            warmup_steps=t.warmup_steps,
+            steps=t.steps,
+            input_step_s=t.input_step_s,
+            output_step_s=t.output_step_s,
+            control_step_s=self.controls.step_s,
+            chunk_size=chunk_size,
+        )

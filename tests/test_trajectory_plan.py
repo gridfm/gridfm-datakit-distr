@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 
 from gridfm_datakit_distr.model.ids import MAX_SCENARIO_INDEX, scenario_id
-from gridfm_datakit_distr.scenarios.trajectory import TrajectoryPlan
+from gridfm_datakit_distr.model.trajectory import TrajectoryPlan
 
 # The complete indexing fixture: R=2, a=[540, 560], W=2, T=8, d=60 s, h=1 s, C=3.
 FIXTURE = TrajectoryPlan(

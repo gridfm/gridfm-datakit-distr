@@ -349,7 +349,6 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
     """
     from gridfm_datakit_distr.config.schema import QstsScenarios
     from gridfm_datakit_distr.networks.prepare import customers_of, load_network
-    from gridfm_datakit_distr.scenarios.trajectory import TrajectoryPlan
     from gridfm_datakit_distr.solve.executor import check_units, plan_units
     from gridfm_datakit_distr.solve.pf_batch import prepare_options
 
@@ -366,15 +365,7 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
     if isinstance(config.scenarios, QstsScenarios):
         t = config.scenarios.trajectories
         c = config.scenarios.controls
-        plan = TrajectoryPlan(
-            start_indices=tuple(t.start_indices),
-            warmup_steps=t.warmup_steps,
-            steps=t.steps,
-            input_step_s=t.input_step_s,
-            output_step_s=t.output_step_s,
-            control_step_s=c.step_s,
-            chunk_size=config.settings.chunk_size,
-        )
+        plan = config.scenarios.plan(config.settings.chunk_size)
         lines += [
             f"qsts: {plan.n_paths} trajectory(ies) x {t.steps} outputs = "
             f"{plan.n_outputs} observations per variant",

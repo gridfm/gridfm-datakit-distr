@@ -253,13 +253,19 @@ def preflight(
 
 
 def plan_units(config: GenerationConfig, jobs: Sequence[Job]) -> list[Unit]:
-    """Every unit of the dataset: chunks of ``chunk_size`` scenarios of every variant."""
+    """Every unit of the dataset: chunks of ``chunk_size`` scenarios of every variant. With
+    QSTS, the parts of each trajectory (its half-open ranges of the trajectory plan: a part never
+    spans two paths)."""
     n, size = config.scenarios.n_scenarios_per_variant, config.settings.chunk_size
+    if isinstance(config.scenarios, QstsScenarios):
+        ranges = list(config.scenarios.plan(size).part_ranges())
+    else:
+        ranges = [(c, c * size, min((c + 1) * size, n)) for c in range((n + size - 1) // size)]
     return [
-        Unit(job.network.id, job.network_idx, k, c, c * size, min((c + 1) * size, n))
+        Unit(job.network.id, job.network_idx, k, c, first, stop)
         for job in jobs
         for k in range(config.variants.n_variants)
-        for c in range((n + size - 1) // size)
+        for c, first, stop in ranges
     ]
 
 

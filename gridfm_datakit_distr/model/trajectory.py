@@ -1,9 +1,10 @@
-"""The time contract of a QSTS trajectory: ranges, cadences and keys (B13 P01).
+"""The time contract of a QSTS trajectory: ranges, cadences and keys.
 
 A :class:`TrajectoryPlan` owns the pure integer indexing of ``R`` equal-length
 trajectories over one source profile. It has no engine and no Parquet dependency
 (only :mod:`gridfm_datakit_distr.model.ids` for the scenario key), so the whole
-mapping is testable without OpenDSS.
+mapping is testable without OpenDSS and every layer (config, solve, io) shares this one
+source of truth for ``(r, j) <-> s <-> (chunk, offset)`` and the half-open part ranges.
 
 With ``r`` the zero-based trajectory index, ``a[r]`` its source start index, ``W``
 the number of warm-up input rows, ``T`` the number of reported outputs per path,

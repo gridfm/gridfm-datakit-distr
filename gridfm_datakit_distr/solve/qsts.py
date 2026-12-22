@@ -43,6 +43,7 @@ from gridfm_datakit_distr.model.seeds import (
     trajectory_path_seed,
 )
 from gridfm_datakit_distr.model.state import NetworkState
+from gridfm_datakit_distr.model.trajectory import TrajectoryPoint
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import LoadedNetwork, customers_of, load_network
 from gridfm_datakit_distr.opf.support import TOLERANCE_PU
@@ -58,7 +59,6 @@ from gridfm_datakit_distr.scenarios.profiles import (
     SyntheticProvider,
     make_provider,
 )
-from gridfm_datakit_distr.scenarios.trajectory import TrajectoryPlan, TrajectoryPoint
 from gridfm_datakit_distr.solve.frames import InputFrame
 from gridfm_datakit_distr.solve.frozen import (
     RETRY_FACTOR,
@@ -205,16 +205,7 @@ class QstsRunner:
         self.network_id = network.id
         self.options = prepare_options(config)
         self.seed = config.settings.seed
-        t = self.scenarios.trajectories
-        self.plan = TrajectoryPlan(
-            start_indices=t.start_indices,
-            warmup_steps=t.warmup_steps,
-            steps=t.steps,
-            input_step_s=t.input_step_s,
-            output_step_s=t.output_step_s,
-            control_step_s=self.scenarios.controls.step_s,
-            chunk_size=config.settings.chunk_size,
-        )
+        self.plan = self.scenarios.plan(config.settings.chunk_size)
         # ---- preflight: refuse what Q1A cannot reproduce exactly (B13 A09) --------
         p = variant.perturbation
         for kind, units in placed_units(p):
