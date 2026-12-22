@@ -155,3 +155,109 @@ def test_statistics_metadata_card_windows_and_temporal_split(runs: dict[str, Pat
     for row in table.to_pylist():
         by_split.setdefault(row["split"], []).append(row["s"])
     assert by_split == {"train": list(range(8)), "test": list(range(8, 16))}
+
+
+# ===================================================================== OPF labels of trajectories
+
+
+def sample_opf(**trajectories: Any) -> GenerationConfig:
+    data = sample(chunk_size=3, num_processes=1).model_dump(mode="json")
+    data["opf"] = {}
+    data["scenarios"].pop("n_scenarios_per_variant")
+    data["scenarios"]["trajectories"].update(trajectories)
+    return GenerationConfig.model_validate(data)
+
+
+@pytest.fixture(scope="module")
+def opf_run(runs: dict[str, Path], tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("qsts_exit_opf") / "on"
+    generate(sample_opf(), root)
+    return root
+
+
+def test_opf_labels_leave_every_pf_table_unchanged(runs: dict[str, Path], opf_run: Path) -> None:
+    """OPF off vs on: every stored PF, state, variant and trajectory table is identical; the OPF
+    adds its three tables with one row per planned output, each at that output's state."""
+    off, on = sorted_tables(runs["c3"]), sorted_tables(opf_run)
+    assert set(on) - set(off) == {"opf/opf_meta", "opf/opf_der", "opf/opf_node_results"}
+    for name in off:
+        assert on[name].equals(off[name]), name
+    meta = read_table(opf_run / "scenarios" / "scenario_meta")
+    state = dict(zip(meta["scenario_id"].to_pylist(), meta["state_id"].to_pylist(), strict=True))
+    rows = read_table(opf_run / "opf" / "opf_meta").to_pylist()
+    assert sorted(r["scenario_id"] for r in rows) == IDS
+    assert all(r["opf_state_id"] == state[r["scenario_id"]] for r in rows)
+    statuses = {(r["opf_status"], r["opf_class"], r["verified"]) for r in rows}
+    assert statuses <= {("fixed_feasible", "A", True), ("no_free_variable", "B", None)}
+    labels = sum(r["opf_status"] == "fixed_feasible" for r in rows)
+    nodes = read_table(opf_run / "opf" / "opf_node_results")
+    assert nodes.num_rows == labels * read_table(opf_run / "variants" / "nodes").num_rows
+
+
+def test_opf_dataset_reads_summarises_and_merges(opf_run: Path, tmp_path: Path) -> None:
+    from gridfm_datakit_distr.io.merge import merge
+    from gridfm_datakit_distr.stats.compute import summary
+    from tests.test_qsts_merge import same_as_fresh
+
+    s = summary(opf_run).opf["ieee_eulv"]
+    assert sum(s.statuses.values()) == 16
+    assert s.verified_false == 0
+    reader = DatasetReader(opf_run)
+    for sid in (IDS[7], IDS[11], IDS[15]):
+        assert reader.rows("opf/opf_meta", [sid]).num_rows == 1
+    first = tmp_path / "first"
+    generate(sample_opf(start_indices=[540]), first)
+    merge([first, opf_run], tmp_path / "merged")
+    same_as_fresh(tmp_path / "merged", opf_run)
+
+
+def test_qsts_labels_match_the_snapshot_nlp_on_the_same_frozen_inputs() -> None:
+    """Every ``fixed_feasible`` QSTS label against the existing snapshot NLP built at the same
+    state and solved from the same frozen inputs: the same voltages, objective and verification."""
+    from gridfm_datakit_distr.networks.prepare import load_network
+    from gridfm_datakit_distr.opf.verify import verify
+    from gridfm_datakit_distr.solve.pf_batch import prepare_options
+    from gridfm_datakit_distr.solve.qsts import PathLog
+    from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
+    from gridfm_datakit_distr.variants.generate import generate_variant
+    from gridfm_datakit_distr.variants.perturbation import VariantSpec
+    from gridfm_datakit_distr.variants.targets import collect_targets
+
+    cfg = sample_opf()
+    network, options = load_catalog().network("ieee_eulv"), prepare_options(cfg)
+    targets = collect_targets(load_network(network, options))
+    spec = VariantSpec(cfg.variants, pv=cfg.pv)
+    variant = generate_variant(network, targets, spec, cfg.settings.seed, 0, options=options,
+                               keep_prepared=False)  # fmt: skip
+    runner = QstsRunner(network, variant, cfg, 0)
+    opf = QstsOPF(runner, cfg)
+    z = np.zeros(0)
+    base = runner.model.base_v()
+    compared = 0
+    for r in range(runner.plan.n_paths):
+        for output in runner.iter_path(r, PathLog()):
+            row, o = opf.label(output), output.outcome
+            if row.status != "fixed_feasible":
+                continue
+            assert row.result is not None
+            assert row.costs is not None
+            assert o.state_id is not None
+            problem = opf.labeller._problem(o.state_id, row.costs.export_split)
+            own_p = o.native_p_w if o.native_p_w is not None else z
+            own_q = o.native_q_var if o.native_q_var is not None else z
+            nlp = problem.solve(
+                source_v_pu=o.source_v_pu, load_p_w=o.load_p_w, load_q_var=o.load_q_var,
+                pv_p_avail_w=z, pv_s_rated_va=z, costs=row.costs, pv_q_max_var=z, bess_p_w=z,
+                dg_p_max_w=z, source_u2=o.source_u2, source_u2_angle_rad=o.source_u2_angle_rad,
+                wind_p_avail_w=z, wind_s_rated_va=z, wind_q_max_var=z, dg_s_rated_va=z,
+                dg_q_max_var=z, bess_q_max_var=z, bess_s_rated_va=z, p_fixed_w=own_p,
+                q_fixed_var=own_q,
+            )  # fmt: skip
+            assert nlp.status == "Solve_Succeeded"
+            check = verify(runner.label.ctx, opf.labeller.runner.state_model(o.state_id),
+                           problem.bounds, nlp)  # fmt: skip
+            assert check.verified
+            assert float(np.max(np.abs(nlp.v - row.result.v) / base)) < 1e-8
+            assert nlp.objective == pytest.approx(row.result.objective, rel=1e-8)
+            compared += 1
+    assert compared > 0
