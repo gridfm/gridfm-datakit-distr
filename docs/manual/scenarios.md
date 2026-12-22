@@ -538,7 +538,8 @@ Each trajectory, on its own:
    of its interval (`trajectories.input_step_s`, `controls.step_s`), lets regulators and
    capacitors act at their own delays on that clock, and observes the state at the interval's end;
 4. labels that state with a separate frozen power flow (controls held, `ControlMode=OFF`) checked
-   against the live one, so a label never moves the live path.
+   against the live one, so a label never moves the live path; with an `opf` section, the same frozen
+   state also gets its snapshot OPF ([OPF labels](opf.md#qsts-trajectories)).
 
 A failed warm-up makes every output of the trajectory `unreachable`; a live step that diverges
 keeps that output's inputs (`transition_status = diverged`) and makes the later ones `unreachable`
