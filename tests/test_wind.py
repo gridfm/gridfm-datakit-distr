@@ -271,10 +271,10 @@ def test_the_inverter_clips_and_absorbs_within_the_limits_of_a_pv_inverter() -> 
 
 
 def test_the_load_ramp_scales_wind_too() -> None:
-    from gridfm_datakit_distr.solve.pf_batch import _Draws, _scaled
+    from gridfm_datakit_distr.solve.pf_batch import InputFrame, _scaled
 
     w = WindDraw(np.array([5.0]), np.array([4.0]), np.array([-1.0]))
-    draws = _Draws(np.ones(1), np.ones(1), None, None, 1.0, None, wind=w)
+    draws = InputFrame(np.ones(1), np.ones(1), None, None, 1.0, None, wind=w)
     half = _scaled(draws, 0.5).wind
     assert half is not None
     assert (half.p_w.tolist(), half.q_var.tolist()) == ([2.0], [-0.5])

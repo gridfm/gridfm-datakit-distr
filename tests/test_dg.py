@@ -298,10 +298,10 @@ def test_a_unit_out_of_service_injects_nothing(tmp_path: Path) -> None:
 
 
 def test_the_load_ramp_scales_dg_too() -> None:
-    from gridfm_datakit_distr.solve.pf_batch import _Draws, _scaled
+    from gridfm_datakit_distr.solve.pf_batch import InputFrame, _scaled
 
     avail = np.array([5.0, 5.0])
-    draws = _Draws(np.ones(2), np.ones(2), None, None, 1.0, None, np.array([2.0, 4.0]), avail)
+    draws = InputFrame(np.ones(2), np.ones(2), None, None, 1.0, None, np.array([2.0, 4.0]), avail)
     assert _scaled(draws, 0.5).dg is not None
     assert np.array_equal(_scaled(draws, 0.5).dg, [1.0, 2.0])  # type: ignore[arg-type]
     assert _scaled(draws, 0.5).dg_avail is avail  # like PV's, the availability is not ramped

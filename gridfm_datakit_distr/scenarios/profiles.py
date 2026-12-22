@@ -202,20 +202,34 @@ class LoadshapeProvider:
         self._fixed_p = np.array([f[0] for f in fixed])
         self._fixed_q = np.array([f[1] for f in fixed])
 
+    def read_index(self, t: int) -> LoadDraw:
+        """The customers' setpoints at the series' time index ``t`` (zero-based), deterministically.
+
+        Mapped customers take their profile row at ``t``; customers without a multi-point shape
+        keep their constant (one-point shape or nominal value). Values are in W and var, in the
+        provider's customer order. ``IndexError`` for ``t`` outside ``[0, n_times)``: profiles
+        are never wrapped implicitly.
+        """
+        n_times = self.series.p_w.shape[1]
+        if not 0 <= t < n_times:
+            raise IndexError(f"profile time index {t} out of range [0, {n_times})")
+        mapped = self._rows >= 0
+        p, q = self._fixed_p.copy(), self._fixed_q.copy()
+        p[mapped] = self.series.p_w[self._rows[mapped], t]
+        q[mapped] = self.series.q_var[self._rows[mapped], t]
+        return LoadDraw(p_w=p, q_var=q, time_s=int(self.series.times_s[t]))
+
     def draw(self, seed: int, net: int, k: int, s: int) -> LoadDraw:
         # one time for all on "profile_time"; per-customer times on their own stream, since the PV
         # hour of a scenario without a common time is drawn from "profile_time"
         stream = "profile_time" if self.same_timestamp else "customer_times"
         rng = scenario_rng(seed, net, k, s, stream)
         n_times = self.series.p_w.shape[1]
+        if self.same_timestamp:
+            return self.read_index(int(rng.integers(n_times)))
+        ts = rng.integers(n_times, size=len(self.customers))
         mapped = self._rows >= 0
         p, q = self._fixed_p.copy(), self._fixed_q.copy()
-        if self.same_timestamp:
-            t = int(rng.integers(n_times))
-            p[mapped] = self.series.p_w[self._rows[mapped], t]
-            q[mapped] = self.series.q_var[self._rows[mapped], t]
-            return LoadDraw(p_w=p, q_var=q, time_s=int(self.series.times_s[t]))
-        ts = rng.integers(n_times, size=len(self.customers))
         p[mapped] = self.series.p_w[self._rows[mapped], ts[mapped]]
         q[mapped] = self.series.q_var[self._rows[mapped], ts[mapped]]
         return LoadDraw(p_w=p, q_var=q)

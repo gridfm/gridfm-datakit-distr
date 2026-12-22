@@ -43,7 +43,7 @@ from gridfm_datakit_distr.config._base import (
 )
 from gridfm_datakit_distr.config._base import SpecRange as SpecRange
 from gridfm_datakit_distr.config.temporal import (
-    QstsScenarios,
+    QstsScenarios as QstsScenarios,
 )
 from gridfm_datakit_distr.config.temporal import (
     QstsTimeControls as QstsTimeControls,

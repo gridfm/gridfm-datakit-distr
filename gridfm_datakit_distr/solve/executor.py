@@ -44,8 +44,8 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 
 from gridfm_datakit_distr import __version__
-from gridfm_datakit_distr.config.load import ConfigError, network_catalog, select_networks
-from gridfm_datakit_distr.config.schema import GenerationConfig, SyntheticLoads
+from gridfm_datakit_distr.config.load import ConfigError, Issue, network_catalog, select_networks
+from gridfm_datakit_distr.config.schema import GenerationConfig, QstsScenarios, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import unit_models
 from gridfm_datakit_distr.extract.source import read_source
@@ -67,7 +67,7 @@ from gridfm_datakit_distr.networks.catalog import (
 )
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.prepare import customers_of, load_network, network_record
-from gridfm_datakit_distr.scenarios.profiles import profile_issues
+from gridfm_datakit_distr.scenarios.profiles import ProfileError, profile_issues, read_series
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
 from gridfm_datakit_distr.variants.dg import dg_capacity
@@ -175,6 +175,49 @@ class Preflight:
     jobs: list[Job]
 
 
+def qsts_range_issues(
+    config: GenerationConfig, jobs: Sequence[Job], root: Path | None = None
+) -> list[Issue]:
+    """Why the QSTS trajectories of ``config`` exceed each network's source profiles.
+
+    For every network, the requested source range ``[min(start_indices),
+    max(start_indices) + warmup_steps + steps)`` must fit the available rows of the loadshape
+    series, and the series' interval must equal ``input_step_s``. Returns ``(location, reason)``
+    issues naming the offending network, the requested range and the available range; empty when
+    the config is snapshot mode or every network serves every path.
+    """
+    if not isinstance(config.scenarios, QstsScenarios):
+        return []
+    t = config.scenarios.trajectories
+    requested_stop = max(t.start_indices) + t.warmup_steps + t.steps
+    issues: list[Issue] = []
+    for job in jobs:
+        try:
+            series = read_series(job.network, root)
+        except ProfileError as exc:
+            issues.append((f"networks.{job.network.id}", str(exc)))
+            continue
+        available = series.p_w.shape[1]
+        if series.interval_s != t.input_step_s:
+            issues.append(
+                (
+                    f"networks.{job.network.id}",
+                    f"source interval {series.interval_s} s does not match "
+                    f"trajectories.input_step_s {t.input_step_s} s",
+                )
+            )
+        if requested_stop > available:
+            issues.append(
+                (
+                    f"networks.{job.network.id}",
+                    f"trajectories request source rows up to {requested_stop} "
+                    f"(max start {max(t.start_indices)} + warmup {t.warmup_steps} + steps "
+                    f"{t.steps}) but only {available} rows are available",
+                )
+            )
+    return issues
+
+
 def preflight(
     config: GenerationConfig,
     catalog: Catalog,
@@ -188,7 +231,8 @@ def preflight(
     masters present); with ``require_fetched`` the sources fetched (:class:`GenerationError`
     naming the fetch); their files unchanged
     (:class:`~gridfm_datakit_distr.networks.fetch.FetchError`); the load profile provider serving
-    every network (:class:`ConfigError` of ``source``). Pass ``jobs`` if already selected with
+    every network (:class:`ConfigError` of ``source``); for QSTS, the trajectories fitting every
+    network's source profiles (:func:`qsts_range_issues`). Pass ``jobs`` if already selected with
     :func:`jobs_of` to reuse their local circuit fingerprints."""
     if jobs is None:
         jobs = jobs_of(config, catalog)
@@ -202,6 +246,9 @@ def preflight(
     unserved = profile_issues(config.loads, [job.network for job in jobs], root)
     if unserved:  # else every unit of these networks would fail
         raise ConfigError(source, [("loads.provider", r) for r in unserved])
+    range_issues = qsts_range_issues(config, jobs, root)
+    if range_issues:
+        raise ConfigError(source, range_issues)
     return Preflight(jobs)
 
 

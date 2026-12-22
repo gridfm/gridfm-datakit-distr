@@ -341,8 +341,15 @@ def generate(
 
 
 def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out: Path) -> str:
-    """Counts of a generation: scenarios, work units, and each network's nodes and customers."""
+    """Counts of a generation: scenarios, work units, and each network's nodes and customers.
+
+    For QSTS configs, shows trajectories, input rows, control ticks, outputs and parts
+    separately. Reads profiles and compiles networks but draws no random numbers: the generation
+    state is not advanced.
+    """
+    from gridfm_datakit_distr.config.schema import QstsScenarios
     from gridfm_datakit_distr.networks.prepare import customers_of, load_network
+    from gridfm_datakit_distr.scenarios.trajectory import TrajectoryPlan
     from gridfm_datakit_distr.solve.executor import check_units, plan_units
     from gridfm_datakit_distr.solve.pf_batch import prepare_options
 
@@ -355,8 +362,30 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
         f"{len(jobs)} network(s) x {n_variants} variant(s) x {n_scenarios} scenarios = "
         f"{len(jobs) * n_variants * n_scenarios} scenarios in {len(units)} units of at most "
         f"{config.settings.chunk_size}",
-        "network: nodes, customers",
     ]
+    if isinstance(config.scenarios, QstsScenarios):
+        t = config.scenarios.trajectories
+        c = config.scenarios.controls
+        plan = TrajectoryPlan(
+            start_indices=tuple(t.start_indices),
+            warmup_steps=t.warmup_steps,
+            steps=t.steps,
+            input_step_s=t.input_step_s,
+            output_step_s=t.output_step_s,
+            control_step_s=c.step_s,
+            chunk_size=config.settings.chunk_size,
+        )
+        lines += [
+            f"qsts: {plan.n_paths} trajectory(ies) x {t.steps} outputs = "
+            f"{plan.n_outputs} observations per variant",
+            f"  input rows: {plan.consumed_input_rows} per variant "
+            f"({t.warmup_steps} warm-up + {t.steps} reported per path)",
+            f"  control ticks: {plan.fixed_ticks} per variant "
+            f"({plan.ticks_per_input_row} per input row of {t.input_step_s} s at {c.step_s} s)",
+            f"  output parts: {plan.n_parts} per variant (lengths {plan.part_lengths()})",
+            f"  label solves: {plan.n_outputs} per variant (one frozen PF per output)",
+        ]
+    lines.append("network: nodes, customers")
     for job in jobs:
         prepared = load_network(job.network, options, cache)
         check_units(job.network.id, prepared.model, prepared.ctx)

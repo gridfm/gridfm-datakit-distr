@@ -276,8 +276,8 @@ def test_storage_rows_in_the_der_table(tmp_path: Path) -> None:
 
 
 def test_the_load_ramp_scales_storage_too(tmp_path: Path) -> None:
-    from gridfm_datakit_distr.solve.pf_batch import _Draws, _scaled
+    from gridfm_datakit_distr.solve.pf_batch import InputFrame, _scaled
 
-    draws = _Draws(np.ones(2), np.ones(2), None, None, 1.0, np.array([2.0, -4.0]))
+    draws = InputFrame(np.ones(2), np.ones(2), None, None, 1.0, np.array([2.0, -4.0]))
     assert _scaled(draws, 0.5).bess is not None
     assert np.array_equal(_scaled(draws, 0.5).bess, [1.0, -2.0])  # type: ignore[arg-type]

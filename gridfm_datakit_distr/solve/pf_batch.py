@@ -698,28 +698,38 @@ class VariantRunner:
         """The distinct states of the current unit's scenarios, by state id."""
         return {sid: state for sid, (state, _) in self._unit_states.items()}
 
+    def draw_frame(self, s: int) -> InputFrame:
+        """The immutable input frame of scenario ``s``: every draw from the scenario's own
+        streams, before anything is applied to the engine (B13 A06).
+
+        Separated from application so the same frame can be applied to a live context and an
+        isolated label context identically, and a solve retry reuses the exact same frame.
+        """
+        seed, net, k = self.config.settings.seed, self.net, self.k
+        loads = self.loads.draw(seed, net, k, s)
+        pv = self.pv.draw(seed, net, k, s, loads.time_s) if self.pv is not None else None
+        rng = scenario_rng(seed, net, k, s, "source_voltage")
+        v_src = float(self.scenarios.source_voltage_pu.sample(rng))
+        u2, angle = 0.0, None
+        if self.unbalance is not None:
+            rng = scenario_rng(seed, net, k, s, "source_unbalance")
+            u2 = float(self.scenarios.source_unbalance.sample(rng))
+            angle = float(rng.uniform(0.0, 2.0 * np.pi))
+        bess = self.storage.draw(seed, net, k, s) if self.storage is not None else None
+        dg, dg_avail = self.dg.draw(seed, net, k, s) if self.dg is not None else (None, None)
+        wind = self.wind.draw(seed, net, k, s) if self.wind is not None else None
+        return InputFrame(
+            loads.p_w, loads.q_var, pv, loads.time_s, v_src, bess, dg, dg_avail, u2, angle, wind
+        )
+
     def run(self, s: int) -> ScenarioOutcome:
         """Scenario ``s`` of the variant."""
-        seed, net, k = self.config.settings.seed, self.net, self.k
         start = time.perf_counter()
-        draws: _Draws | None = None
+        draws: InputFrame | None = None
         tripped: NDArray[np.bool_] | None = None
         try:
-            loads = self.loads.draw(seed, net, k, s)
-            p_w, q_var = loads.p_w, loads.q_var
-            pv = self.pv.draw(seed, net, k, s, loads.time_s) if self.pv is not None else None
-            rng = scenario_rng(seed, net, k, s, "source_voltage")
-            v_src = float(self.scenarios.source_voltage_pu.sample(rng))
-            u2, angle = 0.0, None
-            if self.unbalance is not None:
-                rng = scenario_rng(seed, net, k, s, "source_unbalance")
-                u2 = float(self.scenarios.source_unbalance.sample(rng))
-                angle = float(rng.uniform(0.0, 2.0 * np.pi))
-            bess = self.storage.draw(seed, net, k, s) if self.storage is not None else None
-            dg, dg_avail = self.dg.draw(seed, net, k, s) if self.dg is not None else (None, None)
-            wind = self.wind.draw(seed, net, k, s) if self.wind is not None else None
-            drawn = _Draws(p_w, q_var, pv, loads.time_s, v_src, bess, dg, dg_avail, u2, angle, wind)
-            draws = drawn
+            draws = self.draw_frame(s)
+            pv = draws.pv
             if self._trips:
                 tripped = np.zeros(len(pv.p_w) if pv is not None else 0, dtype=bool)
             droop = None if self.control is None or pv is None else DroopLoop(self.control, pv)
@@ -728,7 +738,7 @@ class VariantRunner:
             # The discrete controls settle once, outside the droop contraction: re-settling
             # them inside every damped step would restart the taps and capacitors from the
             # initial state and break the smooth contraction across regulator deadbands.
-            self._set(draws)
+            self.apply_frame(draws)
             state, status, note = self._controls(s, draws)
             if status is not None and not status.converged:
                 return self._outcome(
@@ -753,7 +763,7 @@ class VariantRunner:
                         break
                     if moved is not None:
                         draws, steps = replace(draws, pv=moved), steps + 1
-                        self._set(draws)  # setpoints only: the controls stay settled
+                        self.apply_frame(draws)  # setpoints only: the controls stay settled
                         continue
                 if self.trip is None:
                     break
@@ -766,7 +776,7 @@ class VariantRunner:
                 if droop is not None:  # the others settle again, from where they are
                     # carry the accumulated steps: the global cap holds over every trip wave
                     droop = DroopLoop(droop.control, droop.drawn, iterations=droop.iterations)
-                self._set(draws)
+                self.apply_frame(draws)
                 if self._settles and resettles < MAX_CONTROL_RESETTLE:
                     # a trip can move the voltages the controls react to: let them re-settle,
                     # at most MAX_CONTROL_RESETTLE times over the scenario
@@ -815,20 +825,36 @@ class VariantRunner:
             zero = np.zeros_like(o.wind_p_avail_w)
             wind = WindDraw(o.wind_p_avail_w, zero, zero)
         dg = None if o.dg_p_w is None else np.zeros_like(o.dg_p_w)
-        draws = _Draws(o.load_p_w, o.load_q_var, pv, o.profile_time_s, o.source_v_pu, o.bess_p_w,
-                       dg, o.dg_p_avail_w, o.source_u2, o.source_u2_angle_rad, wind)  # fmt: skip
-        self._set(draws)
+        draws = InputFrame(
+            o.load_p_w,
+            o.load_q_var,
+            pv,
+            o.profile_time_s,
+            o.source_v_pu,
+            o.bess_p_w,
+            dg,
+            o.dg_p_avail_w,
+            o.source_u2,
+            o.source_u2_angle_rad,
+            wind,
+        )
+        self.apply_frame(draws)
         state, status, _ = self._controls(s, draws)
         if status is not None and not status.converged:
             state = self.initial_state
             apply_state(self.ctx, state)
-            self._set(draws)
+            self.apply_frame(draws)
         self._solve()  # the state's Yprims (model_at_state), converged or not
         return state, self._at_state(state)
 
     # ------------------------------------------------------------------ steps
 
-    def _set(self, draws: _Draws) -> None:
+    def apply_frame(self, draws: InputFrame) -> None:
+        """Apply an input frame to the engine via :func:`set_setpoints` (B13 A06).
+
+        The application responsibility, separated from the draw: the same frame applied to a
+        live context and an isolated label context gives identical setpoints.
+        """
         pv = draws.pv
         wind = draws.wind
         der_p, der_q = der_setpoints(
@@ -878,7 +904,7 @@ class VariantRunner:
         return residual(model, v, i_pc, tolerance=self.options.tolerance).rel
 
     def _controls(
-        self, s: int, draws: _Draws
+        self, s: int, draws: InputFrame
     ) -> tuple[NetworkState, SolveStatus | None, str | None]:
         """The state the scenario's controls reach, the status of the last settling solve (None
         without one) and, when they did not settle, why (``pf_message``)."""
@@ -902,7 +928,9 @@ class VariantRunner:
             return self._ramp(s, draws)
         return state, status, None
 
-    def _ramp(self, s: int, draws: _Draws) -> tuple[NetworkState, SolveStatus | None, str | None]:
+    def _ramp(
+        self, s: int, draws: InputFrame
+    ) -> tuple[NetworkState, SolveStatus | None, str | None]:
         """Fallback when settling fails at the initial taps: OpenDSS moves the controls only after a
         converged solve, so a load the initial taps cannot carry never lets them move. The
         scenario's setpoints are raised from the initial state in :data:`RAMP_STEPS` equal steps
@@ -914,14 +942,14 @@ class VariantRunner:
         ctx.command("Set Mode=Snap")
         ctx.command(f"Set ControlMode=STATIC MaxControlIter={MAX_CONTROL_ITER}")
         for step in range(1, RAMP_STEPS + 1):
-            self._set(_scaled(draws, step / RAMP_STEPS))
+            self.apply_frame(_scaled(draws, step / RAMP_STEPS))
             step_status = ctx.solve()
             if not step_status.converged:
                 ctx.command("Set ControlMode=OFF")
                 # restore the initial taps: the failed step left the engine's controls
                 # desynchronized from self.initial_state
                 apply_state(ctx, self.initial_state)
-                self._set(draws)
+                self.apply_frame(draws)
                 stopped = f"load ramp stopped at {step}/{RAMP_STEPS} of the setpoints"
                 return (
                     self.initial_state,
@@ -968,7 +996,7 @@ class VariantRunner:
     def _outcome(
         self,
         s: int,
-        draws: _Draws | None,
+        draws: InputFrame | None,
         start: float,
         status: PFStatus,
         state: NetworkState | None,
@@ -993,7 +1021,7 @@ class VariantRunner:
             message = after if message is None else f"{message}; {after}"
         inputs_drawn = draws is not None
         if draws is None:  # failed before its draws: none recorded
-            draws = _NO_DRAWS
+            draws = _NO_FRAME
         pv, wind = draws.pv, draws.wind
         # Only a converged solve (at or off its setpoints) leaves meaningful native outputs;
         # on a failure the engine may hold mid-ramp values, and reading them can raise inside
@@ -1052,17 +1080,31 @@ class VariantRunner:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _Draws:
+@dataclass(frozen=True, slots=True, eq=False)
+class InputFrame:
+    """The immutable per-step input frame of one scenario (B13 A06).
+
+    Separates the **draw** responsibility (:meth:`VariantRunner.draw_frame`) from the
+    **application** responsibility (:meth:`VariantRunner.apply_frame`, which calls
+    :func:`set_setpoints`). The same frame can be applied identically to a live context and an
+    isolated label context; a solve retry reuses the exact same frame, so a retry never sees
+    different inputs. All arrays are in W and var, in the runner's customer and DER order.
+    """
+
     p_w: NDArray[np.float64]
+    """Load active set-points (W), in ``VariantRunner.load_elements`` order."""
     q_var: NDArray[np.float64]
+    """Load reactive set-points (var), in ``VariantRunner.load_elements`` order."""
     pv: PVDraw | None
+    """PV set-points and availability; None without PV units."""
     time_s: int | None
+    """The profile time of day (s); None without a common profile time."""
     v_src: float
+    """Source voltage magnitude (pu)."""
     bess: NDArray[np.float64] | None
-    """Storage set-points (W)."""
+    """Storage set-points (W, discharging positive); None without storage units."""
     dg: NDArray[np.float64] | None = None
-    """DG set-points (W)."""
+    """DG set-points (W); None without DG units."""
     dg_avail: NDArray[np.float64] | None = None
     """DG available capacities (W), not ramped (as PV's available power)."""
     u2: float = 0.0
@@ -1070,10 +1112,11 @@ class _Draws:
     u2_angle: float | None = None
     """Its angle (rad); None when not drawn."""
     wind: WindDraw | None = None
+    """Wind set-points and availability; None without wind units."""
 
 
-_NO_DRAWS = _Draws(np.zeros(0), np.zeros(0), None, None, 0.0, None)
-"""The draws of a scenario that failed before drawing (``scenario_meta`` only)."""
+_NO_FRAME = InputFrame(np.zeros(0), np.zeros(0), None, None, 0.0, None)
+"""The input frame of a scenario that failed before drawing (``scenario_meta`` only)."""
 
 
 def _jitter_steps(controls: StaticSettleControls | AsIsControls) -> int:
@@ -1081,7 +1124,7 @@ def _jitter_steps(controls: StaticSettleControls | AsIsControls) -> int:
     return controls.tap_jitter_steps if isinstance(controls, StaticSettleControls) else 0
 
 
-def _without(draws: _Draws, tripped: NDArray[np.bool_]) -> _Draws:
+def _without(draws: InputFrame, tripped: NDArray[np.bool_]) -> InputFrame:
     """``draws`` with the tripped PV units at ``p = q = 0`` (available power kept)."""
     pv = draws.pv
     assert pv is not None
@@ -1089,7 +1132,7 @@ def _without(draws: _Draws, tripped: NDArray[np.bool_]) -> _Draws:
     return replace(draws, pv=replace(pv, p_w=p, q_var=q))
 
 
-def _scaled(draws: _Draws, factor: float) -> _Draws:
+def _scaled(draws: InputFrame, factor: float) -> InputFrame:
     """``draws`` with every load, PV, wind, storage and DG setpoint times ``factor`` (source
     voltage and unbalance unchanged)."""
     pv, wind = draws.pv, draws.wind
