@@ -44,6 +44,10 @@ MIN_ROWS_PER_ROW_GROUP = 4096
 """Minimum rows per row group (rounded up to whole scenarios), so small feeders do not write many
 tiny groups."""
 STATE_TABLES = ("states/states", "states/yprim_state")
+VARIANT_PART_TABLES = tuple(
+    name for name in schema.TABLES if name not in STATE_TABLES and name != "catalog/networks"
+)
+"""The tables of a variant's own parts ``part-{i}-{k}.parquet``."""
 TABLE_DIRS = ("variants", "states", "scenarios", "opf", "trajectories")
 """The top-level directories of the part tables: a resume cleans every one of them."""
 STAGED = ".staged"

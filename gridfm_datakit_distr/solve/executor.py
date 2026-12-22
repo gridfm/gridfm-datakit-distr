@@ -53,7 +53,12 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
 from gridfm_datakit_distr.io.reader import read_table_or_none
-from gridfm_datakit_distr.io.writer import STATE_TABLES, DatasetWriter, part_key
+from gridfm_datakit_distr.io.writer import (
+    STATE_TABLES,
+    VARIANT_PART_TABLES,
+    DatasetWriter,
+    part_key,
+)
 from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import unit_branches
@@ -593,8 +598,11 @@ def run_units(group: Sequence[Unit]) -> list[UnitResult]:
 def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
     """Run the parts ``units`` of one QSTS trajectory on this worker, in one live control history
     (:func:`~gridfm_datakit_distr.solve.qsts_units.write_trajectory`): all published and done
-    together, or none. A failure is recorded for every part, never raised, and leaves none of the
-    trajectory's files; the variant's shared tables are never removed."""
+    together, or none. What an earlier attempt left of the path (parts published but not recorded)
+    is removed first: the path is rerun from the variant's compiled state and its warm-up, never
+    continued from a stored state, which does not hold the control queue. A failure is recorded
+    for every part, never raised, and leaves none of the trajectory's files; the variant's shared
+    tables are never removed."""
     worker = _WORKER
     assert worker is not None, "no run: _init_worker first"
     status: UnitStatus = "done"
@@ -609,6 +617,8 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
             status, message = "failed", f"variant failed: {'; '.join(slot.variant.failures)}"
         else:
             assert slot.variant is not None
+            for unit in units:  # a partial path of an earlier attempt: rerun from its start
+                _remove_unit_files(worker.out, unit, variant_tables=False)
             write_trajectory(slot.qsts, slot.variant, units, worker.out)
     except Exception as exc:  # recorded, never dropped; no partial trajectory stays
         with suppress(OSError):
@@ -648,10 +658,6 @@ def run_unit(unit: Unit) -> UnitResult:
 
 _CHUNK_TABLES = (*schema.SCENARIO_TABLES, *STATE_TABLES, *schema.TRAJECTORY_TABLES)
 """The tables a unit writes as chunk parts ``part-{i}-{k}-{c}.parquet``."""
-_VARIANT_PART_TABLES = tuple(
-    name for name in schema.TABLES if name not in STATE_TABLES and name != "catalog/networks"
-)
-"""The tables a unit's first chunk writes as variant parts ``part-{i}-{k}.parquet``."""
 
 
 def _remove_unit_files(out: Path, unit: Unit, *, variant_tables: bool = True) -> None:
@@ -666,7 +672,7 @@ def _remove_unit_files(out: Path, unit: Unit, *, variant_tables: bool = True) ->
         (out / table / f"part-{chunk}.parquet").unlink(missing_ok=True)
     if unit.chunk == 0 and variant_tables:
         variant = part_key(i, k)
-        for table in _VARIANT_PART_TABLES:
+        for table in VARIANT_PART_TABLES:
             (out / table / f"part-{variant}.parquet").unlink(missing_ok=True)
 
 

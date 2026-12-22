@@ -10,9 +10,10 @@ worker holds one part, the recent state models and the active input window, neve
 the path has ended, its staged files are published (:func:`publish`); the caller then records all
 its units in one manifest line (:meth:`Manifest.finish_many`). A failure removes the staged files.
 
-The variant's own tables are shared by all its trajectories: any trajectory writes them when they
-are missing (equal contents, atomic renames), and no trajectory's cleanup ever removes them, so a
-rerun of path 0 cannot delete what the other paths need.
+The variant's own tables are shared by all its trajectories: any trajectory writes those that are
+missing (equal contents, atomic renames; a run killed while publishing can leave some only), and
+no trajectory's cleanup ever removes them, so a rerun of path 0 cannot delete what the other paths
+need.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import pyarrow as pa
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Unit
-from gridfm_datakit_distr.io.writer import DatasetWriter, part_key, publish
+from gridfm_datakit_distr.io.writer import VARIANT_PART_TABLES, DatasetWriter, part_key, publish
 from gridfm_datakit_distr.model.seeds import trajectory_path_seed
 from gridfm_datakit_distr.solve.qsts import PathLog, QstsOutput, QstsRunner
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
@@ -84,10 +85,14 @@ def write_trajectory(
     i, k = units[0].network_idx, units[0].variant_idx
     staged: list[tuple[Path, Path]] = []
     try:
-        if not (out / "variants" / "variants" / f"part-{part_key(i, k)}.parquet").exists():
+        # each missing one: a run killed while publishing can leave some of them only
+        own = part_key(i, k)
+        missing = [n for n in VARIANT_PART_TABLES if not (out / n / f"part-{own}.parquet").exists()]
+        if missing:
             source = read_source(runner.live.ctx, runner.model)
             for name, table in variant_tables(variant, source).items():
-                staged.append(writer.stage_part(name, part_key(i, k), table, schema.TABLES[name]))
+                if name in missing:
+                    staged.append(writer.stage_part(name, own, table, schema.TABLES[name]))
         log, counts = PathLog(), PathCounts()
         part: list[QstsOutput] = []
         runner.begin_unit()
