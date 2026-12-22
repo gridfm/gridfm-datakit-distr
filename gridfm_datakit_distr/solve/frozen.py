@@ -259,6 +259,10 @@ class FrozenLabelEvaluator:
         """The model at a reached state, kept for the last states (state id keyed)."""
         return self._states.get_or_set(state.state_id, lambda: model_at_state(self.model, self.ctx))
 
+    def state_model(self, state_id: str) -> ElectricalModel:
+        """The model at a state met by a recent evaluation (the last one's is always kept)."""
+        return self._states[state_id]
+
     def evaluate(
         self, frame: InputFrame, state: NetworkState, *, sample_residual: bool
     ) -> FrozenLabel:

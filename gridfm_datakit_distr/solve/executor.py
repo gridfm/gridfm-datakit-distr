@@ -84,6 +84,7 @@ from gridfm_datakit_distr.variants.targets import VariantTargets, collect_target
 if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels; QSTS only with QSTS
     from gridfm_datakit_distr.solve.opf_labeller import OPFLabeller, OPFRow
     from gridfm_datakit_distr.solve.qsts import QstsRunner
+    from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
 
 
 class GenerationError(RuntimeError):
@@ -211,8 +212,6 @@ def preflight(
     if unserved:  # else every unit of these networks would fail
         raise ConfigError(source, [("loads.provider", r) for r in unserved])
     range_issues = qsts_range_issues(config, jobs, root)
-    if isinstance(config.scenarios, QstsScenarios) and config.opf is not None:
-        range_issues.append(("opf", "OPF labels of QSTS trajectories arrive in a later stage"))
     if range_issues:
         raise ConfigError(source, range_issues)
     return Preflight(jobs)
@@ -546,6 +545,8 @@ class _Slot:
     opf: OPFLabeller | None = None
     qsts: QstsRunner | None = None
     """With QSTS, the variant's live and label contexts (instead of ``runner``)."""
+    qsts_opf: QstsOPF | None = None
+    """With QSTS and OPF labels, the labeller bound to ``qsts``'s label context."""
 
 
 _WORKER: _Worker | None = None
@@ -619,7 +620,7 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
             assert slot.variant is not None
             for unit in units:  # a partial path of an earlier attempt: rerun from its start
                 _remove_unit_files(worker.out, unit, variant_tables=False)
-            write_trajectory(slot.qsts, slot.variant, units, worker.out)
+            write_trajectory(slot.qsts, slot.variant, units, worker.out, slot.qsts_opf)
     except Exception as exc:  # recorded, never dropped; no partial trajectory stays
         with suppress(OSError):
             for unit in units:
@@ -709,6 +710,10 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         from gridfm_datakit_distr.solve.qsts import QstsRunner
 
         slot.qsts = QstsRunner(network, variant, config, i, root=root)
+        if config.opf is not None:
+            from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
+
+            slot.qsts_opf = QstsOPF(slot.qsts, config)
     elif variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
         slot.runner = runner

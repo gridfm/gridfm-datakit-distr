@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pyarrow as pa
 
@@ -33,6 +34,10 @@ from gridfm_datakit_distr.model.seeds import trajectory_path_seed
 from gridfm_datakit_distr.solve.qsts import PathLog, QstsOutput, QstsRunner
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
 from gridfm_datakit_distr.variants.generate import VariantResult
+
+if TYPE_CHECKING:  # CasADi loads only with OPF labels
+    from gridfm_datakit_distr.solve.opf_labeller import OPFRow
+    from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
 
 INIT_METHOD = "compiled_state"
 """``trajectories/paths.init_method``: every path starts from the variant's compiled control state
@@ -76,10 +81,15 @@ def trajectory_of(runner: QstsRunner, units: Sequence[Unit]) -> int:
 
 
 def write_trajectory(
-    runner: QstsRunner, variant: VariantResult, units: Sequence[Unit], out: Path
+    runner: QstsRunner,
+    variant: VariantResult,
+    units: Sequence[Unit],
+    out: Path,
+    opf: QstsOPF | None = None,
 ) -> None:
     """Run the trajectory whose parts are ``units`` and publish its files (module docstring);
-    raises on any failure, leaving none of its staged files."""
+    raises on any failure, leaving none of its staged files. With ``opf``, each output gets its
+    snapshot OPF row right after its frozen label solve, on the label context."""
     r = trajectory_of(runner, units)
     writer = DatasetWriter(out)
     i, k = units[0].network_idx, units[0].variant_idx
@@ -95,14 +105,23 @@ def write_trajectory(
                     staged.append(writer.stage_part(name, own, table, schema.TABLES[name]))
         log, counts = PathLog(), PathCounts()
         part: list[QstsOutput] = []
+        rows: list[OPFRow] = []
         runner.begin_unit()
         for output in runner.iter_path(r, log):
             counts.add(output)
             part.append(output)
+            if opf is not None:  # before the next output: the label context still holds this one
+                rows.append(opf.label(output))
             if output.point.offset + 1 == runner.plan.part_length(output.point.chunk):
-                staged += _stage_part(writer, runner, part_key(i, k, output.point.chunk), part)
+                key = part_key(i, k, output.point.chunk)
+                staged += _stage_part(writer, runner, key, part)
+                if opf is not None:
+                    for name, table in opf.tables(rows).items():
+                        staged.append(
+                            writer.stage_part(name, key, table, schema.SCENARIO_TABLES[name])
+                        )
                 runner.begin_unit()  # the next part's states; the control history goes on
-                part = []
+                part, rows = [], []
         row = path_table(runner, r, log, counts)
         key = part_key(i, k, units[0].chunk)
         staged.append(writer.stage_part("trajectories/paths", key, row, schema.TRAJECTORY_PATHS))

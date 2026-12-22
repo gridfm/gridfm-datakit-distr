@@ -33,7 +33,7 @@ neutral's voltage to earth.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -135,8 +135,17 @@ class OPFRow:
 class OPFLabeller:
     """The OPF labels of one runner's scenarios."""
 
-    def __init__(self, runner: VariantRunner, config: GenerationConfig) -> None:
+    def __init__(
+        self,
+        runner: VariantRunner,
+        config: GenerationConfig,
+        *,
+        cost_rng: Callable[[int], np.random.Generator] | None = None,
+    ) -> None:
         self.runner = runner
+        self.cost_rng = cost_rng
+        """The ``"opf_costs"`` stream of a scenario id for ``sampled`` costs; None: the snapshot
+        scenario's (:func:`scenario_rng`)."""
         self.seed = config.settings.seed
         opf = config.opf
         if opf is None:
@@ -411,8 +420,11 @@ class OPFLabeller:
             cq = tiebreak(spec.q_tiebreak_pu, self.s_ref_va)
             c1e = spec.export_price_ratio * float(base.c1[0])
             return Costs(c1=base.c1, c2=np.r_[base.c2[0], p2], cq=cq, source_c1_export=c1e)
-        s = split_scenario_id(sid)[2]
-        rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, "opf_costs")
+        if self.cost_rng is not None:
+            rng = self.cost_rng(sid)
+        else:
+            s = split_scenario_id(sid)[2]
+            rng = scenario_rng(self.seed, self.runner.net, self.runner.k, s, "opf_costs")
         source = [float(spec.source_c1.sample(rng)), float(spec.source_c2.sample(rng))]
         c1 = [float(spec.pv_c1.sample(rng)) for _ in range(n)]
         c2 = [float(spec.pv_c2.sample(rng)) for _ in range(n)]

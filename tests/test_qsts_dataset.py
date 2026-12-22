@@ -279,10 +279,10 @@ def test_a_failed_trajectory_leaves_no_files_and_keeps_the_variant_tables(
     path 1 needs, stay. A resume reruns path 0 only and gives the complete dataset."""
     real = qsts_units.write_trajectory
 
-    def failing(runner: Any, variant: Any, units: Any, out: Path) -> None:
+    def failing(runner: Any, variant: Any, units: Any, out: Path, opf: Any = None) -> None:
         if units[0].chunk == 0:
             raise RuntimeError("boom")
-        real(runner, variant, units, out)
+        real(runner, variant, units, out, opf)
 
     out = tmp_path / "out"
     # path 1 first, so that path 0 fails after the variant tables were published
@@ -373,18 +373,6 @@ def test_a_repeated_state_with_other_contents_is_refused(dataset: Path, tmp_path
     pq.write_table(changed, merged.with_name("part-00000-0000-00001.parquet"))
     with pytest.raises(ValueError, match="differs"):
         DatasetWriter(out).consolidate_states()
-
-
-def test_opf_labels_of_trajectories_are_refused_before_any_write(tmp_path: Path) -> None:
-    from gridfm_datakit_distr.config.load import ConfigError
-
-    data = copy.deepcopy(CONFIG)
-    data["opf"] = {}
-    cfg = GenerationConfig.model_validate(data)
-    out = tmp_path / "out"
-    with pytest.raises(ConfigError, match="later stage"):
-        generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
-    assert not out.exists()
 
 
 # ------------------------------------------------------------------- schema 2.x compatibility
