@@ -6,7 +6,8 @@ and the capacitor step states. Taps are stored rounded to 1e-9 pu, so every rout
 settling, settling again from jittered taps, as compiled) applies the same taps and yields the same
 Yprims bit for bit. The origin is the route of the scenario that produced the object, stored per
 scenario (``scenario_meta.origin``): scenarios that share a state can reach it by different routes,
-so it is not part of the state.
+so it is not part of the state. ``qsts`` (B13 A09) marks a state reached by the external
+clock of a chronological trajectory rather than by a snapshot settling route.
 """
 
 from __future__ import annotations
@@ -22,7 +23,11 @@ Origin = Literal[
     "static_settle+ramp",
     "static_settle+ramp+jitter",
     "as_is",
+    "qsts",
 ]
+"""How a scenario's controls reached its state. ``qsts``: the external fixed-step clock of a
+QSTS trajectory moved them (B13 A08) — not a snapshot settling route, and not part of the
+state hash."""
 TAP_DECIMALS = 9
 
 

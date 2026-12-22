@@ -78,6 +78,9 @@ class MappedSeriesProvider:
     the series comes from.
     """
 
+    name = "mapped_series"
+    """The provider's name (``ScenarioDraws.profile_source``), like the other providers'."""
+
     customers: tuple[Customer, ...]
     provenance: SeriesProvenance
     p_w: NDArray[np.float64]
