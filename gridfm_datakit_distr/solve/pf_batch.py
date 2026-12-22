@@ -29,7 +29,7 @@ runs it.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -44,12 +44,10 @@ from gridfm_datakit_distr.config.schema import (
     SnapshotScenarios,
     StaticSettleControls,
 )
-from gridfm_datakit_distr.engine.context import DssContext, SolveStatus, engine_indices
+from gridfm_datakit_distr.engine.context import SolveStatus
 from gridfm_datakit_distr.engine.setpoints import setpoint_report
 from gridfm_datakit_distr.extract.injections import injections
-from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.model.cache import BoundedCache
-from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ids import scenario_id
@@ -58,9 +56,7 @@ from gridfm_datakit_distr.model.seeds import (
     scenario_rng,
     scenario_seed,
 )
-from gridfm_datakit_distr.model.source import Source, negative_sequence, vsource_of
 from gridfm_datakit_distr.model.state import NetworkState, Origin
-from gridfm_datakit_distr.model.units import ALPHA
 from gridfm_datakit_distr.networks.catalog import Network
 from gridfm_datakit_distr.networks.prepare import (
     LoadedNetwork,
@@ -94,21 +90,24 @@ from gridfm_datakit_distr.scenarios.der import (
     wind_units,
 )
 from gridfm_datakit_distr.scenarios.profiles import make_provider
+from gridfm_datakit_distr.solve.frames import (
+    NEG_SEQUENCE_SOURCE as NEG_SEQUENCE_SOURCE,
+)
+from gridfm_datakit_distr.solve.frames import InputFrame, add_negative_sequence_source
+from gridfm_datakit_distr.solve.frames import der_setpoints as der_setpoints
+from gridfm_datakit_distr.solve.frames import (
+    negative_sequence_current as negative_sequence_current,
+)
+from gridfm_datakit_distr.solve.frames import set_setpoints as set_setpoints
+from gridfm_datakit_distr.solve.frozen import (
+    RETRY_FACTOR,
+    apply_frame_to,
+    native_outputs_of,
+    read_native_units,
+    wire_context,
+)
 from gridfm_datakit_distr.validate.residual import check_this_scenario, residual
 from gridfm_datakit_distr.variants.generate import VariantResult
-
-PFStatus = Literal["converged", "off_setpoint", "not_converged", "error"]
-RETRY_FACTOR = 5
-NATIVE_CLASSES = tuple(c for c in UNIT_CLASSES if c != "load")
-"""The classes of the network's own units stored in ``scenarios/der``, in their order there."""
-RAMP_STEPS = 10
-"""Load-ramp fallback (``VariantRunner._ramp``): setpoints raised in this many equal steps."""
-MAX_CONTROL_RESETTLE = 3
-"""Outer control re-settling passes of :meth:`VariantRunner.run` after a PV trip: the discrete
-controls settle once before the droop contraction and at most this many times more after trip
-waves, so a trip storm cannot spin the settling solves forever."""
-NEG_SEQUENCE_SOURCE = "source_neg_seq"
-"""Name of the ``Isource`` that gives the voltage source its negative sequence."""
 
 
 def prepare_options(config: GenerationConfig) -> PrepareOptions:
@@ -122,95 +121,13 @@ def prepare_options(config: GenerationConfig) -> PrepareOptions:
     )
 
 
-def add_negative_sequence_source(ctx: DssContext, model: ElectricalModel) -> Source:
-    """Add to the compiled circuit of ``model`` the current source that gives its voltage source
-    a negative sequence, and return the voltage source (:func:`read_source`).
-
-    A Thevenin source ``E_1 + E_2`` behind ``Y_s`` injects ``Y_s (E_1 + E_2 - V)``; the Vsource
-    injects ``Y_s (E_1 - V)``, so an ideal current source at the same nodes injecting
-    ``I_2 = Y_s E_2`` completes it, with no node and no admittance added. For a
-    negative-sequence ``E_2`` and a source built from sequence impedances ``I_2`` is a balanced
-    negative-sequence set: one ``Isource ... sequence=neg``, zero until
-    :func:`negative_sequence_current` sets it. Added after the extraction, which does not take
-    it: the model keeps one source. The system Y is rebuilt right away, as compiled: a new element
-    makes the next solve rebuild it with the generators' admittances at that solve's setpoints,
-    and every later solve would iterate on that matrix (OpenDSS rebuilds them only then), so the
-    iterations would depend on the scenario solved first and diverge after one at high PV output.
-    ``ValueError`` unless the source has three conductors and an admittance that keeps the
-    sequences apart."""
-    source = read_source(ctx, model)
-    i = source.y_s @ negative_sequence(source.e_v)
-    neg = (i[0] + ALPHA**2 * i[1] + ALPHA * i[2]) / 3
-    if max(abs(i.sum()) / 3, abs(i[0] + ALPHA * i[1] + ALPHA**2 * i[2]) / 3) > 1e-9 * abs(neg):
-        raise ValueError(f"{model.variant_id}: the source admittance couples the sequences")
-    vs = vsource_of(model)
-    ctx.activate_element(vs.name)
-    with ctx.engine_call(f"CktElement.BusNames {vs.name}"):
-        bus1 = str(ctx.api.CktElement.BusNames()[0])
-    name = f"Isource.{NEG_SEQUENCE_SOURCE}"
-    ctx.command(f"New {name} bus1={bus1} phases=3 amps=0 angle=0 sequence=neg")
-    with ctx.engine_call("Solution.BuildYMatrix"):
-        ctx.api.Solution.BuildYMatrix(2, True)  # the whole matrix, arrays resized
-    return source
-
-
-def negative_sequence_current(source: Source, v_src: float, u2: float, angle_rad: float) -> complex:
-    """Current (A) of the first conductor of the negative-sequence current source for a source
-    voltage ``v_src`` (pu) with ratio ``u2`` and angle ``angle_rad``: ``(Y_s E_2)_0``."""
-    e2 = v_src * u2 * np.exp(1j * angle_rad) * negative_sequence(source.e_v)
-    return complex((source.y_s @ e2)[0])
-
-
-def set_setpoints(
-    api: Any,
-    load_idx: Sequence[int],
-    load_p_w: NDArray[np.float64],
-    load_q_var: NDArray[np.float64],
-    der_idx: Sequence[int],
-    der_p_w: NDArray[np.float64] | None,
-    der_q_var: NDArray[np.float64] | None,
-    source: str,
-    v_src: float,
-    i_neg: complex | None = None,
-) -> None:
-    """Set the customers' loads and the DER generators (PV, wind, storage, DG; W, var), the source's
-    voltage (pu) and, with ``i_neg`` (A, :func:`negative_sequence_current`), the current of its
-    negative-sequence source in the engine; ``der_p_w`` None leaves the generators as they
-    are."""
-    for j, p, q in zip(load_idx, load_p_w, load_q_var, strict=True):
-        api.Loads.Idx(j)
-        api.Loads.kW(float(p) / 1e3)
-        api.Loads.kvar(float(q) / 1e3)
-    if der_p_w is not None and der_q_var is not None:
-        for j, p, q in zip(der_idx, der_p_w, der_q_var, strict=True):
-            api.Generators.Idx(j)
-            api.Generators.kW(float(p) / 1e3)
-            api.Generators.kvar(float(q) / 1e3)
-    api.Vsources.Name(source)
-    api.Vsources.PU(v_src)
-    if i_neg is not None:
-        api.Isource.Name(NEG_SEQUENCE_SOURCE)
-        api.Isource.Amps(abs(i_neg))
-        api.Isource.AngleDeg(float(np.degrees(np.angle(i_neg))))
-
-
-def der_setpoints(
-    pv_p_w: NDArray[np.float64] | None,
-    pv_q_var: NDArray[np.float64] | None,
-    bess_p_w: NDArray[np.float64] | None,
-    dg_p_w: NDArray[np.float64] | None = None,
-    wind_p_w: NDArray[np.float64] | None = None,
-    wind_q_var: NDArray[np.float64] | None = None,
-) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
-    """The DER generators' setpoints in :attr:`VariantRunner.der_generators` order (PV, wind,
-    then storage and DG at q = 0); None without units."""
-    pairs = ((pv_p_w, pv_q_var), (wind_p_w, wind_q_var))
-    inverters = [(p, q) for p, q in pairs if p is not None and q is not None]
-    fixed = [(p, np.zeros(p.size)) for p in (bess_p_w, dg_p_w) if p is not None]
-    parts = inverters + fixed
-    if not parts:
-        return None, None
-    return np.concatenate([p for p, _ in parts]), np.concatenate([q for _, q in parts])
+PFStatus = Literal["converged", "off_setpoint", "not_converged", "error"]
+RAMP_STEPS = 10
+"""Load-ramp fallback (``VariantRunner._ramp``): setpoints raised in this many equal steps."""
+MAX_CONTROL_RESETTLE = 3
+"""Outer control re-settling passes of :meth:`VariantRunner.run` after a PV trip: the discrete
+controls settle once before the droop contraction and at most this many times more after trip
+waves, so a trip storm cannot spin the settling solves forever."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -588,38 +505,15 @@ class VariantRunner:
         """The DER generators: PV units, wind units, storage units, then DG (the rows of
         ``scenarios/der``)."""
         placed = {g.lower() for g in names}
-        own = {
-            cls: sorted(
-                e.name
-                for e in self.model.elements
-                if e.element_class == cls and e.enabled and e.name.lower() not in placed
-            )
-            for cls in NATIVE_CLASSES
-        }
-        self.native_generators = tuple(own["generator"])
+        self.native = read_native_units(self.ctx, self.model, placed)
+        """The network's own units, wired to this context (B13 A09)."""
+        self.native_generators = self.native.generators
         """The network's own enabled generators (every enabled generator the variant did not
         place), in name order: never set here."""
-        self.native_units = tuple(name for cls in NATIVE_CLASSES for name in own[cls])
+        self.native_units = self.native.units
         """The network's own units: its generators, then its enabled PV systems, then its
         enabled storage units, each in name order: never set here, stored after the DER
         generators."""
-        api = self.ctx.api
-        generators = api.Generators.AllNames()  # read once: the natives' and the DER's indices
-        self._native_idx = engine_indices(generators, self.native_generators)
-        """Their engine indices (1-based)."""
-        native_rated = []
-        for j in self._native_idx:
-            api.Generators.Idx(j)
-            native_rated.append(1e3 * float(api.Generators.kVARated()))
-        self._native_at: list[tuple[str, NDArray[np.intp]]] = []
-        """The OpenDSS class of the own PV systems and storage units and their places in its
-        enabled elements' order (:meth:`DssContext.enabled_outputs`)."""
-        for cls, engine_cls in (("pvsystem", "PVSystem"), ("storage", "Storage")):
-            if own[cls]:
-                place = {n.lower(): j for j, n in enumerate(self.ctx.enabled_names(engine_cls))}
-                at = np.array([place[n.lower()] for n in own[cls]], dtype=np.intp)
-                self._native_at.append((engine_cls, at))
-                native_rated += (1e3 * self.ctx.enabled_floats(engine_cls, "kVA")[at]).tolist()
         index = {e.name: e.idx for e in self.model.elements}
         kinds = (("pv", units), ("wind", wind), ("bess", bess), ("dg", dg))
         self.layout = ChunkLayout(
@@ -628,14 +522,14 @@ class VariantRunner:
                 [index[g] for g in (*self.der_generators, *self.native_units)], dtype=np.int32
             ),
             der_type=(
-                *(kind for kind, placed in kinds for _ in placed),
-                *(cls for cls in NATIVE_CLASSES for _ in own[cls]),
+                *(kind for kind, placed_units in kinds for _ in placed_units),
+                *self.native.classes,
             ),
             rated=np.r_[
                 [u.s_rated_va for u in units],
                 [u.s_rated_va for u in wind],
                 [u.s_rated_va for u in (*bess, *dg)],
-                native_rated,
+                self.native.rated_va,
             ],
             n_pv=len(units),
         )
@@ -658,17 +552,13 @@ class VariantRunner:
         """Without a control element the label solve is the power flow: no settling solves."""
         if not self._settles:
             self.ctx.command("Set ControlMode=OFF")
-        self._load_idx = engine_indices(self.ctx.api.Loads.AllNames(), self.load_elements)
-        self._der_idx = engine_indices(generators, self.der_generators)
-        """Engine indices (1-based) of the customers' loads and the DER generators."""
+        self.wiring = wire_context(self.ctx, self.model, self.load_elements, self.der_generators)
+        """This context's own indices and node mapping, derived independently (B13 A07)."""
         self._states: BoundedCache[str, ElectricalModel] = BoundedCache(MAX_CACHED_STATES)
         """The models at the last states met, whatever the unit (:meth:`state_model`)."""
         self._unit_states: dict[str, tuple[NetworkState, ElectricalModel]] = {}
         """The distinct states the scenarios of the current unit reached, by state id, with their
         model."""
-        self._to_model = self.ctx.ynode_positions(n.opendss_node for n in self.model.nodes)
-        self.ctx.api.Vsources.First()
-        self._source = str(self.ctx.api.Vsources.Name())
         self.unbalance = (
             add_negative_sequence_source(self.ctx, self.model)
             if self.scenarios.source_unbalance.support()[1] > 0
@@ -680,18 +570,7 @@ class VariantRunner:
         """The network's own units' ``kW`` and ``kvar`` as the engine holds them now (W, var;
         :attr:`native_units` order): after a scenario's last solve, or after
         :meth:`settle_no_der`, the OPF's fixed injections; None, None without such units."""
-        if not self.native_units:
-            return None, None
-        api, p, q = self.ctx.api, [], []
-        for j in self._native_idx:
-            api.Generators.Idx(j)
-            p.append(1e3 * float(api.Generators.kW()))
-            q.append(1e3 * float(api.Generators.kvar()))
-        for cls, at in self._native_at:
-            s = 1e3 * self.ctx.enabled_outputs(cls)[at]
-            p += s.real.tolist()
-            q += s.imag.tolist()
-        return np.array(p), np.array(q)
+        return native_outputs_of(self.ctx, self.native)
 
     @property
     def registry(self) -> dict[str, NetworkState]:
@@ -751,7 +630,7 @@ class VariantRunner:
                 report = setpoint_report(self.ctx) if status.converged else None
                 v: NDArray[np.complex128] | None = None  # of a converged solve at its setpoints
                 if report is not None and report.passes():
-                    v = self.ctx.ynode_voltages()[self._to_model]
+                    v = self.ctx.ynode_voltages()[self.wiring.to_model]
                 if v is None:  # a control or a trip acts on such solutions only
                     break
                 if droop is not None:
@@ -855,23 +734,7 @@ class VariantRunner:
         The application responsibility, separated from the draw: the same frame applied to a
         live context and an isolated label context gives identical setpoints.
         """
-        pv = draws.pv
-        wind = draws.wind
-        der_p, der_q = der_setpoints(
-            pv.p_w if pv is not None else None,
-            pv.q_var if pv is not None else None,
-            draws.bess,
-            draws.dg,
-            wind.p_w if wind is not None else None,
-            wind.q_var if wind is not None else None,
-        )
-        i_neg = None
-        if self.unbalance is not None and draws.u2_angle is not None:
-            i_neg = negative_sequence_current(self.unbalance, draws.v_src, draws.u2, draws.u2_angle)
-        set_setpoints(
-            self.ctx.api, self._load_idx, draws.p_w, draws.q_var, self._der_idx, der_p, der_q,
-            self._source, draws.v_src, i_neg,
-        )  # fmt: skip
+        apply_frame_to(self.ctx, self.wiring, draws, self.unbalance)
 
     def _at_state(self, state: NetworkState) -> ElectricalModel:
         """The model at the current (frozen, solved) state, kept for the last states and, the
@@ -1078,41 +941,6 @@ class VariantRunner:
                 native_q_var=native_q,
             ),
         )
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class InputFrame:
-    """The immutable per-step input frame of one scenario (B13 A06).
-
-    Separates the **draw** responsibility (:meth:`VariantRunner.draw_frame`) from the
-    **application** responsibility (:meth:`VariantRunner.apply_frame`, which calls
-    :func:`set_setpoints`). The same frame can be applied identically to a live context and an
-    isolated label context; a solve retry reuses the exact same frame, so a retry never sees
-    different inputs. All arrays are in W and var, in the runner's customer and DER order.
-    """
-
-    p_w: NDArray[np.float64]
-    """Load active set-points (W), in ``VariantRunner.load_elements`` order."""
-    q_var: NDArray[np.float64]
-    """Load reactive set-points (var), in ``VariantRunner.load_elements`` order."""
-    pv: PVDraw | None
-    """PV set-points and availability; None without PV units."""
-    time_s: int | None
-    """The profile time of day (s); None without a common profile time."""
-    v_src: float
-    """Source voltage magnitude (pu)."""
-    bess: NDArray[np.float64] | None
-    """Storage set-points (W, discharging positive); None without storage units."""
-    dg: NDArray[np.float64] | None = None
-    """DG set-points (W); None without DG units."""
-    dg_avail: NDArray[np.float64] | None = None
-    """DG available capacities (W), not ramped (as PV's available power)."""
-    u2: float = 0.0
-    """Negative-sequence ratio of the source."""
-    u2_angle: float | None = None
-    """Its angle (rad); None when not drawn."""
-    wind: WindDraw | None = None
-    """Wind set-points and availability; None without wind units."""
 
 
 _NO_FRAME = InputFrame(np.zeros(0), np.zeros(0), None, None, 0.0, None)
