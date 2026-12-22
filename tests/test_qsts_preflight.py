@@ -86,7 +86,7 @@ def test_qsts_range_fits() -> None:
     assert isinstance(config.scenarios, QstsScenarios)
     # max start 560 + warmup 2 + steps 8 = 570; 1440 rows available
     with patch(
-        "gridfm_datakit_distr.solve.executor.read_series",
+        "gridfm_datakit_distr.solve.qsts_schedule.read_series",
         return_value=make_series(1440, interval_s=60),
     ):
         assert qsts_range_issues(config, [make_job()]) == []
@@ -96,7 +96,7 @@ def test_qsts_range_overflow() -> None:
     """Requested range past the available rows: issue names network and both ranges."""
     config = validate_config(copy.deepcopy(QSTS))
     with patch(
-        "gridfm_datakit_distr.solve.executor.read_series",
+        "gridfm_datakit_distr.solve.qsts_schedule.read_series",
         return_value=make_series(100, interval_s=60),
     ):
         issues = qsts_range_issues(config, [make_job()])
@@ -111,7 +111,7 @@ def test_qsts_interval_mismatch() -> None:
     """Source interval different from input_step_s: issue names both."""
     config = validate_config(copy.deepcopy(QSTS))
     with patch(
-        "gridfm_datakit_distr.solve.executor.read_series",
+        "gridfm_datakit_distr.solve.qsts_schedule.read_series",
         return_value=make_series(1440, interval_s=30),
     ):
         issues = qsts_range_issues(config, [make_job()])
@@ -127,7 +127,7 @@ def test_qsts_exact_fit_boundary() -> None:
     config = validate_config(copy.deepcopy(QSTS))
     # max start 560 + warmup 2 + steps 8 = 570
     with patch(
-        "gridfm_datakit_distr.solve.executor.read_series",
+        "gridfm_datakit_distr.solve.qsts_schedule.read_series",
         return_value=make_series(570, interval_s=60),
     ):
         assert qsts_range_issues(config, [make_job()]) == []
@@ -137,7 +137,7 @@ def test_qsts_one_row_over() -> None:
     """Requested stop == available + 1: rejected."""
     config = validate_config(copy.deepcopy(QSTS))
     with patch(
-        "gridfm_datakit_distr.solve.executor.read_series",
+        "gridfm_datakit_distr.solve.qsts_schedule.read_series",
         return_value=make_series(569, interval_s=60),
     ):
         issues = qsts_range_issues(config, [make_job()])
@@ -153,7 +153,7 @@ def test_qsts_multiple_networks_one_offending() -> None:
         return make_series(n, interval_s=60)
 
     jobs = [make_job("good"), make_job("bad")]
-    with patch("gridfm_datakit_distr.solve.executor.read_series", side_effect=fake_read):
+    with patch("gridfm_datakit_distr.solve.qsts_schedule.read_series", side_effect=fake_read):
         issues = qsts_range_issues(config, jobs)
     assert len(issues) == 1
     assert "bad" in issues[0][0]

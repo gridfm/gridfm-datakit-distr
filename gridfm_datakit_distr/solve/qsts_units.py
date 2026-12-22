@@ -1,0 +1,159 @@
+"""The files of one QSTS trajectory: its output parts, its ``trajectories/paths`` row and, when
+missing, its variant's tables, staged under unique names and published together.
+
+A trajectory is the scheduling grain of a QSTS dataset: its parts are never run independently,
+because each one continues the live control history of the previous one. One worker owns the live
+and label contexts of the path (:class:`~gridfm_datakit_distr.solve.qsts.QstsRunner`) and streams
+its outputs (:meth:`~gridfm_datakit_distr.solve.qsts.QstsRunner.iter_path`); at every output part
+boundary it builds that part's tables and stages them (:meth:`DatasetWriter.stage_part`), so the
+worker holds one part, the recent state models and the active input window, never the path. Once
+the path has ended, its staged files are published (:func:`publish`); the caller then records all
+its units in one manifest line (:meth:`Manifest.finish_many`). A failure removes the staged files.
+
+The variant's own tables are shared by all its trajectories: any trajectory writes them when they
+are missing (equal contents, atomic renames), and no trajectory's cleanup ever removes them, so a
+rerun of path 0 cannot delete what the other paths need.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+import pyarrow as pa
+
+from gridfm_datakit_distr.extract.source import read_source
+from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.manifest import Unit
+from gridfm_datakit_distr.io.writer import DatasetWriter, part_key, publish
+from gridfm_datakit_distr.model.seeds import trajectory_path_seed
+from gridfm_datakit_distr.solve.qsts import PathLog, QstsOutput, QstsRunner
+from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
+from gridfm_datakit_distr.variants.generate import VariantResult
+
+INIT_METHOD = "compiled_state"
+"""``trajectories/paths.init_method``: every path starts from the variant's compiled control state
+with an empty control queue, then consumes its warm-up rows."""
+
+
+@dataclass(slots=True)
+class PathCounts:
+    """The outcome counts of a path's outputs, accumulated part by part."""
+
+    n_converged: int = 0
+    n_failed: int = 0
+    """Outputs that were reached but carry no PF label (diverged, label failure, verification)."""
+    n_unreachable: int = 0
+    first_failed_step: int | None = None
+    """The first output step ``j`` without a PF label; None when every output has one."""
+
+    def add(self, output: QstsOutput) -> None:
+        if output.transition == "unreachable":
+            self.n_unreachable += 1
+        elif output.outcome.pf_status == "converged":
+            self.n_converged += 1
+            return
+        else:
+            self.n_failed += 1
+        if self.first_failed_step is None:
+            self.first_failed_step = output.point.j
+
+
+def trajectory_of(runner: QstsRunner, units: Sequence[Unit]) -> int:
+    """The trajectory ``r`` whose parts ``units`` are, in order; ``ValueError`` unless they are
+    exactly its parts (a trajectory is never scheduled in subranges)."""
+    plan = runner.plan
+    r = units[0].first // plan.steps
+    chunks = range(r * plan.parts_per_path, (r + 1) * plan.parts_per_path)
+    expected = [(c, *plan.part_s_range(c)) for c in chunks]
+    found = [(u.chunk, u.first, u.stop) for u in units]
+    if found != expected:
+        raise ValueError(f"units {found} are not the parts {expected} of trajectory {r}")
+    return r
+
+
+def write_trajectory(
+    runner: QstsRunner, variant: VariantResult, units: Sequence[Unit], out: Path
+) -> None:
+    """Run the trajectory whose parts are ``units`` and publish its files (module docstring);
+    raises on any failure, leaving none of its staged files."""
+    r = trajectory_of(runner, units)
+    writer = DatasetWriter(out)
+    i, k = units[0].network_idx, units[0].variant_idx
+    staged: list[tuple[Path, Path]] = []
+    try:
+        if not (out / "variants" / "variants" / f"part-{part_key(i, k)}.parquet").exists():
+            source = read_source(runner.live.ctx, runner.model)
+            for name, table in variant_tables(variant, source).items():
+                staged.append(writer.stage_part(name, part_key(i, k), table, schema.TABLES[name]))
+        log, counts = PathLog(), PathCounts()
+        part: list[QstsOutput] = []
+        runner.begin_unit()
+        for output in runner.iter_path(r, log):
+            counts.add(output)
+            part.append(output)
+            if output.point.offset + 1 == runner.plan.part_length(output.point.chunk):
+                staged += _stage_part(writer, runner, part_key(i, k, output.point.chunk), part)
+                runner.begin_unit()  # the next part's states; the control history goes on
+                part = []
+        row = path_table(runner, r, log, counts)
+        key = part_key(i, k, units[0].chunk)
+        staged.append(writer.stage_part("trajectories/paths", key, row, schema.TRAJECTORY_PATHS))
+        publish(staged)
+    except BaseException:
+        for source_path, _ in staged:
+            with suppress(OSError):
+                source_path.unlink(missing_ok=True)
+        raise
+
+
+def _stage_part(
+    writer: DatasetWriter, runner: QstsRunner, key: str, part: Sequence[QstsOutput]
+) -> list[tuple[Path, Path]]:
+    """Stage the scenario and state tables of one output part."""
+    plan = runner.plan
+    temporal = [
+        {
+            "trajectory_id": o.point.r,
+            "step_idx": o.point.j,
+            "elapsed_s": o.point.elapsed_s,
+            "duration_s": plan.input_step_s,
+            "transition_status": o.transition,
+        }
+        for o in part
+    ]
+    staged = []
+    for name, table in chunk_tables(runner, [o.outcome for o in part], temporal).items():
+        staged.append(writer.stage_part(name, key, table, schema.SCENARIO_TABLES[name]))
+    for name, table in state_tables(runner.new_states()).items():
+        staged.append(writer.stage_part(name, key, table, schema.TABLES[name]))
+    return staged
+
+
+def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> pa.Table:
+    """The ``trajectories/paths`` row of trajectory ``r`` once it has ended."""
+    plan = runner.plan
+    row = {
+        "network_id": runner.network_id,
+        "variant_id": runner.variant_id,
+        "trajectory_id": r,
+        "start_index": plan.start_index(r),
+        "warmup_steps": plan.warmup_steps,
+        "steps": plan.steps,
+        "input_step_s": plan.input_step_s,
+        "output_step_s": plan.output_step_s,
+        "control_step_s": plan.control_step_s,
+        "calendar_origin": None,  # the source series carry no date
+        "source_digest": log.digest.hexdigest(),
+        "mapping_digest": runner.mapping_digest(),
+        "seed_fingerprint": trajectory_path_seed(runner.seed, runner.net, runner.k, r),
+        "init_method": INIT_METHOD,
+        "n_converged": counts.n_converged,
+        "n_failed": counts.n_failed,
+        "n_unreachable": counts.n_unreachable,
+        "first_failed_step": counts.first_failed_step,
+        "failure_reason": log.failure,
+    }
+    return pa.Table.from_pylist([row], schema=schema.TRAJECTORY_PATHS)

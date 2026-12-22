@@ -9,7 +9,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/gridfm-datakit-distr)](https://pypi.org/project/gridfm-datakit-distr/)
 ![Python](https://img.shields.io/badge/python-3.11%20%E2%80%93%203.13-blue)
-![Data schema](https://img.shields.io/badge/data%20schema-2.4.0-blue)
+![Data schema](https://img.shields.io/badge/data%20schema-2.5.0-blue)
 [![CI](https://github.com/gridfm/gridfm-datakit-distr/actions/workflows/ci.yml/badge.svg)](https://github.com/gridfm/gridfm-datakit-distr/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](https://github.com/gridfm/gridfm-datakit-distr/blob/main/LICENSE)
 

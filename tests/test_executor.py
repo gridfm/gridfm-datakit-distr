@@ -325,9 +325,8 @@ def test_a_dataset_of_an_earlier_build_needs_overwrite(
 ) -> None:
     """Same schema version, earlier generator, so its datasets are not resumed. 2.2.0 wrote
     schema 2.2.0 without the network's own generators in ``scenarios/der``. 2.4.0 is the last
-    published release and wrote the same schema 2.4.0 this build writes, the upgrade case of
-    this release. Refused untouched, replaced with overwrite, and the replacement, stopped
-    part-way, resumes."""
+    published release, the upgrade case of this release. Refused untouched, replaced with
+    overwrite, and the replacement, stopped part-way, resumes."""
     assert __version__ != earlier  # a later build carries its own version
     cat, out = catalog(tmp_path), tmp_path / "out"
     generate(config(), out, catalog=cat, root=tmp_path)

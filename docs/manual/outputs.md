@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.4.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), and a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`). A reader of 2.4.0 reads 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional table `trajectories/paths` ([§6.1](#61-qsts-trajectories)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 For a scenario whose draws were made, the reader checks that every enabled unit tracked by that dataset's schema has its draw row exactly once in `scenarios/loads` or `scenarios/der`, and that voltages appear exactly once per node of a converged power flow or verified OPF in `scenarios/node_results` and `opf/opf_node_results`. The reader and the factor graph accept shuffled node rows. Streaming export still requires ordered nodes and now aligns shuffled unit values to device names.
 
@@ -74,6 +74,8 @@ This document is the contract between the generator and its consumers (models, b
     opf_meta/part-*.parquet
     opf_der/part-*.parquet
     opf_node_results/part-*.parquet
+  trajectories/                    # with scenarios.mode: qsts (§6.1)
+    paths/part-*.parquet           # one row per trajectory, in its first chunk's part
   stats/                           # written by the stats command, not by generate
 ```
 
@@ -297,10 +299,53 @@ as the generator does (`ElectricalModel.ybus`).
 | `pf_iterations` | int16 | |
 | `residual_rel` | float32, nullable | power-balance residual of the stored solution, on the sampled scenarios only |
 | `t_solve_s`, `t_extract_s` | float32 | |
+| `trajectory_id` | int32, nullable | QSTS: the output's trajectory `r`, local to its variant (`trajectories/paths`); null for a snapshot scenario. Added in 2.5.0, like the four columns below |
+| `step_idx` | int32, nullable | QSTS: the output step `j` within its trajectory (`s = r·T + j`); null for a snapshot scenario |
+| `elapsed_s` | int64, nullable | QSTS: seconds since the end of the warm-up at the observation, `(j + 1)·d`; null for a snapshot scenario |
+| `duration_s` | int64, nullable | QSTS: duration of the input interval the observation closes, `d` (`trajectories.input_step_s`); null for a snapshot scenario |
+| `transition_status` | string, nullable | QSTS: how the live path reached the output: `ok` (a state was reached), `verification_failed` (reached, but its frozen label disagrees with it beyond 1e-6 pu: the label is suppressed, `pf_status = error` with the gap in `pf_message`), `diverged` (the live step failed: `pf_status = not_converged`, the inputs kept, no state), `unreachable` (the path ended before it: `pf_status = error`, null `source_v_pu`, no unit rows); null for a snapshot scenario |
 
 The generator version, the engine versions (OpenDSS; CasADi, with its bundled Ipopt, with OPF
 labels), the schema version and the config hash are the dataset's: `manifest.json`
 (`DatasetReader.manifest`), not columns. Rows exist for every attempted scenario; only scenarios with `pf_status = converged` have result rows. `loads` and `der` rows (setpoints) exist for every scenario whose draws were made: a row for each enabled load of its variant in `loads`, for each of its other units in `der` (before schema 2.3.0 only those the variant placed, [`scenarios/der`](#scenariosder)). The reader, and so the factor graph and `export-posseq`, refuses a scenario whose draws were made (`source_v_pu` not null) without one of these rows, naming the scenario and the unit's class: a lost part would otherwise read as units that draw nothing.
+
+### 6.1 QSTS trajectories
+
+With `scenarios.mode: qsts` each variant runs `R` chronological trajectories (`R` =
+`len(trajectories.start_indices)`) of `T` reported outputs each (`trajectories.steps`). Output `j` of
+trajectory `r` is scenario `s = r·T + j`; its source row is `i = a[r] + W + j` (`a[r]` the start
+index, `W` the warm-up rows), so `profile_time_s = (i + 1)·d`. Parts never span two trajectories:
+trajectory `r` holds chunks `r·ceil(T/C)` to `(r + 1)·ceil(T/C) − 1` (`C` = `settings.chunk_size`),
+output `j` is in chunk `r·ceil(T/C) + floor(j/C)` at offset `j mod C` — not chunk `floor(s/C)`
+when `T` is not a multiple of `C`. Every planned output has a `scenario_meta` row, with its keys and
+times, whatever happened to its trajectory. `origin` is `qsts` when a state was reached.
+
+A trajectory is generated and published as a whole: all its parts are written under hidden staged
+names, renamed into place once the path has ended, then recorded done together in `manifest.json`.
+`DatasetReader` refuses a QSTS dataset whose publication is incomplete (a unit pending, or a part
+not recorded done); a resumed generation regenerates every trajectory with a part not done, from
+its initial state and warm-up.
+
+### `trajectories/paths/part-*.parquet`
+
+One row per trajectory of a variant, in the part of the trajectory's first chunk (QSTS datasets
+only; added in 2.5.0).
+
+| Column | Type | Description |
+|---|---|---|
+| `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r`, local to the variant |
+| `start_index` | int64 | `a[r]`, the first warm-up source row (zero-based) |
+| `warmup_steps`, `steps` | int32 | `W` and `T` |
+| `input_step_s`, `output_step_s`, `control_step_s` | int32 | `d`, the output step (`= d`), the control tick `h` (s) |
+| `calendar_origin` | string, nullable | the source's date when known; null (no source is dated) |
+| `source_digest` | string | SHA-256 over the input frames the trajectory consumed, warm-up included (source row, load P and Q in W and var as float64, source voltage), in order |
+| `mapping_digest` | string | SHA-256 of the input mapping: the provider and the customers' load elements in column order |
+| `seed_fingerprint` | uint64 | fingerprint of the trajectory's seed sequence, also each output's `scenario_meta.seed` |
+| `init_method` | string | `compiled_state`: the variant's compiled control state with an empty control queue, then the warm-up |
+| `n_converged`, `n_failed`, `n_unreachable` | int32 | outputs with a PF label; reached but without one (`diverged`, label failure, `verification_failed`); `unreachable`. They sum to `T` |
+| `first_failed_step` | int32, nullable | the first output step `j` without a PF label; null when all have one |
+| `failure_reason` | string, nullable | the trajectory's failure (warm-up or live divergence, with its engine time); null when it ran to the end |
 
 ### `scenarios/node_results`
 

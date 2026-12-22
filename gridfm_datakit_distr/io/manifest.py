@@ -124,11 +124,14 @@ class Manifest:
                 if not line.strip():
                     continue  # a crash can leave a torn last line: ignore it
                 try:
-                    unit = Unit(**json.loads(line))
+                    found = json.loads(line)
+                    # a line is one unit, or a list of units recorded together (finish_many)
+                    units = [Unit(**u) for u in (found if isinstance(found, list) else [found])]
                 except (ValueError, TypeError):
                     continue
-                manifest.units[unit.key] = unit
-                manifest._since_compact += 1
+                for unit in units:
+                    manifest.units[unit.key] = unit
+                manifest._since_compact += len(units)
         return manifest
 
     def save(self) -> None:
@@ -164,6 +167,25 @@ class Manifest:
         with (self.root / JOURNAL).open("a", encoding="utf-8") as journal:
             journal.write(json.dumps(asdict(unit)) + "\n")
         self._since_compact += 1
+        if self._since_compact >= COMPACT_EVERY:
+            self.save()
+
+    def finish_many(
+        self,
+        units: list[Unit],
+        status: UnitStatus,
+        message: str | None = None,
+        peak_rss_mib: float | None = None,
+    ) -> None:
+        """Record the same outcome of several units together (the parts of one trajectory, after
+        all its files were published): one journal line holding them all, so a crash leaves
+        either every unit recorded or none (a torn line is ignored on load)."""
+        for unit in units:
+            unit.status, unit.message, unit.peak_rss_mib = status, message, peak_rss_mib
+            self.units[unit.key] = unit
+        with (self.root / JOURNAL).open("a", encoding="utf-8") as journal:
+            journal.write(json.dumps([asdict(u) for u in units]) + "\n")
+        self._since_compact += len(units)
         if self._since_compact >= COMPACT_EVERY:
             self.save()
 

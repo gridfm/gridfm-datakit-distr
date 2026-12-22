@@ -8,7 +8,11 @@ before they are written. Layout (outputs.md §2): one part per unit,
     states/<table>/part-{i:05d}-{k:04d}-{chunk:05d}.parquet       states met by a chunk
     scenarios/<table>/part-{i:05d}-{k:04d}-{chunk:05d}.parquet    per chunk
 
-with ``i`` the network index, ``k`` the variant index. :meth:`DatasetWriter.consolidate_states`
+with ``i`` the network index, ``k`` the variant index; a QSTS dataset adds
+``trajectories/paths/part-{i:05d}-{k:04d}-{chunk:05d}.parquet`` (the trajectory's first chunk).
+A QSTS trajectory **stages** its parts under unique hidden names (:meth:`DatasetWriter.stage_part`)
+and publishes them together once the whole path ran (:func:`publish`).
+:meth:`DatasetWriter.consolidate_states`
 merges the chunk parts of each variant's states (a state met by several chunks is stored once;
 a state belongs to one variant) into ``states/<table>/part-{i:05d}-{k:04d}.parquet``;
 :func:`read_states` reads a state table by the same rule before that.
@@ -18,6 +22,8 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,6 +33,7 @@ import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import atomic_write_text, tmp_name
+from gridfm_datakit_distr.io.parquet_utils import GroupedRows
 
 COMPRESSION: Literal["zstd"] = "zstd"
 COMPRESSION_LEVEL = 1
@@ -37,6 +44,10 @@ MIN_ROWS_PER_ROW_GROUP = 4096
 """Minimum rows per row group (rounded up to whole scenarios), so small feeders do not write many
 tiny groups."""
 STATE_TABLES = ("states/states", "states/yprim_state")
+TABLE_DIRS = ("variants", "states", "scenarios", "opf", "trajectories")
+"""The top-level directories of the part tables: a resume cleans every one of them."""
+STAGED = ".staged"
+"""Suffix of a staged part (:meth:`DatasetWriter.stage_part`), hidden until published."""
 
 
 def parquet_options(table_schema: pa.Schema) -> dict[str, Any]:
@@ -112,6 +123,25 @@ class DatasetWriter:
         self._write(rel, data)
         return rel
 
+    def stage_part(
+        self, table: str, key: str, data: pa.Table, expected: pa.Schema
+    ) -> tuple[Path, Path]:
+        """Write ``data`` for ``<table>/part-<key>.parquet`` under a unique hidden name (PID +
+        UUID, ignored by every reader); returns (staged, final) for :func:`publish`."""
+        schema.check_schema(data, expected, table)
+        final = self.root / table / f"part-{key}.parquet"
+        staged = final.with_name(f".{final.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}{STAGED}")
+        write_parquet(staged, data)
+        return staged, final
+
+    def remove_temporary(self) -> None:
+        """Remove every temporary and staged file a killed writer left in the table directories
+        (:data:`TABLE_DIRS`); called before a resume runs any unit, and on finalisation."""
+        for top in TABLE_DIRS:
+            for pattern in ("*/.*.tmp", f"*/.*{STAGED}"):
+                for path in (self.root / top).glob(pattern):
+                    path.unlink(missing_ok=True)
+
     def write_table(self, table: str, data: pa.Table, expected: pa.Schema) -> None:
         """Write a single-file table ``<table>.parquet``."""
         schema.check_schema(data, expected, table)
@@ -140,15 +170,43 @@ class DatasetWriter:
                 i, k, _ = parse_part_key(path)
                 chunks.setdefault(part_key(i, k), []).append(path)
             for key, paths in sorted(chunks.items()):
-                data = read_states(self.root, table, key=key)
-                assert data is not None
+                data = _verified_states(self.root, table, key)
                 # by state, whatever the history of the parts (a resumed run); the sort is stable
                 data = data.take(pc.sort_indices(data, sort_keys=[("state_id", "ascending")]))
                 self.write_part(table, key, data, schema.TABLES[table])
                 for path in paths:
                     path.unlink()
-            for tmp in directory.glob(".*.tmp"):  # any writer's temporary file (PID + UUID)
-                tmp.unlink(missing_ok=True)
+        self.remove_temporary()  # any writer's temporary or staged file (PID + UUID)
+
+
+def publish(staged: Sequence[tuple[Path, Path]]) -> None:
+    """Rename staged parts (:meth:`DatasetWriter.stage_part`) over their final names. A crash part
+    way leaves the units unrecorded in the manifest: a resume reruns them and overwrites."""
+    for source, final in staged:
+        os.replace(source, final)
+
+
+def _verified_states(root: Path, table: str, key: str) -> pa.Table:
+    """Variant ``key``'s rows of state table ``table`` from all its parts, one row set per state:
+    that of the first part holding it (:func:`_state_sources` order: a state first seen in an
+    earlier chunk keeps that chunk's rows). ``ValueError`` when a later part holds other contents
+    for the same state: a duplicate is discarded only once verified equal."""
+    first: dict[str, pa.Table] = {}
+    origin: dict[str, str] = {}
+    empty: pa.Table | None = None
+    for path in _state_sources(root, table, key):
+        part = pq.read_table(path)
+        empty = part.slice(0, 0) if empty is None else empty
+        for sid, rows in GroupedRows(part, "state_id").tables().items():
+            kept = first.get(sid)
+            if kept is None:
+                first[sid], origin[sid] = rows, path.name
+            elif not kept.equals(rows):
+                raise ValueError(
+                    f"{root / table}: state {sid} differs between {origin[sid]} and {path.name}"
+                )
+    assert empty is not None, "consolidation runs on variants with parts only"
+    return pa.concat_tables(first.values()) if first else empty
 
 
 def _state_sources(root: Path, table: str, key: str | None) -> list[Path]:

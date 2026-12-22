@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
@@ -70,6 +69,8 @@ def test_every_documented_table_has_its_schema() -> None:
     for name, columns in documented.items():
         if name in schema.SCENARIO_TABLES:
             actual = schema.SCENARIO_TABLES[name].names
+        elif name in schema.TRAJECTORY_TABLES:
+            actual = schema.TRAJECTORY_TABLES[name].names
         elif name in schema.TABLES:
             actual = schema.TABLES[name].names
         else:
@@ -279,13 +280,13 @@ def test_consolidation_checks_each_part_against_its_own_states(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Many small parts, each meeting states of its neighbours: each state's rows from the first
-    part holding it, ordered by state; the membership test sees only each part's own states
-    (against every state seen so far it grows with the number of parts)."""
+    part holding it, ordered by state; a repeated state's rows are compared with the kept ones
+    (equal here) before they are discarded."""
     writer = DatasetWriter(tmp_path)
     n_parts, expected = 60, {}
     for c in range(n_parts):
         sids = [f"{j:016x}" for j in range(2 * c, 2 * c + 4)]  # two states shared with the next
-        rows = [(s, r, float(c)) for s in sids for r in range(3)]
+        rows = [(s, r, float(int(s, 16) + 0.5 * r)) for s in sids for r in range(3)]
         for s, r, g in rows:
             expected.setdefault((s, r), g)
         table = pa.table(
@@ -300,22 +301,12 @@ def test_consolidation_checks_each_part_against_its_own_states(
             }
         ).cast(schema.YPRIM_STATE)
         writer.write_part("states/yprim_state", part_key(0, 0, c), table, schema.YPRIM_STATE)
-    sizes: list[int] = []
-    real = pc.is_in
-
-    def counting(values: Any, value_set: Any, **kwargs: Any) -> Any:
-        sizes.append(len(value_set))
-        return real(values, value_set=value_set, **kwargs)
-
-    monkeypatch.setattr(pc, "is_in", counting)
     writer.consolidate_states()
     got = pq.read_table(tmp_path / "states" / "yprim_state" / "part-00000-0000.parquet")
     got = got.to_pylist()
     assert [(r["state_id"], r["row"], r["g"]) for r in got] == [
         (s, r, g) for (s, r), g in sorted(expected.items())
     ]
-    assert len(sizes) == n_parts
-    assert max(sizes) <= 4  # each part's own states, never all those seen before
 
 
 def test_dataset_card(tmp_path: Path) -> None:

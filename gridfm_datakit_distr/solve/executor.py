@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 
 from gridfm_datakit_distr import __version__
-from gridfm_datakit_distr.config.load import ConfigError, Issue, network_catalog, select_networks
+from gridfm_datakit_distr.config.load import ConfigError, network_catalog, select_networks
 from gridfm_datakit_distr.config.schema import GenerationConfig, QstsScenarios, SyntheticLoads
 from gridfm_datakit_distr.engine.context import DssContext
 from gridfm_datakit_distr.extract.extract_electrical import unit_models
@@ -67,16 +67,18 @@ from gridfm_datakit_distr.networks.catalog import (
 )
 from gridfm_datakit_distr.networks.fetch import verify_cached
 from gridfm_datakit_distr.networks.prepare import customers_of, load_network, network_record
-from gridfm_datakit_distr.scenarios.profiles import ProfileError, profile_issues, read_series
+from gridfm_datakit_distr.scenarios.profiles import profile_issues
 from gridfm_datakit_distr.solve.pf_batch import VariantRunner, prepare_options
+from gridfm_datakit_distr.solve.qsts_schedule import qsts_range_issues, todo_groups
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
 from gridfm_datakit_distr.variants.dg import dg_capacity
 from gridfm_datakit_distr.variants.generate import VariantResult, generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import VariantTargets, collect_targets
 
-if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels
+if TYPE_CHECKING:  # CasADi and the OPF modules load only with OPF labels; QSTS only with QSTS
     from gridfm_datakit_distr.solve.opf_labeller import OPFLabeller, OPFRow
+    from gridfm_datakit_distr.solve.qsts import QstsRunner
 
 
 class GenerationError(RuntimeError):
@@ -175,49 +177,6 @@ class Preflight:
     jobs: list[Job]
 
 
-def qsts_range_issues(
-    config: GenerationConfig, jobs: Sequence[Job], root: Path | None = None
-) -> list[Issue]:
-    """Why the QSTS trajectories of ``config`` exceed each network's source profiles.
-
-    For every network, the requested source range ``[min(start_indices),
-    max(start_indices) + warmup_steps + steps)`` must fit the available rows of the loadshape
-    series, and the series' interval must equal ``input_step_s``. Returns ``(location, reason)``
-    issues naming the offending network, the requested range and the available range; empty when
-    the config is snapshot mode or every network serves every path.
-    """
-    if not isinstance(config.scenarios, QstsScenarios):
-        return []
-    t = config.scenarios.trajectories
-    requested_stop = max(t.start_indices) + t.warmup_steps + t.steps
-    issues: list[Issue] = []
-    for job in jobs:
-        try:
-            series = read_series(job.network, root)
-        except ProfileError as exc:
-            issues.append((f"networks.{job.network.id}", str(exc)))
-            continue
-        available = series.p_w.shape[1]
-        if series.interval_s != t.input_step_s:
-            issues.append(
-                (
-                    f"networks.{job.network.id}",
-                    f"source interval {series.interval_s} s does not match "
-                    f"trajectories.input_step_s {t.input_step_s} s",
-                )
-            )
-        if requested_stop > available:
-            issues.append(
-                (
-                    f"networks.{job.network.id}",
-                    f"trajectories request source rows up to {requested_stop} "
-                    f"(max start {max(t.start_indices)} + warmup {t.warmup_steps} + steps "
-                    f"{t.steps}) but only {available} rows are available",
-                )
-            )
-    return issues
-
-
 def preflight(
     config: GenerationConfig,
     catalog: Catalog,
@@ -247,6 +206,8 @@ def preflight(
     if unserved:  # else every unit of these networks would fail
         raise ConfigError(source, [("loads.provider", r) for r in unserved])
     range_issues = qsts_range_issues(config, jobs, root)
+    if isinstance(config.scenarios, QstsScenarios) and config.opf is not None:
+        range_issues.append(("opf", "OPF labels of QSTS trajectories arrive in a later stage"))
     if range_issues:
         raise ConfigError(source, range_issues)
     return Preflight(jobs)
@@ -300,15 +261,16 @@ def generate(
     manifest.save()  # a new manifest's first write: its networks loaded and checked
     DatasetWriter(out).write_table("catalog/networks", networks, schema.CATALOG_NETWORKS)
     manifest.add_units(plan_units(config, jobs))
-    todo = sorted((u for u in manifest.units.values() if u.status != "done"), key=lambda u: u.key)
+    DatasetWriter(out).remove_temporary()  # what a killed run left; no worker runs yet
+    todo = todo_groups(config, manifest)
     processes = config.settings.num_processes or os.cpu_count() or 1
     by_idx = {job.network_idx: job for job in jobs}
     try:
         if processes == 1 or not todo:
             # one process: the worker is this process and keeps the jobs' collected targets
             _init_worker(_Worker(config, out, root, manifest.config_hash, by_idx))
-            for unit in todo:
-                _record(manifest, run_unit(unit))
+            for group in todo:
+                _record_group(manifest, run_units(group))
         else:
             # spawned workers get the jobs without their heavy targets (never broadcast to
             # every worker): each task carries its own network's, or the worker collects them
@@ -325,27 +287,28 @@ def generate(
 def _run_pool(
     manifest: Manifest,
     worker: _Worker,
-    todo: Sequence[Unit],
+    todo: Sequence[list[Unit]],
     processes: int,
     jobs: dict[int, Job],
 ) -> None:
-    """Run ``todo`` in ``processes`` spawned workers, each given ``worker`` once.
+    """Run the groups ``todo`` (:func:`todo_groups`) in ``processes`` spawned workers, each
+    given ``worker`` once.
 
-    The units are grouped by ``(network_idx, variant_idx)`` and the chunks of a group run
+    The groups are bucketed by ``(network_idx, variant_idx)`` and the groups of a variant run
     sequentially on one worker (:func:`run_group`): a worker compiles a variant only when the
     variant changes (~100% ``_SLOT`` reuse instead of every worker compiling the same variant
-    concurrently), and a failing chunk 0 never races its sibling chunks. With fewer groups than
-    processes the groups would leave workers idle, so units are submitted alone, ordered by
-    ``(chunk, network_idx, variant_idx)``. Every task carries its own network's targets.
+    concurrently), and a failing chunk 0 never races its sibling chunks. With fewer variants than
+    processes the variants would leave workers idle, so groups are submitted alone, ordered by
+    ``(first chunk, network_idx, variant_idx)``. Every task carries its own network's targets.
     """
-    groups: dict[tuple[int, int], list[Unit]] = {}
-    for unit in todo:  # todo is in key order: the groups form in (network, variant) order
-        groups.setdefault((unit.network_idx, unit.variant_idx), []).append(unit)
-    if len(groups) >= processes:
-        tasks = [(units, jobs[units[0].network_idx].targets) for units in groups.values()]
+    variants: dict[tuple[int, int], list[list[Unit]]] = {}
+    for group in todo:  # todo is in key order: the variants form in (network, variant) order
+        variants.setdefault((group[0].network_idx, group[0].variant_idx), []).append(group)
+    if len(variants) >= processes:
+        tasks = [(groups, jobs[groups[0][0].network_idx].targets) for groups in variants.values()]
     else:
-        ordered = sorted(todo, key=lambda u: (u.chunk, u.network_idx, u.variant_idx))
-        tasks = [([unit], jobs[unit.network_idx].targets) for unit in ordered]
+        ordered = sorted(todo, key=lambda g: (g[0].chunk, g[0].network_idx, g[0].variant_idx))
+        tasks = [([group], jobs[group[0].network_idx].targets) for group in ordered]
     context = get_context("spawn")
     cancel = context.Event()  # set on interrupt: workers stop between chunks, not mid-chunk
     with ProcessPoolExecutor(
@@ -357,8 +320,8 @@ def _run_pool(
         futures = [pool.submit(run_group, units, targets) for units, targets in tasks]
         try:
             for future in as_completed(futures):
-                for result in future.result():
-                    _record(manifest, result)
+                for results in future.result():
+                    _record_group(manifest, results)
         except BrokenProcessPool as exc:  # a worker died: the units it ran stay pending
             cancel.set()
             pool.shutdown(cancel_futures=True)
@@ -534,6 +497,17 @@ def _record(manifest: Manifest, r: UnitResult) -> None:
     manifest.finish(manifest.units[r.key], r.status, r.message, r.peak_rss_mib)
 
 
+def _record_group(manifest: Manifest, results: Sequence[UnitResult]) -> None:
+    """Record a group's outcomes: a single unit alone, the parts of a trajectory (one outcome)
+    in one manifest line (:meth:`Manifest.finish_many`)."""
+    if len(results) == 1:
+        _record(manifest, results[0])
+    elif results:
+        r = results[0]
+        units = [manifest.units[x.key] for x in results]
+        manifest.finish_many(units, r.status, r.message, r.peak_rss_mib)
+
+
 def finalise(out: Path, manifest: Manifest) -> None:
     """State tables merged, dataset card."""
     DatasetWriter(out).consolidate_states()
@@ -565,6 +539,8 @@ class _Slot:
     variant: VariantResult | None = None
     runner: VariantRunner | None = None
     opf: OPFLabeller | None = None
+    qsts: QstsRunner | None = None
+    """With QSTS, the variant's live and label contexts (instead of ``runner``)."""
 
 
 _WORKER: _Worker | None = None
@@ -584,22 +560,64 @@ def _init_worker(worker: _Worker | None, cancel: Any = None) -> None:
     _WORKER, _SLOT, _TARGETS, _CANCEL = worker, None, {}, cancel
 
 
-def run_group(units: Sequence[Unit], targets: VariantTargets | None) -> list[UnitResult]:
-    """Run the units of one variant (its chunks, in order) on this worker (process entry point),
-    with the network's ``targets`` the submitter collected (None: collected here, once per
-    network and run). The chunks share the worker's ``_SLOT``: the variant is compiled once, not
-    per chunk, and a failing chunk never races its siblings. Each outcome is recorded, never
-    raised."""
+def run_group(
+    groups: Sequence[Sequence[Unit]], targets: VariantTargets | None
+) -> list[list[UnitResult]]:
+    """Run groups of one variant (its chunks or its trajectories, in order) on this worker
+    (process entry point), with the network's ``targets`` the submitter collected (None:
+    collected here, once per network and run). The groups share the worker's ``_SLOT``: the
+    variant is compiled once, not per group, and a failing chunk never races its siblings. Each
+    outcome is recorded, never raised."""
     worker = _WORKER
     assert worker is not None, "no run: _init_worker first"
     if targets is not None:
-        _TARGETS[(str(worker.root), worker.digest, units[0].network_idx)] = targets
+        _TARGETS[(str(worker.root), worker.digest, groups[0][0].network_idx)] = targets
     results = []
-    for unit in units:
+    for group in groups:
         if _CANCEL is not None and _CANCEL.is_set():
-            break  # the run was interrupted: the remaining chunks stay pending for a resume
-        results.append(run_unit(unit))
+            break  # the run was interrupted: the remaining groups stay pending for a resume
+        results.append(run_units(group))
     return results
+
+
+def run_units(group: Sequence[Unit]) -> list[UnitResult]:
+    """Run one group of :func:`todo_groups`: a snapshot unit (:func:`run_unit`) or the parts of
+    a QSTS trajectory (:func:`run_trajectory`)."""
+    worker = _WORKER
+    assert worker is not None, "no run: _init_worker first"
+    if isinstance(worker.config.scenarios, QstsScenarios):
+        return run_trajectory(group)
+    return [run_unit(unit) for unit in group]
+
+
+def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
+    """Run the parts ``units`` of one QSTS trajectory on this worker, in one live control history
+    (:func:`~gridfm_datakit_distr.solve.qsts_units.write_trajectory`): all published and done
+    together, or none. A failure is recorded for every part, never raised, and leaves none of the
+    trajectory's files; the variant's shared tables are never removed."""
+    worker = _WORKER
+    assert worker is not None, "no run: _init_worker first"
+    status: UnitStatus = "done"
+    message = None
+    try:
+        from gridfm_datakit_distr.solve.qsts_units import write_trajectory
+
+        job = worker.jobs[units[0].network_idx]
+        slot = _slot(job, units[0].variant_idx, worker.config, worker.root, worker.digest)
+        if slot.qsts is None:
+            assert slot.variant is not None
+            status, message = "failed", f"variant failed: {'; '.join(slot.variant.failures)}"
+        else:
+            assert slot.variant is not None
+            write_trajectory(slot.qsts, slot.variant, units, worker.out)
+    except Exception as exc:  # recorded, never dropped; no partial trajectory stays
+        with suppress(OSError):
+            for unit in units:
+                _remove_unit_files(worker.out, unit, variant_tables=False)
+        first = str(exc).splitlines()[0] if str(exc) else ""
+        status, message = "failed", f"{type(exc).__name__}: {first}"
+    rss = peak_rss_mib()
+    return [UnitResult(u.key, status, message, rss) for u in units]
 
 
 def run_unit(unit: Unit) -> UnitResult:
@@ -628,7 +646,7 @@ def run_unit(unit: Unit) -> UnitResult:
     return UnitResult(unit.key, status, message, peak_rss_mib())
 
 
-_CHUNK_TABLES = (*schema.SCENARIO_TABLES, *STATE_TABLES)
+_CHUNK_TABLES = (*schema.SCENARIO_TABLES, *STATE_TABLES, *schema.TRAJECTORY_TABLES)
 """The tables a unit writes as chunk parts ``part-{i}-{k}-{c}.parquet``."""
 _VARIANT_PART_TABLES = tuple(
     name for name in schema.TABLES if name not in STATE_TABLES and name != "catalog/networks"
@@ -636,7 +654,7 @@ _VARIANT_PART_TABLES = tuple(
 """The tables a unit's first chunk writes as variant parts ``part-{i}-{k}.parquet``."""
 
 
-def _remove_unit_files(out: Path, unit: Unit) -> None:
+def _remove_unit_files(out: Path, unit: Unit, *, variant_tables: bool = True) -> None:
     """Every file the unit writes, of this attempt or of an earlier one interrupted before the
     manifest recorded it: its chunk parts and, for chunk 0, the variant's own tables. Never the
     variant's merged state parts: they hold the states of its other chunks too. Only the known
@@ -646,7 +664,7 @@ def _remove_unit_files(out: Path, unit: Unit) -> None:
     chunk = part_key(i, k, unit.chunk)
     for table in _CHUNK_TABLES:
         (out / table / f"part-{chunk}.parquet").unlink(missing_ok=True)
-    if unit.chunk == 0:
+    if unit.chunk == 0 and variant_tables:
         variant = part_key(i, k)
         for table in _VARIANT_PART_TABLES:
             (out / table / f"part-{variant}.parquet").unlink(missing_ok=True)
@@ -676,11 +694,16 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
         dg_reactive_fraction=config.dg.reactive_fraction if config.dg else None,
         load_level=level, load_zip=loads.zip,
     )  # fmt: skip
+    qsts = isinstance(config.scenarios, QstsScenarios)
     variant = generate_variant(
-        network, targets, spec, seed, k, options=options, root=root, keep_prepared=True
+        network, targets, spec, seed, k, options=options, root=root, keep_prepared=not qsts
     )
     slot.variant = variant
-    if variant.status == "ok":
+    if variant.status == "ok" and qsts:
+        from gridfm_datakit_distr.solve.qsts import QstsRunner
+
+        slot.qsts = QstsRunner(network, variant, config, i, root=root)
+    elif variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
         slot.runner = runner
         if config.opf is not None:

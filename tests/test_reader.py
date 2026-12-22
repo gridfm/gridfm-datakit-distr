@@ -302,21 +302,26 @@ def test_a_dataset_of_an_earlier_minor_schema_reads(
 
 
 def test_a_dataset_of_the_published_2_4_0_reads(dataset: Path, tmp_path: Path) -> None:
-    """2.4.0, the last published release, wrote the same schema 2.4.0 this build writes. The
-    generator version is part of a dataset's identity, not of its readability: the reader checks
-    the schema's major version only. The dataset reads and every converged scenario solves back
-    to its stored voltages. A resume under this build and a merge with its datasets are refused
+    """2.4.0, the last published release, wrote schema 2.4.0: ``scenarios/scenario_meta`` without
+    the temporal columns of 2.5.0. The generator version is part of a dataset's identity, not of
+    its readability: the reader checks the schema's major version only and reads the temporal
+    columns as nulls. The dataset reads and every converged scenario solves back to its stored
+    voltages. A resume under this build and a merge with its datasets are refused
     (tests/test_executor.py, tests/test_merge.py)."""
     copy = tmp_path / "d"
     shutil.copytree(dataset, copy)
+    for part in (copy / "scenarios" / "scenario_meta").glob("*.parquet"):
+        pq.write_table(pq.read_table(part).drop_columns(list(schema.TEMPORAL_COLUMNS)), part)
     path = copy / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    assert manifest["schema_version"] == schema.SCHEMA_VERSION == "2.4.0"
+    manifest["schema_version"] = "2.4.0"
     manifest["versions"]["generator"] = "2.4.0"
     path.write_text(json.dumps(manifest), encoding="utf-8")
     reader = DatasetReader(copy)
     ids = [r["scenario_id"] for r in reader.meta.to_pylist() if r["pf_status"] == "converged"]
     assert ids
+    meta = reader.rows("scenarios/scenario_meta", ids)
+    assert all(meta[c].null_count == len(ids) for c in schema.TEMPORAL_COLUMNS)
     for sc in reader.scenarios(ids):
         assert closed_loop(sc).max_dv_pu <= 1e-6
 

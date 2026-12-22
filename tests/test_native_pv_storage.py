@@ -374,10 +374,10 @@ def test_own_generators_have_rows_from_schema_2_3(
 def test_a_dataset_whose_own_units_lost_their_connection_is_refused(
     dataset: Path, tmp_path: Path
 ) -> None:
-    """In schema 2.4.0 a PV system or storage unit has its phases and connection: without them
+    """From schema 2.4.0 a PV system or storage unit has its phases and connection: without them
     the reader refuses the variant rather than read them from the nodes."""
     reader = DatasetReader(as_written_by(dataset, tmp_path / "lost", None))
     with pytest.raises(
-        ValueError, match=r"has no phases and connection in a dataset of schema 2\.4\.0"
+        ValueError, match=r"has no phases and connection in a dataset of schema 2\.5\.0"
     ):
         list(reader.scenarios(reader.meta["scenario_id"].to_pylist()[:1]))

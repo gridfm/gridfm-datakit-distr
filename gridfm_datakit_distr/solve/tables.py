@@ -5,13 +5,14 @@ terminals, tap-independent Yprims). ``state_tables``: the states a chunk met
 (row, tap-dependent Yprims; a state's network admittance is assembled from its Yprims by the
 reader). ``chunk_tables``:
 ``scenario_meta`` for every scenario; ``loads`` and ``der`` (setpoints) for every scenario with
-draws; ``node_results`` for converged scenarios only.
+draws; ``node_results`` for converged scenarios only. A QSTS part adds the temporal columns of
+each output (:data:`~gridfm_datakit_distr.io.schema.TEMPORAL_COLUMNS`); a snapshot leaves them null.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Protocol
 
 import numpy as np
 import pyarrow as pa
@@ -21,8 +22,18 @@ from gridfm_datakit_distr.io import model_parquet, schema
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.source import Source
 from gridfm_datakit_distr.model.state import NetworkState
-from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome, VariantRunner, der_setpoints
+from gridfm_datakit_distr.solve.pf_batch import ChunkLayout, ScenarioOutcome, der_setpoints
 from gridfm_datakit_distr.variants.generate import VariantResult
+
+
+class ScenarioWriter(Protocol):
+    """What a runner gives the scenario tables: its rows' layout and its model's nodes."""
+
+    @property
+    def layout(self) -> ChunkLayout: ...
+
+    @property
+    def model(self) -> ElectricalModel: ...
 
 
 def variant_tables(result: VariantResult, source: Source) -> dict[str, pa.Table]:
@@ -61,9 +72,17 @@ def state_tables(states: dict[str, tuple[NetworkState, ElectricalModel]]) -> dic
     return out
 
 
-def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> dict[str, pa.Table]:
-    """The scenario-level tables of a chunk."""
+def chunk_tables(
+    runner: ScenarioWriter,
+    outcomes: Sequence[ScenarioOutcome],
+    temporal: Sequence[Mapping[str, object]] | None = None,
+) -> dict[str, pa.Table]:
+    """The scenario-level tables of a chunk; ``temporal``: the temporal columns of each outcome
+    (a QSTS part), else null."""
     layout = runner.layout
+    times = temporal if temporal is not None else [{}] * len(outcomes)
+    if len(times) != len(outcomes):
+        raise ValueError(f"{len(times)} temporal rows for {len(outcomes)} scenarios")
     load_idx, der_idx = layout.load_idx, layout.der_idx
     meta = [
         {
@@ -87,8 +106,10 @@ def chunk_tables(runner: VariantRunner, outcomes: Sequence[ScenarioOutcome]) -> 
             "residual_rel": o.residual_rel,
             "t_solve_s": o.t_solve_s,
             "t_extract_s": o.t_extract_s,
+            **dict.fromkeys(schema.TEMPORAL_COLUMNS),
+            **time,
         }
-        for o in outcomes
+        for o, time in zip(outcomes, times, strict=True)
     ]
     tables = {"scenarios/scenario_meta": pa.Table.from_pylist(meta, schema=schema.SCENARIO_META)}
 

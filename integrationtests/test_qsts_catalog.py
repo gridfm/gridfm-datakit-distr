@@ -163,3 +163,61 @@ def test_european_lv_indexing_fixture(network_master: Callable[[str], Path]) -> 
     gap_yearly = float(np.abs(out.outcome.v - v_year).max() / base.min())
     print(f"minute-566 frozen label vs yearly simulation:          {gap_yearly:.3e} pu")
     assert gap_yearly < 1e-8
+
+
+def test_european_lv_indexing_fixture_through_generate(
+    network_master: Callable[[str], Path], tmp_path: Path
+) -> None:
+    """The same fixture as a dataset: 2 paths, 16 observations, 6 parts at ``chunk_size=3``,
+    every planned output once with its keys and times (``s=11`` in part 4 at offset 0, not part
+    ``11 // 3 = 3``), one ``trajectories/paths`` row per path, and the same files with one and
+    with two workers."""
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.io.manifest import Manifest
+    from gridfm_datakit_distr.io.reader import DatasetReader, read_table
+    from gridfm_datakit_distr.model.ids import scenario_id
+    from gridfm_datakit_distr.solve.executor import generate
+
+    network_master("ieee_eulv")
+    network = load_catalog().network("ieee_eulv")
+    compiled = prepare_network(network, prepare_options(GenerationConfig.model_validate(
+        fixture_config(1.0))))  # fmt: skip
+    compiled.ctx.api.Vsources.First()
+    data = fixture_config(float(compiled.ctx.api.Vsources.PU()))
+    outs = []
+    for processes in (1, 2):
+        data["settings"]["num_processes"] = processes
+        out = tmp_path / f"p{processes}"
+        generate(GenerationConfig.model_validate(data), out)
+        outs.append(out)
+    one, two = outs
+    manifest = Manifest.load(one)
+    units = sorted(manifest.units.values(), key=lambda u: u.key)
+    ranges = [(0, 0, 3), (1, 3, 6), (2, 6, 8), (3, 8, 11), (4, 11, 14), (5, 14, 16)]
+    assert [(u.chunk, u.first, u.stop) for u in units] == ranges
+    assert {u.status for u in manifest.units.values()} == {"done"}
+    meta = read_table(one / "scenarios" / "scenario_meta")
+    assert sorted(meta["scenario_id"].to_pylist()) == [scenario_id(0, 0, s) for s in range(16)]
+    assert set(meta["pf_status"].to_pylist()) == {"converged"}
+    assert set(meta["transition_status"].to_pylist()) == {"ok"}
+    part4 = pq.read_table(one / "scenarios" / "scenario_meta" / "part-00000-0000-00004.parquet")
+    first = part4.to_pylist()[0]
+    assert first["scenario_id"] == scenario_id(0, 0, 11)
+    assert (first["trajectory_id"], first["step_idx"]) == (1, 3)
+    assert first["profile_time_s"] == ON_PEAK_S
+    assert first["elapsed_s"] == 240
+    paths = read_table(one / "trajectories" / "paths").to_pylist()
+    assert sorted((p["trajectory_id"], p["start_index"], p["n_converged"]) for p in paths) == [
+        (0, 540, 8), (1, 560, 8)]  # fmt: skip
+    nodes = read_table(one / "scenarios" / "node_results")
+    assert len(pc.unique(nodes["scenario_id"])) == 16
+    assert DatasetReader(one).meta.num_rows == 16
+    timings = {"t_solve_s", "t_extract_s"}
+    files_one = sorted(p.relative_to(one) for p in one.rglob("*.parquet"))
+    assert files_one == sorted(p.relative_to(two) for p in two.rglob("*.parquet"))
+    for rel in files_one:
+        a, b = pq.read_table(one / rel), pq.read_table(two / rel)
+        drop = [c for c in a.column_names if c in timings]
+        assert a.drop_columns(drop).equals(b.drop_columns(drop)), rel

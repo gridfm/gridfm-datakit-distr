@@ -556,6 +556,36 @@ def check_version(manifest: Manifest, root: Path) -> None:
         )
 
 
+def check_publication(manifest: Manifest, root: Path) -> None:
+    """``ValueError`` unless a QSTS dataset is completely published: no unit pending, and the
+    parts of ``scenarios/scenario_meta`` and ``trajectories/paths`` exactly those of its done
+    units (a trajectory's files are renamed into place before its units are recorded done, so a
+    crash in between leaves parts the manifest does not vouch for). A snapshot dataset is not
+    checked: its units are independent."""
+    scenarios = manifest.config.get("scenarios", {})
+    if scenarios.get("mode") != "qsts":
+        return
+    pending = sorted(k for k, u in manifest.units.items() if u.status == "pending")
+    if pending:
+        raise ValueError(
+            f"{root}: incomplete publication: {len(pending)} unit(s) pending ({pending[0]}, ...); "
+            "resume the generation first"
+        )
+    steps = int(scenarios["trajectories"]["steps"])
+    done = [u for u in manifest.units.values() if u.status == "done"]
+    for table, keys in (
+        ("scenarios/scenario_meta", {u.key for u in done}),
+        ("trajectories/paths", {u.key for u in done if u.first % steps == 0}),
+    ):
+        found = {p.stem.removeprefix("part-") for p in (root / table).glob("part-*.parquet")}
+        if found != keys:
+            extra, missing = sorted(found - keys), sorted(keys - found)
+            raise ValueError(
+                f"{root}: incomplete publication of {table}: parts {extra} are not recorded "
+                f"done, parts {missing} of done units are missing; resume the generation"
+            )
+
+
 class DatasetReader:
     """Read a generated dataset. Each read opens the parts its keys name; the most recent
     variants and network states (model and ``Y_state``) are cached (:data:`MAX_CACHED_VARIANTS`,
@@ -565,6 +595,7 @@ class DatasetReader:
         self.root = root
         self.manifest = manifest = Manifest.load(root)
         check_version(manifest, root)
+        check_publication(manifest, root)
         self.meta = read_table(root / "scenarios" / "scenario_meta", columns=list(META_COLUMNS))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
         self._variants: BoundedCache[str, VariantData] = BoundedCache(MAX_CACHED_VARIANTS)

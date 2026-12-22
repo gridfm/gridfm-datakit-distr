@@ -12,7 +12,7 @@ import pyarrow as pa
 
 from gridfm_datakit_distr.io import datakit_columns as datakit
 
-SCHEMA_VERSION = "2.4.0"
+SCHEMA_VERSION = "2.5.0"
 
 
 def _required(name: str, type_: pa.DataType) -> pa.Field[Any]:
@@ -204,10 +204,50 @@ SCENARIO_META = pa.schema(
         _nullable("residual_rel", pa.float32()),
         _required("t_solve_s", pa.float32()),
         _required("t_extract_s", pa.float32()),
+        _nullable("trajectory_id", pa.int32()),
+        _nullable("step_idx", pa.int32()),
+        _nullable("elapsed_s", pa.int64()),
+        _nullable("duration_s", pa.int64()),
+        _nullable("transition_status", pa.string()),
     ]
 )
 """``scenarios/scenario_meta``: one row per scenario. The generator and engine versions, the schema
-version and the config hash are the dataset's, in ``manifest.json``."""
+version and the config hash are the dataset's, in ``manifest.json``. The temporal columns
+(:data:`TEMPORAL_COLUMNS`, added in 2.5.0) are set on every planned output of a QSTS trajectory
+and null on a snapshot scenario."""
+TEMPORAL_COLUMNS = ("trajectory_id", "step_idx", "elapsed_s", "duration_s", "transition_status")
+"""The columns of ``scenarios/scenario_meta`` that schemas before 2.5.0 did not have (null when
+absent: a snapshot scenario)."""
+TRANSITION_STATUSES = ("ok", "verification_failed", "diverged", "unreachable")
+"""``scenario_meta.transition_status`` of a QSTS output: the live step reached a state (``ok``),
+it did but its frozen label disagrees with it (``verification_failed``), the live step failed
+(``diverged``), or the path ended before it (``unreachable``)."""
+
+TRAJECTORY_PATHS = pa.schema(
+    [
+        _required("network_id", pa.string()),
+        _required("variant_id", pa.string()),
+        _required("trajectory_id", pa.int32()),
+        _required("start_index", pa.int64()),
+        _required("warmup_steps", pa.int32()),
+        _required("steps", pa.int32()),
+        _required("input_step_s", pa.int32()),
+        _required("output_step_s", pa.int32()),
+        _required("control_step_s", pa.int32()),
+        _nullable("calendar_origin", pa.string()),
+        _required("source_digest", pa.string()),
+        _required("mapping_digest", pa.string()),
+        _required("seed_fingerprint", pa.uint64()),
+        _required("init_method", pa.string()),
+        _required("n_converged", pa.int32()),
+        _required("n_failed", pa.int32()),
+        _required("n_unreachable", pa.int32()),
+        _nullable("first_failed_step", pa.int32()),
+        _nullable("failure_reason", pa.string()),
+    ]
+)
+"""``trajectories/paths``: one row per QSTS trajectory of a variant (added in 2.5.0; absent from
+a snapshot dataset), in the part of the trajectory's first chunk."""
 
 NODE_RESULTS = pa.schema(
     [
@@ -354,6 +394,10 @@ POSSEQ_MAPPING = pa.schema(
     ]
 )
 """``posseq_mapping.parquet``: the buses of the full model each bus of the view aggregates."""
+
+TRAJECTORY_TABLES = {"trajectories/paths": TRAJECTORY_PATHS}
+"""Optional tables of a QSTS dataset (one part per trajectory), outside the snapshot table lists
+so that a snapshot dataset reads and merges unchanged."""
 
 SCENARIO_TABLES = {
     "scenarios/scenario_meta": SCENARIO_META,
