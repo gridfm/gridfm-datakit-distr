@@ -46,10 +46,12 @@ def dataset_card(
     statuses: Counter[str],
     opf_statuses: Counter[str] | None = None,
     rated: Mapping[str, RatedCounts] | None = None,
+    paths: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     """The dataset's ``README.md`` from its manifest and its ``catalog/networks`` rows;
     ``opf_statuses`` with OPF labels; ``rated``, each network's rated lines and transformers
-    (:func:`rated_elements`), in the table of networks and the known limitations."""
+    (:func:`rated_elements`), in the table of networks and the known limitations; ``paths``, the
+    ``trajectories/paths`` rows of a QSTS dataset (:func:`trajectory_lines`)."""
     config = manifest.config
     name = config["dataset_name"]
     units = Counter(u.status for u in manifest.units.values())
@@ -116,6 +118,7 @@ def dataset_card(
         f"- Seed {config['settings']['seed']}; config hash `{manifest.config_hash}`; the resolved "
         "config is in `manifest.json`.",
         "",
+        *trajectory_lines(paths or []),
         "## Known limitations",
         "",
         *(f"- {limitation}" for limitation in known_limitations(manifest, networks, rated)),
@@ -259,8 +262,60 @@ def write_card(root: Path, manifest: Manifest) -> None:
         None if opf is None else Counter(str(s) for s in opf.column("opf_status").to_pylist())
     )
     networks = read_table(root / "catalog" / "networks").to_pylist()
-    card = dataset_card(manifest, networks, statuses, opf_statuses, rated_elements(root))
+    paths = read_table_or_none(root / "trajectories" / "paths")
+    card = dataset_card(
+        manifest, networks, statuses, opf_statuses, rated_elements(root),
+        None if paths is None else paths.to_pylist(),
+    )  # fmt: skip
     atomic_write_text(root / "README.md", card)
+
+
+MAX_LISTED_FAILURES = 10
+"""Failed trajectories named on the card; the others are counted."""
+
+
+def trajectory_lines(paths: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The card's section on the trajectories of a QSTS dataset (``trajectories/paths`` rows;
+    none: no section): per network, the trajectories run to the end with every output labelled,
+    the outputs labelled, failed and unreachable; then where the first failures are."""
+    if not paths:
+        return []
+    lines = [
+        "## Trajectories",
+        "",
+        "| Network | Complete trajectories | Labelled outputs | Failed | Unreachable |",
+        "|---|---|---|---|---|",
+    ]
+    by_network: dict[str, list[Mapping[str, Any]]] = {}
+    for p in paths:
+        by_network.setdefault(str(p["network_id"]), []).append(p)
+    for network_id, rows in sorted(by_network.items()):
+        planned = sum(int(p["steps"]) for p in rows)
+        complete = sum(int(p["n_converged"]) == int(p["steps"]) for p in rows)
+        labelled = sum(int(p["n_converged"]) for p in rows)
+        lines.append(
+            f"| `{network_id}` | {complete} of {len(rows)} | {labelled} of {planned} | "
+            f"{sum(int(p['n_failed']) for p in rows)} | "
+            f"{sum(int(p['n_unreachable']) for p in rows)} |"
+        )
+    failed = sorted(
+        (p for p in paths if p["first_failed_step"] is not None),
+        key=lambda p: (str(p["variant_id"]), int(p["trajectory_id"])),
+    )
+    lines.append("")
+    if failed:
+        lines.append("First failures (`trajectories/paths.first_failed_step`, `failure_reason`):")
+        lines.append("")
+        for p in failed[:MAX_LISTED_FAILURES]:
+            reason = p["failure_reason"] or "a label failed, the path went on"
+            lines.append(
+                f"- `{p['variant_id']}` trajectory {p['trajectory_id']}: step "
+                f"{p['first_failed_step']}; {reason}"
+            )
+        if len(failed) > MAX_LISTED_FAILURES:
+            lines.append(f"- and {len(failed) - MAX_LISTED_FAILURES} more")
+        lines.append("")
+    return lines
 
 
 def _dg(network: Mapping[str, Any]) -> str:

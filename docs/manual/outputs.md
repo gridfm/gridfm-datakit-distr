@@ -326,6 +326,30 @@ names, renamed into place once the path has ended, then recorded done together i
 not recorded done); a resumed generation regenerates every trajectory with a part not done, from
 its initial state and warm-up.
 
+**Reading one trajectory.** Its outputs are the `scenario_meta` rows of its `variant_id` and
+`trajectory_id`, in `step_idx` order; `io.sequences.path_outputs` selects them, and
+`io.sequences.sequence_windows` gives windows of consecutive outputs with a PF label within one
+trajectory (a window never spans two trajectories or steps over an output without a label):
+
+```python
+from pathlib import Path
+
+from gridfm_datakit_distr.io.reader import DatasetReader, read_table
+from gridfm_datakit_distr.io.sequences import path_outputs, sequence_windows
+
+root = Path("data/qsts_sample")
+meta = read_table(root / "scenarios" / "scenario_meta")
+path = path_outputs(meta, "ieee_eulv/v0000", 1)  # trajectory r = 1, all 8 outputs
+voltages = DatasetReader(root).scenarios(path["scenario_id"].to_pylist())
+windows = sequence_windows(meta, 4)  # scenario_id arrays of 4 labelled steps
+```
+
+**A failed trajectory.** If trajectory 1 diverges at its second output, `scenario_meta` keeps all
+`T` rows: step 0 `ok`/`converged` with its voltages; step 1 `diverged`/`not_converged` with its
+setpoint rows and no voltages; steps 2 onwards `unreachable`/`error` with null `source_v_pu` and no
+setpoint rows. Its `trajectories/paths` row has `n_converged = 1`, `n_failed = 1`,
+`n_unreachable = T − 2`, `first_failed_step = 1` and the engine time in `failure_reason`.
+
 ### `trajectories/paths/part-*.parquet`
 
 One row per trajectory of a variant, in the part of the trajectory's first chunk (QSTS datasets

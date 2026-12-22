@@ -522,6 +522,37 @@ gets the full Kirchhoff residual check of the stored solution; its value is reco
 stored tables, with the scenario's setpoints, source and network state
 ([Outputs §7.1](outputs.md#71-kron-view-viewskronpy-not-stored-in-the-dataset)).
 
+## Chronological trajectories (QSTS)
+
+With `scenarios.mode: qsts` ([config](config.md#scenarios-with-mode-qsts)) the scenarios of a
+variant are not independent draws but the outputs of `R` chronological trajectories
+(`trajectories.start_indices`), each `T` outputs long (`trajectories.steps`), read off the network's
+own load shapes (`loads.provider: network_loadshapes`). `scripts/config/qsts_sample.yaml` runs two
+trajectories of eight one-minute outputs on the IEEE European LV feeder.
+
+Each trajectory, on its own:
+
+1. starts from the variant's compiled control state with an empty control queue;
+2. consumes `W` warm-up rows (`trajectories.warmup_steps`), which are never reported;
+3. for each output, holds the source row's loads and source voltage for the `d / h` control ticks
+   of its interval (`trajectories.input_step_s`, `controls.step_s`), lets regulators and
+   capacitors act at their own delays on that clock, and observes the state at the interval's end;
+4. labels that state with a separate frozen power flow (controls held, `ControlMode=OFF`) checked
+   against the live one, so a label never moves the live path.
+
+A failed warm-up makes every output of the trajectory `unreachable`; a live step that diverges
+keeps that output's inputs (`transition_status = diverged`) and makes the later ones `unreachable`
+(null `source_v_pu`, no setpoint rows). Every planned output keeps its row, keys and times
+([Outputs §6.1](outputs.md#61-qsts-trajectories)); `trajectories/paths` records each trajectory's
+counts, first failed step and reason, and the dataset card summarises them per network.
+
+A trajectory is the unit of scheduling and of resume: its parts are written and recorded together,
+and an interrupted trajectory is rerun from its start and warm-up, never continued from a stored
+state (a state holds taps and capacitor positions, not the pending control actions). The same
+config, seed and versions give the same values and keys whatever the number of processes,
+`chunk_size` or interruptions. Trajectories reading overlapping source rows are correlated: split
+them with the temporal splits ([Evaluation](evaluation.md#temporal-splits-qsts-datasets)).
+
 ## Seeds and reproducibility
 
 There is no global random state. Every draw comes from a `numpy.random.SeedSequence` fixed by

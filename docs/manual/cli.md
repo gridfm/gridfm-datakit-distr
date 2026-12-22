@@ -129,7 +129,11 @@ config, but for the timings and the residual sample (below).
 variants (`variants.n_variants`) and of scenarios (`scenarios.n_scenarios_per_variant`), the name
 and `settings.data_dir`, `num_processes` and `overwrite`. Everything else must be equal: the
 schema version, the versions (generator, OpenDSS, CasADi), OPF labels or none, and every other
-config key, the seed and `chunk_size` included. Every input must be complete: every unit `done`,
+config key, the seed and `chunk_size` included. QSTS datasets may differ in their trajectories only
+by whole trajectories appended at the end: each input's `trajectories.start_indices` is a prefix of
+the longest, which the merged config takes, and a trajectory held by several inputs must have the
+same `trajectories/paths` row (input and mapping digests, seed, outcome) in each; window length and
+cadences must be equal. Every input must be complete: every unit `done`,
 with its files. Each variant needs its part of every `variants` table; each chunk its part of every
 `scenarios` table and, with OPF labels, of every `opf` table (a table without rows has its part
 too). The states its scenarios name must be in `states/states`, and the states of a variant with

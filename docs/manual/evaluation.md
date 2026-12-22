@@ -131,6 +131,32 @@ installed catalog and package version alongside it. Rebuild the splits after a m
 merge can change the `scenario_id` values a saved split refers to. The group assignments do not
 change.
 
+### Temporal splits (QSTS datasets)
+
+The outputs of one trajectory, and of trajectories that read overlapping rows of the same source
+series, are correlated: a key-local hash would put neighbours of a test output into training. The
+temporal splits of a QSTS dataset are separate regimes, available from Python
+(`gridfm_datakit_distr.evaluation.splits.make_temporal_splits`); the six regimes above are
+unchanged. They return the split table (the same schema, read by `select_scenarios` and the views)
+and a report:
+
+- **Series.** A trajectory starting at source row `a` covers rows `[a, a + W + T)`, warm-up
+  included, of its network's series; every variant of a network reads the same series, and so do
+  the networks of one catalog [group](#network-groups).
+- **Overlap groups.** Trajectories of one series whose intervals overlap, transitively, form one
+  group. Groups are formed on every trajectory, failed ones included, before outputs without a
+  label are dropped, so a failure never changes what is kept together.
+- **`temporal`.** Two cutoffs `t1 <= t2` in seconds of the series (`cutoffs_s`; by default the
+  `fractions` of the span of all trajectories): a group ending by `t1` is train, one within
+  `[t1, t2]` val, one starting at `t2` or later test. A group crossing a cutoff is left out whole;
+  the report counts its trajectories and outputs.
+- **`temporal_held_out_feeders`.** The trajectories of `test_networks` are the test set. The other
+  trajectories are train before `t1` and val after it, and any of them in a group with a test
+  trajectory (a sibling network reading the same rows) is left out and named in the report.
+
+One connected group can make a requested split impossible; an empty train or test part is refused
+unless `allow_empty=True`.
+
 ### What a regime measures
 
 | Regime | Unseen in test | Not measured |

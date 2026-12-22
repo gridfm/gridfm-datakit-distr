@@ -1,0 +1,37 @@
+# A chronological (QSTS) power-flow dataset: two trajectories on the IEEE European LV feeder, each
+# from a two-minute warm-up and eight one-minute outputs read off the feeder's own one-minute load
+# shapes (09:00 and 09:20 rows); output (r=1, j=3) is minute 566 (09:26), the feeder's on-peak
+# snapshot. 2 paths x 8 outputs = 16 observations in 6 parts of 3, 3, 2 rows per path. The variant
+# is the feeder as published and the source is fixed at its compiled 1.05 pu, so the outputs follow
+# the profiles alone. Unlisted keys take their defaults: docs/manual/config.md.
+dataset_name: qsts_sample
+networks:
+  include: [ieee_eulv]
+variants:
+  n_variants: 1
+  line_length_scale: 1.0
+  phase_reallocation_fraction: 0.0
+loads:
+  provider: network_loadshapes
+  same_timestamp: true
+pv:
+  penetration: 0.0
+scenarios:
+  mode: qsts
+  source_voltage_pu: 1.05
+  source_unbalance: 0.0
+  trajectories:
+    start_indices: [540, 560] # first warm-up row of each path (zero-based minutes)
+    warmup_steps: 2
+    steps: 8
+    input_step_s: 60
+    output_step_s: 60
+  controls:
+    mode: time
+    step_s: 1
+    adaptive: false
+opf: null
+settings:
+  seed: 1
+  chunk_size: 3
+  residual_sample_rate: 1.0

@@ -77,6 +77,7 @@ Sample configs in `scripts/config/`:
 | `opf_small.yaml` | OPF labels on one LV feeder in seconds |
 | `opf_slice.yaml` | OPF labels on five LV feeders with PV that pushes voltages over the limit |
 | `sample.yaml` | the v2.0 sample dataset: IEEE 13 and EDP rural, power-flow and OPF labels |
+| `qsts_sample.yaml` | chronological power flow: two 8-minute trajectories on IEEE European LV |
 | `health.yaml` | a small catalog health run: every network but `csiro_enwl/n13_f4` (fails C1) |
 
 ## Checking a config
