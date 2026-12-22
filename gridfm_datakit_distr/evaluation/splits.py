@@ -6,11 +6,13 @@ The split tables, their schema, constants, reading, checking and selection live 
 importing :mod:`gridfm_datakit_distr.evaluation`. This module adds the one input ``io/`` cannot
 read itself (``io/`` sits below ``networks/`` in the layering): the network groups the catalog
 declares for the ``grouped`` regimes, which :func:`make_splits` passes to
-:func:`gridfm_datakit_distr.io.splits.make_splits`.
+:func:`gridfm_datakit_distr.io.splits.make_splits`, and :func:`make_temporal_splits` to the
+temporal splits of a QSTS dataset (:mod:`gridfm_datakit_distr.io.temporal_splits`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 from typing import Literal
 
@@ -18,6 +20,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import splits as _io_splits
+from gridfm_datakit_distr.io import temporal_splits as _io_temporal
 from gridfm_datakit_distr.io.opf_status import LABEL_STATUSES
 from gridfm_datakit_distr.io.splits import (
     DEFAULT_FRACTIONS as DEFAULT_FRACTIONS,
@@ -57,6 +60,15 @@ from gridfm_datakit_distr.io.splits import (
 )
 from gridfm_datakit_distr.io.splits import (
     write_splits as write_splits,
+)
+from gridfm_datakit_distr.io.temporal_splits import (
+    TEMPORAL_REGIMES as TEMPORAL_REGIMES,
+)
+from gridfm_datakit_distr.io.temporal_splits import (
+    TemporalRegime as TemporalRegime,
+)
+from gridfm_datakit_distr.io.temporal_splits import (
+    TemporalSplitReport as TemporalSplitReport,
 )
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
@@ -117,4 +129,33 @@ def make_splits(
         grouped=grouped,
         allow_empty=allow_empty,
         groups=_catalog_groups(dataset) if grouped else None,
+    )
+
+
+def make_temporal_splits(
+    dataset: Path,
+    regime: TemporalRegime = "temporal",
+    *,
+    cutoffs_s: tuple[int, int] | None = None,
+    fractions: tuple[float, float, float] = DEFAULT_FRACTIONS,
+    test_networks: Collection[str] = (),
+    task: Literal["pf", "opf"] = "pf",
+    only_labelled: bool = True,
+    allow_empty: bool = False,
+) -> tuple[pa.Table, TemporalSplitReport]:
+    """The temporal split of a QSTS dataset and its report:
+    :func:`gridfm_datakit_distr.io.temporal_splits.make_temporal_splits`, with the networks of
+    one catalog group (copies of one feeder, feeders of one network) read as one source series,
+    always: they share source rows, so their overlapping trajectories go together and a held-out
+    network's siblings never train on its rows."""
+    return _io_temporal.make_temporal_splits(
+        dataset,
+        regime,
+        cutoffs_s=cutoffs_s,
+        fractions=fractions,
+        test_networks=test_networks,
+        task=task,
+        only_labelled=only_labelled,
+        groups=_catalog_groups(dataset),
+        allow_empty=allow_empty,
     )
