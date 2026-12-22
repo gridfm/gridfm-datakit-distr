@@ -19,7 +19,9 @@ from numpy.typing import ArrayLike, NDArray
 from opendssdirect import DSSException
 from opendssdirect.OpenDSSDirect import OpenDSSDirect
 
-ControlMode = Literal["OFF", "STATIC"]
+ControlMode = Literal["OFF", "STATIC", "TIME"]
+"""``OFF`` freezes the controls, ``STATIC`` lets them settle within one solve, ``TIME``
+lets them act at the engine clock's time (the QSTS external clock, B13 A08)."""
 
 MAX_CONTROL_ITERATIONS_EXCEEDED = 485
 """OpenDSS error number of a control loop that reached ``MaxControlIter``."""
@@ -210,12 +212,49 @@ class DssContext:
             raise ValueError(f"tolerance must be positive, got {tolerance}")
         if max_iterations < 1:
             raise ValueError(f"max_iterations must be >= 1, got {max_iterations}")
-        if control_mode not in ("OFF", "STATIC"):
-            raise ValueError(f"control_mode must be OFF or STATIC, got {control_mode!r}")
+        if control_mode not in ("OFF", "STATIC", "TIME"):
+            raise ValueError(f"control_mode must be OFF, STATIC or TIME, got {control_mode!r}")
         with self.engine_call("set_options"):
             self._dss.Solution.Convergence(tolerance)
             self._dss.Solution.MaxIterations(max_iterations)
         self.command(f"Set ControlMode={control_mode}")
+
+    def set_clock(self, hour: int, second: int) -> None:
+        """Set the engine clock to the integer ``hour`` and ``second`` (``0 <= second < 3600``).
+
+        The clock is what ``ControlMode=TIME`` controls act at (B13 A08). Two engine facts
+        (spike s94, SQ2): ``Set Mode=Snap`` **resets** the clock to (0, 0) every time it is
+        issued, even when the mode is already Snap, so the mode command must be issued
+        before setting the clock, never between two clock sets; and a Snap solve does not
+        advance the clock — it stays where it was set.
+        """
+        for name, value, lo, hi in (("hour", hour, 0, None), ("second", second, 0, 3599)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an int, got {type(value).__name__}")
+            if value < lo or (hi is not None and value > hi):
+                raise ValueError(f"{name} must be in [{lo}, {hi}], got {value}")
+        with self.engine_call("Solution.Hour, Solution.Seconds"):
+            self._dss.Solution.Hour(hour)
+            self._dss.Solution.Seconds(second)
+
+    def clock(self) -> tuple[int, int]:
+        """The engine clock as integer ``(hour, second)`` fields."""
+        with self.engine_call("Solution.Hour, Solution.Seconds"):
+            return int(self._dss.Solution.Hour()), int(self._dss.Solution.Seconds())
+
+    def control_queue_size(self) -> int:
+        """The number of pending control actions (``CtrlQueue.QueueSize``)."""
+        with self.engine_call("CtrlQueue.QueueSize"):
+            return int(self._dss.CtrlQueue.QueueSize())
+
+    def clear_control_queue(self) -> None:
+        """Discard every pending control action (``CtrlQueue.ClearQueue``).
+
+        ``ControlMode=OFF`` does not discard pending actions — they execute late when TIME
+        resumes (spike s94, SQ4) — so a per-trajectory reset must clear the queue explicitly.
+        """
+        with self.engine_call("CtrlQueue.ClearQueue"):
+            self._dss.CtrlQueue.ClearQueue()
 
     def solve(self) -> SolveStatus:
         """Solve the power flow. Non-convergence is reported in the status, not raised; so are

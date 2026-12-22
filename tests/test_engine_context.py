@@ -173,7 +173,7 @@ def test_set_options_round_trip(two_bus: Path) -> None:
     [
         ({"tolerance": 0.0}, "tolerance"),
         ({"max_iterations": 0}, "max_iterations"),
-        ({"control_mode": "TIME"}, "control_mode"),
+        ({"control_mode": "DAILY"}, "control_mode"),
     ],
 )
 def test_set_options_rejects_invalid_values(
