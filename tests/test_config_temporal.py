@@ -292,12 +292,15 @@ def test_qsts_rejects_volt_watt() -> None:
     assert any("volt_watt" in line for line in found), found
 
 
-def test_qsts_rejects_adaptive_clock() -> None:
-    one_issue(
-        with_("scenarios.controls.adaptive", True, copy.deepcopy(QSTS)),
-        "scenarios.controls.adaptive",
-        ".*",
-    )
+def test_qsts_accepts_the_opt_in_adaptive_clock() -> None:
+    """The event-driven clock is opt-in (default off); which devices it accepts is checked on the
+    compiled circuit, not here. A non-integral cadence is refused with either clock."""
+    data = with_("scenarios.controls.adaptive", True, copy.deepcopy(QSTS))
+    scenarios = validate_config(data).scenarios
+    assert isinstance(scenarios, QstsScenarios)
+    assert scenarios.controls.adaptive is True
+    data["scenarios"]["controls"]["step_s"] = 7
+    assert any("non-integral cadence" in line for line in issues(data))
 
 
 def test_qsts_rejects_static_settle_controls() -> None:

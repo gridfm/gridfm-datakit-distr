@@ -434,17 +434,20 @@ then consumes ``warmup_steps`` warm-up rows and reports ``steps`` outputs, each 
 
 ### `scenarios.controls`
 
-The external control clock of a QSTS run: fixed ticks of ``step_s`` seconds.
+The external control clock of a QSTS run: ticks of ``step_s`` seconds.
 
-``mode: time`` advances the engine clock by integer ticks; ``adaptive`` (event-driven
-wake-up) is refused in Q1. Static settling and tap jitter are snapshot controls and are
-rejected on the QSTS path.
+``mode: time`` advances the engine clock by integer ticks. ``adaptive`` (event-driven) solves
+only the mandatory stops: each input row's first tick, each reported instant and the first
+tick at or after each queued control action; it reproduces the fixed ticks and is accepted
+only for RegControl (not inverse-time or reversible) and voltage or kvar CapControl devices,
+refused before the first solve for any other control. Static settling and tap jitter are
+snapshot controls and are rejected on the QSTS path.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `scenarios.controls.mode` | one of `time` | `time` |  |
 | `scenarios.controls.step_s` | integer > 0 | required | Control tick in seconds (h); `trajectories.input_step_s` must be a multiple of it. |
-| `scenarios.controls.adaptive` | one of `False` | `false` | Event-driven clock; refused in Q1 (fixed ticks only). |
+| `scenarios.controls.adaptive` | boolean | `false` | Event-driven clock: solve only each input row's first tick, each reported instant and the first tick at or after each queued control action (the fixed ticks' results with fewer solves). Only for RegControl (not inverse-time or reversible) and voltage or kvar CapControl; any other enabled control is refused. |
 
 ### `scenarios.source_voltage_pu`
 

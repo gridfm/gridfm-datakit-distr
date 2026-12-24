@@ -4,16 +4,17 @@
 trajectories over the source load profiles. Each trajectory ``r`` starts at source row
 ``a[r]`` (``start_indices``), consumes ``W`` warm-up rows (``warmup_steps``) and reports
 ``T`` outputs (``steps``), one every ``M = output_step_s / input_step_s`` input rows.
-The control clock ticks every ``controls.step_s`` seconds (``mode: time``); ``adaptive`` is
-refused in Q1. The path count ``R = len(start_indices)`` and the total observations ``R * T``
-are derived; ``n_scenarios_per_variant`` is a computed field of the resolved config so
-existing consumers (manifest, card, Croissant, merge) keep working.
+The control clock ticks every ``controls.step_s`` seconds (``mode: time``); with ``adaptive`` it
+solves only the ticks at which something can happen (opt-in, validated devices only). The path
+count ``R = len(start_indices)`` and the total observations ``R * T`` are derived;
+``n_scenarios_per_variant`` is a computed field of the resolved config so existing consumers
+(manifest, card, Croissant, merge) keep working.
 
 Rejected in Q1 (validated here and in ``schema.py``'s cross-field rules): a user-set
 ``n_scenarios_per_variant``, empty or negative ``start_indices``, negative ``warmup_steps``,
 ``steps < 1``, a non-integral cadence (``input_step_s % step_s != 0`` or ``output_step_s %
 input_step_s != 0``), ``R * T > 2**31``, tap jitter, static settling, ``same_timestamp: false``,
-``pv.trip``, ``pv.reactive.mode: volt_var``, ``pv.volt_watt`` and an adaptive clock.
+``pv.trip``, ``pv.reactive.mode: volt_var`` and ``pv.volt_watt``.
 """
 
 from __future__ import annotations
@@ -222,11 +223,14 @@ class SiteProcess(FractionProcess):
 
 
 class QstsTimeControls(_Config):
-    """The external control clock of a QSTS run: fixed ticks of ``step_s`` seconds.
+    """The external control clock of a QSTS run: ticks of ``step_s`` seconds.
 
-    ``mode: time`` advances the engine clock by integer ticks; ``adaptive`` (event-driven
-    wake-up) is refused in Q1. Static settling and tap jitter are snapshot controls and are
-    rejected on the QSTS path.
+    ``mode: time`` advances the engine clock by integer ticks. ``adaptive`` (event-driven) solves
+    only the mandatory stops: each input row's first tick, each reported instant and the first
+    tick at or after each queued control action; it reproduces the fixed ticks and is accepted
+    only for RegControl (not inverse-time or reversible) and voltage or kvar CapControl devices,
+    refused before the first solve for any other control. Static settling and tap jitter are
+    snapshot controls and are rejected on the QSTS path.
     """
 
     mode: Literal["time"] = "time"
@@ -235,9 +239,12 @@ class QstsTimeControls(_Config):
         description="Control tick in seconds (h); `trajectories.input_step_s` must be a "
         "multiple of it.",
     )
-    adaptive: Literal[False] = Field(
+    adaptive: bool = Field(
         default=False,
-        description="Event-driven clock; refused in Q1 (fixed ticks only).",
+        description="Event-driven clock: solve only each input row's first tick, each reported "
+        "instant and the first tick at or after each queued control action (the fixed ticks' "
+        "results with fewer solves). Only for RegControl (not inverse-time or reversible) and "
+        "voltage or kvar CapControl; any other enabled control is refused.",
     )
 
 
@@ -258,7 +265,7 @@ class QstsScenarios(_Config):
     )
     controls: QstsTimeControls = Field(
         default_factory=lambda: QstsTimeControls(step_s=1),
-        description="The external control clock (fixed ticks in Q1).",
+        description="The external control clock: fixed ticks, or event-driven with `adaptive`.",
     )
     source_voltage_pu: SourceVoltageProcess = Field(
         default_factory=SourceVoltageProcess,

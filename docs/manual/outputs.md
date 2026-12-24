@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional table `trajectories/paths` ([§6.1](#61-qsts-trajectories)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional tables `trajectories/paths` and `trajectories/events` ([§6.1](#61-qsts-trajectories)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 For a scenario whose draws were made, the reader checks that every enabled unit tracked by that dataset's schema has its draw row exactly once in `scenarios/loads` or `scenarios/der`, and that voltages appear exactly once per node of a converged power flow or verified OPF in `scenarios/node_results` and `opf/opf_node_results`. The reader and the factor graph accept shuffled node rows. Streaming export still requires ordered nodes and now aligns shuffled unit values to device names.
 
@@ -76,6 +76,7 @@ This document is the contract between the generator and its consumers (models, b
     opf_node_results/part-*.parquet
   trajectories/                    # with scenarios.mode: qsts (§6.1)
     paths/part-*.parquet           # one row per trajectory, in its first chunk's part
+    events/part-*.parquet          # its control actions, in the same part (may be empty)
   stats/                           # written by the stats command, not by generate
 ```
 
@@ -304,7 +305,7 @@ as the generator does (`ElectricalModel.ybus`).
 | `elapsed_s` | int64, nullable | QSTS: seconds since the end of the warm-up at the observation, `(j + 1)·M·d`; null for a snapshot scenario |
 | `duration_s` | int64, nullable | QSTS: duration of the interval the observation closes, its `M` input rows: `M·d` (`trajectories.output_step_s`); null for a snapshot scenario |
 | `transition_status` | string, nullable | QSTS: how the live path reached the output: `ok` (a state was reached), `verification_failed` (reached, but its frozen label disagrees with it beyond 1e-6 pu: the label is suppressed, `pf_status = error` with the gap in `pf_message`), `diverged` (the live step failed: `pf_status = not_converged`, the inputs kept, no state), `unreachable` (the path ended before it: `pf_status = error`, null `source_v_pu`, no unit rows); null for a snapshot scenario |
-| `energy_source_j`, `energy_losses_j` | float64, nullable | QSTS: active energy (J) delivered by the source (every source of the circuit, the negative-sequence one of an unbalanced source included; negative when the network exports) and lost in the network's power-delivery elements over the output's interval, on the live path: the sum over its control ticks of the power at the end of each tick times `h`. Their difference is the energy the loads absorbed net of the units' injections. Separate from the instantaneous labels at the end of the interval; null when the interval was not solved to its end (`diverged`, `unreachable`) and for a snapshot scenario |
+| `energy_source_j`, `energy_losses_j` | float64, nullable | QSTS: active energy (J) delivered by the source (every source of the circuit, the negative-sequence one of an unbalanced source included; negative when the network exports) and lost in the network's power-delivery elements over the output's interval, on the live path: the sum over its control ticks of the power at the end of each tick times `h` (with `controls.adaptive`, the power at each solved tick times the time to the next solved tick: the same sum, each skipped tick repeating that solution). Their difference is the energy the loads absorbed net of the units' injections. Separate from the instantaneous labels at the end of the interval; null when the interval was not solved to its end (`diverged`, `unreachable`) and for a snapshot scenario |
 
 The generator version, the engine versions (OpenDSS; CasADi, with its bundled Ipopt, with OPF
 labels), the schema version and the config hash are the dataset's: `manifest.json`
@@ -375,6 +376,31 @@ only; added in 2.5.0).
 | `first_failed_step` | int32, nullable | the first output step `j` without a PF label; null when all have one |
 | `failure_reason` | string, nullable | the trajectory's failure (warm-up or live divergence, with its engine time); null when it ran to the end |
 | `n_clipped_source_v`, `n_clipped_source_u2`, `n_clipped_cloudiness`, `n_clipped_wind` | int32, nullable | rows (unit-rows for cloud cover and wind) whose driver value was clipped to its bounds over the consumed rows, warm-up included ([Scenarios](scenarios.md#qsts-drivers)); null for a driver the trajectory does not use (a balanced source, no PV, no wind units) |
+
+### `trajectories/events/part-*.parquet`
+
+The control actions of each trajectory's live path, warm-up included, in the part of the
+trajectory's first chunk (QSTS datasets only; added in 2.5.0); a trajectory whose devices never
+moved has an empty part. A row is a regulated transformer winding or a controlled capacitor whose
+state at the end of a solved tick differs from the end of the previous one
+([Scenarios](scenarios.md#control-events-and-the-event-driven-clock)). An action executes in the
+solve at the first tick at or after its due time, and a cancelled one (its condition cleared
+before) leaves no row. A device moves at most once per solve while its next action is delayed
+(`TapDelay`, `Delay`, `DelayOff` > 0), so then every movement is a row; with a zero delay a
+regulator can take several steps in one solve and the row is their net difference. Replaying a
+trajectory's rows from its compiled state gives the taps and capacitor steps of every output's
+state (`states/states`) at its engine time `W·d + elapsed_s`.
+
+| Column | Type | Description |
+|---|---|---|
+| `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r`, local to the variant |
+| `engine_time_s` | int64 | the tick: seconds of engine clock since the trajectory's start, warm-up included |
+| `order_in_tick` | int32 | position among the rows of the tick: transformer windings, then capacitors, in the state's order (the engine does not expose the execution order of simultaneous actions) |
+| `device` | string | `Transformer.<name>` or `Capacitor.<name>` (as in `variants/elements.name`) |
+| `winding` | int32, nullable | the transformer winding whose tap moved; null for a capacitor |
+| `before`, `after` | float64 | the tap (pu ratio, rounded as in `states/states`) or the capacitor's steps in service, at the end of the previous solved tick and of this one |
+| `reason` | string | the controls acting on the device, space-separated: `RegControl.<name>` on that winding, `CapControl.<name>` on that capacitor |
 
 ### `scenarios/node_results`
 

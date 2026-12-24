@@ -24,6 +24,8 @@ ControlMode = Literal["OFF", "STATIC", "TIME"]
 lets them act at the engine clock's time (the QSTS external clock, B13 A08)."""
 
 MAX_CONTROL_ITERATIONS_EXCEEDED = 485
+QUEUE_HEADER = ("Handle", "Hour", "Sec", "ActionCode", "ProxyDevRef", "Device")
+"""The header line of ``CtrlQueue.Queue`` (spike s96)."""
 """OpenDSS error number of a control loop that reached ``MaxControlIter``."""
 
 
@@ -246,6 +248,23 @@ class DssContext:
         """The number of pending control actions (``CtrlQueue.QueueSize``)."""
         with self.engine_call("CtrlQueue.QueueSize"):
             return int(self._dss.CtrlQueue.QueueSize())
+
+    def control_queue_due_s(self) -> list[float]:
+        """The engine time (s, ``3600 * Hour + Sec``) at which each pending control action is
+        due, from ``CtrlQueue.Queue`` (spike s96: one line per action after a fixed header, a
+        fractional due time printed exactly; an action executes in the first solve at or after
+        it). ``ValueError`` if the engine's format is not that one."""
+        if self.control_queue_size() == 0:
+            return []
+        with self.engine_call("CtrlQueue.Queue"):
+            lines = list(self._dss.CtrlQueue.Queue())
+        if tuple(x.strip() for x in lines[0].split(",")) != QUEUE_HEADER:
+            raise ValueError(f"unknown CtrlQueue.Queue format: {lines[0]!r}")
+        due = []
+        for line in lines[1:]:
+            fields = line.split(",", len(QUEUE_HEADER) - 1)
+            due.append(3600 * int(fields[1]) + float(fields[2]))
+        return due
 
     def clear_control_queue(self) -> None:
         """Discard every pending control action (``CtrlQueue.ClearQueue``).

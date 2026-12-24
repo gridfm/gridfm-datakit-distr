@@ -9,7 +9,8 @@ before they are written. Layout (outputs.md §2): one part per unit,
     scenarios/<table>/part-{i:05d}-{k:04d}-{chunk:05d}.parquet    per chunk
 
 with ``i`` the network index, ``k`` the variant index; a QSTS dataset adds
-``trajectories/paths/part-{i:05d}-{k:04d}-{chunk:05d}.parquet`` (the trajectory's first chunk).
+``trajectories/{paths,events}/part-{i:05d}-{k:04d}-{chunk:05d}.parquet`` (the trajectory's first
+chunk).
 A QSTS trajectory **stages** its parts under unique hidden names (:meth:`DatasetWriter.stage_part`)
 and publishes them together once the whole path ran (:func:`publish`).
 :meth:`DatasetWriter.consolidate_states`

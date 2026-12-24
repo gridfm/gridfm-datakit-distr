@@ -264,6 +264,24 @@ TRAJECTORY_PATHS = pa.schema(
 """``trajectories/paths``: one row per QSTS trajectory of a variant (added in 2.5.0; absent from
 a snapshot dataset), in the part of the trajectory's first chunk."""
 
+TRAJECTORY_EVENTS = pa.schema(
+    [
+        _required("network_id", pa.string()),
+        _required("variant_id", pa.string()),
+        _required("trajectory_id", pa.int32()),
+        _required("engine_time_s", pa.int64()),
+        _required("order_in_tick", pa.int32()),
+        _required("device", pa.string()),
+        _nullable("winding", pa.int32()),
+        _required("before", pa.float64()),
+        _required("after", pa.float64()),
+        _required("reason", pa.string()),
+    ]
+)
+"""``trajectories/events``: one row per controlled device whose state changed in a solved tick of
+a QSTS trajectory's live path, warm-up included (added in 2.5.0; absent from a snapshot dataset),
+in the part of the trajectory's first chunk (an empty part when nothing moved)."""
+
 NODE_RESULTS = pa.schema(
     [
         _required("scenario_id", pa.int64()),
@@ -410,7 +428,10 @@ POSSEQ_MAPPING = pa.schema(
 )
 """``posseq_mapping.parquet``: the buses of the full model each bus of the view aggregates."""
 
-TRAJECTORY_TABLES = {"trajectories/paths": TRAJECTORY_PATHS}
+TRAJECTORY_TABLES = {
+    "trajectories/paths": TRAJECTORY_PATHS,
+    "trajectories/events": TRAJECTORY_EVENTS,
+}
 """Optional tables of a QSTS dataset (one part per trajectory), outside the snapshot table lists
 so that a snapshot dataset reads and merges unchanged."""
 

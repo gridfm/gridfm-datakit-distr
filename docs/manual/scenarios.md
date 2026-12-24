@@ -557,6 +557,47 @@ keeps that output's inputs (`transition_status = diverged`) and makes the later 
 ([Outputs §6.1](outputs.md#61-qsts-trajectories)); `trajectories/paths` records each trajectory's
 counts, first failed step and reason, and the dataset card summarises them per network.
 
+### Control events and the event-driven clock
+
+Every control action of the live path is a row of `trajectories/events`
+([Outputs](outputs.md#trajectorieseventspart-parquet)): after each solved tick the taps of the
+regulated transformers and the steps of the controlled capacitors are compared with the previous
+tick's, and each device that moved gets its tick, previous and new value and the controls acting
+on it, warm-up included. Several movements between two reports are all kept. An action
+executes in the solve at the first tick at or after its due time; one whose condition clears
+before then is cancelled and leaves no row. Two limits come from what the engine exposes: the
+execution order of simultaneous actions (rows of one tick follow the state's order), and steps
+taken within one solve, which only a zero delay (`TapDelay=0`) produces and which show as one net
+difference.
+
+By default the live path solves every tick of `controls.step_s` seconds. With
+`controls.adaptive: true` it solves only the ticks at which something can happen: the first tick
+of every input row, the end tick of every reported row, and the first tick at or after the due time
+of each action in the engine's control queue. In between, the inputs are held and no device moves,
+so every skipped tick would solve the same network and its controls would sample the same values;
+the interval energies weigh each solved tick by the time to the next one. The result is that of
+the fixed ticks: the same rows in `trajectories/events`, states and statuses, voltages within
+1e-6 pu (measured: below 5e-12) and energies within 1e-6 relative (measured: 1.1e-8; after a device
+moves, the fixed clock's next re-solves still refine the solution at the solver's tolerance).
+
+An empty queue certifies an idle interval only for devices whose every timer goes through the
+queue, so the event-driven clock is accepted only for the validated devices below and refused
+before the first solve, naming the element, for any other enabled control; the fixed ticks
+accept them all.
+
+| Device | Fixed ticks | Event-driven clock | Validated on |
+|---|---|---|---|
+| No control element | yes | yes | IEEE European LV |
+| `RegControl` (`Delay`, `TapDelay`, zero or fractional) | yes | yes | regulated lateral: threshold crossing, cancellation, reversal, simultaneous actions, zero and fractional delays, an action across an hour; IEEE 13 and IEEE 34 regulators (one week of hourly rows, 1 s ticks) |
+| `RegControl` inverse-time or reversible | yes | refused | |
+| `CapControl` type `voltage` or `kvar` (`Delay`, `DelayOff`, `DeadTime`) | yes | yes | switched capacitor: reversal, dead time, an action due exactly at an input boundary, simultaneous with a regulator |
+| `CapControl` type `current`, `pf` or `time` | yes | refused | |
+| Inverter, switch and protection controls (`InvControl`, `SwtControl`, ...) | unsupported | unsupported | |
+
+Validated cadences: ticks (`controls.step_s`) of 1 s and 10 s, input rows of 20 s, 60 s and
+3600 s, `M` = 1 to 3 rows per output; any tick dividing `input_step_s` is accepted, since the
+event-driven clock rounds each due time up to the same tick grid as the fixed clock.
+
 ### QSTS drivers
 
 A trajectory's inputs change together and slowly. Every driver advances once per source row the

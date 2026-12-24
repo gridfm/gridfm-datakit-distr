@@ -32,6 +32,7 @@ from gridfm_datakit_distr.solve.pf_batch import (
     frame_draws,
     frame_opf_inputs,
 )
+from gridfm_datakit_distr.solve.qsts_events import ControlEvent
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.solve.qsts import QstsRunner
@@ -81,6 +82,10 @@ class QstsPath:
     """A frozen label disagreed with the live state: the affected labels are suppressed."""
     source_digest: str = ""
     """SHA-256 of the input frames the path consumed (:class:`PathLog`)."""
+    events: tuple[ControlEvent, ...] = ()
+    """The control actions of the live path, warm-up included (:class:`PathLog`)."""
+    live_solves: int = 0
+    """The ticks the live context solved (every tick on the fixed clock)."""
 
 
 @dataclass(slots=True)
@@ -95,6 +100,10 @@ class PathLog:
     consumption order."""
     drivers: PathDrivers | None = None
     """The path's drivers (their clipping counters and synthetic solar day), once it started."""
+    events: list[ControlEvent] = field(default_factory=list)
+    """The end-of-tick control actions of the live path, warm-up included (B13 D04)."""
+    timings: dict[str, float] = field(default_factory=lambda: {"live_solves": 0})
+    """The live ticks solved."""
 
 
 def base_outcome(runner: QstsRunner, point: TrajectoryPoint) -> dict[str, Any]:

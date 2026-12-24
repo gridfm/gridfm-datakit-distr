@@ -8,7 +8,10 @@ source row holds its input for ticks ``1..d/h``; the end-tick solve processes th
 actions due at that tick before the observation is read, and the next row is installed only
 after the current observation is logged (the s91 boundary convention). Queued actions are
 retained across input boundaries — ``Set Mode=Snap`` is issued once per path reset, never
-inside the tick loop, because it resets the clock (spike s94, SQ1-SQ2).
+inside the tick loop, because it resets the clock (spike s94, SQ1-SQ2). With
+``controls.adaptive`` only the ticks at which something can happen are solved
+(:mod:`~gridfm_datakit_distr.solve.qsts_clock`, B13 D05); after every solved tick the control
+actions are logged (:mod:`~gridfm_datakit_distr.solve.qsts_events`, B13 D04).
 
 Every observation is labelled on the isolated label context with the controls OFF
 (:class:`~gridfm_datakit_distr.solve.frozen.FrozenLabelEvaluator`): the reached
@@ -40,7 +43,7 @@ from typing import Protocol
 import numpy as np
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, QstsScenarios
-from gridfm_datakit_distr.engine.context import DssError
+from gridfm_datakit_distr.engine.context import DssError, SolveStatus
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.seeds import network_key
@@ -74,6 +77,8 @@ from gridfm_datakit_distr.solve.frozen import (
     wire_context,
 )
 from gridfm_datakit_distr.solve.pf_batch import ChunkLayout, prepare_options
+from gridfm_datakit_distr.solve.qsts_clock import adaptive_issues, next_tick
+from gridfm_datakit_distr.solve.qsts_events import ControlObserver
 from gridfm_datakit_distr.solve.qsts_outputs import (
     PathLog,
     QstsOutput,
@@ -208,6 +213,12 @@ class QstsRunner:
         self.label = load_network(
             network, self.options, root, variant_id=self.variant_id, edits=variant.script
         )
+        self.adaptive = self.scenarios.controls.adaptive
+        if self.adaptive and (issues := adaptive_issues(self.live.ctx)):
+            raise ValueError(
+                f"{self.variant_id}: the event-driven clock (controls.adaptive) cannot be used: "
+                + "; ".join(issues)
+            )
         self.model = self.live.model
         self.customers = customers_of(self.live)
         self.load_elements = tuple(c.element for c in self.customers)
@@ -256,6 +267,7 @@ class QstsRunner:
         self.der_penetration = len(units) / len(self.customers) if self.customers else 0.0
         self.controls = read_controls(self.live.ctx)
         self.initial_state = read_state(self.live.ctx, self.variant_id, "as_is", self.controls)
+        self.observer = ControlObserver(self.live.ctx, self.variant_id, self.controls)
         # ---- inputs -----------------------------------------------------------------
         if provider is None:
             built = make_provider(config.loads, self.customers, network, root, p.variant_scale)
@@ -295,7 +307,8 @@ class QstsRunner:
         log = PathLog()
         outputs = tuple(self.iter_path(r, log))
         quarantined = any(o.transition == "verification_failed" for o in outputs)
-        return QstsPath(r, outputs, log.failure, quarantined, log.digest.hexdigest())
+        return QstsPath(r, outputs, log.failure, quarantined, log.digest.hexdigest(),
+                        tuple(log.events), int(log.timings["live_solves"]))  # fmt: skip
 
     def iter_path(self, r: int, log: PathLog) -> Iterator[QstsOutput]:
         """Stream the ``T`` outputs of trajectory ``r`` in order (a caller can write them part by
@@ -307,6 +320,7 @@ class QstsRunner:
         if not 0 <= r < plan.n_paths:
             raise IndexError(f"trajectory index r={r} out of range [0, {plan.n_paths})")
         self._reset_live()
+        self.observer.reset(log.events)
         d, h, m = plan.input_step_s, plan.control_step_s, plan.rows_per_output
         a = plan.start_index(r)
         log.drivers = PathDrivers(self.scenarios, seed=self.seed, net=self.net, k=self.k, r=r,
@@ -330,8 +344,9 @@ class QstsRunner:
             apply_frame_to(self.live.ctx, self.live_wiring, frame, self.unbalance_live)
             if n >= 0 and n % m == 0:
                 energy = [0.0, 0.0]
-            bad = self._run_interval((row - a) * d, plan.ticks_per_input_row, h,
-                                     None if point is None else energy)  # fmt: skip
+            reports = point is not None and row == point.source_row
+            bad = self._run_interval((row - a) * d, plan.ticks_per_input_row, h, log,
+                                     None if point is None else energy, reports)  # fmt: skip
             if bad is not None:
                 if point is None:
                     log.failure = f"warm-up failed at source row {row}, engine time {bad} s"
@@ -342,8 +357,8 @@ class QstsRunner:
                     yield diverged_output(self, point, observed, message)
                     reported += 1
                 break
-            if point is not None and row == point.source_row:
-                yield self._observe(r, point, frame, (energy[0], energy[1]))
+            if point is not None and reports:
+                yield self._observe(r, point, frame, (energy[0], energy[1]), log)
                 reported += 1
         for rest in range(reported, plan.steps):  # the remaining outputs are unreachable
             yield unreachable_output(self, plan.point(r, rest), log.failure or "")
@@ -413,39 +428,63 @@ class QstsRunner:
         return frame
 
     def _run_interval(
-        self, t0: int, ticks: int, h: int, energy: list[float] | None = None
+        self,
+        t0: int,
+        ticks: int,
+        h: int,
+        log: PathLog,
+        energy: list[float] | None = None,
+        observe_end: bool = True,
     ) -> int | None:
-        """Solve the ticks ``t0+h .. t0+ticks*h`` of one input row; the failing engine time,
-        or None. A non-converged tick is retried once at more iterations (deterministic: same
-        clock, same frame). After each solved tick, ``energy`` (source, losses in J) gains the
-        end-of-tick powers times ``h``."""
-        ctx = self.live.ctx
-        for tick in range(1, ticks + 1):
-            t = t0 + tick * h
+        """Solve the ticks ``t0+h .. t0+ticks*h`` of one input row — each one on the fixed clock,
+        the mandatory stops of :func:`next_tick` on the event-driven one; the failing engine time,
+        or None. After each solved tick the observer logs its control actions and ``energy``
+        (source, losses in J) gains the end-of-tick powers times the width up to the next solved
+        tick (``h`` on the fixed clock: every skipped tick would repeat this solution)."""
+        ctx, end, t = self.live.ctx, t0 + ticks * h, t0 + h
+        while t <= end:
             ctx.set_clock(t // 3600, t % 3600)
+            log.timings["live_solves"] += 1
             try:
-                status = ctx.solve()
-                if not status.converged:
-                    base = self.options.max_iterations
-                    ctx.command(f"Set MaxIterations={base * RETRY_FACTOR}")
-                    ctx.command(f"Set MaxControlIter={MAX_CONTROL_ITER * RETRY_FACTOR}")
-                    try:
-                        status = ctx.solve()
-                    finally:
-                        ctx.command(f"Set MaxIterations={base}")
-                        ctx.command(f"Set MaxControlIter={MAX_CONTROL_ITER}")
+                status = self._solve_tick()
             except DssError:
                 return t
             if not status.converged:
                 return t
+            self.observer.observe(t)
+            nxt = t + h
+            if self.adaptive:
+                nxt = next_tick(t, end, h, ctx.control_queue_due_s(), observe_end=observe_end)
             if energy is not None:
                 source_w, losses_w = ctx.source_and_losses_w()
-                energy[0] += source_w * h
-                energy[1] += losses_w * h
+                energy[0] += source_w * (nxt - t)
+                energy[1] += losses_w * (nxt - t)
+            t = nxt
         return None
 
+    def _solve_tick(self) -> SolveStatus:
+        """Solve at the set clock; a non-converged solve is retried once at more iterations
+        (deterministic: same clock, same frame)."""
+        ctx = self.live.ctx
+        status = ctx.solve()
+        if not status.converged:
+            base = self.options.max_iterations
+            ctx.command(f"Set MaxIterations={base * RETRY_FACTOR}")
+            ctx.command(f"Set MaxControlIter={MAX_CONTROL_ITER * RETRY_FACTOR}")
+            try:
+                status = ctx.solve()
+            finally:
+                ctx.command(f"Set MaxIterations={base}")
+                ctx.command(f"Set MaxControlIter={MAX_CONTROL_ITER}")
+        return status
+
     def _observe(
-        self, r: int, point: TrajectoryPoint, frame: InputFrame, energy_j: tuple[float, float]
+        self,
+        r: int,
+        point: TrajectoryPoint,
+        frame: InputFrame,
+        energy_j: tuple[float, float],
+        log: PathLog,
     ) -> QstsOutput:
         """Read the reached state and live voltages at the end tick, then label them frozen;
         ``energy_j`` are the live path's energies over the output's interval."""

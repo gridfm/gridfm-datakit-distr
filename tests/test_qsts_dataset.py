@@ -194,6 +194,35 @@ def test_path_provenance(dataset: Path) -> None:
     assert [r["seed"] for r in meta] == [paths[s // 4]["seed_fingerprint"] for s in range(8)]
 
 
+def test_events_explain_every_reported_tap(dataset: Path) -> None:
+    """D04: one ``trajectories/events`` part per trajectory, beside its paths row; replaying a
+    path's events from the compiled tap gives the tap of every output's reached state."""
+    parts = sorted(p.name for p in (dataset / "trajectories" / "events").glob("*"))
+    assert parts == ["part-00000-0000-00000.parquet", "part-00000-0000-00002.parquet"]
+    events = read_table(dataset / "trajectories" / "events")
+    assert events.schema.equals(schema.TRAJECTORY_EVENTS, check_metadata=False)
+    assert events.num_rows > 0  # the fixture's regulator moves
+    assert set(events["device"].to_pylist()) == {"Transformer.ra"}
+    assert set(events["reason"].to_pylist()) == {"RegControl.ca"}
+    taps = {r["state_id"]: json.loads(r["taps"])["ra"][1]
+            for r in read_table(dataset / "states" / "states").to_pylist()}  # fmt: skip
+    for p in paths_of(dataset):
+        mine = [e for e in events.to_pylist() if e["trajectory_id"] == p["trajectory_id"]]
+        assert all(e["winding"] == 2 for e in mine)
+        for row in (r for r in meta_of(dataset) if r["trajectory_id"] == p["trajectory_id"]):
+            at = p["warmup_steps"] * p["input_step_s"] + row["elapsed_s"]  # the engine time
+            replayed = [e["after"] for e in mine if e["engine_time_s"] <= at]
+            assert taps[row["state_id"]] == (replayed[-1] if replayed else 1.0)
+
+
+def test_a_missing_events_part_is_an_incomplete_publication(dataset: Path, tmp_path: Path) -> None:
+    copy_ = tmp_path / "copy"
+    shutil.copytree(dataset, copy_)
+    (copy_ / "trajectories" / "events" / "part-00000-0000-00002.parquet").unlink()
+    with pytest.raises(ValueError, match="incomplete publication of trajectories/events"):
+        DatasetReader(copy_)
+
+
 def test_the_reader_opens_a_complete_qsts_dataset(dataset: Path) -> None:
     reader = DatasetReader(dataset)
     assert reader.meta.num_rows == 8
@@ -211,13 +240,11 @@ def _diverge(monkeypatch: pytest.MonkeyPatch, at: dict[int, int]) -> None:
         current["r"] = path
         return real_iter(self, path, log)
 
-    def run_interval(
-        self: QstsRunner, t0: int, ticks: int, h: int, energy: list[float] | None = None
-    ) -> int | None:
+    def run_interval(self: QstsRunner, t0: int, ticks: int, h: int, *args: Any) -> int | None:
         bad = at.get(current.get("r", -1))
         if bad is not None and t0 < bad <= t0 + ticks * h:
             return bad
-        return real_run(self, t0, ticks, h, energy)
+        return real_run(self, t0, ticks, h, *args)
 
     monkeypatch.setattr(QstsRunner, "iter_path", iter_path)
     monkeypatch.setattr(QstsRunner, "_run_interval", run_interval)

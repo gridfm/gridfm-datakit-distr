@@ -1,5 +1,6 @@
-"""The files of one QSTS trajectory: its output parts, its ``trajectories/paths`` row and, when
-missing, its variant's tables, staged under unique names and published together.
+"""The files of one QSTS trajectory: its output parts, its ``trajectories/paths`` row, its
+``trajectories/events`` rows and, when missing, its variant's tables, staged under unique names and
+published together.
 
 A trajectory is the scheduling grain of a QSTS dataset: its parts are never run independently,
 because each one continues the live control history of the previous one. One worker owns the live
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -123,9 +124,10 @@ def write_trajectory(
                         )
                 runner.begin_unit()  # the next part's states; the control history goes on
                 part, rows = [], []
-        row = path_table(runner, r, log, counts)
         key = part_key(i, k, units[0].chunk)
-        staged.append(writer.stage_part("trajectories/paths", key, row, schema.TRAJECTORY_PATHS))
+        for name, table in (("trajectories/paths", path_table(runner, r, log, counts)),
+                            ("trajectories/events", events_table(runner, r, log))):  # fmt: skip
+            staged.append(writer.stage_part(name, key, table, schema.TRAJECTORY_TABLES[name]))
         publish(staged)
     except BaseException:
         for source_path, _ in staged:
@@ -157,6 +159,14 @@ def _stage_part(
     for name, table in state_tables(runner.new_states()).items():
         staged.append(writer.stage_part(name, key, table, schema.TABLES[name]))
     return staged
+
+
+def events_table(runner: QstsRunner, r: int, log: PathLog) -> pa.Table:
+    """The ``trajectories/events`` rows of trajectory ``r`` once it has ended (none when nothing
+    moved)."""
+    path = {"network_id": runner.network_id, "variant_id": runner.variant_id, "trajectory_id": r}
+    rows = [path | asdict(e) for e in log.events]
+    return pa.Table.from_pylist(rows, schema=schema.TRAJECTORY_EVENTS)
 
 
 def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> pa.Table:

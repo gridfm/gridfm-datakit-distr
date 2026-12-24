@@ -559,10 +559,10 @@ def check_version(manifest: Manifest, root: Path) -> None:
 
 def check_publication(manifest: Manifest, root: Path) -> None:
     """``ValueError`` unless a QSTS dataset is completely published: no unit pending, and the
-    parts of ``scenarios/scenario_meta`` and ``trajectories/paths`` exactly those of its done
-    units (a trajectory's files are renamed into place before its units are recorded done, so a
-    crash in between leaves parts the manifest does not vouch for). A snapshot dataset is not
-    checked: its units are independent."""
+    parts of ``scenarios/scenario_meta``, ``trajectories/paths`` and ``trajectories/events``
+    exactly those of its done units (a trajectory's files are renamed into place before its units
+    are recorded done, so a crash in between leaves parts the manifest does not vouch for). A
+    snapshot dataset is not checked: its units are independent."""
     scenarios = manifest.config.get("scenarios", {})
     if scenarios.get("mode") != "qsts":
         return
@@ -574,9 +574,11 @@ def check_publication(manifest: Manifest, root: Path) -> None:
         )
     steps = int(scenarios["trajectories"]["steps"])
     done = [u for u in manifest.units.values() if u.status == "done"]
+    firsts = {u.key for u in done if u.first % steps == 0}
     for table, keys in (
         ("scenarios/scenario_meta", {u.key for u in done}),
-        ("trajectories/paths", {u.key for u in done if u.first % steps == 0}),
+        ("trajectories/paths", firsts),
+        ("trajectories/events", firsts),
     ):
         found = {p.stem.removeprefix("part-") for p in (root / table).glob("part-*.parquet")}
         if found != keys:
