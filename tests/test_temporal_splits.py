@@ -50,7 +50,7 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
         for r, a in enumerate(starts):
             ids = {"network_id": n, "variant_id": variant, "trajectory_id": r}
             paths.append({**ids, "start_index": a, "warmup_steps": W, "steps": T,
-                          "input_step_s": D})  # fmt: skip
+                          "input_step_s": D, "output_step_s": D})  # fmt: skip
             for j in range(T):
                 status = "error" if (n, k, r) == FAILED else "converged"
                 meta.append({"scenario_id": scenario_id(INDEX[n], k, r * T + j), "network_id": n,
@@ -80,6 +80,17 @@ def test_overlap_groups_are_transitive_per_series() -> None:
     assert group[("x", "v", 0)] == group[("x", "v", 1)] == group[("x", "v", 2)]
     assert len({group[("x", "v", 3)], group[("x", "v", 4)], group[("x", "v", 0)]}) == 3  # touching
     assert group[("y", "v", 0)] not in {group[("x", "v", r)] for r in range(5)}
+
+
+def test_a_path_reporting_every_m_rows_covers_w_plus_m_t_rows() -> None:
+    """Reporting every ``M`` input rows, a path covers ``W + M*T`` source rows."""
+    from gridfm_datakit_distr.io.temporal_splits import _intervals
+
+    path = {"network_id": "n/a", "variant_id": "n/a/v0000", "trajectory_id": 0,
+            "start_index": 10, "warmup_steps": W, "steps": T, "input_step_s": D,
+            "output_step_s": 3 * D}  # fmt: skip
+    (interval,) = _intervals([path], {}).values()
+    assert interval == ("n/a", 10 * D, (10 + W + 3 * T) * D)
 
 
 def test_temporal_split_cuts_whole_groups(dataset: Path) -> None:

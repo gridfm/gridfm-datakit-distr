@@ -162,7 +162,8 @@ def _intervals(
     for p in paths:
         d = int(p["input_step_s"])
         start = int(p["start_index"]) * d
-        stop = start + (int(p["warmup_steps"]) + int(p["steps"])) * d
+        m = int(p["output_step_s"]) // d  # input rows per output
+        stop = start + (int(p["warmup_steps"]) + m * int(p["steps"])) * d
         series = groups.get(p["network_id"], p["network_id"])
         out[(str(p["network_id"]), str(p["variant_id"]), int(p["trajectory_id"]))] = (
             series, start, stop,

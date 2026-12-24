@@ -223,12 +223,18 @@ def test_window_issues_last_valid_start_and_overshoot() -> None:
     assert window_issues(t, 570, 60) == []  # 560 + 2 + 8
     (reason,) = window_issues(t, 569, 60)
     assert reason == (
-        "trajectories request source rows up to 570 (max start 560 + warmup 2 + steps 8) but "
-        "only 569 rows are available"
+        "trajectories request source rows up to 570 (max start 560 + warmup 2 + steps 8 x 1 "
+        "input rows per output) but only 569 rows are available"
     )
     assert window_issues(t, 570, 30) == [
         "source interval 30 s does not match trajectories.input_step_s 60 s"
     ]
+    # reporting every M = 3 rows: the window grows to W + 3*T rows
+    t3 = t.model_copy(update={"output_step_s": 180})
+    assert window_issues(t3, 560 + 2 + 3 * 8, 60) == []
+    (reason,) = window_issues(t3, 560 + 2 + 3 * 8 - 1, 60)
+    assert "up to 586" in reason
+    assert "steps 8 x 3 input rows per output" in reason
 
 
 def test_calendar_origin_only_when_supplied() -> None:

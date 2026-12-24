@@ -534,13 +534,22 @@ Each trajectory, on its own:
 
 1. starts from the variant's compiled control state with an empty control queue;
 2. consumes `W` warm-up rows (`trajectories.warmup_steps`), which are never reported;
-3. for each output, holds the source row's inputs (loads, source voltage and unbalance, PV and wind
-   set-points: [drivers](#qsts-drivers)) for the `d / h` control ticks
-   of its interval (`trajectories.input_step_s`, `controls.step_s`), lets regulators and
-   capacitors act at their own delays on that clock, and observes the state at the interval's end;
+3. for each output, consumes `M = output_step_s / input_step_s` source rows (`M = 1` by default:
+   one row per output), holding each row's inputs (loads, source voltage and unbalance, PV and wind
+   set-points: [drivers](#qsts-drivers)) for the `d / h` control ticks of its interval
+   (`trajectories.input_step_s`, `controls.step_s`), lets regulators and capacitors act at their
+   own delays on that clock, and observes the state at the end of the last row; the energy
+   delivered by the source and lost in the network over the `M` rows is stored with the
+   observation (`energy_source_j`, `energy_losses_j`);
 4. labels that state with a separate frozen power flow (controls held, `ControlMode=OFF`) checked
    against the live one, so a label never moves the live path; with an `opf` section, the same frozen
    state also gets its snapshot OPF ([OPF labels](opf.md#qsts-trajectories)).
+
+Reporting every `M` rows (`output_step_s = M·d`) thins the reports, not the path: the inputs, the
+control actions and the states are those of `M = 1`, observed at every `M`-th instant, and an
+event between two reports (a load pulse, a tap that moves and returns) leaves the reported state
+unchanged but shows in the interval's energies. The label is the state at the instant, never an
+average over the interval.
 
 A failed warm-up makes every output of the trajectory `unreachable`; a live step that diverges
 keeps that output's inputs (`transition_status = diverged`) and makes the later ones `unreachable`
@@ -577,7 +586,7 @@ values per driver (a unit-row counts once). Storage and dispatchable generators 
 chronological set-points yet and are refused with `scenarios.mode: qsts`, as are `pv.trip`,
 volt-var and volt-watt.
 
-**Windows.** Every trajectory must lie inside its source: `max(start_indices) + W + T` rows at
+**Windows.** Every trajectory must lie inside its source: `max(start_indices) + W + M·T` rows at
 most, at the source's own interval (`input_step_s`); a profile is never wrapped, and with meters of
 different lengths the shortest one bounds the window (EDP industrial: 480 common hours, its
 one-reading meters present at every step). `generate` and `--dry-run` refuse a window one row too

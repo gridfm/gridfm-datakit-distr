@@ -8,14 +8,15 @@ source of truth for ``(r, j) <-> s <-> (chunk, offset)`` and the half-open part 
 
 With ``r`` the zero-based trajectory index, ``a[r]`` its source start index, ``W``
 the number of warm-up input rows, ``T`` the number of reported outputs per path,
-``d`` the input step in seconds (one input row per output in Q1), ``h`` the
+``d`` the input step in seconds, ``M = output_step_s / d >= 1`` the input rows per
+output (sampling and reporting are separate: an output closes ``M`` rows), ``h`` the
 control tick in seconds and ``C`` the maximum scenario rows per part, output
 step ``j`` of path ``r`` maps as::
 
-    i              = a[r] + W + j          source row of output (r, j)
-    profile_time_s = (i + 1) * d           source shape time (first row at d)
-    elapsed_s      = (j + 1) * d           since the end of warm-up
-    engine_time_s  = (W + j + 1) * d       origin at the path's first tick boundary
+    i              = a[r] + W + (j+1)*M - 1   last source row of output (r, j)
+    profile_time_s = (i + 1) * d              source shape time (first row at d)
+    elapsed_s      = (j + 1) * M * d          since the end of warm-up
+    engine_time_s  = (W + (j+1)*M) * d        origin at the path's first tick boundary
     s              = r * T + j             global output index (the scenario's s)
     chunk          = r * ceil(T / C) + floor(j / C)
     offset         = j % C
@@ -23,7 +24,8 @@ step ``j`` of path ``r`` maps as::
 ``s`` is the 31-bit scenario field of :func:`model.ids.scenario_id`, so a plan
 admits at most ``2**31`` outputs. Chunking is per path: the global
 ``ceil(R*T/C)`` can differ from ``R*ceil(T/C)`` (e.g. ``R=2, T=7, C=3`` gives 5
-vs 6 parts) and the plan always uses the per-path layout.
+vs 6 parts) and the plan always uses the per-path layout. A path consumes
+``W + M*T`` source rows; rows ``a[r] + W + j*M .. i`` are output ``j``'s interval.
 
 Boundary convention (as in spike s91): each source row ``i`` holds its input for
 ticks ``1..d/h`` following that row's start; control actions due at the end tick
@@ -50,13 +52,14 @@ class TrajectoryPoint(NamedTuple):
     j: int
     """Zero-based output step within the path."""
     source_row: int
-    """``i = a[r] + W + j``: the consumed source row (zero-based)."""
+    """``i = a[r] + W + (j+1)*M - 1``: the last source row of the output's interval, in force
+    at the observation (zero-based)."""
     profile_time_s: int
     """``(i + 1) * d``: time of the source shape (its first row is at ``d``)."""
     elapsed_s: int
-    """``(j + 1) * d``: seconds since the end of warm-up."""
+    """``(j + 1) * M * d``: seconds since the end of warm-up."""
     engine_time_s: int
-    """``(W + j + 1) * d``: seconds since the trajectory's first tick boundary."""
+    """``(W + (j+1)*M) * d``: seconds since the trajectory's first tick boundary."""
     s: int
     """``r * T + j``: the global output index, the ``s`` field of ``scenario_id``."""
     chunk: int
@@ -91,7 +94,7 @@ class TrajectoryPlan:
     input_step_s: int
     """``d > 0``: duration of one input row in seconds."""
     output_step_s: int
-    """``== input_step_s`` in Q1 (one input row per output; thinning is a later stage)."""
+    """``M * input_step_s``: the reporting interval, an integer multiple ``M >= 1`` of ``d``."""
     control_step_s: int
     """``h > 0``: the control tick in seconds; ``d % h == 0`` is required."""
     chunk_size: int
@@ -122,10 +125,10 @@ class TrajectoryPlan:
                 raise ValueError(f"{name} must be > 0, got {getattr(self, name)}")
         if self.chunk_size < 1:
             raise ValueError(f"chunk_size must be >= 1, got {self.chunk_size}")
-        if self.output_step_s != self.input_step_s:
+        if self.output_step_s % self.input_step_s != 0:
             raise ValueError(
-                "Q1 uses one input row per output: output_step_s must equal input_step_s "
-                f"(got {self.output_step_s} != {self.input_step_s})"
+                f"output_step_s {self.output_step_s} is not a multiple of input_step_s "
+                f"{self.input_step_s}"
             )
         if self.input_step_s % self.control_step_s != 0:
             raise ValueError(
@@ -166,13 +169,24 @@ class TrajectoryPlan:
         return self.input_step_s // self.control_step_s
 
     @property
+    def rows_per_output(self) -> int:
+        """``M = output_step_s / input_step_s``: source rows in one output's interval."""
+        return self.output_step_s // self.input_step_s
+
+    @property
+    def path_rows(self) -> int:
+        """``W + M*T``: source rows one path consumes, warm-up included."""
+        return self.warmup_steps + self.rows_per_output * self.steps
+
+    @property
     def consumed_input_rows(self) -> int:
-        """``R * (W + T)``: source rows consumed per variant, warm-up included."""
-        return self.n_paths * (self.warmup_steps + self.steps)
+        """``R * (W + M*T)``: source rows consumed per variant, warm-up included."""
+        return self.n_paths * self.path_rows
 
     @property
     def fixed_ticks(self) -> int:
-        """``R * (W + T) * d / h``: control ticks of the fixed-step baseline, warm-up included."""
+        """``R * (W + M*T) * d / h``: control ticks of the fixed-step baseline, warm-up
+        included."""
         return self.consumed_input_rows * self.ticks_per_input_row
 
     def part_lengths(self) -> tuple[int, ...]:
@@ -193,24 +207,29 @@ class TrajectoryPlan:
             raise IndexError(f"trajectory index r={r} out of range [0, {self.n_paths})")
         return self.start_indices[r]
 
-    def source_row(self, r: int, j: int) -> int:
-        """``i = a[r] + W + j``: the source row consumed by output ``(r, j)``."""
+    def first_row(self, r: int, j: int) -> int:
+        """``a[r] + W + j*M``: the first source row of output ``(r, j)``'s interval."""
         self._check_rj(r, j)
-        return self.start_indices[r] + self.warmup_steps + j
+        return self.start_indices[r] + self.warmup_steps + j * self.rows_per_output
+
+    def source_row(self, r: int, j: int) -> int:
+        """``i = a[r] + W + (j+1)*M - 1``: the last source row of output ``(r, j)``'s interval,
+        in force at the observation."""
+        return self.first_row(r, j) + self.rows_per_output - 1
 
     def profile_time_s(self, r: int, j: int) -> int:
         """``(i + 1) * d``: the source shape's time of output ``(r, j)`` in seconds."""
         return (self.source_row(r, j) + 1) * self.input_step_s
 
     def elapsed_s(self, r: int, j: int) -> int:
-        """``(j + 1) * d``: seconds since the end of warm-up."""
+        """``(j + 1) * M * d``: seconds since the end of warm-up."""
         self._check_rj(r, j)
-        return (j + 1) * self.input_step_s
+        return (j + 1) * self.output_step_s
 
     def engine_time_s(self, r: int, j: int) -> int:
-        """``(W + j + 1) * d``: seconds since the path's first tick boundary."""
+        """``(W + (j+1)*M) * d``: seconds since the path's first tick boundary."""
         self._check_rj(r, j)
-        return (self.warmup_steps + j + 1) * self.input_step_s
+        return self.warmup_steps * self.input_step_s + (j + 1) * self.output_step_s
 
     def output_index(self, r: int, j: int) -> int:
         """``s = r * T + j``: the global output index."""
@@ -229,15 +248,14 @@ class TrajectoryPlan:
 
     def point(self, r: int, j: int) -> TrajectoryPoint:
         """The full mapping of output ``(r, j)`` in one immutable record."""
-        self._check_rj(r, j)
-        i = self.start_indices[r] + self.warmup_steps + j
+        i = self.source_row(r, j)
         return TrajectoryPoint(
             r=r,
             j=j,
             source_row=i,
             profile_time_s=(i + 1) * self.input_step_s,
-            elapsed_s=(j + 1) * self.input_step_s,
-            engine_time_s=(self.warmup_steps + j + 1) * self.input_step_s,
+            elapsed_s=(j + 1) * self.output_step_s,
+            engine_time_s=self.warmup_steps * self.input_step_s + (j + 1) * self.output_step_s,
             s=r * self.steps + j,
             chunk=r * self.parts_per_path + j // self.chunk_size,
             offset=j % self.chunk_size,

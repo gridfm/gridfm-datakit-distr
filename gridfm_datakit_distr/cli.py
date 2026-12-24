@@ -370,7 +370,8 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
             f"qsts: {plan.n_paths} trajectory(ies) x {t.steps} outputs = "
             f"{plan.n_outputs} observations per variant",
             f"  input rows: {plan.consumed_input_rows} per variant "
-            f"({t.warmup_steps} warm-up + {t.steps} reported per path)",
+            f"({t.warmup_steps} warm-up + {t.steps} outputs x {plan.rows_per_output} "
+            "per path)",
             f"  control ticks: {plan.fixed_ticks} per variant "
             f"({plan.ticks_per_input_row} per input row of {t.input_step_s} s at {c.step_s} s)",
             f"  output parts: {plan.n_parts} per variant (lengths {plan.part_lengths()})",

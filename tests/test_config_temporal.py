@@ -239,13 +239,20 @@ def test_qsts_rejects_non_integral_cadence() -> None:
     )
 
 
-def test_qsts_rejects_output_step_ne_input_step() -> None:
-    """Q1 uses one input row per output: output_step_s == input_step_s."""
-    one_issue(
-        with_("scenarios.trajectories.output_step_s", 120, copy.deepcopy(QSTS)),
-        "scenarios.trajectories",
-        ".*output_step_s.*",
-    )
+def test_qsts_rejects_output_step_not_a_multiple_of_input_step() -> None:
+    """An output closes an integer number of input rows: output_step_s % input_step_s == 0."""
+    for bad in (90, 30):
+        one_issue(
+            with_("scenarios.trajectories.output_step_s", bad, copy.deepcopy(QSTS)),
+            "scenarios.trajectories",
+            ".*not a multiple of input_step_s.*",
+        )
+
+
+def test_qsts_accepts_output_step_a_multiple_of_input_step() -> None:
+    """Reporting every M input rows: output_step_s = M * input_step_s, M >= 1."""
+    cfg = validate_config(with_("scenarios.trajectories.output_step_s", 180, copy.deepcopy(QSTS)))
+    assert cfg.scenarios.plan(4).rows_per_output == 3
 
 
 def test_qsts_rejects_tap_jitter() -> None:

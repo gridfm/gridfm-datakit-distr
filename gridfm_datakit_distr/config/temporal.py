@@ -3,7 +3,7 @@
 ``scenarios.mode: qsts`` replaces the independent snapshot scenarios with ``R`` chronological
 trajectories over the source load profiles. Each trajectory ``r`` starts at source row
 ``a[r]`` (``start_indices``), consumes ``W`` warm-up rows (``warmup_steps``) and reports
-``T`` outputs (``steps``), one input row per output in Q1 (``output_step_s == input_step_s``).
+``T`` outputs (``steps``), one every ``M = output_step_s / input_step_s`` input rows.
 The control clock ticks every ``controls.step_s`` seconds (``mode: time``); ``adaptive`` is
 refused in Q1. The path count ``R = len(start_indices)`` and the total observations ``R * T``
 are derived; ``n_scenarios_per_variant`` is a computed field of the resolved config so
@@ -11,8 +11,8 @@ existing consumers (manifest, card, Croissant, merge) keep working.
 
 Rejected in Q1 (validated here and in ``schema.py``'s cross-field rules): a user-set
 ``n_scenarios_per_variant``, empty or negative ``start_indices``, negative ``warmup_steps``,
-``steps < 1``, a non-integral cadence (``input_step_s % step_s != 0``), ``output_step_s !=
-input_step_s``, ``R * T > 2**31``, tap jitter, static settling, ``same_timestamp: false``,
+``steps < 1``, a non-integral cadence (``input_step_s % step_s != 0`` or ``output_step_s %
+input_step_s != 0``), ``R * T > 2**31``, tap jitter, static settling, ``same_timestamp: false``,
 ``pv.trip``, ``pv.reactive.mode: volt_var``, ``pv.volt_watt`` and an adaptive clock.
 """
 
@@ -43,10 +43,10 @@ class QstsTrajectories(_Config):
     """The trajectory plan of a QSTS run: ``R`` equal-length paths over one source profile.
 
     ``start_indices[r]`` is the first warm-up source row (zero-based) of path ``r``; each path
-    then consumes ``warmup_steps`` warm-up rows and reports ``steps`` outputs, one input row
-    per output in Q1. All durations are integer seconds; ``input_step_s`` must be a multiple of
-    the control tick (``scenarios.controls.step_s``) and ``output_step_s`` must equal
-    ``input_step_s`` in Q1 (output thinning is a later stage).
+    then consumes ``warmup_steps`` warm-up rows and reports ``steps`` outputs, each closing
+    ``M = output_step_s / input_step_s`` input rows. All durations are integer seconds;
+    ``input_step_s`` must be a multiple of the control tick (``scenarios.controls.step_s``) and
+    ``output_step_s`` a multiple of ``input_step_s``.
     """
 
     start_indices: list[int] = Field(
@@ -69,7 +69,8 @@ class QstsTrajectories(_Config):
     )
     output_step_s: int = Field(
         gt=0,
-        description="Duration of one output step in seconds; equal to `input_step_s` in Q1.",
+        description="Duration of one output step in seconds: a multiple M of `input_step_s`; "
+        "each output observes the end of its M input rows and stores their energies.",
     )
     calendar_origin: str | None = Field(
         default=None,
@@ -97,10 +98,10 @@ class QstsTrajectories(_Config):
 
     @model_validator(mode="after")
     def _cadence(self) -> QstsTrajectories:
-        if self.output_step_s != self.input_step_s:
+        if self.output_step_s % self.input_step_s != 0:
             raise ValueError(
-                "Q1 uses one input row per output: output_step_s must equal input_step_s "
-                f"(got {self.output_step_s} != {self.input_step_s})"
+                f"output_step_s {self.output_step_s} is not a multiple of input_step_s "
+                f"{self.input_step_s}"
             )
         return self
 

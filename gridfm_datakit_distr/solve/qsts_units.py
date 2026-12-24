@@ -144,8 +144,10 @@ def _stage_part(
             "trajectory_id": o.point.r,
             "step_idx": o.point.j,
             "elapsed_s": o.point.elapsed_s,
-            "duration_s": plan.input_step_s,
+            "duration_s": plan.output_step_s,
             "transition_status": o.transition,
+            "energy_source_j": None if o.energy_j is None else o.energy_j[0],
+            "energy_losses_j": None if o.energy_j is None else o.energy_j[1],
         }
         for o in part
     ]

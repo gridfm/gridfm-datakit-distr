@@ -313,8 +313,8 @@ def test_scenario_index_overflow_bound() -> None:
         ({"chunk_size": 0}, "chunk_size"),
         ({"input_step_s": 60, "control_step_s": 7}, "non-integral cadence"),  # d % h != 0
         ({"input_step_s": 60, "control_step_s": 90}, "non-integral cadence"),
-        ({"output_step_s": 120}, "one input row per output"),  # Q1: one input row per output
-        ({"output_step_s": 30}, "one input row per output"),
+        ({"output_step_s": 90}, "not a multiple of input_step_s"),  # M must be an integer
+        ({"output_step_s": 30}, "not a multiple of input_step_s"),
     ],
 )
 def test_invalid_configuration_rejected(kwargs: dict[str, object], match: str) -> None:
@@ -396,3 +396,51 @@ def test_accepts_any_integer_sequence_for_start_indices() -> None:
     p = plan(start_indices=seq)
     assert p.n_paths == 3
     assert p.start_index(2) == 9
+
+
+# ------------------------------------------------------------- reporting every M input rows
+
+
+def test_reporting_every_m_rows_maps_to_the_last_row_of_each_interval() -> None:
+    """With ``M = 3`` (d = 60 s, output every 180 s) output ``j`` closes rows
+    ``a + W + 3j .. a + W + 3j + 2`` and observes the last; times follow the output step."""
+    p = plan(output_step_s=180)
+    assert p.rows_per_output == 3
+    assert p.path_rows == 2 + 3 * 8
+    assert p.consumed_input_rows == 2 * (2 + 3 * 8)
+    assert p.fixed_ticks == p.consumed_input_rows * 60
+    for r in range(p.n_paths):
+        a = p.start_index(r)
+        for j in range(p.steps):
+            pt = p.point(r, j)
+            assert p.first_row(r, j) == a + 2 + 3 * j
+            assert pt.source_row == a + 2 + 3 * j + 2 == p.source_row(r, j)
+            assert pt.profile_time_s == (pt.source_row + 1) * 60
+            assert pt.elapsed_s == (j + 1) * 180 == p.elapsed_s(r, j)
+            assert pt.engine_time_s == (2 + 3 * (j + 1)) * 60 == p.engine_time_s(r, j)
+        # the intervals tile the path after the warm-up, without gaps or overlaps
+        rows = [i for j in range(p.steps) for i in range(p.first_row(r, j), p.source_row(r, j) + 1)]
+        assert rows == list(range(a + 2, a + p.path_rows))
+
+
+def test_m_equal_one_is_the_one_row_per_output_mapping() -> None:
+    """``M = 1`` reduces every formula to one input row per output."""
+    for r in range(FIXTURE.n_paths):
+        for j in range(FIXTURE.steps):
+            pt = FIXTURE.point(r, j)
+            assert pt.source_row == FIXTURE.first_row(r, j) == FIXTURE.start_index(r) + 2 + j
+            assert pt.elapsed_s == (j + 1) * 60
+            assert pt.engine_time_s == (2 + j + 1) * 60
+
+
+def test_thinned_outputs_are_every_m_th_output_of_the_unthinned_plan() -> None:
+    """The ``M = 2`` plan observes exactly the instants (rows, engine and profile times) of the
+    odd outputs of the ``M = 1`` plan over the same rows."""
+    fine, coarse = plan(steps=8), plan(steps=4, output_step_s=120)
+    assert fine.path_rows == coarse.path_rows
+    for r in range(fine.n_paths):
+        for j in range(coarse.steps):
+            c, f = coarse.point(r, j), fine.point(r, 2 * j + 1)
+            assert (c.source_row, c.profile_time_s, c.elapsed_s, c.engine_time_s) == (
+                f.source_row, f.profile_time_s, f.elapsed_s, f.engine_time_s,
+            )  # fmt: skip

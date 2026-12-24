@@ -140,8 +140,8 @@ temporal splits of a QSTS dataset are separate regimes, available from Python
 unchanged. They return the split table (the same schema, read by `select_scenarios` and the views)
 and a report:
 
-- **Series.** A trajectory starting at source row `a` covers rows `[a, a + W + T)`, warm-up
-  included, of its network's series; every variant of a network reads the same series, and so do
+- **Series.** A trajectory starting at source row `a` covers rows `[a, a + W + M·T)` (`M` input
+  rows per output), warm-up included, of its network's series; every variant of a network reads the same series, and so do
   the networks of one catalog [group](#network-groups).
 - **Overlap groups.** Trajectories of one series whose intervals overlap, transitively, form one
   group. Groups are formed on every trajectory, failed ones included, before outputs without a

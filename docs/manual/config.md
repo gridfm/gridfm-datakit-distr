@@ -418,10 +418,10 @@ consumers.
 The trajectory plan of a QSTS run: ``R`` equal-length paths over one source profile.
 
 ``start_indices[r]`` is the first warm-up source row (zero-based) of path ``r``; each path
-then consumes ``warmup_steps`` warm-up rows and reports ``steps`` outputs, one input row
-per output in Q1. All durations are integer seconds; ``input_step_s`` must be a multiple of
-the control tick (``scenarios.controls.step_s``) and ``output_step_s`` must equal
-``input_step_s`` in Q1 (output thinning is a later stage).
+then consumes ``warmup_steps`` warm-up rows and reports ``steps`` outputs, each closing
+``M = output_step_s / input_step_s`` input rows. All durations are integer seconds;
+``input_step_s`` must be a multiple of the control tick (``scenarios.controls.step_s``) and
+``output_step_s`` a multiple of ``input_step_s``.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -429,7 +429,7 @@ the control tick (``scenarios.controls.step_s``) and ``output_step_s`` must equa
 | `scenarios.trajectories.warmup_steps` | integer ≥ 0 | `0` | Warm-up input rows per path, consumed but never reported (W). |
 | `scenarios.trajectories.steps` | integer ≥ 1 | required | Reported outputs per path (T >= 1). |
 | `scenarios.trajectories.input_step_s` | integer > 0 | required | Duration of one input row in seconds (d); a multiple of the control tick. |
-| `scenarios.trajectories.output_step_s` | integer > 0 | required | Duration of one output step in seconds; equal to `input_step_s` in Q1. |
+| `scenarios.trajectories.output_step_s` | integer > 0 | required | Duration of one output step in seconds: a multiple M of `input_step_s`; each output observes the end of its M input rows and stores their energies. |
 | `scenarios.trajectories.calendar_origin` | string or null | null | ISO 8601 date or date-time of the source's first row (the start of row 0), recorded in `trajectories/paths` as given; null: the source is not dated. Metadata only: no season, weekday or sun position is derived from it. |
 
 ### `scenarios.controls`

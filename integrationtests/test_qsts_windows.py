@@ -206,8 +206,8 @@ def test_regulated_feeders_explicit_assignment(
     short = MappedSeriesProvider(tuple(customers), provenance, p[:, :167], q[:, :167], assignments)
     refused = window_issues(t, short.n_times, short.interval_s)
     assert refused == [
-        "trajectories request source rows up to 168 (max start 0 + warmup 24 + steps 144) but "
-        "only 167 rows are available"
+        "trajectories request source rows up to 168 (max start 0 + warmup 24 + steps 144 x 1 "
+        "input rows per output) but only 167 rows are available"
     ]
     # missing mapping
     missing = dict(assignments)

@@ -19,20 +19,22 @@ if TYPE_CHECKING:
 def window_issues(t: QstsTrajectories, available_rows: int, interval_s: int) -> list[str]:
     """Why the trajectories ``t`` do not fit a source of ``available_rows`` rows at
     ``interval_s`` seconds: the source interval must equal ``input_step_s`` and every path's
-    consumed rows ``[a[r], a[r] + W + T)`` must lie inside the source (the last valid start is
-    ``available_rows - W - T``; a profile is never wrapped). Empty when they fit."""
+    consumed rows ``[a[r], a[r] + W + M*T)`` (``M = output_step_s / input_step_s``) must lie
+    inside the source (the last valid start is ``available_rows - W - M*T``; a profile is never
+    wrapped). Empty when they fit."""
     issues = []
     if interval_s != t.input_step_s:
         issues.append(
             f"source interval {interval_s} s does not match trajectories.input_step_s "
             f"{t.input_step_s} s"
         )
-    requested_stop = max(t.start_indices) + t.warmup_steps + t.steps
+    m = t.output_step_s // t.input_step_s
+    requested_stop = max(t.start_indices) + t.warmup_steps + m * t.steps
     if requested_stop > available_rows:
         issues.append(
             f"trajectories request source rows up to {requested_stop} "
             f"(max start {max(t.start_indices)} + warmup {t.warmup_steps} + steps "
-            f"{t.steps}) but only {available_rows} rows are available"
+            f"{t.steps} x {m} input rows per output) but only {available_rows} rows are available"
         )
     return issues
 

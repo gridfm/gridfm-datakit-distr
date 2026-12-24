@@ -209,13 +209,23 @@ SCENARIO_META = pa.schema(
         _nullable("elapsed_s", pa.int64()),
         _nullable("duration_s", pa.int64()),
         _nullable("transition_status", pa.string()),
+        _nullable("energy_source_j", pa.float64()),
+        _nullable("energy_losses_j", pa.float64()),
     ]
 )
 """``scenarios/scenario_meta``: one row per scenario. The generator and engine versions, the schema
 version and the config hash are the dataset's, in ``manifest.json``. The temporal columns
 (:data:`TEMPORAL_COLUMNS`, added in 2.5.0) are set on every planned output of a QSTS trajectory
 and null on a snapshot scenario."""
-TEMPORAL_COLUMNS = ("trajectory_id", "step_idx", "elapsed_s", "duration_s", "transition_status")
+TEMPORAL_COLUMNS = (
+    "trajectory_id",
+    "step_idx",
+    "elapsed_s",
+    "duration_s",
+    "transition_status",
+    "energy_source_j",
+    "energy_losses_j",
+)
 """The columns of ``scenarios/scenario_meta`` that schemas before 2.5.0 did not have (null when
 absent: a snapshot scenario)."""
 TRANSITION_STATUSES = ("ok", "verification_failed", "diverged", "unreachable")

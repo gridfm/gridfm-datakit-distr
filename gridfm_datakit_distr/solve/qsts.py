@@ -299,54 +299,53 @@ class QstsRunner:
 
     def iter_path(self, r: int, log: PathLog) -> Iterator[QstsOutput]:
         """Stream the ``T`` outputs of trajectory ``r`` in order (a caller can write them part by
-        part without holding the path): reset the live engine, warm up, then observe each output;
-        after a failure the remaining outputs are unreachable. ``log`` receives the path-level
-        failure and the input digest."""
+        part without holding the path): reset the live engine, run the ``W`` warm-up rows, then
+        the ``M`` rows of each output, observed at the end of its last row with the energies of
+        its interval; after a failure the remaining outputs are unreachable. ``log`` receives the
+        path-level failure and the input digest."""
         plan = self.plan
         if not 0 <= r < plan.n_paths:
             raise IndexError(f"trajectory index r={r} out of range [0, {plan.n_paths})")
         self._reset_live()
-        d, h = plan.input_step_s, plan.control_step_s
-        ticks = plan.ticks_per_input_row
+        d, h, m = plan.input_step_s, plan.control_step_s, plan.rows_per_output
+        a = plan.start_index(r)
         log.drivers = PathDrivers(self.scenarios, seed=self.seed, net=self.net, k=self.k, r=r,
                                   d_s=d, pv=self.pv, wind=self.wind)  # fmt: skip
-        j = 0
-        # warm-up: consumed, never reported
-        for w in range(plan.warmup_steps):
-            row = plan.start_index(r) + w
+        reported = 0
+        energy = [0.0, 0.0]  # source, losses (J) of the current output's interval
+        for row in range(a, a + plan.path_rows):
+            n = row - a - plan.warmup_steps  # rows since the end of warm-up; < 0 in it
+            point = None if n < 0 else plan.point(r, n // m)
             try:
                 frame = self._draw_frame(row, log)
             except Exception as exc:
-                log.failure = f"warm-up input draw failed at source row {row}: {exc}"
+                at = (
+                    "warm-up input draw failed at"
+                    if point is None
+                    else (f"input draw failed at output j={point.j},")
+                )
+                log.failure = f"{at} source row {row}: {exc}"
                 break
+            # the next row is installed only after the previous observation was logged
             apply_frame_to(self.live.ctx, self.live_wiring, frame, self.unbalance_live)
-            bad = self._run_interval(w * d, ticks, h)
+            if n >= 0 and n % m == 0:
+                energy = [0.0, 0.0]
+            bad = self._run_interval((row - a) * d, plan.ticks_per_input_row, h,
+                                     None if point is None else energy)  # fmt: skip
             if bad is not None:
-                log.failure = f"warm-up failed at source row {row}, engine time {bad} s"
-                break
-        if log.failure is None:
-            for j in range(plan.steps):
-                point = plan.point(r, j)
-                try:
-                    frame = self._draw_frame(point.source_row, log)
-                except Exception as exc:
-                    log.failure = (
-                        f"input draw failed at output j={j}, source row {point.source_row}: {exc}"
-                    )
-                    break
-                # the next row is installed only after the previous observation was logged
-                apply_frame_to(self.live.ctx, self.live_wiring, frame, self.unbalance_live)
-                bad = self._run_interval((plan.warmup_steps + j) * d, ticks, h)
-                if bad is not None:
-                    log.failure = f"live solve diverged at output j={j}, engine time {bad} s"
+                if point is None:
+                    log.failure = f"warm-up failed at source row {row}, engine time {bad} s"
+                else:
+                    log.failure = f"live solve diverged at output j={point.j}, engine time {bad} s"
+                    observed = frame if row == point.source_row else None
                     message = f"live solve diverged at engine time {bad} s"
-                    yield diverged_output(self, point, frame, message)
-                    j += 1
-                    break
-                yield self._observe(r, point, frame)
-            else:
-                return
-        for rest in range(j, plan.steps):  # the remaining outputs are unreachable
+                    yield diverged_output(self, point, observed, message)
+                    reported += 1
+                break
+            if point is not None and row == point.source_row:
+                yield self._observe(r, point, frame, (energy[0], energy[1]))
+                reported += 1
+        for rest in range(reported, plan.steps):  # the remaining outputs are unreachable
             yield unreachable_output(self, plan.point(r, rest), log.failure or "")
 
     # ------------------------------------------------------------------ states
@@ -413,10 +412,13 @@ class QstsRunner:
                 digest.update(np.concatenate([unit.p_w, unit.q_var]).astype(np.float64).tobytes())
         return frame
 
-    def _run_interval(self, t0: int, ticks: int, h: int) -> int | None:
+    def _run_interval(
+        self, t0: int, ticks: int, h: int, energy: list[float] | None = None
+    ) -> int | None:
         """Solve the ticks ``t0+h .. t0+ticks*h`` of one input row; the failing engine time,
         or None. A non-converged tick is retried once at more iterations (deterministic: same
-        clock, same frame)."""
+        clock, same frame). After each solved tick, ``energy`` (source, losses in J) gains the
+        end-of-tick powers times ``h``."""
         ctx = self.live.ctx
         for tick in range(1, ticks + 1):
             t = t0 + tick * h
@@ -436,10 +438,17 @@ class QstsRunner:
                 return t
             if not status.converged:
                 return t
+            if energy is not None:
+                source_w, losses_w = ctx.source_and_losses_w()
+                energy[0] += source_w * h
+                energy[1] += losses_w * h
         return None
 
-    def _observe(self, r: int, point: TrajectoryPoint, frame: InputFrame) -> QstsOutput:
-        """Read the reached state and live voltages at the end tick, then label them frozen."""
+    def _observe(
+        self, r: int, point: TrajectoryPoint, frame: InputFrame, energy_j: tuple[float, float]
+    ) -> QstsOutput:
+        """Read the reached state and live voltages at the end tick, then label them frozen;
+        ``energy_j`` are the live path's energies over the output's interval."""
         ctx = self.live.ctx
         state = read_state(ctx, self.variant_id, "qsts", self.controls)
         live_v = ctx.ynode_voltages()[self.live_wiring.to_model]
@@ -452,7 +461,7 @@ class QstsRunner:
             self._remember(state, None)
             return observed_output(
                 self, point, frame, state, live_v, clock, None, None,
-                f"label solve failed: {type(exc).__name__}: {exc}", True,
+                f"label solve failed: {type(exc).__name__}: {exc}", True, energy_j=energy_j,
             )  # fmt: skip
         self._remember(state, label.model)
         gap: float | None = None
@@ -460,7 +469,9 @@ class QstsRunner:
         if label.v is not None:
             gap = voltage_gap(live_v, label.v, self.base_v, self.zones)
             note = self._verification_note(gap)
-        return observed_output(self, point, frame, state, live_v, clock, label, gap, note)
+        return observed_output(
+            self, point, frame, state, live_v, clock, label, gap, note, energy_j=energy_j
+        )
 
     def _verification_note(self, gap: float) -> str | None:
         """The explicit verification error when the frozen label disagrees with the live

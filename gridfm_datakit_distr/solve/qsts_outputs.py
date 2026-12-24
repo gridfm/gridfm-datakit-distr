@@ -63,6 +63,10 @@ class QstsOutput:
     """How the live path reached this output: ``ok`` (a state was reached),
     ``verification_failed`` (reached, but its frozen label disagrees with it), ``diverged`` (the
     live step failed: no state) or ``unreachable`` (the path ended before it)."""
+    energy_j: tuple[float, float] | None = None
+    """The live path's active energies over the output's interval (J): delivered by the source
+    and lost in the network, each the sum over its control ticks of the end-of-tick power times
+    the tick; None unless the whole interval was solved."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -123,8 +127,10 @@ def observed_output(
     gap: float | None,
     note: str | None,
     label_failed: bool = False,
+    *,
+    energy_j: tuple[float, float] | None = None,
 ) -> QstsOutput:
-    """The scenario outcome of one observation (B13 A09)."""
+    """The scenario outcome of one observation (B13 A09), with its interval's energies."""
     status: PFStatus = "error"
     v: NDArray[np.complex128] | None = None
     n_off = 0
@@ -168,7 +174,7 @@ def observed_output(
     # a note with a label is the verified disagreement of the label with the live state
     failed = label is not None and note is not None
     transition: Transition = "verification_failed" if failed else "ok"
-    return QstsOutput(point, outcome, state, live_v, clock, gap, suppressed, transition)
+    return QstsOutput(point, outcome, state, live_v, clock, gap, suppressed, transition, energy_j)
 
 
 def diverged_output(

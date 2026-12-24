@@ -156,6 +156,7 @@ def test_a_complete_qsts_dataset(dataset: Path) -> None:
         assert r["transition_status"] == "ok"
         assert r["origin"] == "qsts"
         assert r["pf_status"] == "converged"
+        assert r["energy_source_j"] > r["energy_losses_j"] > 0  # the feeder imports
     # one part per unit, keyed by the plan's chunks; a paths row in each path's first chunk
     names = sorted(p.name for p in (dataset / "scenarios" / "scenario_meta").glob("*.parquet"))
     assert names == [f"part-00000-0000-{c:05d}.parquet" for c in range(4)]
@@ -210,11 +211,13 @@ def _diverge(monkeypatch: pytest.MonkeyPatch, at: dict[int, int]) -> None:
         current["r"] = path
         return real_iter(self, path, log)
 
-    def run_interval(self: QstsRunner, t0: int, ticks: int, h: int) -> int | None:
+    def run_interval(
+        self: QstsRunner, t0: int, ticks: int, h: int, energy: list[float] | None = None
+    ) -> int | None:
         bad = at.get(current.get("r", -1))
         if bad is not None and t0 < bad <= t0 + ticks * h:
             return bad
-        return real_run(self, t0, ticks, h)
+        return real_run(self, t0, ticks, h, energy)
 
     monkeypatch.setattr(QstsRunner, "iter_path", iter_path)
     monkeypatch.setattr(QstsRunner, "_run_interval", run_interval)
@@ -240,7 +243,9 @@ def test_warmup_failure_and_live_divergence_are_recorded(
         assert r["pf_status"] == "error"
         assert r["source_v_pu"] is None
         assert r["state_id"] is None
+        assert r["energy_source_j"] is None
     assert [r["transition_status"] for r in p1] == ["ok", "diverged", "unreachable", "unreachable"]
+    assert [r["energy_losses_j"] is None for r in p1] == [False, True, True, True]
     assert [r["pf_status"] for r in p1] == ["converged", "not_converged", "error", "error"]
     assert [r["source_v_pu"] is None for r in p1] == [False, False, True, True]
     assert p1[1]["state_id"] is None
@@ -404,6 +409,34 @@ def test_snapshot_rows_have_null_temporal_columns_and_a_2_4_dataset_backfills_th
     for name in schema.TEMPORAL_COLUMNS:
         assert rows[name].null_count == len(ids)
     assert np.all(np.asarray(rows["scenario_id"].to_pylist()) == np.asarray(ids))
+
+
+def test_a_thinned_dataset_reports_every_second_instant(dataset: Path, tmp_path: Path) -> None:
+    """``output_step_s = 2 d``: half the outputs, each at the instant of every second output of
+    the unthinned dataset, with the same voltages, a two-row duration and the energies of both
+    rows."""
+    data = copy.deepcopy(CONFIG)
+    data["scenarios"]["trajectories"].update(steps=2, output_step_s=120)
+    out = tmp_path / "thin"
+    generate(GenerationConfig.model_validate(data), out, catalog=catalog(tmp_path), root=tmp_path)
+    fine, thin = meta_of(dataset), meta_of(out)
+    assert len(thin) == 4
+    fine_nodes = read_table(dataset / "scenarios" / "node_results")
+    thin_nodes = read_table(out / "scenarios" / "node_results")
+    for r in thin:
+        path, j = r["trajectory_id"], r["step_idx"]
+        f = fine[path * 4 + 2 * j + 1]
+        pair = fine[path * 4 + 2 * j : path * 4 + 2 * j + 2]
+        assert (r["elapsed_s"], r["duration_s"]) == ((j + 1) * 120, 120)
+        assert (r["profile_time_s"], r["elapsed_s"]) == (f["profile_time_s"], f["elapsed_s"])
+        assert r["state_id"] == f["state_id"]
+        for col in ("energy_source_j", "energy_losses_j"):
+            assert r[col] == pytest.approx(pair[0][col] + pair[1][col], rel=1e-12)
+        mine = thin_nodes.filter(pc.equal(thin_nodes["scenario_id"], r["scenario_id"]))
+        theirs = fine_nodes.filter(pc.equal(fine_nodes["scenario_id"], f["scenario_id"]))
+        assert mine.drop_columns(["scenario_id"]).equals(theirs.drop_columns(["scenario_id"]))
+    (paths,) = {(p["input_step_s"], p["output_step_s"]) for p in paths_of(out)}
+    assert paths == (60, 120)
 
 
 def test_calendar_origin_is_recorded_only_when_supplied() -> None:

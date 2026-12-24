@@ -288,6 +288,14 @@ class DssContext:
         with self.engine_call("Circuit.YNodeVArray"):
             return complex_from_interleaved(self._dss.Circuit.YNodeVArray())
 
+    def source_and_losses_w(self) -> tuple[float, float]:
+        """Active power delivered by every source (W, negative when the circuit exports) and the
+        circuit's losses (W) of the last solution. OpenDSS reports ``Circuit.TotalPower`` in kW,
+        negative when the sources deliver, and ``Circuit.Losses`` in W."""
+        with self.engine_call("Circuit.TotalPower, Circuit.Losses"):
+            circuit = self._dss.Circuit
+            return -1e3 * float(circuit.TotalPower()[0]), float(circuit.Losses()[0])
+
     def activate_element(self, full_name: str) -> None:
         """Make ``full_name`` (e.g. ``Line.l1``) the active circuit element."""
         what = f"SetActiveElement {full_name}"

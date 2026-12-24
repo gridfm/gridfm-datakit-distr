@@ -299,11 +299,12 @@ as the generator does (`ElectricalModel.ybus`).
 | `pf_iterations` | int16 | |
 | `residual_rel` | float32, nullable | power-balance residual of the stored solution, on the sampled scenarios only |
 | `t_solve_s`, `t_extract_s` | float32 | |
-| `trajectory_id` | int32, nullable | QSTS: the output's trajectory `r`, local to its variant (`trajectories/paths`); null for a snapshot scenario. Added in 2.5.0, like the four columns below |
+| `trajectory_id` | int32, nullable | QSTS: the output's trajectory `r`, local to its variant (`trajectories/paths`); null for a snapshot scenario. Added in 2.5.0, like the six columns below |
 | `step_idx` | int32, nullable | QSTS: the output step `j` within its trajectory (`s = r·T + j`); null for a snapshot scenario |
-| `elapsed_s` | int64, nullable | QSTS: seconds since the end of the warm-up at the observation, `(j + 1)·d`; null for a snapshot scenario |
-| `duration_s` | int64, nullable | QSTS: duration of the input interval the observation closes, `d` (`trajectories.input_step_s`); null for a snapshot scenario |
+| `elapsed_s` | int64, nullable | QSTS: seconds since the end of the warm-up at the observation, `(j + 1)·M·d`; null for a snapshot scenario |
+| `duration_s` | int64, nullable | QSTS: duration of the interval the observation closes, its `M` input rows: `M·d` (`trajectories.output_step_s`); null for a snapshot scenario |
 | `transition_status` | string, nullable | QSTS: how the live path reached the output: `ok` (a state was reached), `verification_failed` (reached, but its frozen label disagrees with it beyond 1e-6 pu: the label is suppressed, `pf_status = error` with the gap in `pf_message`), `diverged` (the live step failed: `pf_status = not_converged`, the inputs kept, no state), `unreachable` (the path ended before it: `pf_status = error`, null `source_v_pu`, no unit rows); null for a snapshot scenario |
+| `energy_source_j`, `energy_losses_j` | float64, nullable | QSTS: active energy (J) delivered by the source (every source of the circuit, the negative-sequence one of an unbalanced source included; negative when the network exports) and lost in the network's power-delivery elements over the output's interval, on the live path: the sum over its control ticks of the power at the end of each tick times `h`. Their difference is the energy the loads absorbed net of the units' injections. Separate from the instantaneous labels at the end of the interval; null when the interval was not solved to its end (`diverged`, `unreachable`) and for a snapshot scenario |
 
 The generator version, the engine versions (OpenDSS; CasADi, with its bundled Ipopt, with OPF
 labels), the schema version and the config hash are the dataset's: `manifest.json`
@@ -313,8 +314,10 @@ labels), the schema version and the config hash are the dataset's: `manifest.jso
 
 With `scenarios.mode: qsts` each variant runs `R` chronological trajectories (`R` =
 `len(trajectories.start_indices)`) of `T` reported outputs each (`trajectories.steps`). Output `j` of
-trajectory `r` is scenario `s = r·T + j`; its source row is `i = a[r] + W + j` (`a[r]` the start
-index, `W` the warm-up rows), so `profile_time_s = (i + 1)·d`. Parts never span two trajectories:
+trajectory `r` is scenario `s = r·T + j`; it closes the `M = output_step_s / input_step_s` source
+rows `a[r] + W + j·M` to `i = a[r] + W + (j + 1)·M − 1` (`a[r]` the start index, `W` the warm-up
+rows) and observes the state at the end of row `i`, so `profile_time_s = (i + 1)·d` and
+`elapsed_s = (j + 1)·M·d`; with `M = 1` (the default) `i = a[r] + W + j`. Parts never span two trajectories:
 trajectory `r` holds chunks `r·ceil(T/C)` to `(r + 1)·ceil(T/C) − 1` (`C` = `settings.chunk_size`),
 output `j` is in chunk `r·ceil(T/C) + floor(j/C)` at offset `j mod C` — not chunk `floor(s/C)`
 when `T` is not a multiple of `C`. Every planned output has a `scenario_meta` row, with its keys and
@@ -361,7 +364,7 @@ only; added in 2.5.0).
 | `trajectory_id` | int32 | `r`, local to the variant |
 | `start_index` | int64 | `a[r]`, the first warm-up source row (zero-based) |
 | `warmup_steps`, `steps` | int32 | `W` and `T` |
-| `input_step_s`, `output_step_s`, `control_step_s` | int32 | `d`, the output step (`= d`), the control tick `h` (s) |
+| `input_step_s`, `output_step_s`, `control_step_s` | int32 | `d`, the output step `M·d` (`M >= 1` input rows per output), the control tick `h` (s) |
 | `calendar_origin` | string, nullable | `trajectories.calendar_origin` as supplied: the ISO 8601 date or date-time of the source's first row; null when not supplied (no catalog source is dated). Metadata only: no season, weekday or sun position is derived from it |
 | `solar_day_of_year` | int16, nullable | the synthetic day of the year of the source's first row used for the sun position of the PV units (`scenarios.solar_day_of_year`, else drawn per trajectory; it advances when the profile time crosses midnight); null without PV units. Never a meter date |
 | `source_digest` | string | SHA-256 over the input frames the trajectory consumed, warm-up included (source row, load P and Q in W and var as float64, source voltage; then, when present, the source's negative-sequence ratio and angle and the PV and wind set-points P then Q), in order |
