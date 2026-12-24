@@ -202,6 +202,16 @@ class LoadshapeProvider:
         self._fixed_p = np.array([f[0] for f in fixed])
         self._fixed_q = np.array([f[1] for f in fixed])
 
+    @property
+    def n_times(self) -> int:
+        """The rows of the profile window (the shortest multi-point shape)."""
+        return int(self.series.p_w.shape[1])
+
+    @property
+    def interval_s(self) -> int:
+        """The row spacing in seconds."""
+        return self.series.interval_s
+
     def read_index(self, t: int) -> LoadDraw:
         """The customers' setpoints at the series' time index ``t`` (zero-based), deterministically.
 

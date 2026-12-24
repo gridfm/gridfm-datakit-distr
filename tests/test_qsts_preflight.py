@@ -209,3 +209,39 @@ def test_dry_run_snapshot_unchanged() -> None:
 
     assert "qsts:" not in text
     assert "10 scenarios" in text
+
+
+# ------------------------------------------------------------------ window limits (D01)
+
+
+def test_window_issues_last_valid_start_and_overshoot() -> None:
+    """The last valid start is ``available - W - T``; one more row is refused, and so is any
+    source interval other than ``input_step_s``."""
+    from gridfm_datakit_distr.solve.qsts_schedule import window_issues
+
+    t = validate_config(copy.deepcopy(QSTS)).scenarios.trajectories  # type: ignore[union-attr]
+    assert window_issues(t, 570, 60) == []  # 560 + 2 + 8
+    (reason,) = window_issues(t, 569, 60)
+    assert reason == (
+        "trajectories request source rows up to 570 (max start 560 + warmup 2 + steps 8) but "
+        "only 569 rows are available"
+    )
+    assert window_issues(t, 570, 30) == [
+        "source interval 30 s does not match trajectories.input_step_s 60 s"
+    ]
+
+
+def test_calendar_origin_only_when_supplied() -> None:
+    """``calendar_origin`` defaults to null (no source is dated) and must be ISO 8601."""
+    import pytest
+    from pydantic import ValidationError
+
+    config = validate_config(copy.deepcopy(QSTS))
+    assert config.scenarios.trajectories.calendar_origin is None  # type: ignore[union-attr]
+    data = copy.deepcopy(QSTS)
+    data["scenarios"]["trajectories"]["calendar_origin"] = "2019-07-01T00:00:00"
+    config = validate_config(data)
+    assert config.scenarios.trajectories.calendar_origin == "2019-07-01T00:00:00"  # type: ignore[union-attr]
+    data["scenarios"]["trajectories"]["calendar_origin"] = "July 1st"
+    with pytest.raises((ValidationError, ValueError), match="ISO 8601"):
+        validate_config(data)

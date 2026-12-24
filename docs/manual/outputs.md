@@ -362,7 +362,7 @@ only; added in 2.5.0).
 | `start_index` | int64 | `a[r]`, the first warm-up source row (zero-based) |
 | `warmup_steps`, `steps` | int32 | `W` and `T` |
 | `input_step_s`, `output_step_s`, `control_step_s` | int32 | `d`, the output step (`= d`), the control tick `h` (s) |
-| `calendar_origin` | string, nullable | the source's date when known; null (no source is dated) |
+| `calendar_origin` | string, nullable | `trajectories.calendar_origin` as supplied: the ISO 8601 date or date-time of the source's first row; null when not supplied (no catalog source is dated). Metadata only: no season, weekday or sun position is derived from it |
 | `source_digest` | string | SHA-256 over the input frames the trajectory consumed, warm-up included (source row, load P and Q in W and var as float64, source voltage), in order |
 | `mapping_digest` | string | SHA-256 of the input mapping: the provider and the customers' load elements in column order |
 | `seed_fingerprint` | uint64 | fingerprint of the trajectory's seed sequence, also each output's `scenario_meta.seed` |

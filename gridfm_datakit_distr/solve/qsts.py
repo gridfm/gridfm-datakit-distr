@@ -83,6 +83,7 @@ from gridfm_datakit_distr.solve.pf_batch import (
     ScenarioOutcome,
     prepare_options,
 )
+from gridfm_datakit_distr.solve.qsts_schedule import window_issues
 from gridfm_datakit_distr.validate.residual import check_this_scenario
 from gridfm_datakit_distr.variants.generate import VariantResult
 from gridfm_datakit_distr.variants.perturbation import placed_units
@@ -95,6 +96,12 @@ class IndexedProvider(Protocol):
     """An input provider with deterministic indexed reads (B13 A04, A05)."""
 
     name: str
+
+    @property
+    def n_times(self) -> int: ...
+
+    @property
+    def interval_s(self) -> int: ...
 
     def read_index(self, t: int) -> LoadDraw: ...
 
@@ -297,6 +304,9 @@ class QstsRunner:
                     "provider draws randomly"
                 )
             provider = built
+        window = window_issues(self.scenarios.trajectories, provider.n_times, provider.interval_s)
+        if window:  # the preflight refuses this for catalog profiles; here for any provider
+            raise ValueError(f"{self.variant_id}: " + "; ".join(window))
         self.provider = provider
         self.provider_name = getattr(provider, "name", type(provider).__name__)
         # ---- label evaluator and comparison data ------------------------------------

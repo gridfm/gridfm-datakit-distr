@@ -429,6 +429,7 @@ the control tick (``scenarios.controls.step_s``) and ``output_step_s`` must equa
 | `scenarios.trajectories.steps` | integer ≥ 1 | required | Reported outputs per path (T >= 1). |
 | `scenarios.trajectories.input_step_s` | integer > 0 | required | Duration of one input row in seconds (d); a multiple of the control tick. |
 | `scenarios.trajectories.output_step_s` | integer > 0 | required | Duration of one output step in seconds; equal to `input_step_s` in Q1. |
+| `scenarios.trajectories.calendar_origin` | string or null | null | ISO 8601 date or date-time of the source's first row (the start of row 0), recorded in `trajectories/paths` as given; null: the source is not dated. Metadata only: no season, weekday or sun position is derived from it. |
 
 ### `scenarios.controls`
 

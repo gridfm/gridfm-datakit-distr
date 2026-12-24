@@ -404,3 +404,21 @@ def test_snapshot_rows_have_null_temporal_columns_and_a_2_4_dataset_backfills_th
     for name in schema.TEMPORAL_COLUMNS:
         assert rows[name].null_count == len(ids)
     assert np.all(np.asarray(rows["scenario_id"].to_pylist()) == np.asarray(ids))
+
+
+def test_calendar_origin_is_recorded_only_when_supplied() -> None:
+    """D01: ``trajectories/paths.calendar_origin`` is the supplied date, else null."""
+    from types import SimpleNamespace
+
+    from gridfm_datakit_distr.solve.qsts import PathLog
+
+    for origin in (None, "2019-07-01"):
+        data = copy.deepcopy(CONFIG)
+        data["scenarios"]["trajectories"]["calendar_origin"] = origin
+        cfg = GenerationConfig.model_validate(data)
+        runner = SimpleNamespace(
+            plan=cfg.scenarios.plan(3), scenarios=cfg.scenarios, network_id="t/q",  # type: ignore[union-attr]
+            variant_id="t/q/v0000", seed=3, net=1, k=0, mapping_digest=lambda: "0" * 64,
+        )  # fmt: skip
+        row = qsts_units.path_table(runner, 0, PathLog(), qsts_units.PathCounts())  # type: ignore[arg-type]
+        assert row.column("calendar_origin").to_pylist() == [origin]

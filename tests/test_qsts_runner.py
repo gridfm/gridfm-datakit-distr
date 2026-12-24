@@ -12,6 +12,7 @@ end at the same 200 kW frame reach different taps (A10).
 from __future__ import annotations
 
 import copy
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -457,6 +458,10 @@ def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="indexed input reads"):
         QstsRunner(network, result, cfg, 0, root=root)
+    # D01: an explicit series one row short of the window (a missing hour) is refused
+    short = _provider_for(root, network, cfg, [100, 150])
+    with pytest.raises(ValueError, match=r"up to 3 .* only 2 rows"):
+        QstsRunner(network, result, cfg, 0, root=root, provider=short)
     # a source unbalance is not reproducible on the Q1A path
     data = qsts_config(
         extra_scenarios={"source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.02}}
@@ -636,7 +641,13 @@ def test_warmup_failure_makes_every_output_unreachable(tmp_path: Path) -> None:
 def test_warmup_draw_failure_makes_every_output_unreachable(tmp_path: Path) -> None:
     """A10: a warm-up input draw past the end of the series fails the path the same way."""
     cfg = qsts_config(step_s=10, steps=2, warmup=1, starts=(5,))
-    runner, _, _ = build(tmp_path, regulated(50), cfg, [100.0], name="short")  # 1 row only
+    runner, _, _ = build(tmp_path, regulated(50), cfg, [100.0] * 8, name="short")
+    # the constructor refuses a series shorter than the window (D01): shorten it afterwards
+    provider = runner.provider
+    assert isinstance(provider, MappedSeriesProvider)
+    runner.provider = dataclasses.replace(
+        provider, p_w=provider.p_w[:, :1], q_var=provider.q_var[:, :1]
+    )
     path = runner.run_path(0)
     assert path.failure is not None
     assert "warm-up input draw failed" in path.failure

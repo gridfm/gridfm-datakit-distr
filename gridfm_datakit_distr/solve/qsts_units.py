@@ -169,7 +169,7 @@ def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> 
         "input_step_s": plan.input_step_s,
         "output_step_s": plan.output_step_s,
         "control_step_s": plan.control_step_s,
-        "calendar_origin": None,  # the source series carry no date
+        "calendar_origin": runner.scenarios.trajectories.calendar_origin,  # only when supplied
         "source_digest": log.digest.hexdigest(),
         "mapping_digest": runner.mapping_digest(),
         "seed_fingerprint": trajectory_path_seed(runner.seed, runner.net, runner.k, r),

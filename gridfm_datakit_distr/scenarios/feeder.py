@@ -57,6 +57,16 @@ class SeriesProvenance:
         factor = {"W": 1.0, "kW": 1e3, "MW": 1e6}[self.unit]
         return self.sign * self.scale * factor * values
 
+    def verify(self, paths: Sequence[Path]) -> None:
+        """Refuse source files whose bytes are not the recorded ones (:func:`file_checksum`):
+        :class:`FeederInputError` naming the source and both checksums."""
+        found = file_checksum(paths)
+        if found != self.checksum:
+            raise FeederInputError(
+                f"{self.source_id}: source files changed: checksum {found} != recorded "
+                f"{self.checksum}"
+            )
+
 
 def file_checksum(paths: Sequence[Path]) -> str:
     """SHA-256 over the sorted file paths and their bytes: the checksum of a file set."""

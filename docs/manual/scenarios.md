@@ -547,6 +547,14 @@ keeps that output's inputs (`transition_status = diverged`) and makes the later 
 ([Outputs §6.1](outputs.md#61-qsts-trajectories)); `trajectories/paths` records each trajectory's
 counts, first failed step and reason, and the dataset card summarises them per network.
 
+**Windows.** Every trajectory must lie inside its source: `max(start_indices) + W + T` rows at
+most, at the source's own interval (`input_step_s`); a profile is never wrapped, and with meters of
+different lengths the shortest one bounds the window (EDP industrial: 480 common hours, its
+one-reading meters present at every step). `generate` and `--dry-run` refuse a window one row too
+long before writing anything, naming the network and both ranges. No source is dated: give
+`trajectories.calendar_origin` to record a known date in `trajectories/paths`; it is metadata
+only, never a season or a weekday.
+
 A trajectory is the unit of scheduling and of resume: its parts are written and recorded together,
 and an interrupted trajectory is rerun from its start and warm-up, never continued from a stored
 state (a state holds taps and capacitor positions, not the pending control actions). The same

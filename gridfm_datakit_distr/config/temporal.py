@@ -18,6 +18,7 @@ input_step_s``, ``R * T > 2**31``, tap jitter, static settling, ``same_timestamp
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import Field, computed_field, field_validator, model_validator
@@ -66,6 +67,22 @@ class QstsTrajectories(_Config):
         gt=0,
         description="Duration of one output step in seconds; equal to `input_step_s` in Q1.",
     )
+    calendar_origin: str | None = Field(
+        default=None,
+        description="ISO 8601 date or date-time of the source's first row (the start of row 0), "
+        "recorded in `trajectories/paths` as given; null: the source is not dated. Metadata "
+        "only: no season, weekday or sun position is derived from it.",
+    )
+
+    @field_validator("calendar_origin")
+    @classmethod
+    def _iso(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                datetime.fromisoformat(value)
+            except ValueError as exc:
+                raise ValueError(f"calendar_origin must be ISO 8601, got {value!r}") from exc
+        return value
 
     @field_validator("start_indices")
     @classmethod

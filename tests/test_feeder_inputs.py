@@ -224,3 +224,21 @@ def test_start_time_assumption_in_time_s() -> None:
     )
     assert p.read_index(0).time_s == 3600 + 60  # start + (0+1)*interval
     assert p.read_index(1).time_s == 3600 + 120
+
+
+def test_provenance_verify_refuses_changed_files(tmp_path) -> None:
+    """D01: an explicit assignment pins its source bytes: unchanged files pass, a changed file
+    (or a missing one) is refused naming the source."""
+    f1, f2 = tmp_path / "a.csv", tmp_path / "b.csv"
+    f1.write_text("1,2,3")
+    f2.write_text("4,5,6")
+    p = SeriesProvenance(
+        source_id="edp/rural", checksum=file_checksum([f1, f2]), unit="kW", sign=1, scale=1.0,
+        start_time_s=0, interval_s=3600,
+    )  # fmt: skip
+    p.verify([f1, f2])
+    f2.write_text("4,5,7")
+    with pytest.raises(FeederInputError, match="edp/rural: source files changed"):
+        p.verify([f1, f2])
+    with pytest.raises(FeederInputError, match="source files changed"):
+        p.verify([f1])
