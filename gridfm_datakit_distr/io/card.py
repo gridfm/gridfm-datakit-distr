@@ -144,6 +144,7 @@ def known_limitations(
     pv = config.get("pv") or {}
     reactive = pv.get("reactive") or {}
     wind = config.get("wind")
+    qsts = (config.get("scenarios") or {}).get("mode") == "qsts"
     limitations = [
         "Only `converged` scenarios have result rows; the others are listed in "
         "`scenarios/scenario_meta` with their status.",
@@ -162,7 +163,13 @@ def known_limitations(
             "sky and clean-air hours brighter than the clear-sky model do not occur."
         )
     voltage_control = pv.get("volt_watt") is not None or pv.get("trip") is not None
-    if reactive.get("mode") == "volt_var" or voltage_control:
+    if (reactive.get("mode") == "volt_var" or voltage_control) and qsts:
+        limitations.append(
+            "Inverter trips, returns and ramps follow synthetic delays sampled at the control "
+            "tick; volt-var and volt-watt are settled on their curves at every tick (no response "
+            "time, no filter); no grid-code compliance is claimed."
+        )
+    elif reactive.get("mode") == "volt_var" or voltage_control:
         limitations.append(
             "Inverter voltage controls and trips are steady-state fixed points of a snapshot: no "
             "response delays, ramp rates or hysteresis."

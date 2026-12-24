@@ -271,25 +271,63 @@ def test_qsts_rejects_same_timestamp_false() -> None:
     )
 
 
-def test_qsts_rejects_pv_trip() -> None:
+LOCAL_CONTROLS = [
+    {"trip": {}},
+    {"reactive": {"mode": "volt_var"}},
+    {"volt_watt": {}},
+    {"trip": {}, "reactive": {"mode": "volt_var"}, "volt_watt": {}},
+]
+
+
+@pytest.mark.parametrize("pv", LOCAL_CONTROLS, ids=["trip", "volt_var", "volt_watt", "all"])
+def test_qsts_accepts_local_inverter_controls_on_fixed_ticks(pv: dict[str, Any]) -> None:
+    """Trip, volt-var and volt-watt run on fixed ticks with the default inverter timing."""
     data = copy.deepcopy(QSTS)
-    data["pv"] = {"trip": {}}
+    data["pv"] = copy.deepcopy(pv)
+    scenarios = validate_config(data).scenarios
+    assert isinstance(scenarios, QstsScenarios)
+    assert scenarios.inverter.ov_delay_s == 2.0
+
+
+@pytest.mark.parametrize("pv", LOCAL_CONTROLS, ids=["trip", "volt_var", "volt_watt", "all"])
+def test_qsts_refuses_the_adaptive_clock_with_local_inverter_controls(pv: dict[str, Any]) -> None:
+    """Inverter timers and curves do not pass through the control queue: fixed ticks only."""
+    data = with_("scenarios.controls.adaptive", True, copy.deepcopy(QSTS))
+    data["pv"] = copy.deepcopy(pv)
     found = issues(data)
-    assert any("trip" in line for line in found), found
+    assert any("adaptive" in line and "fixed ticks" in line for line in found), found
 
 
-def test_qsts_rejects_volt_var() -> None:
+@pytest.mark.parametrize("pv", LOCAL_CONTROLS[:3], ids=["trip", "volt_var", "volt_watt"])
+def test_local_inverter_controls_and_opf_still_exclude_each_other(pv: dict[str, Any]) -> None:
+    """The OPF would move the voltages a local control acted on, on QSTS paths too."""
     data = copy.deepcopy(QSTS)
-    data["pv"] = {"reactive": {"mode": "volt_var"}}
+    data["pv"] = copy.deepcopy(pv)
+    data["opf"] = {}
     found = issues(data)
-    assert any("volt_var" in line or "reactive" in line for line in found), found
+    assert any("and opf cannot both be set" in line for line in found), found
 
 
-def test_qsts_rejects_volt_watt() -> None:
+def test_the_return_band_lies_strictly_inside_the_trip_thresholds() -> None:
+    """Hysteresis: a unit cannot return at a voltage that trips it again."""
     data = copy.deepcopy(QSTS)
-    data["pv"] = {"volt_watt": {}}
+    data["pv"] = {"trip": {"ov_pu": 1.10, "uv_pu": 0.88}}
+    data["scenarios"]["inverter"] = {"reconnect_v_max_pu": 1.10}
     found = issues(data)
-    assert any("volt_watt" in line for line in found), found
+    assert any("strictly inside" in line for line in found), found
+    data["scenarios"]["inverter"] = {"reconnect_v_min_pu": 0.85}
+    found = issues(data)
+    assert any("strictly inside" in line for line in found), found
+    data["scenarios"]["inverter"] = {"reconnect_v_min_pu": 0.90, "reconnect_v_max_pu": 1.08}
+    assert validate_config(data).scenarios.inverter.reconnect_v_max_pu == 1.08  # type: ignore[union-attr]
+
+
+def test_snapshot_pv_dump_is_unchanged_by_the_inverter_timing() -> None:
+    """The QSTS inverter timing lives under scenarios.inverter: a snapshot config's pv section
+    and its hash keep their pre-Q3 keys."""
+    dump = validate_config(with_("pv.trip", {})).model_dump(mode="json")
+    assert set(dump["pv"]["trip"]) == {"ov_pu", "uv_pu"}
+    assert "inverter" not in dump["scenarios"]
 
 
 def test_qsts_accepts_the_opt_in_adaptive_clock() -> None:

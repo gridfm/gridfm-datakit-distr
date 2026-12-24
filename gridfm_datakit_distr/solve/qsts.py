@@ -11,7 +11,11 @@ retained across input boundaries — ``Set Mode=Snap`` is issued once per path r
 inside the tick loop, because it resets the clock (spike s94, SQ1-SQ2). With
 ``controls.adaptive`` only the ticks at which something can happen are solved
 (:mod:`~gridfm_datakit_distr.solve.qsts_clock`, B13 D05); after every solved tick the control
-actions are logged (:mod:`~gridfm_datakit_distr.solve.qsts_events`, B13 D04).
+actions are logged (:mod:`~gridfm_datakit_distr.solve.qsts_events`, B13 D04). With ``pv.trip``,
+volt-var or volt-watt the PV units' set-points are the local inverter loop's
+(:mod:`~gridfm_datakit_distr.solve.qsts_inverter`, B13 E02-E04): settled before each tick's TIME
+solve with the controls off, their trip, return and ramp advanced once on its accepted solution,
+their status changes logged as events.
 
 Every observation is labelled on the isolated label context with the controls OFF
 (:class:`~gridfm_datakit_distr.solve.frozen.FrozenLabelEvaluator`): the reached
@@ -37,6 +41,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import Protocol
@@ -60,8 +65,15 @@ from gridfm_datakit_distr.scenarios.controls import (
     read_controls,
     read_state,
 )
-from gridfm_datakit_distr.scenarios.der import PVOutputs, WindOutputs, pv_units, wind_units
+from gridfm_datakit_distr.scenarios.der import (
+    DroopNotConverged,
+    PVOutputs,
+    WindOutputs,
+    pv_units,
+    wind_units,
+)
 from gridfm_datakit_distr.scenarios.drivers import PathDrivers
+from gridfm_datakit_distr.scenarios.inverter import CommandOwners
 from gridfm_datakit_distr.scenarios.profiles import (
     LoadDraw,
     SyntheticProvider,
@@ -80,6 +92,7 @@ from gridfm_datakit_distr.solve.frozen import (
 from gridfm_datakit_distr.solve.pf_batch import ChunkLayout, prepare_options
 from gridfm_datakit_distr.solve.qsts_clock import adaptive_issues, next_tick
 from gridfm_datakit_distr.solve.qsts_events import ControlObserver
+from gridfm_datakit_distr.solve.qsts_inverter import InnerSolveFailed, InverterLoop
 from gridfm_datakit_distr.solve.qsts_outputs import (
     PathLog,
     QstsOutput,
@@ -273,6 +286,24 @@ class QstsRunner:
         self.controls = read_controls(self.live.ctx)
         self.initial_state = read_state(self.live.ctx, self.variant_id, "as_is", self.controls)
         self.observer = ControlObserver(self.live.ctx, self.variant_id, self.controls)
+        # ---- command owners: the local inverter loop writes the PV units it controls (E04) ----
+        local = bool(units) and (config.pv.trip is not None or config.pv.voltage_control)
+        self.owners = CommandOwners()
+        self.owners.claim([u.generator for u in units], "local" if local else "input")
+        self.owners.claim([u.generator for u in wind], "input")
+        self.inverter: InverterLoop | None = None
+        if local:
+            assert self.pv is not None
+            self.inverter = InverterLoop(
+                self.live.ctx, self.model, self.pv, units,
+                engine_idx=self.live_wiring.der_idx[: len(units)],
+                to_model=self.live_wiring.to_model,
+                thresholds=p.pv_trip if config.pv.trip is not None else None,
+                timing=self.scenarios.inverter,
+                voltage_control=config.pv.voltage_control,
+            )  # fmt: skip
+        self._cause: str | None = None
+        """Why the last failed :meth:`_run_interval` failed, when not a diverged solve."""
         # ---- inputs -----------------------------------------------------------------
         start = perf_counter()
         if provider is None:
@@ -328,6 +359,8 @@ class QstsRunner:
             raise IndexError(f"trajectory index r={r} out of range [0, {plan.n_paths})")
         self._reset_live()
         self.observer.reset(log.events)
+        if self.inverter is not None:
+            self.inverter.reset()
         d, h, m = plan.input_step_s, plan.control_step_s, plan.rows_per_output
         a = plan.start_index(r)
         log.drivers = PathDrivers(self.scenarios, seed=self.seed, net=self.net, k=self.k, r=r,
@@ -348,19 +381,24 @@ class QstsRunner:
                 log.failure = f"{at} source row {row}: {exc}"
                 break
             # the next row is installed only after the previous observation was logged
-            apply_frame_to(self.live.ctx, self.live_wiring, frame, self.unbalance_live)
+            apply_frame_to(self.live.ctx, self.live_wiring, self._live_frame(frame),
+                           self.unbalance_live)  # fmt: skip
             if n >= 0 and n % m == 0:
                 energy = [0.0, 0.0]
             reports = point is not None and row == point.source_row
+            self._cause = None
             bad = self._run_interval((row - a) * d, plan.ticks_per_input_row, h, log,
-                                     None if point is None else energy, reports)  # fmt: skip
+                                     None if point is None else energy, reports, frame)  # fmt: skip
             if bad is not None:
+                cause = self._cause
                 if point is None:
                     log.failure = f"warm-up failed at source row {row}, engine time {bad} s"
+                    log.failure += f": {cause}" if cause else ""
                 else:
-                    log.failure = f"live solve diverged at output j={point.j}, engine time {bad} s"
+                    what = cause or "live solve diverged"
+                    log.failure = f"{what} at output j={point.j}, engine time {bad} s"
                     observed = frame if row == point.source_row else None
-                    message = f"live solve diverged at engine time {bad} s"
+                    message = f"{what} at engine time {bad} s"
                     yield diverged_output(self, point, observed, message)
                     reported += 1
                 break
@@ -449,26 +487,42 @@ class QstsRunner:
         log: PathLog,
         energy: list[float] | None = None,
         observe_end: bool = True,
+        frame: InputFrame | None = None,
     ) -> int | None:
         """Solve the ticks ``t0+h .. t0+ticks*h`` of one input row — each one on the fixed clock,
         the mandatory stops of :func:`next_tick` on the event-driven one; the failing engine time,
-        or None. After each solved tick the observer logs its control actions and ``energy``
-        (source, losses in J) gains the end-of-tick powers times the width up to the next solved
-        tick (``h`` on the fixed clock: every skipped tick would repeat this solution)."""
+        or None (:attr:`_cause` says why when it is not a diverged solve). With the inverter loop
+        each tick first settles the PV set-points at ``frame``'s available power (the algebraic
+        phase, controls off), then solves once with the controls on and advances the units' state
+        once (the physical phase). After each solved tick the observer logs its control actions
+        and ``energy`` (source, losses in J) gains the end-of-tick powers times the width up to
+        the next solved tick (``h`` on the fixed clock: every skipped tick would repeat this
+        solution)."""
         ctx, end, t = self.live.ctx, t0 + ticks * h, t0 + h
+        inverter = self.inverter
         while t <= end:
             ctx.set_clock(t // 3600, t % 3600)
             start = perf_counter()
             try:
+                if inverter is not None:
+                    assert frame is not None
+                    assert frame.pv is not None
+                    inverter.settle(frame.pv, self._solve_tick)
                 status = self._solve_tick()
             except DssError:
+                return t
+            except (DroopNotConverged, InnerSolveFailed) as exc:
+                self._cause = str(exc)
                 return t
             finally:
                 log.timings["live_solve_s"] += perf_counter() - start
                 log.timings["live_solves"] += 1
             if not status.converged:
                 return t
+            n = len(log.events)
             self.observer.observe(t)
+            if inverter is not None:
+                log.events.extend(inverter.accept(t, h, len(log.events) - n))
             nxt = t + h
             if self.adaptive:
                 nxt = next_tick(t, end, h, ctx.control_queue_due_s(), observe_end=observe_end)
@@ -478,6 +532,13 @@ class QstsRunner:
                 energy[1] += losses_w * (nxt - t)
             t = nxt
         return None
+
+    def _live_frame(self, frame: InputFrame) -> InputFrame:
+        """``frame`` with the PV set-points the inverter loop last applied (it owns them); as
+        drawn without the loop or before its first tick."""
+        if self.inverter is None or self.inverter.applied is None or frame.pv is None:
+            return frame
+        return replace(frame, pv=self.inverter.delivered(frame.pv))
 
     def _solve_tick(self) -> SolveStatus:
         """Solve at the set clock; a non-converged solve is retried once at more iterations
@@ -506,6 +567,7 @@ class QstsRunner:
         """Read the reached state and live voltages at the end tick, then label them frozen;
         ``energy_j`` are the live path's energies over the output's interval."""
         ctx = self.live.ctx
+        frame = self._live_frame(frame)  # the PV set-points the live path applied
         state = read_state(ctx, self.variant_id, "qsts", self.controls)
         live_v = ctx.ynode_voltages()[self.live_wiring.to_model]
         clock = ctx.clock()

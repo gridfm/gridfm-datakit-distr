@@ -944,22 +944,29 @@ class GenerationConfig(_Config):
     @model_validator(mode="after")
     def _qsts_restrictions(self) -> GenerationConfig:
         """QSTS admits only the combinations developed so far: coincident load profiles, no
-        voltage-dependent device behaviour (trip, volt-var, volt-watt), no storage or
-        dispatchable generators (their set-points have no chronology yet), wind only with its
-        capacity-factor process, and no static settling or tap jitter (the QSTS controls are the
-        external time clock)."""
+        storage or dispatchable generators (their set-points have no chronology yet), wind only
+        with its capacity-factor process, the inverters' local controls (trip, volt-var,
+        volt-watt) on fixed ticks only and with a return band inside the trip thresholds, and no
+        static settling or tap jitter (the QSTS controls are the external time clock)."""
         if not isinstance(self.scenarios, QstsScenarios):
             return self
         if isinstance(self.loads, LoadshapeLoads) and not self.loads.same_timestamp:
             raise ValueError("scenarios.mode qsts needs loads.same_timestamp: true")
-        if self.pv.trip is not None:
-            raise ValueError("pv.trip is not supported with scenarios.mode qsts in Q1")
-        if isinstance(self.pv.reactive, VoltVarReactive):
+        local = self.pv.trip is not None or self.pv.voltage_control
+        if self.scenarios.controls.adaptive and local:
             raise ValueError(
-                "pv.reactive.mode volt_var is not supported with scenarios.mode qsts in Q1"
+                "scenarios.controls.adaptive cannot be used with pv.trip, volt-var or volt-watt: "
+                "the inverters' timers and curves do not pass through the engine's control "
+                "queue; use fixed ticks"
             )
-        if self.pv.volt_watt is not None:
-            raise ValueError("pv.volt_watt is not supported with scenarios.mode qsts in Q1")
+        if self.pv.trip is not None:
+            inverter = self.scenarios.inverter
+            uv_max, ov_min = self.pv.trip.uv_pu.support()[1], self.pv.trip.ov_pu.support()[0]
+            if not uv_max < inverter.reconnect_v_min_pu < inverter.reconnect_v_max_pu < ov_min:
+                raise ValueError(
+                    "scenarios.inverter's return band [reconnect_v_min_pu, reconnect_v_max_pu] "
+                    f"must lie strictly inside every pv.trip threshold pair ({uv_max}, {ov_min})"
+                )
         for name in ("storage", "dg"):  # their set-points have no chronology yet
             if getattr(self, name) is not None:
                 raise ValueError(f"{name} is not supported with scenarios.mode qsts yet")

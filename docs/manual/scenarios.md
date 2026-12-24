@@ -292,7 +292,8 @@ the scenarios the curves act on took a median of 23 and 10 damped steps, at most
 as long as uncontrolled.
 
 **Limits.** A snapshot, not a dynamic study: no response times, ramp rates or hysteresis, and
-the loop's path does not matter, only its fixed point. One setting for the whole dataset (no
+the loop's path does not matter, only its fixed point (on a QSTS path the curves are settled at
+every tick: [Local inverter behaviour](#local-inverter-behaviour)). One setting for the whole dataset (no
 area-by-area settings, nothing drawn). On LV feeders reactive power moves the voltage little (R
 much larger than X): volt-var absorbs at its limit with a small effect, volt-watt does most of the
 work. On a four-wire feeder the reactive current of one phase shifts the neutral, so absorbing on
@@ -332,7 +333,9 @@ pass does not converge or is off its setpoints the scenario ends with that statu
 `pf_message` says how many units tripped. Each pass is one more settling and label solve.
 
 **A snapshot, not a protection study.** A power flow has no time, so the trip delays are not
-represented: a unit beyond a threshold in a solved state is taken to have tripped. The thresholds
+represented: a unit beyond a threshold in a solved state is taken to have tripped. On a QSTS path
+the same thresholds act with delays, a return and a ramp
+([Local inverter behaviour](#local-inverter-behaviour)). The thresholds
 are therefore the effective ones of a steady state: the lowest over-voltage setting, the
 10-minute mean included (a voltage that holds is held for ten minutes), and the highest
 under-voltage setting. The published settings the defaults are drawn over:
@@ -592,7 +595,8 @@ accept them all.
 | `RegControl` inverse-time or reversible | yes | refused | |
 | `CapControl` type `voltage` or `kvar` (`Delay`, `DelayOff`, `DeadTime`) | yes | yes | switched capacitor: reversal, dead time, an action due exactly at an input boundary, simultaneous with a regulator |
 | `CapControl` type `current`, `pf` or `time` | yes | refused | |
-| Inverter, switch and protection controls (`InvControl`, `SwtControl`, ...) | unsupported | unsupported | |
+| Generated PV inverters' trip, return, volt-var and volt-watt (`pv.trip`, `pv.reactive`, `pv.volt_watt`; [below](#local-inverter-behaviour)) | yes | refused (config error) | over-voltage trip, return and ramp across warm-up, rows and parts; volt-var and volt-watt with a delayed regulator |
+| A network's own inverter, switch and protection controls (`InvControl`, `SwtControl`, ...) | unsupported | unsupported | |
 
 Validated cadences: ticks (`controls.step_s`) of 1 s and 10 s, input rows of 20 s, 60 s and
 3600 s, `M` = 1 to 3 rows per output; any tick dividing `input_step_s` is accepted, since the
@@ -624,8 +628,8 @@ profile time crosses midnight, times `1 - 0.75 c^3.4` of each unit's cover `c`: 
 the horizon. Each unit's availability (and, with `pv.reactive.mode: uniform`, its reactive draw)
 is drawn once per trajectory. `trajectories/paths` records the synthetic day and the clipped
 values per driver (a unit-row counts once). Storage and dispatchable generators have no
-chronological set-points yet and are refused with `scenarios.mode: qsts`, as are `pv.trip`,
-volt-var and volt-watt.
+chronological set-points yet and are refused with `scenarios.mode: qsts`. `pv.trip`, volt-var
+and volt-watt act on the live path with their own timing ([below](#local-inverter-behaviour)).
 
 **Windows.** Every trajectory must lie inside its source: `max(start_indices) + W + M·T` rows at
 most, at the source's own interval (`input_step_s`); a profile is never wrapped, and with meters of
@@ -641,6 +645,65 @@ state (a state holds taps and capacitor positions, not the pending control actio
 config, seed and versions give the same values and keys whatever the number of processes,
 `chunk_size` or interruptions. Trajectories reading overlapping source rows are correlated: split
 them with the temporal splits ([Evaluation](evaluation.md#temporal-splits-qsts-datasets)).
+
+### Local inverter behaviour
+
+With `pv.trip`, volt-var (`pv.reactive.mode: volt_var`) or volt-watt (`pv.volt_watt`) the PV units
+of a QSTS path act on their own voltages in time. The thresholds and curves are those of the
+snapshot sections above; their timing and settling are `scenarios.inverter`
+([config](config.md#scenariosinverter)). The defaults are a **synthetic setting** patterned on
+IEEE 1547-2018's Category II defaults (over-voltage trip after 2 s, under-voltage after 10 s,
+return once the voltage has stayed within 0.917 to 1.05 pu for 300 s, then a linear 300 s ramp of
+active power); the implementation samples the voltage once per control tick and has one delay per
+side, so no grid-code compliance is claimed.
+
+**One tick in two phases.** Each control tick first finds the units' set-points without any
+physical time passing: with volt-var or volt-watt, the damped fixed point of
+[the snapshot's loop](#volt-var-and-volt-watt) (tolerance `inverter.tolerance` of the rating, at
+most `inverter.max_iterations` steps, first and largest damping `inverter.relaxation`), over power
+flows solved with `ControlMode=OFF`, which neither sample, queue, cancel nor execute a regulator or
+capacitor action. Then the tick is solved once with `ControlMode=TIME` at those set-points:
+regulators and capacitors sample and act on that solution, which is the tick's accepted state.
+Last, each unit's protection reads that accepted solution and its timers advance once. However
+many solves the curves take, no controller ticks twice in one instant. A tap that moves in the
+TIME solve leaves the units off their curves by that tap's effect until the next tick, as the
+units sample their voltage once per tick. If the curves do not settle within the cap, the path
+fails at that tick (`not_converged`, the reason in `pf_message` and in `trajectories/paths`), as
+for a diverged solve.
+
+**What a unit reads.** Volt-var and volt-watt read the mean of the unit's terminal voltages; the
+trip reads every terminal pair and, for a wye unit on several phases, every phase-to-phase pair,
+each per unit of its nominal (phase to neutral on four-wire feeders, phase to ground where the
+neutral is the ground, phase to phase for a delta unit, 2 × line-to-neutral across a split-phase
+service), as in the [snapshot trip](#pv-voltage-trip). No filter: the accepted solution of the tick.
+
+**Trip, return and ramp.** The solution of a tick stands for the `controls.step_s` seconds that end
+at it, so a timer gains one tick for each accepted tick in its condition and restarts at 0 on the
+first tick out of it. A unit trips once its highest voltage has been strictly above `pv.trip`'s
+`ov_pu` for `inverter.ov_delay_s`, or its lowest strictly below `uv_pu` for `inverter.uv_delay_s`
+(delays rounded up to whole ticks, at least one); a decision taken on the solution of a tick applies
+from the next tick. A tripped unit injects nothing (`p = q = 0`, its available power kept). It
+returns once every voltage it reads has stayed in `[reconnect_v_min_pu, reconnect_v_max_pu]` for
+`reconnect_delay_s` without a break; `s` seconds after its return its active power is capped at
+`min(1, s / ramp_s)` of its rating and its reactive power follows its mode at that power; it can
+trip again while it ramps. The return band lies strictly inside the trip thresholds (checked
+against every value `pv.trip` can draw): that is the only hysteresis, the curves have none. Each
+status change (tripped, reconnecting, connected) is a row of
+[`trajectories/events`](outputs.md#trajectorieseventspart-parquet) with its tick and cause.
+
+**Command order.** The local loop is the one writer of the PV units' set-points on the live path:
+the input frame gives their available power, then come the rating, volt-watt's ceiling, the return
+ramp, the reactive mode at the resulting active power (active power priority, as in the snapshot),
+then the protection (a tripped unit's command is 0). `scenarios/der` stores the applied
+set-points and the frozen label is solved at them, so it reproduces the live state (within
+1e-6 pu). Not modelled: response times of the curves, a central set-point overriding them, and a
+network's own `InvControl`, which is refused.
+
+**Restart.** The units' state belongs to the trajectory: an interrupted trajectory is rerun from
+its warm-up, so a timer or a ramp running across a row, a part or an interruption gives the same
+rows as an uninterrupted run, whatever `chunk_size` or the number of processes. The event-driven
+clock (`controls.adaptive`) is refused with these controls: their timers do not pass through the
+engine's control queue.
 
 ## Seeds and reproducibility
 

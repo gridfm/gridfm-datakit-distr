@@ -34,15 +34,17 @@ class ControlEvent:
     order_in_tick: int
     """Position among the events of the tick, in state order."""
     device: str
-    """``Transformer.<name>`` or ``Capacitor.<name>``."""
+    """``Transformer.<name>``, ``Capacitor.<name>`` or a PV unit's ``Generator.pv_<load>``."""
     winding: int | None
-    """The transformer winding whose tap moved; None for a capacitor."""
+    """The transformer winding whose tap moved; None for a capacitor or a PV unit."""
     before: float
-    """Tap (pu) or capacitor steps in service at the end of the previous solved tick."""
+    """Tap (pu) or capacitor steps in service at the end of the previous solved tick; a PV unit's
+    status code (:data:`~gridfm_datakit_distr.scenarios.inverter.STATUS`)."""
     after: float
-    """Tap (pu) or capacitor steps in service at the end of this tick."""
+    """Tap (pu) or capacitor steps in service at the end of this tick; a PV unit's new status."""
     reason: str
-    """The controls acting on the device (``RegControl.<name>``, ``CapControl.<name>``)."""
+    """The controls acting on the device (``RegControl.<name>``, ``CapControl.<name>``); a PV
+    unit's cause (``trip_ov``, ``trip_uv``, ``reconnect``, ``ramp_done``)."""
 
 
 def controllers(ctx: DssContext) -> dict[tuple[str, int | None], str]:

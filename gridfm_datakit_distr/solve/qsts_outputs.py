@@ -118,12 +118,18 @@ def base_outcome(runner: QstsRunner, point: TrajectoryPoint) -> dict[str, Any]:
     }
 
 
-def _draws(runner: QstsRunner, point: TrajectoryPoint, frame: InputFrame) -> ScenarioDraws:
+def _draws(
+    runner: QstsRunner,
+    point: TrajectoryPoint,
+    frame: InputFrame,
+    pv_tripped: NDArray[np.bool_] | None = None,
+) -> ScenarioDraws:
     return frame_draws(
         frame,
         profile_source=runner.provider_name,
         profile_time_s=point.profile_time_s,
         der_penetration=runner.der_penetration,
+        pv_tripped=pv_tripped,
     )
 
 
@@ -150,6 +156,8 @@ def observed_output(
     message = note
     suppressed = label_failed or note is not None
     native_p = native_q = None
+    # the PV units out at the observed tick (the frame carries their applied set-points)
+    tripped = None if runner.inverter is None else runner.inverter.tripped_flags()
     if label is not None:
         iterations = label.status.iterations
         rel = label.residual_rel
@@ -169,7 +177,7 @@ def observed_output(
             native_p, native_q = native_outputs_of(runner.label.ctx, runner.native_label)
     outcome = ScenarioOutcome(
         **base_outcome(runner, point),
-        draws=_draws(runner, point, frame),
+        draws=_draws(runner, point, frame, tripped),
         pf=PFResult(
             pf_status=status,
             state_id=state.state_id,

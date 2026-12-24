@@ -279,7 +279,8 @@ TRAJECTORY_EVENTS = pa.schema(
     ]
 )
 """``trajectories/events``: one row per controlled device whose state changed in a solved tick of
-a QSTS trajectory's live path, warm-up included (added in 2.5.0; absent from a snapshot dataset),
+a QSTS trajectory's live path (a tap, capacitor steps, or a PV inverter's status: 0 tripped,
+1 reconnecting, 2 connected), warm-up included (added in 2.5.0; absent from a snapshot dataset),
 in the part of the trajectory's first chunk (an empty part when nothing moved)."""
 
 NODE_RESULTS = pa.schema(
