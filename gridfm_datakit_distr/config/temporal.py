@@ -31,6 +31,7 @@ from gridfm_datakit_distr.model.trajectory import TrajectoryPlan
 __all__ = [
     "Ar1Process",
     "FractionProcess",
+    "QstsInverter",
     "QstsScenarios",
     "QstsTimeControls",
     "QstsTrajectories",
@@ -248,6 +249,91 @@ class QstsTimeControls(_Config):
     )
 
 
+class QstsInverter(_Config):
+    """Time-dependent local behaviour of the PV inverters on a QSTS path (B13 E01-E03): their trip
+    delays, return to service and ramp with ``pv.trip``, and the settling of their volt-var and
+    volt-watt curves (``pv.reactive``, ``pv.volt_watt``) at each tick. The thresholds and curves
+    themselves are ``pv``'s. A synthetic setting patterned on IEEE 1547-2018's Category II
+    defaults: no grid-code compliance is claimed.
+
+    The state advances once per accepted control tick of ``h`` seconds, on the voltages a unit's
+    protection reads (every terminal pair, phase to neutral and phase to phase, per unit of its
+    nominal: the snapshot trip's); a decision taken on the solution of tick ``t`` applies from tick
+    ``t + h``. A unit trips once its voltage has been above ``pv.trip.ov_pu`` for ``ov_delay_s``
+    (below ``uv_pu`` for ``uv_delay_s``), each accepted tick counting ``h`` seconds and a tick
+    back within the threshold resetting the count; a tripped unit injects nothing. It returns
+    once every voltage it reads has stayed within ``[reconnect_v_min_pu, reconnect_v_max_pu]``
+    for ``reconnect_delay_s`` without a break, then its active power is capped at
+    ``min(1, s / ramp_s)`` of its rating ``s`` seconds after the return. The band lies strictly
+    inside the trip thresholds (hysteresis); the curves have none.
+    """
+
+    ov_delay_s: float = Field(
+        default=2.0,
+        ge=0.0,
+        description="Time (s) above the over-voltage threshold (`pv.trip.ov_pu`) before a unit "
+        "trips; each accepted tick counts `controls.step_s`.",
+    )
+    uv_delay_s: float = Field(
+        default=10.0,
+        ge=0.0,
+        description="Time (s) below the under-voltage threshold (`pv.trip.uv_pu`) before a unit "
+        "trips.",
+    )
+    reconnect_v_min_pu: float = Field(
+        default=0.917,
+        gt=0.0,
+        description="Lower edge (pu) of the band every voltage of a tripped unit must stay in "
+        "to return; above every `pv.trip.uv_pu`.",
+    )
+    reconnect_v_max_pu: float = Field(
+        default=1.05,
+        gt=0.0,
+        description="Upper edge (pu) of the return band; below every `pv.trip.ov_pu`.",
+    )
+    reconnect_delay_s: float = Field(
+        default=300.0,
+        ge=0.0,
+        description="Time (s) a tripped unit's voltages must stay in the band, without a break, "
+        "before it returns.",
+    )
+    ramp_s: float = Field(
+        default=300.0,
+        ge=0.0,
+        description="Return ramp (s): after returning, a unit's active power is capped at "
+        "`min(1, elapsed / ramp_s)` of its rating; 0: full output at once.",
+    )
+    tolerance: float = Field(
+        default=1e-6,
+        gt=0.0,
+        le=1e-3,
+        description="Volt-var and volt-watt have settled at a tick when no unit is further than "
+        "this from its curves, as a fraction of its rating.",
+    )
+    max_iterations: int = Field(
+        default=500,
+        ge=1,
+        description="Damped steps of volt-var and volt-watt at one tick before the path fails "
+        "there (`not_converged`).",
+    )
+    relaxation: float = Field(
+        default=1.0,
+        gt=0.0,
+        le=1.0,
+        description="First and largest damping `w` of the steps `x <- (1 - w) x + w T(x)`; it "
+        "halves when the residual grows or turns, and regrows by 1.25 up to this value.",
+    )
+
+    @model_validator(mode="after")
+    def _band(self) -> QstsInverter:
+        if not self.reconnect_v_min_pu < self.reconnect_v_max_pu:
+            raise ValueError(
+                f"need reconnect_v_min_pu < reconnect_v_max_pu, got {self.reconnect_v_min_pu} "
+                f"and {self.reconnect_v_max_pu}"
+            )
+        return self
+
+
 class QstsScenarios(_Config):
     """Chronological trajectories of each variant (QSTS); selected by ``mode: qsts``.
 
@@ -286,6 +372,11 @@ class QstsScenarios(_Config):
         default=None,
         description="Capacity factor of the wind units, common to the network plus a residual "
         "per unit; required with wind units.",
+    )
+    inverter: QstsInverter = Field(
+        default_factory=QstsInverter,
+        description="Trip delays, return and ramp of the PV inverters and the settling of their "
+        "volt-var and volt-watt curves at each tick; used with `pv.trip`, volt-var or volt-watt.",
     )
     solar_day_of_year: int | None = Field(
         default=None,

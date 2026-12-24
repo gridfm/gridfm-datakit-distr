@@ -456,12 +456,23 @@ class VoltageTrip:
         self._unit = np.array([r[2] for r in rows], dtype=np.int64)
         self._base = np.array([branch_nominal_v(model, p, q) for p, q, _ in rows], dtype=np.float64)
 
+    def extremes(
+        self, v: NDArray[np.complex128]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Per unit: the highest and the lowest voltage it reads (pu of each pair's nominal);
+        ``v`` the node voltages (V) in the model's node order."""
+        pu = np.abs(pair_voltages(v, self._pairs)) / self._base
+        high = np.full(self.n_units, -np.inf)
+        low = np.full(self.n_units, np.inf)
+        np.maximum.at(high, self._unit, pu)
+        np.minimum.at(low, self._unit, pu)
+        return high, low
+
     def beyond(self, v: NDArray[np.complex128]) -> NDArray[np.bool_]:
         """Per unit: whether a voltage it reads is beyond a threshold; ``v`` the node voltages
         (V) in the model's node order."""
-        pu = np.abs(pair_voltages(v, self._pairs)) / self._base
-        out = (pu > self.ov_pu) | (pu < self.uv_pu)
-        return np.bincount(self._unit[out], minlength=self.n_units) > 0
+        high, low = self.extremes(v)
+        return (high > self.ov_pu) | (low < self.uv_pu)
 
 
 DROOP_TOL = 1e-6
@@ -473,6 +484,10 @@ MIN_OMEGA = 1e-8
 """Smallest damping of :class:`DroopLoop`: below it a step moves the setpoints by less than
 float64 round-off of their rating, so the loop cannot contract further and raises
 :class:`DroopNotConverged` instead of spinning on identical no-op solves."""
+
+
+LIMITS = ("available", "rating", "volt_watt", "ramp")
+"""What sets a unit's active power (:meth:`InverterControl.active`), in order of precedence."""
 
 
 class InverterControl:
@@ -503,20 +518,41 @@ class InverterControl:
         pu = np.abs(pair_voltages(v, self._pairs)) / self._base
         return np.bincount(self._unit, weights=pu, minlength=self._count.size) / self._count
 
+    def active(
+        self,
+        v_pu: NDArray[np.float64],
+        drawn: PVDraw,
+        p_ceiling_w: NDArray[np.float64] | None = None,
+    ) -> tuple[NDArray[np.float64], NDArray[np.intp]]:
+        """Each unit's active power (W) at measured voltages ``v_pu`` and the index in
+        :data:`LIMITS` of the bound that sets it (the first of equal ones): the available power,
+        the rating, volt-watt's ceiling, then ``p_ceiling_w`` (a QSTS return ramp)."""
+        o = self.outputs
+        vw = o.spec.volt_watt
+        bounds = [
+            drawn.p_avail_w,
+            o.rated,
+            np.inf
+            if vw is None
+            else np.interp(v_pu, (vw.v1_pu, vw.v2_pu), (1.0, vw.p_min_pu)) * o.rated,
+            np.inf if p_ceiling_w is None else p_ceiling_w,
+        ]
+        stack = np.vstack(np.broadcast_arrays(*bounds)).astype(np.float64)
+        limit = np.argmin(stack, axis=0)
+        return stack[limit, np.arange(stack.shape[1])], limit
+
     def targets(
         self,
         v: NDArray[np.complex128],
         drawn: PVDraw,
         tripped: NDArray[np.bool_] | None = None,
+        p_ceiling_w: NDArray[np.float64] | None = None,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """``(p, q)`` of each unit's curves at node voltages ``v`` (V): ``drawn`` gives the
-        available power (and ``u``); a tripped unit's are 0."""
+        available power (and ``u``), :meth:`active` the active power under ``p_ceiling_w``,
+        then the reactive mode at it (active power priority); a tripped unit's are 0."""
         o, v_pu = self.outputs, self.measured_pu(v)
-        p = np.minimum(drawn.p_avail_w, o.rated)
-        vw = o.spec.volt_watt
-        if vw is not None:
-            ceiling = np.interp(v_pu, (vw.v1_pu, vw.v2_pu), (1.0, vw.p_min_pu))
-            p = np.minimum(p, ceiling * o.rated)
+        p, _ = self.active(v_pu, drawn, p_ceiling_w)
         q = o.reactive(p, drawn.p_avail_w, drawn.u, v_pu, q_max_var=drawn.q_max_var)
         if tripped is not None:
             p, q = np.where(tripped, 0.0, p), np.where(tripped, 0.0, q)
@@ -528,10 +564,11 @@ class InverterControl:
         current: PVDraw,
         drawn: PVDraw,
         tripped: NDArray[np.bool_] | None = None,
+        p_ceiling_w: NDArray[np.float64] | None = None,
     ) -> NDArray[np.float64]:
         """Per unit: ``max(|p - p_curve|, |q - q_curve|)`` of the setpoints ``current`` at the
         voltages ``v`` they gave, per unit of its rating (at least 1 VA)."""
-        p, q = self.targets(v, drawn, tripped)
+        p, q = self.targets(v, drawn, tripped, p_ceiling_w)
         scale = np.maximum(self.outputs.rated, 1.0)
         return np.maximum(np.abs(current.p_w - p), np.abs(current.q_var - q)) / scale
 
@@ -553,12 +590,33 @@ class DroopLoop:
     1) otherwise. Each step is a convex combination of two operating points within ``p_avail``,
     ``q_max`` and the rating circle, so every pass is one too."""
 
-    def __init__(self, control: InverterControl, drawn: PVDraw, iterations: int = 0) -> None:
+    def __init__(
+        self,
+        control: InverterControl,
+        drawn: PVDraw,
+        iterations: int = 0,
+        *,
+        p_ceiling_w: NDArray[np.float64] | None = None,
+        tol: float | None = None,
+        max_iter: int | None = None,
+        omega_max: float = 1.0,
+    ) -> None:
+        """``p_ceiling_w``: a cap on each unit's active power (QSTS return ramp); ``tol``,
+        ``max_iter`` and ``omega_max``: the settling tolerance (fraction of the rating; None:
+        :data:`DROOP_TOL`), the cap on damped steps (None: :data:`MAX_DROOP_ITER`) and the first
+        and largest damping."""
+        tol = DROOP_TOL if tol is None else tol
+        max_iter = MAX_DROOP_ITER if max_iter is None else max_iter
+        if not (math.isfinite(tol) and tol > 0 and max_iter >= 1 and 0 < omega_max <= 1):
+            raise ValueError(f"bad droop settings: tol {tol}, max_iter {max_iter}, "
+                             f"omega_max {omega_max}")  # fmt: skip
         self.control, self.drawn = control, drawn
-        self.omega = 1.0
+        self.p_ceiling_w = p_ceiling_w
+        self.tol, self.max_iter, self.omega_max = tol, max_iter, omega_max
+        self.omega = omega_max
         self.iterations = iterations
         """Damped steps taken, carried across trip-triggered resets so the global cap of
-        :data:`MAX_DROOP_ITER` holds over every trip wave."""
+        ``max_iter`` holds over every trip wave."""
         self._last: NDArray[np.float64] | None = None
         """The last pass's residual."""
 
@@ -566,24 +624,27 @@ class DroopLoop:
         self, v: NDArray[np.complex128], current: PVDraw, tripped: NDArray[np.bool_] | None = None
     ) -> PVDraw | None:
         """The next setpoints after a power flow at ``current`` gave node voltages ``v``; None
-        when ``current`` is on its curves (within :data:`DROOP_TOL`). :class:`DroopNotConverged`
-        after :data:`MAX_DROOP_ITER` steps or when the damping falls below :data:`MIN_OMEGA`."""
-        p, q = self.control.targets(v, self.drawn, tripped)
+        when ``current`` is on its curves (within ``tol``). :class:`DroopNotConverged` after
+        ``max_iter`` steps, on non-finite voltages or setpoints, or when the damping falls below
+        :data:`MIN_OMEGA`."""
+        p, q = self.control.targets(v, self.drawn, tripped, self.p_ceiling_w)
         scale = np.maximum(self.control.outputs.rated, 1.0)
         off = np.r_[current.p_w - p, current.q_var - q] / np.r_[scale, scale]
+        if not np.isfinite(off).all():
+            raise DroopNotConverged("volt-var/volt-watt met a non-finite voltage or setpoint")
         worst = float(np.abs(off).max(initial=0.0))
-        if worst <= DROOP_TOL:
+        if worst <= self.tol:
             return None
-        if self.iterations >= MAX_DROOP_ITER:
+        if self.iterations >= self.max_iter:
             raise DroopNotConverged(
-                f"volt-var/volt-watt not settled in {MAX_DROOP_ITER} steps (a setpoint "
+                f"volt-var/volt-watt not settled in {self.max_iter} steps (a setpoint "
                 f"{worst:.1e} of its rating off its curve)"
             )
         last, self._last = self._last, off
         if last is not None and (off @ off >= last @ last or off @ last < 0):
             self.omega /= 2
         else:
-            self.omega = min(1.0, 1.25 * self.omega)
+            self.omega = min(self.omega_max, 1.25 * self.omega)
         if self.omega < MIN_OMEGA:
             raise DroopNotConverged(
                 f"volt-var/volt-watt damping below {MIN_OMEGA:g} after {self.iterations} steps "

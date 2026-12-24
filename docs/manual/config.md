@@ -510,6 +510,37 @@ clipping: ``sigma^2 / (sigma^2 + residual_sigma^2)``. Optional: off when null (t
 | `scenarios.wind_capacity_factor.residual_sigma` | number ≥ 0 | `0.0` | Standard deviation of each site's residual; 0: none. |
 | `scenarios.wind_capacity_factor.residual_tau_s` | number > 0 or null | null | Correlation time of the residuals (s); null: `tau_s`. |
 
+### `scenarios.inverter`
+
+Time-dependent local behaviour of the PV inverters on a QSTS path (B13 E01-E03): their trip
+delays, return to service and ramp with ``pv.trip``, and the settling of their volt-var and
+volt-watt curves (``pv.reactive``, ``pv.volt_watt``) at each tick. The thresholds and curves
+themselves are ``pv``'s. A synthetic setting patterned on IEEE 1547-2018's Category II
+defaults: no grid-code compliance is claimed.
+
+The state advances once per accepted control tick of ``h`` seconds, on the voltages a unit's
+protection reads (every terminal pair, phase to neutral and phase to phase, per unit of its
+nominal: the snapshot trip's); a decision taken on the solution of tick ``t`` applies from tick
+``t + h``. A unit trips once its voltage has been above ``pv.trip.ov_pu`` for ``ov_delay_s``
+(below ``uv_pu`` for ``uv_delay_s``), each accepted tick counting ``h`` seconds and a tick
+back within the threshold resetting the count; a tripped unit injects nothing. It returns
+once every voltage it reads has stayed within ``[reconnect_v_min_pu, reconnect_v_max_pu]``
+for ``reconnect_delay_s`` without a break, then its active power is capped at
+``min(1, s / ramp_s)`` of its rating ``s`` seconds after the return. The band lies strictly
+inside the trip thresholds (hysteresis); the curves have none.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.inverter.ov_delay_s` | number ≥ 0 | `2.0` | Time (s) above the over-voltage threshold (`pv.trip.ov_pu`) before a unit trips; each accepted tick counts `controls.step_s`. |
+| `scenarios.inverter.uv_delay_s` | number ≥ 0 | `10.0` | Time (s) below the under-voltage threshold (`pv.trip.uv_pu`) before a unit trips. |
+| `scenarios.inverter.reconnect_v_min_pu` | number > 0 | `0.917` | Lower edge (pu) of the band every voltage of a tripped unit must stay in to return; above every `pv.trip.uv_pu`. |
+| `scenarios.inverter.reconnect_v_max_pu` | number > 0 | `1.05` | Upper edge (pu) of the return band; below every `pv.trip.ov_pu`. |
+| `scenarios.inverter.reconnect_delay_s` | number ≥ 0 | `300.0` | Time (s) a tripped unit's voltages must stay in the band, without a break, before it returns. |
+| `scenarios.inverter.ramp_s` | number ≥ 0 | `300.0` | Return ramp (s): after returning, a unit's active power is capped at `min(1, elapsed / ramp_s)` of its rating; 0: full output at once. |
+| `scenarios.inverter.tolerance` | number > 0 and ≤ 0.001 | `1e-06` | Volt-var and volt-watt have settled at a tick when no unit is further than this from its curves, as a fraction of its rating. |
+| `scenarios.inverter.max_iterations` | integer ≥ 1 | `500` | Damped steps of volt-var and volt-watt at one tick before the path fails there (`not_converged`). |
+| `scenarios.inverter.relaxation` | number > 0 and ≤ 1 | `1.0` | First and largest damping `w` of the steps `x <- (1 - w) x + w T(x)`; it halves when the residual grows or turns, and regrows by 1.25 up to this value. |
+
 ## `opf`
 
 OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS, next to the

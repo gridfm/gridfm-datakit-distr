@@ -233,6 +233,31 @@ def test_curtailment_frees_the_circle_for_volt_var(feeder: ElectricalModel) -> N
     assert first(both, feeder, 1.09, S_RATED) == pytest.approx((0.25 * S_RATED, -Q_MAX))
 
 
+def test_a_ramp_ceiling_composes_with_the_curves_in_order(feeder: ElectricalModel) -> None:
+    """QSTS command order: available power, rating, volt-watt's ceiling, the return ramp, then
+    the reactive mode at that active power, then the trip; ``active`` names the bound that set
+    ``p`` (the first of equal ones)."""
+    both = control(feeder, PV.model_validate({"reactive": VV, "volt_watt": {}}))
+    n = 2
+    drawn = PVDraw(np.full(n, 0.9 * S_RATED), np.zeros(n), np.zeros(n))
+    v = at(feeder, 1.09)  # volt-watt ceiling 0.25 s, volt-var at -q_max
+    ramp = np.array([0.1 * S_RATED, np.inf])
+    p, q = both.targets(v, drawn, None, ramp)
+    assert p == pytest.approx([0.1 * S_RATED, 0.25 * S_RATED])
+    assert q == pytest.approx([-Q_MAX, -Q_MAX])
+    _, limit = both.active(both.measured_pu(v), drawn, ramp)
+    assert [der.LIMITS[i] for i in limit] == ["ramp", "volt_watt"]
+    _, limit = both.active(both.measured_pu(at(feeder, 1.0)), drawn, None)
+    assert [der.LIMITS[i] for i in limit] == ["available", "available"]
+    full = PVDraw(np.full(n, 2 * S_RATED), np.zeros(n), np.zeros(n))
+    _, limit = both.active(both.measured_pu(at(feeder, 1.0)), full, np.full(n, S_RATED))
+    assert [der.LIMITS[i] for i in limit] == ["rating", "rating"]  # tie: the rating first
+    pf = control(feeder, PV.model_validate({"reactive": {"power_factor": 0.9}}))
+    p, q = pf.targets(at(feeder, 1.0), drawn, np.array([False, True]), ramp)
+    assert p == pytest.approx([0.1 * S_RATED, 0.0])
+    assert q == pytest.approx([-0.1 * S_RATED * math.tan(math.acos(0.9)), 0.0])  # q follows p
+
+
 def test_a_unit_measures_the_mean_of_its_terminal_branches(tmp_path: Path) -> None:
     """Wye: each phase to the neutral (not phase to phase, unlike the trip); delta: phase to
     phase per unit of √3 times the line-to-neutral nominal."""
@@ -479,7 +504,7 @@ def test_droop_loop_min_omega_terminates() -> None:
         def __init__(self) -> None:
             self.calls = 0
 
-        def targets(self, v, drawn, tripped=None):
+        def targets(self, v, drawn, tripped=None, p_ceiling_w=None):
             self.calls += 1
             sign = 1.0 if self.calls % 2 == 0 else -1.0
             return sign * 1e3 * np.ones(1), np.zeros(1)
@@ -514,7 +539,7 @@ def test_droop_loop_carries_iterations_across_resets() -> None:
     class _Control:
         outputs = type("O", (), {"rated": np.array([1e3])})()
 
-        def targets(self, v, drawn, tripped=None):
+        def targets(self, v, drawn, tripped=None, p_ceiling_w=None):
             return drawn.p_w, drawn.q_var
 
     drawn = PVDraw(p_avail_w=np.array([1e3]), p_w=np.array([500.0]), q_var=np.array([0.0]))
