@@ -102,8 +102,10 @@ class PathLog:
     """The path's drivers (their clipping counters and synthetic solar day), once it started."""
     events: list[ControlEvent] = field(default_factory=list)
     """The end-of-tick control actions of the live path, warm-up included (B13 D04)."""
-    timings: dict[str, float] = field(default_factory=lambda: {"live_solves": 0})
-    """The live ticks solved."""
+    timings: dict[str, float] = field(
+        default_factory=lambda: {"live_solve_s": 0.0, "label_solve_s": 0.0, "live_solves": 0}
+    )
+    """Wall time (s) in live tick solves and frozen label solves, and the live ticks solved."""
 
 
 def base_outcome(runner: QstsRunner, point: TrajectoryPoint) -> dict[str, Any]:

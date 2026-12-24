@@ -22,7 +22,7 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import schema
-from gridfm_datakit_distr.io.manifest import Manifest
+from gridfm_datakit_distr.io.manifest import TIMING_KEYS, Manifest
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.ids import scenario_id
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
@@ -221,6 +221,28 @@ def test_a_missing_events_part_is_an_incomplete_publication(dataset: Path, tmp_p
     (copy_ / "trajectories" / "events" / "part-00000-0000-00002.parquet").unlink()
     with pytest.raises(ValueError, match="incomplete publication of trajectories/events"):
         DatasetReader(copy_)
+
+
+def test_each_trajectory_records_its_timings(dataset: Path) -> None:
+    """D06: every part of a trajectory carries the trajectory's timings in the manifest; the live
+    ticks are all ``(W + T) * d / h`` fixed ticks; the variant's contexts compile once per worker
+    (with its first trajectory)."""
+    units = sorted(Manifest.load(dataset).units.values(), key=lambda u: u.key)
+    paths = [[u for u in units if u.first // 4 == r] for r in (0, 1)]
+    for parts in paths:
+        timings = parts[0].timings
+        assert timings is not None
+        assert set(timings) == set(TIMING_KEYS)
+        assert all(u.timings == timings for u in parts)
+        assert timings["live_solves"] == (1 + 4) * 60 // 10
+        assert timings["live_solve_s"] > 0
+        assert timings["label_solve_s"] > 0
+        assert timings["write_s"] > 0
+    first, second = paths[0][0].timings, paths[1][0].timings
+    assert first is not None
+    assert second is not None
+    assert first["compile_s"] > 0
+    assert second["compile_s"] == second["profile_load_s"] == 0.0
 
 
 def test_the_reader_opens_a_complete_qsts_dataset(dataset: Path) -> None:

@@ -29,6 +29,12 @@ JOURNAL = ".manifest_units.jsonl"
 """Append-only journal of unit outcomes, compacted into ``manifest.json``."""
 COMPACT_EVERY = 64
 """Units recorded between journal compactions into ``manifest.json``."""
+TIMING_KEYS = ("compile_s", "profile_load_s", "live_solve_s", "label_solve_s", "write_s",
+               "live_solves")  # fmt: skip
+"""``Unit.timings`` of a QSTS trajectory: compiling its live and label contexts and loading the
+input provider (with the first trajectory a worker runs of the variant, else 0), the live tick
+solves, the frozen label solves, staging and publishing its files (s), and the live ticks solved
+(a count)."""
 EXECUTION_ONLY = ("data_dir", "num_processes", "overwrite")
 
 
@@ -72,6 +78,9 @@ class Unit:
     message: str | None = None
     peak_rss_mib: float | None = None
     """Peak resident memory of the process that ran the unit, up to its end (MiB)."""
+    timings: dict[str, float] | None = None
+    """QSTS: the wall times (s) of the unit's trajectory (:data:`TIMING_KEYS`), the same for
+    every part of it; None for a snapshot unit."""
 
     @property
     def key(self) -> str:
@@ -159,10 +168,12 @@ class Manifest:
         status: UnitStatus,
         message: str | None = None,
         peak_rss_mib: float | None = None,
+        timings: dict[str, float] | None = None,
     ) -> None:
         """Record a unit's outcome (after its files were renamed into place): one line appended
         to the journal, the whole manifest rewritten only every :data:`COMPACT_EVERY` units."""
         unit.status, unit.message, unit.peak_rss_mib = status, message, peak_rss_mib
+        unit.timings = timings
         self.units[unit.key] = unit
         with (self.root / JOURNAL).open("a", encoding="utf-8") as journal:
             journal.write(json.dumps(asdict(unit)) + "\n")
@@ -176,12 +187,14 @@ class Manifest:
         status: UnitStatus,
         message: str | None = None,
         peak_rss_mib: float | None = None,
+        timings: dict[str, float] | None = None,
     ) -> None:
         """Record the same outcome of several units together (the parts of one trajectory, after
         all its files were published): one journal line holding them all, so a crash leaves
         either every unit recorded or none (a torn line is ignored on load)."""
         for unit in units:
             unit.status, unit.message, unit.peak_rss_mib = status, message, peak_rss_mib
+            unit.timings = timings
             self.units[unit.key] = unit
         with (self.root / JOURNAL).open("a", encoding="utf-8") as journal:
             journal.write(json.dumps([asdict(u) for u in units]) + "\n")

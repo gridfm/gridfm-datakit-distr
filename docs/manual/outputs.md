@@ -51,7 +51,9 @@ This document is the contract between the generator and its consumers (models, b
                                    # with dg: dg, the capacity of the dispatchable
                                    # generators),
                                    # chunk list + status
-                                   # and peak memory of the process that ran each chunk (MiB)
+                                   # and peak memory of the process that ran each chunk (MiB);
+                                   # QSTS: each trajectory's timings per part
+                                   # (units.*.timings, §6.1)
   README.md                        # dataset card (generated)
   croissant.json                   # Croissant metadata (written by `croissant`, on demand)
   catalog/
@@ -328,7 +330,12 @@ A trajectory is generated and published as a whole: all its parts are written un
 names, renamed into place once the path has ended, then recorded done together in `manifest.json`.
 `DatasetReader` refuses a QSTS dataset whose publication is incomplete (a unit pending, or a part
 not recorded done); a resumed generation regenerates every trajectory with a part not done, from
-its initial state and warm-up.
+its initial state and warm-up. Each part's record in `manifest.json` (`units`) carries the
+trajectory's `timings`: `compile_s` (the live and label contexts) and `profile_load_s` (the input
+provider), both with the first trajectory a process runs of the variant and 0 after,
+`live_solve_s`, `label_solve_s`, `write_s` (staging and publishing its files) in seconds, and
+`live_solves`, the ticks the live context solved; null for a snapshot unit. Timings and
+`peak_rss_mib` differ between runs and are not part of the data.
 
 **Reading one trajectory.** Its outputs are the `scenario_meta` rows of its `variant_id` and
 `trajectory_id`, in `step_idx` order; `io.sequences.path_outputs` selects them, and

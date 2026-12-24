@@ -114,6 +114,8 @@ class UnitResult:
     status: UnitStatus
     message: str | None = None
     peak_rss_mib: float | None = None
+    timings: dict[str, float] | None = None
+    """A QSTS trajectory's timings (``Unit.timings``)."""
 
 
 def peak_rss_mib() -> float | None:
@@ -498,7 +500,7 @@ def _done_networks(config: GenerationConfig, jobs: Sequence[Job], manifest: Mani
 
 
 def _record(manifest: Manifest, r: UnitResult) -> None:
-    manifest.finish(manifest.units[r.key], r.status, r.message, r.peak_rss_mib)
+    manifest.finish(manifest.units[r.key], r.status, r.message, r.peak_rss_mib, r.timings)
 
 
 def _record_group(manifest: Manifest, results: Sequence[UnitResult]) -> None:
@@ -509,7 +511,7 @@ def _record_group(manifest: Manifest, results: Sequence[UnitResult]) -> None:
     elif results:
         r = results[0]
         units = [manifest.units[x.key] for x in results]
-        manifest.finish_many(units, r.status, r.message, r.peak_rss_mib)
+        manifest.finish_many(units, r.status, r.message, r.peak_rss_mib, r.timings)
 
 
 def finalise(out: Path, manifest: Manifest) -> None:
@@ -608,6 +610,7 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
     assert worker is not None, "no run: _init_worker first"
     status: UnitStatus = "done"
     message = None
+    timings = None
     try:
         from gridfm_datakit_distr.solve.qsts_units import write_trajectory
 
@@ -620,7 +623,7 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
             assert slot.variant is not None
             for unit in units:  # a partial path of an earlier attempt: rerun from its start
                 _remove_unit_files(worker.out, unit, variant_tables=False)
-            write_trajectory(slot.qsts, slot.variant, units, worker.out, slot.qsts_opf)
+            timings = write_trajectory(slot.qsts, slot.variant, units, worker.out, slot.qsts_opf)
     except Exception as exc:  # recorded, never dropped; no partial trajectory stays
         with suppress(OSError):
             for unit in units:
@@ -628,7 +631,7 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
         first = str(exc).splitlines()[0] if str(exc) else ""
         status, message = "failed", f"{type(exc).__name__}: {first}"
     rss = peak_rss_mib()
-    return [UnitResult(u.key, status, message, rss) for u in units]
+    return [UnitResult(u.key, status, message, rss, timings) for u in units]
 
 
 def run_unit(unit: Unit) -> UnitResult:

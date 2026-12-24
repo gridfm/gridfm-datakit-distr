@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
@@ -88,10 +89,11 @@ def write_trajectory(
     units: Sequence[Unit],
     out: Path,
     opf: QstsOPF | None = None,
-) -> None:
+) -> dict[str, float]:
     """Run the trajectory whose parts are ``units`` and publish its files (module docstring);
     raises on any failure, leaving none of its staged files. With ``opf``, each output gets its
-    snapshot OPF row right after its frozen label solve, on the label context."""
+    snapshot OPF row right after its frozen label solve, on the label context. Returns the
+    trajectory's timings (:data:`~gridfm_datakit_distr.io.manifest.TIMING_KEYS`)."""
     r = trajectory_of(runner, units)
     writer = DatasetWriter(out)
     i, k = units[0].network_idx, units[0].variant_idx
@@ -105,7 +107,7 @@ def write_trajectory(
             for name, table in variant_tables(variant, source).items():
                 if name in missing:
                     staged.append(writer.stage_part(name, own, table, schema.TABLES[name]))
-        log, counts = PathLog(), PathCounts()
+        log, counts, write = PathLog(), PathCounts(), 0.0
         part: list[QstsOutput] = []
         rows: list[OPFRow] = []
         runner.begin_unit()
@@ -115,6 +117,7 @@ def write_trajectory(
             if opf is not None:  # before the next output: the label context still holds this one
                 rows.append(opf.label(output))
             if output.point.offset + 1 == runner.plan.part_length(output.point.chunk):
+                start = perf_counter()
                 key = part_key(i, k, output.point.chunk)
                 staged += _stage_part(writer, runner, key, part)
                 if opf is not None:
@@ -124,16 +127,20 @@ def write_trajectory(
                         )
                 runner.begin_unit()  # the next part's states; the control history goes on
                 part, rows = [], []
+                write += perf_counter() - start
+        start = perf_counter()
         key = part_key(i, k, units[0].chunk)
         for name, table in (("trajectories/paths", path_table(runner, r, log, counts)),
                             ("trajectories/events", events_table(runner, r, log))):  # fmt: skip
             staged.append(writer.stage_part(name, key, table, schema.TRAJECTORY_TABLES[name]))
         publish(staged)
+        write += perf_counter() - start
     except BaseException:
         for source_path, _ in staged:
             with suppress(OSError):
                 source_path.unlink(missing_ok=True)
         raise
+    return {**runner.take_build_timings(), **log.timings, "write_s": write}
 
 
 def _stage_part(

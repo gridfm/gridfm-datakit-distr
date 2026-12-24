@@ -38,6 +38,7 @@ import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from time import perf_counter
 from typing import Protocol
 
 import numpy as np
@@ -207,12 +208,16 @@ class QstsRunner:
         self.der_generators = tuple([u.generator for u in units] + [u.generator for u in wind])
         """The placed DER generators: PV units, then wind units (``scenarios/der`` rows)."""
         # ---- compile the same edit script into the live and the label context -----
+        start = perf_counter()
         self.live = load_network(
             network, self.options, root, variant_id=self.variant_id, edits=variant.script
         )
         self.label = load_network(
             network, self.options, root, variant_id=self.variant_id, edits=variant.script
         )
+        self.build_timings = {"compile_s": perf_counter() - start, "profile_load_s": 0.0}
+        """Wall time (s) compiling both contexts and loading the input provider; reported once,
+        with the first path this runner writes."""
         self.adaptive = self.scenarios.controls.adaptive
         if self.adaptive and (issues := adaptive_issues(self.live.ctx)):
             raise ValueError(
@@ -269,6 +274,7 @@ class QstsRunner:
         self.initial_state = read_state(self.live.ctx, self.variant_id, "as_is", self.controls)
         self.observer = ControlObserver(self.live.ctx, self.variant_id, self.controls)
         # ---- inputs -----------------------------------------------------------------
+        start = perf_counter()
         if provider is None:
             built = make_provider(config.loads, self.customers, network, root, p.variant_scale)
             if isinstance(built, SyntheticProvider):
@@ -282,6 +288,7 @@ class QstsRunner:
             raise ValueError(f"{self.variant_id}: " + "; ".join(window))
         self.provider = provider
         self.provider_name = getattr(provider, "name", type(provider).__name__)
+        self.build_timings["profile_load_s"] = perf_counter() - start
         # ---- label evaluator and comparison data ------------------------------------
         self.label_evaluator = FrozenLabelEvaluator(
             self.label.ctx,
@@ -384,6 +391,13 @@ class QstsRunner:
             model = self.label_evaluator.model_at(state)
         self._unit_states[state.state_id] = (state, model)
 
+    def take_build_timings(self) -> dict[str, float]:
+        """The compile and profile-load times, then zero: they are reported with the first path
+        this runner writes."""
+        taken = self.build_timings
+        self.build_timings = dict.fromkeys(taken, 0.0)
+        return taken
+
     def mapping_digest(self) -> str:
         """SHA-256 of the input mapping: the provider and the customers' load elements in the
         order their columns are read."""
@@ -444,11 +458,14 @@ class QstsRunner:
         ctx, end, t = self.live.ctx, t0 + ticks * h, t0 + h
         while t <= end:
             ctx.set_clock(t // 3600, t % 3600)
-            log.timings["live_solves"] += 1
+            start = perf_counter()
             try:
                 status = self._solve_tick()
             except DssError:
                 return t
+            finally:
+                log.timings["live_solve_s"] += perf_counter() - start
+                log.timings["live_solves"] += 1
             if not status.converged:
                 return t
             self.observer.observe(t)
@@ -494,14 +511,17 @@ class QstsRunner:
         clock = ctx.clock()
         sid = self.plan.scenario_key(self.i, self.k, r, point.j)
         sample = check_this_scenario(sid, self.config.settings.residual_sample_rate)
+        start = perf_counter()
         try:
             label = self.label_evaluator.evaluate(frame, state, sample_residual=sample)
         except Exception as exc:  # an isolated label failure never disturbs the live context
+            log.timings["label_solve_s"] += perf_counter() - start
             self._remember(state, None)
             return observed_output(
                 self, point, frame, state, live_v, clock, None, None,
                 f"label solve failed: {type(exc).__name__}: {exc}", True, energy_j=energy_j,
             )  # fmt: skip
+        log.timings["label_solve_s"] += perf_counter() - start
         self._remember(state, label.model)
         gap: float | None = None
         note: str | None = None
