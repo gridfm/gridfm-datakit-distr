@@ -235,6 +235,7 @@ TRAJECTORY_PATHS = pa.schema(
         _required("output_step_s", pa.int32()),
         _required("control_step_s", pa.int32()),
         _nullable("calendar_origin", pa.string()),
+        _nullable("solar_day_of_year", pa.int16()),
         _required("source_digest", pa.string()),
         _required("mapping_digest", pa.string()),
         _required("seed_fingerprint", pa.uint64()),
@@ -244,6 +245,10 @@ TRAJECTORY_PATHS = pa.schema(
         _required("n_unreachable", pa.int32()),
         _nullable("first_failed_step", pa.int32()),
         _nullable("failure_reason", pa.string()),
+        _nullable("n_clipped_source_v", pa.int32()),
+        _nullable("n_clipped_source_u2", pa.int32()),
+        _nullable("n_clipped_cloudiness", pa.int32()),
+        _nullable("n_clipped_wind", pa.int32()),
     ]
 )
 """``trajectories/paths``: one row per QSTS trajectory of a variant (added in 2.5.0; absent from

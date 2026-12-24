@@ -534,7 +534,8 @@ Each trajectory, on its own:
 
 1. starts from the variant's compiled control state with an empty control queue;
 2. consumes `W` warm-up rows (`trajectories.warmup_steps`), which are never reported;
-3. for each output, holds the source row's loads and source voltage for the `d / h` control ticks
+3. for each output, holds the source row's inputs (loads, source voltage and unbalance, PV and wind
+   set-points: [drivers](#qsts-drivers)) for the `d / h` control ticks
    of its interval (`trajectories.input_step_s`, `controls.step_s`), lets regulators and
    capacitors act at their own delays on that clock, and observes the state at the interval's end;
 4. labels that state with a separate frozen power flow (controls held, `ControlMode=OFF`) checked
@@ -546,6 +547,35 @@ keeps that output's inputs (`transition_status = diverged`) and makes the later 
 (null `source_v_pu`, no setpoint rows). Every planned output keeps its row, keys and times
 ([Outputs §6.1](outputs.md#61-qsts-trajectories)); `trajectories/paths` records each trajectory's
 counts, first failed step and reason, and the dataset card summarises them per network.
+
+### QSTS drivers
+
+A trajectory's inputs change together and slowly. Every driver advances once per source row the
+trajectory consumes, warm-up included, from streams keyed by the trajectory and the source row
+([seeds](#seeds-and-reproducibility)): thinning the reports, `chunk_size`, the number of processes
+and solver retries change no value.
+
+| Driver | Config | Units | Correlation | Initial value | Streams | Bounds and clipping | Missing data |
+|---|---|---|---|---|---|---|---|
+| Meter demand | `loads` (`network_loadshapes`) | W, var | the measured series, all customers at the same row | the start row `a[r]` | none | none | refused at the window check (never wrapped or resampled: the interval must equal `input_step_s`); a missing reading is not filled, the live step fails there |
+| Source voltage | `scenarios.source_voltage_pu` | pu | AR(1), `tau_s` | stationary draw at `a[r]` | `source_voltage` | `[lower, upper]`, `n_clipped_source_v` | none (synthetic) |
+| Source unbalance | `scenarios.source_unbalance` | ratio; angle in rad | AR(1) ratio; the angle drifts by a zero-mean AR(1) (`angle_sigma_rad`, same `tau_s`) | stationary ratio; angle uniform on [0, 2π) | `source_unbalance`, `source_unbalance_drift`; path `source_unbalance_angle` | ratio in `[lower, upper]` ⊆ [0, 1], `n_clipped_source_u2`; angle wrapped | none |
+| Irradiance | `scenarios.cloudiness`, `scenarios.solar_day_of_year` | cloud cover | AR(1) cover common to the feeder plus an AR(1) residual per unit (`residual_sigma`, `residual_tau_s`) | stationary | `cloudiness`, `cloudiness_residual`; path `pv_day`, `pv_availability`, `pv_q` | cover in `[lower, upper]` ⊆ [0, 1] per unit, `n_clipped_cloudiness` | none |
+| Wind | `scenarios.wind_capacity_factor` (required with `wind`) | capacity factor | as irradiance | stationary | `wind_capacity_factor`, `wind_capacity_factor_residual`; path `wind_availability` | in `[lower, upper]` ⊆ [0, 1] per unit, `n_clipped_wind` | none |
+
+A synthetic driver is a stationary Gaussian AR(1) sampled exactly on the input grid: with
+`rho = exp(-d / tau_s)`, `x_i = mean + rho (x_{i-1} - mean) + sigma sqrt(1 - rho^2) z_i`, its value
+`x_i` clipped to the bounds (the latent `x_i` itself is not clipped). A number is a constant
+(`sigma = 0`): the defaults are a 1 pu balanced source and a clear sky, which reproduce the
+trajectories of a fixed source without DER. PV output is the [clear sky](#pv-output) at the
+variant's latitude and the profile time of day (the source's first row is solar midnight) on a
+**synthetic** day of the year (`solar_day_of_year`, else drawn per trajectory), advanced when the
+profile time crosses midnight, times `1 - 0.75 c^3.4` of each unit's cover `c`: exactly 0 below
+the horizon. Each unit's availability (and, with `pv.reactive.mode: uniform`, its reactive draw)
+is drawn once per trajectory. `trajectories/paths` records the synthetic day and the clipped
+values per driver (a unit-row counts once). Storage and dispatchable generators have no
+chronological set-points yet and are refused with `scenarios.mode: qsts`, as are `pv.trip`,
+volt-var and volt-watt.
 
 **Windows.** Every trajectory must lie inside its source: `max(start_indices) + W + T` rows at
 most, at the source's own interval (`input_step_s`); a profile is never wrapped, and with meters of

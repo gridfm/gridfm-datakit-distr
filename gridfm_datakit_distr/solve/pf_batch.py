@@ -244,6 +244,55 @@ _OUTCOME_LEGACY: dict[str, str] = {
 inside the groups, so the map is name -> group)."""
 
 
+def frame_draws(
+    frame: InputFrame,
+    *,
+    profile_source: str,
+    profile_time_s: int | None,
+    der_penetration: float,
+    inputs_drawn: bool = True,
+    pv_tripped: NDArray[np.bool_] | None = None,
+) -> ScenarioDraws:
+    """What a scenario (or a QSTS output) drew and set: the frame's loads, units and source."""
+    pv, wind = frame.pv, frame.wind
+    return ScenarioDraws(
+        profile_source=profile_source,
+        profile_time_s=profile_time_s,
+        der_penetration=der_penetration,
+        source_v_pu=frame.v_src,
+        source_u2=frame.u2,
+        source_u2_angle_rad=frame.u2_angle,
+        load_p_w=frame.p_w,
+        load_q_var=frame.q_var,
+        pv_p_w=None if pv is None else pv.p_w,
+        pv_q_var=None if pv is None else pv.q_var,
+        wind_p_w=None if wind is None else wind.p_w,
+        wind_q_var=None if wind is None else wind.q_var,
+        bess_p_w=frame.bess,
+        dg_p_w=frame.dg,
+        inputs_drawn=inputs_drawn,
+        pv_tripped=pv_tripped,
+    )
+
+
+def frame_opf_inputs(
+    frame: InputFrame,
+    native_p: NDArray[np.float64] | None = None,
+    native_q: NDArray[np.float64] | None = None,
+) -> OPFInputs:
+    """The OPF's per-unit bounds from the frame, with the network's own units' outputs."""
+    pv, wind = frame.pv, frame.wind
+    return OPFInputs(
+        pv_p_avail_w=None if pv is None else pv.p_avail_w,
+        pv_q_max_var=None if pv is None else pv.q_max_var,
+        wind_p_avail_w=None if wind is None else wind.p_avail_w,
+        wind_q_max_var=None if wind is None else wind.q_max_var,
+        dg_p_avail_w=frame.dg_avail,
+        native_p_w=native_p,
+        native_q_var=native_q,
+    )
+
+
 def _build_outcome_group(cls: type[Any], sub: dict[str, Any], base: Any) -> Any:
     """The group ``cls``: ``base`` with the legacy overrides ``sub`` applied, or built from
     ``sub``."""
@@ -885,7 +934,6 @@ class VariantRunner:
         inputs_drawn = draws is not None
         if draws is None:  # failed before its draws: none recorded
             draws = _NO_FRAME
-        pv, wind = draws.pv, draws.wind
         # Only a converged solve (at or off its setpoints) leaves meaningful native outputs;
         # on a failure the engine may hold mid-ramp values, and reading them can raise inside
         # this error path and lose the recorded failure.
@@ -900,21 +948,11 @@ class VariantRunner:
             network_id=self.network_id,
             variant_id=self.variant_id,
             seed=scenario_seed(self.config.settings.seed, self.net, self.k, s),
-            draws=ScenarioDraws(
+            draws=frame_draws(
+                draws,
                 profile_source=self.loads.name,
                 profile_time_s=draws.time_s,
                 der_penetration=self.der_penetration,
-                source_v_pu=draws.v_src,
-                source_u2=draws.u2,
-                source_u2_angle_rad=draws.u2_angle,
-                load_p_w=draws.p_w,
-                load_q_var=draws.q_var,
-                pv_p_w=None if pv is None else pv.p_w,
-                pv_q_var=None if pv is None else pv.q_var,
-                wind_p_w=None if wind is None else wind.p_w,
-                wind_q_var=None if wind is None else wind.q_var,
-                bess_p_w=draws.bess,
-                dg_p_w=draws.dg,
                 inputs_drawn=inputs_drawn,
                 pv_tripped=None if tripped is None else tripped.copy(),
             ),
@@ -931,15 +969,7 @@ class VariantRunner:
                 t_extract_s=t_extract_s,
                 droop_iterations=droop,
             ),
-            opf_inputs=OPFInputs(
-                pv_p_avail_w=None if pv is None else pv.p_avail_w,
-                pv_q_max_var=None if pv is None else pv.q_max_var,
-                wind_p_avail_w=None if wind is None else wind.p_avail_w,
-                wind_q_max_var=None if wind is None else wind.q_max_var,
-                dg_p_avail_w=draws.dg_avail,
-                native_p_w=native_p,
-                native_q_var=native_q,
-            ),
+            opf_inputs=frame_opf_inputs(draws, native_p, native_q),
         )
 
 

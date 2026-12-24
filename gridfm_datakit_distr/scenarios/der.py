@@ -296,11 +296,22 @@ class PVOutputs:
         cloudiness = float(self.spec.cloudiness.sample(rng))
         availability = self.availability(seed, net, k, s)
         sky = self.sky(seed, net, k, s, time_s) * float(cloud_factor(cloudiness))
-        p_avail = 1e3 * self._kwp * sky * availability
-        p = np.minimum(p_avail, self.rated)  # inverter clipping when kVA < kWp
         u = None
         if isinstance(self.spec.reactive, UniformReactive):
             u = scenario_rng(seed, net, k, s, "pv_q").uniform(-1.0, 1.0, len(self.units))
+        return self.setpoints(sky, availability, u)
+
+    def setpoints(
+        self,
+        sky: float | NDArray[np.float64],
+        availability: float | NDArray[np.float64],
+        u: NDArray[np.float64] | None = None,
+    ) -> PVDraw:
+        """Setpoints at an output per kWp ``sky`` (clear sky times cloud factor; one for all
+        units or one per unit), the units' ``availability`` and, with ``pv.reactive.mode:
+        uniform``, their draws ``u``: the inverter physics shared by snapshot and QSTS draws."""
+        p_avail = 1e3 * self._kwp * sky * availability
+        p = np.minimum(p_avail, self.rated)  # inverter clipping when kVA < kWp
         q_max = self.q_max_var(p_avail, availability)
         return PVDraw(p_avail, p, self.reactive(p, p_avail, u, q_max_var=q_max), u, q_max)
 
@@ -390,6 +401,15 @@ class WindOutputs:
         capacity_factor = float(self.spec.capacity_factor.sample(rng))
         spec, n = self.spec.availability, len(self.units)
         availability = _draw_factor(spec, n, seed, net, k, s, "wind_availability")
+        return self.setpoints(capacity_factor, availability)
+
+    def setpoints(
+        self,
+        capacity_factor: float | NDArray[np.float64],
+        availability: float | NDArray[np.float64],
+    ) -> WindDraw:
+        """Setpoints at a ``capacity_factor`` (one for all units or one per unit) and the units'
+        ``availability``: the inverter physics shared by snapshot and QSTS draws."""
         p_avail = 1e3 * self._kw * capacity_factor * availability
         p = np.minimum(p_avail, self._rated)
         q_max = _reactive_limit(p_avail, availability, self._rated, self._q_frac, self._q_thresh)
@@ -621,7 +641,13 @@ def _draw_factor(
     scenario ``s``'s ``stream``."""
     if isinstance(spec, Fixed):
         return spec.value
-    rng = scenario_rng(seed, net, k, s, stream)
+    return unit_factors(spec, n, scenario_rng(seed, net, k, s, stream))
+
+
+def unit_factors(spec: ValueSpec, n: int, rng: np.random.Generator) -> float | NDArray[np.float64]:
+    """A fixed spec's value (nothing drawn), else ``n`` values, one per unit, from ``rng``."""
+    if isinstance(spec, Fixed):
+        return spec.value
     return np.array([float(spec.sample(rng)) for _ in range(n)])
 
 

@@ -18,21 +18,25 @@ input_step_s``, ``R * T > 2**31``, tap jitter, static settling, ``same_timestamp
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, computed_field, field_validator, model_validator
 
-from gridfm_datakit_distr.config._base import (
-    MAX_SCENARIOS_PER_VARIANT,
-    FractionSpec,
-    PositiveSpec,
-    _Config,
-)
-from gridfm_datakit_distr.config.value_spec import Fixed
+from gridfm_datakit_distr.config._base import MAX_SCENARIOS_PER_VARIANT, _Config
 from gridfm_datakit_distr.model.trajectory import TrajectoryPlan
 
-__all__ = ["QstsScenarios", "QstsTimeControls", "QstsTrajectories"]
+__all__ = [
+    "Ar1Process",
+    "FractionProcess",
+    "QstsScenarios",
+    "QstsTimeControls",
+    "QstsTrajectories",
+    "SiteProcess",
+    "SourceVoltageProcess",
+    "UnbalanceProcess",
+]
 
 
 class QstsTrajectories(_Config):
@@ -101,6 +105,121 @@ class QstsTrajectories(_Config):
         return self
 
 
+class Ar1Process(_Config):
+    """A slowly varying input of a QSTS trajectory: a stationary Gaussian AR(1) process sampled at
+    every input row, then clipped to its bounds; a number is a constant (``sigma = 0``).
+
+    With ``d`` the input step, ``rho = exp(-d / tau_s)`` and ``z_i ~ N(0, 1)`` from the
+    trajectory's stream of source row ``i``, the latent value starts stationary at the path's
+    first warm-up row, ``x = mean + sigma z``, then follows
+    ``x_i = mean + rho (x_{i-1} - mean) + sigma sqrt(1 - rho^2) z_i``. The emitted value is
+    ``x_i`` clipped to ``[lower, upper]`` (the latent value is not: clipping does not bias the
+    next rows) and every clipped row is counted in ``trajectories/paths``.
+    """
+
+    mean: float = Field(description="Stationary mean.")
+    sigma: float = Field(
+        default=0.0, ge=0.0, description="Stationary standard deviation; 0: constant."
+    )
+    tau_s: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Correlation time (s): lag-`d` correlation `exp(-d / tau_s)`; required "
+        "when the process varies.",
+    )
+    lower: float | None = Field(default=None, description="Lower clipping bound; null: none.")
+    upper: float | None = Field(default=None, description="Upper clipping bound; null: none.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _constant(cls, data: Any) -> Any:
+        if isinstance(data, int | float) and not isinstance(data, bool):
+            return {"mean": data}
+        return data
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Ar1Process:
+        if self.varies and self.tau_s is None:
+            raise ValueError("a varying process needs tau_s")
+        lower = -math.inf if self.lower is None else self.lower
+        upper = math.inf if self.upper is None else self.upper
+        if not lower <= self.mean <= upper:
+            raise ValueError(f"mean {self.mean} outside [{self.lower}, {self.upper}]")
+        return self
+
+    @property
+    def varies(self) -> bool:
+        """Whether any part of the process is random."""
+        return self.sigma > 0
+
+
+class SourceVoltageProcess(Ar1Process):
+    """Positive-sequence magnitude of the source's ideal voltage (pu), slowly varying."""
+
+    mean: float = Field(default=1.0, gt=0.0, description="Stationary mean (pu).")
+    lower: float | None = Field(
+        default=None, gt=0.0, description="Lower clipping bound (pu); required when varying."
+    )
+
+    @model_validator(mode="after")
+    def _positive(self) -> SourceVoltageProcess:
+        if self.varies and self.lower is None:
+            raise ValueError("a varying source voltage needs a lower bound > 0")
+        return self
+
+
+class FractionProcess(Ar1Process):
+    """A slowly varying fraction, clipped to ``[lower, upper]`` within ``[0, 1]``."""
+
+    mean: float = Field(default=0.0, ge=0.0, le=1.0, description="Stationary mean.")
+    lower: float = Field(default=0.0, ge=0.0, le=1.0, description="Lower clipping bound.")
+    upper: float = Field(default=1.0, ge=0.0, le=1.0, description="Upper clipping bound.")
+
+
+class UnbalanceProcess(FractionProcess):
+    """Negative- over positive-sequence magnitude of the source's ideal voltage, slowly varying;
+    its angle starts uniform on ``[0, 2 pi)`` per trajectory and drifts as a zero-mean AR(1)
+    with ``angle_sigma_rad`` and the same ``tau_s``, wrapped (never clipped)."""
+
+    angle_sigma_rad: float = Field(
+        default=0.0, ge=0.0, description="Standard deviation of the angle's drift (rad); 0: fixed."
+    )
+
+    @property
+    def varies(self) -> bool:
+        return self.sigma > 0 or self.angle_sigma_rad > 0
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the source has a negative sequence at all."""
+        return self.mean > 0 or self.sigma > 0
+
+
+class SiteProcess(FractionProcess):
+    """A fraction shared by a network's sites plus a residual per site: the common AR(1) value
+    plus a zero-mean AR(1) residual per unit (``residual_sigma``, ``residual_tau_s``), clipped
+    per unit; one clipped unit-row counts once. Lag-0 correlation between two sites before
+    clipping: ``sigma^2 / (sigma^2 + residual_sigma^2)``."""
+
+    residual_sigma: float = Field(
+        default=0.0, ge=0.0, description="Standard deviation of each site's residual; 0: none."
+    )
+    residual_tau_s: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Correlation time of the residuals (s); null: `tau_s`.",
+    )
+
+    @property
+    def varies(self) -> bool:
+        return self.sigma > 0 or self.residual_sigma > 0
+
+    @property
+    def residual_tau(self) -> float | None:
+        """The residuals' correlation time: their own, else the common one."""
+        return self.residual_tau_s if self.residual_tau_s is not None else self.tau_s
+
+
 class QstsTimeControls(_Config):
     """The external control clock of a QSTS run: fixed ticks of ``step_s`` seconds.
 
@@ -124,10 +243,12 @@ class QstsTimeControls(_Config):
 class QstsScenarios(_Config):
     """Chronological trajectories of each variant (QSTS); selected by ``mode: qsts``.
 
-    The source voltage and unbalance are drawn per input interval from the trajectory seed
-    streams (B13 A03), not per independent scenario. The path count ``R`` and the total
-    observations ``R * T`` are derived from ``trajectories``; ``n_scenarios_per_variant`` is
-    the derived ``R * T`` in the resolved config, for existing consumers.
+    The source voltage and unbalance, the PV units' cloud cover and the wind units' capacity
+    factor are slowly varying processes (:class:`Ar1Process`) advanced once per input row from
+    the trajectory seed streams (B13 A03, D02), not drawn per independent scenario. The path
+    count ``R`` and the total observations ``R * T`` are derived from ``trajectories``;
+    ``n_scenarios_per_variant`` is the derived ``R * T`` in the resolved config, for existing
+    consumers.
     """
 
     mode: Literal["qsts"] = "qsts"
@@ -138,15 +259,33 @@ class QstsScenarios(_Config):
         default_factory=lambda: QstsTimeControls(step_s=1),
         description="The external control clock (fixed ticks in Q1).",
     )
-    source_voltage_pu: PositiveSpec = Field(
-        default=Fixed(1.0),
-        description="Positive-sequence magnitude of the source's ideal voltage, drawn per "
-        "input interval.",
+    source_voltage_pu: SourceVoltageProcess = Field(
+        default_factory=SourceVoltageProcess,
+        description="Positive-sequence magnitude of the source's ideal voltage (pu), a slowly "
+        "varying process; a number: constant.",
     )
-    source_unbalance: FractionSpec = Field(
-        default=Fixed(0.0),
+    source_unbalance: UnbalanceProcess = Field(
+        default_factory=UnbalanceProcess,
         description="Ratio of the negative- to the positive-sequence magnitude of the source's "
-        "ideal voltage, drawn per input interval with a uniform angle.",
+        "ideal voltage and its angle, slowly varying; 0: balanced.",
+    )
+    cloudiness: SiteProcess = Field(
+        default_factory=SiteProcess,
+        description="Cloud cover `c` of the PV units, common to the network plus a residual per "
+        "unit: output times `1 - 0.75 c^3.4` of the clear sky; 0: clear sky.",
+    )
+    wind_capacity_factor: SiteProcess | None = Field(
+        default=None,
+        description="Capacity factor of the wind units, common to the network plus a residual "
+        "per unit; required with wind units.",
+    )
+    solar_day_of_year: int | None = Field(
+        default=None,
+        ge=1,
+        le=365,
+        description="Synthetic day of the year of the source's first row, for the sun position "
+        "only; it advances with the profile time across midnight. Null: drawn uniformly per "
+        "trajectory.",
     )
 
     @model_validator(mode="after")

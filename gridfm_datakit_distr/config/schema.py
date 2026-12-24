@@ -943,9 +943,11 @@ class GenerationConfig(_Config):
 
     @model_validator(mode="after")
     def _qsts_restrictions(self) -> GenerationConfig:
-        """Q1 QSTS admits only the combinations developed so far: coincident load profiles, no
-        voltage-dependent device behaviour (trip, volt-var, volt-watt) and no static settling or
-        tap jitter (the QSTS controls are the external time clock)."""
+        """QSTS admits only the combinations developed so far: coincident load profiles, no
+        voltage-dependent device behaviour (trip, volt-var, volt-watt), no storage or
+        dispatchable generators (their set-points have no chronology yet), wind only with its
+        capacity-factor process, and no static settling or tap jitter (the QSTS controls are the
+        external time clock)."""
         if not isinstance(self.scenarios, QstsScenarios):
             return self
         if isinstance(self.loads, LoadshapeLoads) and not self.loads.same_timestamp:
@@ -958,4 +960,9 @@ class GenerationConfig(_Config):
             )
         if self.pv.volt_watt is not None:
             raise ValueError("pv.volt_watt is not supported with scenarios.mode qsts in Q1")
+        for name in ("storage", "dg"):  # their set-points have no chronology yet
+            if getattr(self, name) is not None:
+                raise ValueError(f"{name} is not supported with scenarios.mode qsts yet")
+        if self.wind is not None and self.scenarios.wind_capacity_factor is None:
+            raise ValueError("wind with scenarios.mode qsts needs scenarios.wind_capacity_factor")
         return self

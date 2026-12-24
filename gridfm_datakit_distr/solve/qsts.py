@@ -18,11 +18,15 @@ conventional-zone rules at the existing tolerance (:data:`TOLERANCE_PU`). A disa
 explicit verification error and suppresses the affected label; the live context is never
 disturbed by a label failure (B13 A09, failure handling).
 
-Q1A scope, refused with the offending element named: placed DER units, a source unbalance,
-native ``Storage`` units (refused at construction) and ``InvControl`` controls (refused at
-compile: the extractor names the unsupported element) — native dynamic elements whose
-injection cannot be reproduced exactly — and input providers without indexed reads. Static
-reset, load ramp and tap jitter are snapshot controls and are not part of this path at all.
+The inputs of every source row come from the provider (the meter demand) and the path's
+correlated drivers (:class:`~gridfm_datakit_distr.scenarios.drivers.PathDrivers`: source voltage
+and unbalance, PV and wind output; B13 D02), applied identically to both contexts. Refused with
+the offending element named: placed storage and dispatchable generators (their set-points have
+no chronology yet), native ``Storage`` units (refused at construction) and ``InvControl``
+controls (refused at compile: the extractor names the unsupported element) — native dynamic
+elements whose injection cannot be reproduced exactly — and input providers without indexed
+reads. Static reset, load ramp and tap jitter are snapshot controls and are not part of this
+path at all.
 """
 
 from __future__ import annotations
@@ -30,22 +34,16 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Protocol
 
 import numpy as np
-from numpy.typing import NDArray
 
 from gridfm_datakit_distr.config.schema import GenerationConfig, QstsScenarios
 from gridfm_datakit_distr.engine.context import DssError
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
-from gridfm_datakit_distr.model.seeds import (
-    network_key,
-    trajectory_input_rng,
-    trajectory_path_seed,
-)
+from gridfm_datakit_distr.model.seeds import network_key
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.model.trajectory import TrajectoryPoint
 from gridfm_datakit_distr.networks.catalog import Network
@@ -58,38 +56,39 @@ from gridfm_datakit_distr.scenarios.controls import (
     read_controls,
     read_state,
 )
+from gridfm_datakit_distr.scenarios.der import PVOutputs, WindOutputs, pv_units, wind_units
+from gridfm_datakit_distr.scenarios.drivers import PathDrivers
 from gridfm_datakit_distr.scenarios.profiles import (
     LoadDraw,
     SyntheticProvider,
     make_provider,
 )
-from gridfm_datakit_distr.solve.frames import InputFrame
+from gridfm_datakit_distr.solve.frames import InputFrame, add_negative_sequence_source
 from gridfm_datakit_distr.solve.frozen import (
     RETRY_FACTOR,
     ContextWiring,
-    FrozenLabel,
     FrozenLabelEvaluator,
     apply_frame_to,
     native_outputs_of,
     read_native_units,
     wire_context,
 )
-from gridfm_datakit_distr.solve.pf_batch import (
-    ChunkLayout,
-    OPFInputs,
-    PFResult,
-    PFStatus,
-    ScenarioDraws,
-    ScenarioOutcome,
-    prepare_options,
+from gridfm_datakit_distr.solve.pf_batch import ChunkLayout, prepare_options
+from gridfm_datakit_distr.solve.qsts_outputs import (
+    PathLog,
+    QstsOutput,
+    QstsPath,
+    diverged_output,
+    observed_output,
+    unreachable_output,
 )
 from gridfm_datakit_distr.solve.qsts_schedule import window_issues
 from gridfm_datakit_distr.validate.residual import check_this_scenario
 from gridfm_datakit_distr.variants.generate import VariantResult
 from gridfm_datakit_distr.variants.perturbation import placed_units
 
-Transition = Literal["ok", "verification_failed", "diverged", "unreachable"]
-"""How the live path reached an output (``scenario_meta.transition_status``)."""
+__all__ = ["IndexedProvider", "PathLog", "QstsOutput", "QstsPath", "QstsRunner",
+           "check_context_equivalence"]  # fmt: skip
 
 
 class IndexedProvider(Protocol):
@@ -104,56 +103,6 @@ class IndexedProvider(Protocol):
     def interval_s(self) -> int: ...
 
     def read_index(self, t: int) -> LoadDraw: ...
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class QstsOutput:
-    """One reported output of a QSTS path (B13 A07-A10)."""
-
-    point: TrajectoryPoint
-    """The output's full time-contract mapping."""
-    outcome: ScenarioOutcome
-    """The scenario outcome (origin ``qsts`` when a state was reached)."""
-    state: NetworkState | None
-    """The reached control state; None when the live step failed or the output is unreachable."""
-    live_v: NDArray[np.complex128] | None
-    """The live context's node voltages (V, model order) at the observation."""
-    clock: tuple[int, int] | None
-    """The live engine clock (hour, second) at the observation."""
-    frozen_gap_pu: float | None
-    """The live-vs-frozen voltage gap (pu, conventional-zone rules) when both solved."""
-    label_suppressed: bool = False
-    """The frozen label was suppressed (verification error or label failure): no result is
-    presented as verified."""
-    transition: Transition = "ok"
-    """How the live path reached this output: ``ok`` (a state was reached),
-    ``verification_failed`` (reached, but its frozen label disagrees with it), ``diverged`` (the
-    live step failed: no state) or ``unreachable`` (the path ended before it)."""
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class QstsPath:
-    """The result of one trajectory (B13 A07-A10)."""
-
-    r: int
-    outputs: tuple[QstsOutput, ...]
-    failure: str | None = None
-    """The path-level failure (warm-up or live divergence), with its tick."""
-    quarantined: bool = False
-    """A frozen label disagreed with the live state: the affected labels are suppressed."""
-    source_digest: str = ""
-    """SHA-256 of the input frames the path consumed (:class:`PathLog`)."""
-
-
-@dataclass(slots=True)
-class PathLog:
-    """What :meth:`QstsRunner.iter_path` learns about its path while it streams the outputs."""
-
-    failure: str | None = None
-    """The path-level failure (warm-up or live divergence), with its tick."""
-    digest: Any = field(default_factory=hashlib.sha256)
-    """SHA-256 over every consumed input frame (source row, P, Q, source voltage), warm-up
-    included, in consumption order."""
 
 
 def check_context_equivalence(
@@ -238,19 +187,20 @@ class QstsRunner:
         self.options = prepare_options(config)
         self.seed = config.settings.seed
         self.plan = self.scenarios.plan(config.settings.chunk_size)
-        # ---- preflight: refuse what Q1A cannot reproduce exactly (B13 A09) --------
+        # ---- preflight: refuse what cannot be reproduced exactly yet (B13 A09) -----
         p = variant.perturbation
-        for kind, units in placed_units(p):
-            if units:
+        for kind, placed in placed_units(p):
+            if placed and kind in ("bess", "dg"):
                 raise ValueError(
-                    f"{self.variant_id}: Q1A runs no placed DER units; found {kind} units "
-                    f"({len(units)}): their dispatch arrives in a later stage"
+                    f"{self.variant_id}: QSTS runs no placed {kind} units yet ({len(placed)}): "
+                    "their set-points have no chronology"
                 )
-        if self.scenarios.source_unbalance.support()[1] > 0:
-            raise ValueError(
-                f"{self.variant_id}: Q1A runs a fixed positive-sequence source; "
-                "source_unbalance arrives in a later stage"
-            )
+        units = pv_units(p, config.pv)
+        self.pv = PVOutputs(units, config.pv, p.pv_latitude) if units else None
+        wind = wind_units(p, config.wind) if config.wind is not None else ()
+        self.wind = WindOutputs(wind, config.wind) if wind and config.wind else None
+        self.der_generators = tuple([u.generator for u in units] + [u.generator for u in wind])
+        """The placed DER generators: PV units, then wind units (``scenarios/der`` rows)."""
         # ---- compile the same edit script into the live and the label context -----
         self.live = load_network(
             network, self.options, root, variant_id=self.variant_id, edits=variant.script
@@ -261,8 +211,13 @@ class QstsRunner:
         self.model = self.live.model
         self.customers = customers_of(self.live)
         self.load_elements = tuple(c.element for c in self.customers)
-        self.live_wiring = wire_context(self.live.ctx, self.model, self.load_elements, ())
-        self.label_wiring = wire_context(self.label.ctx, self.label.model, self.load_elements, ())
+        self.unbalance_live = self.unbalance_label = None
+        if self.scenarios.source_unbalance.enabled:  # its negative sequence, in both contexts
+            self.unbalance_live = add_negative_sequence_source(self.live.ctx, self.model)
+            self.unbalance_label = add_negative_sequence_source(self.label.ctx, self.label.model)
+        gens = self.der_generators
+        self.live_wiring = wire_context(self.live.ctx, self.model, self.load_elements, gens)
+        self.label_wiring = wire_context(self.label.ctx, self.label.model, self.load_elements, gens)
         check_context_equivalence(
             self.live,
             self.label,
@@ -271,8 +226,9 @@ class QstsRunner:
             self.live_wiring,
             self.label_wiring,
         )
-        self.native_live = read_native_units(self.live.ctx, self.model, set())
-        self.native_label = read_native_units(self.label.ctx, self.label.model, set())
+        placed_names = {g.lower() for g in gens}
+        self.native_live = read_native_units(self.live.ctx, self.model, placed_names)
+        self.native_label = read_native_units(self.label.ctx, self.label.model, placed_names)
         dynamic = [
             u
             for u, c in zip(self.native_live.units, self.native_live.classes, strict=True)
@@ -286,13 +242,18 @@ class QstsRunner:
         index = {e.name: e.idx for e in self.model.elements}
         self.layout = ChunkLayout(
             load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
-            der_idx=np.array([index[u] for u in self.native_live.units], dtype=np.int32),
-            der_type=tuple(self.native_live.classes),
-            rated=np.asarray(self.native_live.rated_va, dtype=np.float64),
-            n_pv=0,
+            der_idx=np.array([index[u] for u in (*gens, *self.native_live.units)], dtype=np.int32),
+            der_type=("pv",) * len(units) + ("wind",) * len(wind) + self.native_live.classes,
+            rated=np.r_[
+                [u.s_rated_va for u in units],
+                [u.s_rated_va for u in wind],
+                self.native_live.rated_va,
+            ],
+            n_pv=len(units),
         )
-        """The rows of ``scenarios/loads`` and ``scenarios/der``: the customers' loads, then the
-        network's own units (Q1 places no DER)."""
+        """The rows of ``scenarios/loads`` and ``scenarios/der``: the customers' loads; the PV
+        units, the wind units, then the network's own units."""
+        self.der_penetration = len(units) / len(self.customers) if self.customers else 0.0
         self.controls = read_controls(self.live.ctx)
         self.initial_state = read_state(self.live.ctx, self.variant_id, "as_is", self.controls)
         # ---- inputs -----------------------------------------------------------------
@@ -311,7 +272,11 @@ class QstsRunner:
         self.provider_name = getattr(provider, "name", type(provider).__name__)
         # ---- label evaluator and comparison data ------------------------------------
         self.label_evaluator = FrozenLabelEvaluator(
-            self.label.ctx, self.label.model, self.label_wiring, options=self.options
+            self.label.ctx,
+            self.label.model,
+            self.label_wiring,
+            unbalance=self.unbalance_label,
+            options=self.options,
         )
         self.base_v = self.model.base_v()
         self.zones = [np.array(z, dtype=np.int64) for z in conventional_zones(self.model)]
@@ -343,16 +308,18 @@ class QstsRunner:
         self._reset_live()
         d, h = plan.input_step_s, plan.control_step_s
         ticks = plan.ticks_per_input_row
+        log.drivers = PathDrivers(self.scenarios, seed=self.seed, net=self.net, k=self.k, r=r,
+                                  d_s=d, pv=self.pv, wind=self.wind)  # fmt: skip
         j = 0
         # warm-up: consumed, never reported
         for w in range(plan.warmup_steps):
             row = plan.start_index(r) + w
             try:
-                frame = self._draw_frame(r, row, log)
+                frame = self._draw_frame(row, log)
             except Exception as exc:
                 log.failure = f"warm-up input draw failed at source row {row}: {exc}"
                 break
-            apply_frame_to(self.live.ctx, self.live_wiring, frame, None)
+            apply_frame_to(self.live.ctx, self.live_wiring, frame, self.unbalance_live)
             bad = self._run_interval(w * d, ticks, h)
             if bad is not None:
                 log.failure = f"warm-up failed at source row {row}, engine time {bad} s"
@@ -361,25 +328,26 @@ class QstsRunner:
             for j in range(plan.steps):
                 point = plan.point(r, j)
                 try:
-                    frame = self._draw_frame(r, point.source_row, log)
+                    frame = self._draw_frame(point.source_row, log)
                 except Exception as exc:
                     log.failure = (
                         f"input draw failed at output j={j}, source row {point.source_row}: {exc}"
                     )
                     break
                 # the next row is installed only after the previous observation was logged
-                apply_frame_to(self.live.ctx, self.live_wiring, frame, None)
+                apply_frame_to(self.live.ctx, self.live_wiring, frame, self.unbalance_live)
                 bad = self._run_interval((plan.warmup_steps + j) * d, ticks, h)
                 if bad is not None:
                     log.failure = f"live solve diverged at output j={j}, engine time {bad} s"
-                    yield self._diverged_output(point, frame, bad)
+                    message = f"live solve diverged at engine time {bad} s"
+                    yield diverged_output(self, point, frame, message)
                     j += 1
                     break
                 yield self._observe(r, point, frame)
             else:
                 return
         for rest in range(j, plan.steps):  # the remaining outputs are unreachable
-            yield self._unreachable_output(plan.point(r, rest), log.failure or "")
+            yield unreachable_output(self, plan.point(r, rest), log.failure or "")
 
     # ------------------------------------------------------------------ states
 
@@ -421,20 +389,29 @@ class QstsRunner:
         ctx.set_clock(0, 0)
         ctx.command(f"Set ControlMode=TIME MaxControlIter={MAX_CONTROL_ITER}")
 
-    def _draw_frame(self, r: int, row: int, log: PathLog | None = None) -> InputFrame:
-        """The immutable input frame of source row ``row`` of path ``r`` (B13 A03, A06), added
-        to ``log``'s input digest."""
+    def _draw_frame(self, row: int, log: PathLog) -> InputFrame:
+        """The immutable input frame of source row ``row`` (B13 A03, A06, D02): the provider's
+        meter row and the path's drivers (``log.drivers``) at that row, added to ``log``'s input
+        digest."""
+        assert log.drivers is not None
         draw = self.provider.read_index(row)
-        rng = trajectory_input_rng(self.seed, self.net, self.k, r, row, "source_voltage")
-        v_src = float(self.scenarios.source_voltage_pu.sample(rng))
-        if log is not None:
-            log.digest.update(np.int64(row).tobytes())
-            log.digest.update(np.ascontiguousarray(draw.p_w, dtype=np.float64).tobytes())
-            log.digest.update(np.ascontiguousarray(draw.q_var, dtype=np.float64).tobytes())
-            log.digest.update(np.float64(v_src).tobytes())
-        return InputFrame(
-            p_w=draw.p_w, q_var=draw.q_var, pv=None, time_s=draw.time_s, v_src=v_src, bess=None
-        )
+        time_s = draw.time_s if draw.time_s is not None else (row + 1) * self.plan.input_step_s
+        x = log.drivers.row(row, time_s)
+        frame = InputFrame(
+            p_w=draw.p_w, q_var=draw.q_var, pv=x.pv, time_s=draw.time_s, v_src=x.v_src,
+            bess=None, u2=x.u2, u2_angle=x.u2_angle, wind=x.wind,
+        )  # fmt: skip
+        digest = log.digest
+        digest.update(np.int64(row).tobytes())
+        digest.update(np.ascontiguousarray(draw.p_w, dtype=np.float64).tobytes())
+        digest.update(np.ascontiguousarray(draw.q_var, dtype=np.float64).tobytes())
+        digest.update(np.float64(x.v_src).tobytes())
+        if x.u2_angle is not None:  # absent from a balanced source's digest
+            digest.update(np.array([x.u2, x.u2_angle], dtype=np.float64).tobytes())
+        for unit in (x.pv, x.wind):  # absent without units
+            if unit is not None:
+                digest.update(np.concatenate([unit.p_w, unit.q_var]).astype(np.float64).tobytes())
+        return frame
 
     def _run_interval(self, t0: int, ticks: int, h: int) -> int | None:
         """Solve the ticks ``t0+h .. t0+ticks*h`` of one input row; the failing engine time,
@@ -473,8 +450,8 @@ class QstsRunner:
             label = self.label_evaluator.evaluate(frame, state, sample_residual=sample)
         except Exception as exc:  # an isolated label failure never disturbs the live context
             self._remember(state, None)
-            return self._output(
-                point, frame, state, live_v, clock, None, None,
+            return observed_output(
+                self, point, frame, state, live_v, clock, None, None,
                 f"label solve failed: {type(exc).__name__}: {exc}", True,
             )  # fmt: skip
         self._remember(state, label.model)
@@ -483,7 +460,7 @@ class QstsRunner:
         if label.v is not None:
             gap = voltage_gap(live_v, label.v, self.base_v, self.zones)
             note = self._verification_note(gap)
-        return self._output(point, frame, state, live_v, clock, label, gap, note)
+        return observed_output(self, point, frame, state, live_v, clock, label, gap, note)
 
     def _verification_note(self, gap: float) -> str | None:
         """The explicit verification error when the frozen label disagrees with the live
@@ -509,116 +486,3 @@ class QstsRunner:
                 f"injection differs by {max(dp, dq):.3e} W/var"
             )
         return None
-
-    # ------------------------------------------------------------------ outcomes
-
-    def _base_outcome(self, point: TrajectoryPoint) -> dict[str, object]:
-        """The identity fields every output of this variant shares."""
-        return {
-            "scenario_id": self.plan.scenario_key(self.i, self.k, point.r, point.j),
-            "network_id": self.network_id,
-            "variant_id": self.variant_id,
-            "seed": trajectory_path_seed(self.seed, self.net, self.k, point.r),
-        }
-
-    def _output(
-        self,
-        point: TrajectoryPoint,
-        frame: InputFrame,
-        state: NetworkState,
-        live_v: NDArray[np.complex128],
-        clock: tuple[int, int],
-        label: FrozenLabel | None,
-        gap: float | None,
-        note: str | None,
-        label_failed: bool = False,
-    ) -> QstsOutput:
-        """The scenario outcome of one observation (B13 A09)."""
-        status: PFStatus = "error"
-        v: NDArray[np.complex128] | None = None
-        n_off = 0
-        iterations = 0
-        rel: float | None = None
-        message = note
-        suppressed = label_failed or note is not None
-        native_p = native_q = None
-        if label is not None:
-            iterations = label.status.iterations
-            rel = label.residual_rel
-            if label.report is not None:
-                n_off = len(label.report.off)
-            if note is not None:
-                message = note  # verified disagreement: the label is suppressed
-            elif not label.status.converged:
-                status, message = "not_converged", "frozen label solve did not converge"
-                suppressed = True
-            elif label.report is None or not label.report.passes():
-                status, message = "off_setpoint", "frozen label solve is off its setpoints"
-                suppressed = True
-            else:
-                status, v = "converged", label.v
-            if label.status.converged:
-                native_p, native_q = native_outputs_of(self.label.ctx, self.native_label)
-        outcome = ScenarioOutcome(
-            **self._base_outcome(point),  # type: ignore[arg-type]
-            draws=ScenarioDraws(
-                profile_source=self.provider_name,
-                profile_time_s=point.profile_time_s,
-                der_penetration=0.0,
-                source_v_pu=frame.v_src,
-                source_u2=0.0,
-                source_u2_angle_rad=None,
-                load_p_w=frame.p_w,
-                load_q_var=frame.q_var,
-                inputs_drawn=True,
-            ),
-            pf=PFResult(
-                pf_status=status,
-                state_id=state.state_id,
-                origin="qsts",
-                n_off_setpoint=n_off,
-                pf_iterations=iterations,
-                residual_rel=rel,
-                message=message,
-                v=v,
-            ),
-            opf_inputs=OPFInputs(native_p_w=native_p, native_q_var=native_q),
-        )
-        # a note with a label is the verified disagreement of the label with the live state
-        failed = label is not None and note is not None
-        transition: Transition = "verification_failed" if failed else "ok"
-        return QstsOutput(point, outcome, state, live_v, clock, gap, suppressed, transition)
-
-    def _diverged_output(self, point: TrajectoryPoint, frame: InputFrame, bad_t: int) -> QstsOutput:
-        """The output whose live step diverged: its inputs are kept, no state or voltage."""
-        outcome = ScenarioOutcome(
-            **self._base_outcome(point),  # type: ignore[arg-type]
-            draws=ScenarioDraws(
-                profile_source=self.provider_name,
-                profile_time_s=point.profile_time_s,
-                source_v_pu=frame.v_src,
-                load_p_w=frame.p_w,
-                load_q_var=frame.q_var,
-                inputs_drawn=True,
-            ),
-            pf=PFResult(
-                pf_status="not_converged",
-                message=f"live solve diverged at engine time {bad_t} s",
-            ),
-            opf_inputs=OPFInputs(),
-        )
-        return QstsOutput(point, outcome, None, None, None, None, True, "diverged")
-
-    def _unreachable_output(self, point: TrajectoryPoint, cause: str) -> QstsOutput:
-        """An output the path never reached: planned id and time, no fabricated state."""
-        outcome = ScenarioOutcome(
-            **self._base_outcome(point),  # type: ignore[arg-type]
-            draws=ScenarioDraws(
-                profile_source=self.provider_name,
-                profile_time_s=point.profile_time_s,
-                inputs_drawn=False,
-            ),
-            pf=PFResult(pf_status="error", message=f"unreachable: {cause}"),
-            opf_inputs=OPFInputs(),
-        )
-        return QstsOutput(point, outcome, None, None, None, None, True, "unreachable")

@@ -402,15 +402,16 @@ The taps and capacitor states as compiled.
 
 Chronological trajectories of each variant (QSTS); selected by ``mode: qsts``.
 
-The source voltage and unbalance are drawn per input interval from the trajectory seed
-streams (B13 A03), not per independent scenario. The path count ``R`` and the total
-observations ``R * T`` are derived from ``trajectories``; ``n_scenarios_per_variant`` is
-the derived ``R * T`` in the resolved config, for existing consumers.
+The source voltage and unbalance, the PV units' cloud cover and the wind units' capacity
+factor are slowly varying processes (:class:`Ar1Process`) advanced once per input row from
+the trajectory seed streams (B13 A03, D02), not drawn per independent scenario. The path
+count ``R`` and the total observations ``R * T`` are derived from ``trajectories``;
+``n_scenarios_per_variant`` is the derived ``R * T`` in the resolved config, for existing
+consumers.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `scenarios.source_voltage_pu` | value spec, > 0 | `1.0` | Positive-sequence magnitude of the source's ideal voltage, drawn per input interval. |
-| `scenarios.source_unbalance` | value spec, ≥ 0 and ≤ 1 | `0.0` | Ratio of the negative- to the positive-sequence magnitude of the source's ideal voltage, drawn per input interval with a uniform angle. |
+| `scenarios.solar_day_of_year` | integer ≥ 1 and ≤ 365 or null | null | Synthetic day of the year of the source's first row, for the sun position only; it advances with the profile time across midnight. Null: drawn uniformly per trajectory. |
 
 ### `scenarios.trajectories`
 
@@ -444,6 +445,67 @@ rejected on the QSTS path.
 | `scenarios.controls.mode` | one of `time` | `time` |  |
 | `scenarios.controls.step_s` | integer > 0 | required | Control tick in seconds (h); `trajectories.input_step_s` must be a multiple of it. |
 | `scenarios.controls.adaptive` | one of `False` | `false` | Event-driven clock; refused in Q1 (fixed ticks only). |
+
+### `scenarios.source_voltage_pu`
+
+Positive-sequence magnitude of the source's ideal voltage (pu), slowly varying.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.source_voltage_pu.mean` | number > 0 | `1.0` | Stationary mean (pu). |
+| `scenarios.source_voltage_pu.sigma` | number ≥ 0 | `0.0` | Stationary standard deviation; 0: constant. |
+| `scenarios.source_voltage_pu.tau_s` | number > 0 or null | null | Correlation time (s): lag-`d` correlation `exp(-d / tau_s)`; required when the process varies. |
+| `scenarios.source_voltage_pu.lower` | number > 0 or null | null | Lower clipping bound (pu); required when varying. |
+| `scenarios.source_voltage_pu.upper` | number or null | null | Upper clipping bound; null: none. |
+
+### `scenarios.source_unbalance`
+
+Negative- over positive-sequence magnitude of the source's ideal voltage, slowly varying;
+its angle starts uniform on ``[0, 2 pi)`` per trajectory and drifts as a zero-mean AR(1)
+with ``angle_sigma_rad`` and the same ``tau_s``, wrapped (never clipped).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.source_unbalance.mean` | number ≥ 0 and ≤ 1 | `0.0` | Stationary mean. |
+| `scenarios.source_unbalance.sigma` | number ≥ 0 | `0.0` | Stationary standard deviation; 0: constant. |
+| `scenarios.source_unbalance.tau_s` | number > 0 or null | null | Correlation time (s): lag-`d` correlation `exp(-d / tau_s)`; required when the process varies. |
+| `scenarios.source_unbalance.lower` | number ≥ 0 and ≤ 1 | `0.0` | Lower clipping bound. |
+| `scenarios.source_unbalance.upper` | number ≥ 0 and ≤ 1 | `1.0` | Upper clipping bound. |
+| `scenarios.source_unbalance.angle_sigma_rad` | number ≥ 0 | `0.0` | Standard deviation of the angle's drift (rad); 0: fixed. |
+
+### `scenarios.cloudiness`
+
+A fraction shared by a network's sites plus a residual per site: the common AR(1) value
+plus a zero-mean AR(1) residual per unit (``residual_sigma``, ``residual_tau_s``), clipped
+per unit; one clipped unit-row counts once. Lag-0 correlation between two sites before
+clipping: ``sigma^2 / (sigma^2 + residual_sigma^2)``.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.cloudiness.mean` | number ≥ 0 and ≤ 1 | `0.0` | Stationary mean. |
+| `scenarios.cloudiness.sigma` | number ≥ 0 | `0.0` | Stationary standard deviation; 0: constant. |
+| `scenarios.cloudiness.tau_s` | number > 0 or null | null | Correlation time (s): lag-`d` correlation `exp(-d / tau_s)`; required when the process varies. |
+| `scenarios.cloudiness.lower` | number ≥ 0 and ≤ 1 | `0.0` | Lower clipping bound. |
+| `scenarios.cloudiness.upper` | number ≥ 0 and ≤ 1 | `1.0` | Upper clipping bound. |
+| `scenarios.cloudiness.residual_sigma` | number ≥ 0 | `0.0` | Standard deviation of each site's residual; 0: none. |
+| `scenarios.cloudiness.residual_tau_s` | number > 0 or null | null | Correlation time of the residuals (s); null: `tau_s`. |
+
+### `scenarios.wind_capacity_factor`
+
+A fraction shared by a network's sites plus a residual per site: the common AR(1) value
+plus a zero-mean AR(1) residual per unit (``residual_sigma``, ``residual_tau_s``), clipped
+per unit; one clipped unit-row counts once. Lag-0 correlation between two sites before
+clipping: ``sigma^2 / (sigma^2 + residual_sigma^2)``. Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.wind_capacity_factor.mean` | number ≥ 0 and ≤ 1 | `0.0` | Stationary mean. |
+| `scenarios.wind_capacity_factor.sigma` | number ≥ 0 | `0.0` | Stationary standard deviation; 0: constant. |
+| `scenarios.wind_capacity_factor.tau_s` | number > 0 or null | null | Correlation time (s): lag-`d` correlation `exp(-d / tau_s)`; required when the process varies. |
+| `scenarios.wind_capacity_factor.lower` | number ≥ 0 and ≤ 1 | `0.0` | Lower clipping bound. |
+| `scenarios.wind_capacity_factor.upper` | number ≥ 0 and ≤ 1 | `1.0` | Upper clipping bound. |
+| `scenarios.wind_capacity_factor.residual_sigma` | number ≥ 0 | `0.0` | Standard deviation of each site's residual; 0: none. |
+| `scenarios.wind_capacity_factor.residual_tau_s` | number > 0 or null | null | Correlation time of the residuals (s); null: `tau_s`. |
 
 ## `opf`
 

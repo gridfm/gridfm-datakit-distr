@@ -315,3 +315,43 @@ def test_qsts_hash_differs_from_snapshot() -> None:
     assert config_hash(qsts.model_dump(mode="json")) != config_hash(
         snapshot.model_dump(mode="json")
     )
+
+
+# ------------------------------------------------------------------ drivers (B13 D02)
+
+
+@pytest.mark.parametrize(("section", "value"), [("storage", {"share": 0.5}), ("dg", {})])
+def test_qsts_refuses_storage_and_dg(section: str, value: dict[str, Any]) -> None:
+    """Storage and DG set-points have no chronology yet: refused before any work."""
+    data = copy.deepcopy(QSTS)
+    data[section] = value
+    found = issues(data)
+    assert any(f"{section} is not supported with scenarios.mode qsts" in f for f in found), found
+
+
+def test_qsts_wind_needs_its_capacity_factor_process() -> None:
+    data = copy.deepcopy(QSTS)
+    data["wind"] = {}
+    found = issues(data)
+    assert any("wind_capacity_factor" in f for f in found), found
+    data["scenarios"]["wind_capacity_factor"] = {"mean": 0.3}
+    validate_config(data)
+
+
+def test_qsts_processes_accept_numbers_and_mappings() -> None:
+    """A number is a constant process; a mapping a varying one; snapshot specs are refused."""
+    config = validate_config(copy.deepcopy(QSTS))
+    assert isinstance(config.scenarios, QstsScenarios)
+    assert (config.scenarios.source_voltage_pu.mean, config.scenarios.source_voltage_pu.sigma) == (
+        1.0, 0.0)  # fmt: skip
+    assert not config.scenarios.source_unbalance.enabled
+    data = with_("scenarios.source_voltage_pu",
+                 {"mean": 1.0, "sigma": 0.01, "tau_s": 900, "lower": 0.95, "upper": 1.05},
+                 copy.deepcopy(QSTS))  # fmt: skip
+    data["scenarios"]["cloudiness"] = {"mean": 0.3, "sigma": 0.2, "tau_s": 1800,
+                                       "residual_sigma": 0.05}  # fmt: skip
+    config = validate_config(data)
+    assert config.scenarios.cloudiness.residual_tau == 1800  # type: ignore[union-attr]
+    found = issues(with_("scenarios.source_voltage_pu", "uniform(0.98, 1.05)",
+                         copy.deepcopy(QSTS)))  # fmt: skip
+    assert found

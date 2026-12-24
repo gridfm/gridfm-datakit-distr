@@ -128,6 +128,31 @@ def test_classes_and_state_ids_are_written_explicitly(tmp_path: Path) -> None:
     assert tables["opf/opf_node_results"].num_rows == 2 * runner.model.n_nodes
 
 
+def test_placed_pv_gets_a_real_dispatch(tmp_path: Path) -> None:
+    """With PV at noon the OPF of each output is a solved, verified NLP over the PV units' set-
+    points (not ``fixed_feasible``): QSTS labels now exercise Ipopt on placed DER."""
+    cfg = qsts_config(
+        step_s=10,
+        steps=3,
+        extra={
+            "networks": {"include": ["x"], "voltage_limits": {"vmin_pu": 0.99, "vmax_pu": 1.05}},
+            "pv": {"penetration": 1.0, "kwp": 300.0},
+        },
+        extra_scenarios={"solar_day_of_year": 172},
+    )
+    runner, _, _ = build(tmp_path, regulated(50), with_opf(cfg), [100, 900, 100],
+                         start_time_s=12 * 3600)  # fmt: skip
+    outputs, rows, _, _ = run(runner, QstsOPF(runner, runner.config))
+    for o, r in zip(outputs, rows, strict=True):
+        assert o.outcome.pv_p_w is not None
+        assert (o.outcome.pv_p_w > 0).all()
+        assert r.status == "Solve_Succeeded", r.message
+        assert r.verification is not None
+        assert r.verification.verified
+        assert r.result is not None
+        assert r.curtailment_w is not None
+
+
 def test_class_c_at_a_known_state_never_settles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

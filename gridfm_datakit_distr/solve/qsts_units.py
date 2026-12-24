@@ -31,6 +31,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import Unit
 from gridfm_datakit_distr.io.writer import VARIANT_PART_TABLES, DatasetWriter, part_key, publish
 from gridfm_datakit_distr.model.seeds import trajectory_path_seed
+from gridfm_datakit_distr.scenarios.drivers import CLIP_COUNTERS
 from gridfm_datakit_distr.solve.qsts import PathLog, QstsOutput, QstsRunner
 from gridfm_datakit_distr.solve.tables import chunk_tables, state_tables, variant_tables
 from gridfm_datakit_distr.variants.generate import VariantResult
@@ -159,6 +160,8 @@ def _stage_part(
 def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> pa.Table:
     """The ``trajectories/paths`` row of trajectory ``r`` once it has ended."""
     plan = runner.plan
+    drivers = log.drivers
+    clipped = dict.fromkeys(CLIP_COUNTERS) if drivers is None else drivers.clipped
     row = {
         "network_id": runner.network_id,
         "variant_id": runner.variant_id,
@@ -170,6 +173,7 @@ def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> 
         "output_step_s": plan.output_step_s,
         "control_step_s": plan.control_step_s,
         "calendar_origin": runner.scenarios.trajectories.calendar_origin,  # only when supplied
+        "solar_day_of_year": None if drivers is None else drivers.solar_day,  # synthetic
         "source_digest": log.digest.hexdigest(),
         "mapping_digest": runner.mapping_digest(),
         "seed_fingerprint": trajectory_path_seed(runner.seed, runner.net, runner.k, r),
@@ -179,5 +183,9 @@ def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> 
         "n_unreachable": counts.n_unreachable,
         "first_failed_step": counts.first_failed_step,
         "failure_reason": log.failure,
+        "n_clipped_source_v": clipped["source_v_pu"],
+        "n_clipped_source_u2": clipped["source_u2"],
+        "n_clipped_cloudiness": clipped["cloudiness"],
+        "n_clipped_wind": clipped["wind_capacity_factor"],
     }
     return pa.Table.from_pylist([row], schema=schema.TRAJECTORY_PATHS)

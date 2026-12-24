@@ -168,7 +168,12 @@ def _collection(config: Mapping[str, Any], catalog: Sequence[Mapping[str, Any]])
     if config.get("dg") is not None:
         inputs.append("dispatchable generators")
     scenarios = config["scenarios"]
-    unbalance = can_be_positive(scenarios.get("source_unbalance", 0.0))
+    u2 = scenarios.get("source_unbalance", 0.0)
+    unbalance = (
+        u2["mean"] > 0 or u2["sigma"] > 0  # a QSTS process, not a value spec
+        if scenarios.get("mode") == "qsts"
+        else can_be_positive(u2)
+    )
     inputs.append("source voltages" + (" with a negative sequence" if unbalance else ""))
     inputs.append(f"regulator and capacitor controls ({scenarios['controls']['mode']})")
     what = " and ".join(models)

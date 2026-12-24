@@ -363,13 +363,15 @@ only; added in 2.5.0).
 | `warmup_steps`, `steps` | int32 | `W` and `T` |
 | `input_step_s`, `output_step_s`, `control_step_s` | int32 | `d`, the output step (`= d`), the control tick `h` (s) |
 | `calendar_origin` | string, nullable | `trajectories.calendar_origin` as supplied: the ISO 8601 date or date-time of the source's first row; null when not supplied (no catalog source is dated). Metadata only: no season, weekday or sun position is derived from it |
-| `source_digest` | string | SHA-256 over the input frames the trajectory consumed, warm-up included (source row, load P and Q in W and var as float64, source voltage), in order |
+| `solar_day_of_year` | int16, nullable | the synthetic day of the year of the source's first row used for the sun position of the PV units (`scenarios.solar_day_of_year`, else drawn per trajectory; it advances when the profile time crosses midnight); null without PV units. Never a meter date |
+| `source_digest` | string | SHA-256 over the input frames the trajectory consumed, warm-up included (source row, load P and Q in W and var as float64, source voltage; then, when present, the source's negative-sequence ratio and angle and the PV and wind set-points P then Q), in order |
 | `mapping_digest` | string | SHA-256 of the input mapping: the provider and the customers' load elements in column order |
 | `seed_fingerprint` | uint64 | fingerprint of the trajectory's seed sequence, also each output's `scenario_meta.seed` |
 | `init_method` | string | `compiled_state`: the variant's compiled control state with an empty control queue, then the warm-up |
 | `n_converged`, `n_failed`, `n_unreachable` | int32 | outputs with a PF label; reached but without one (`diverged`, label failure, `verification_failed`); `unreachable`. They sum to `T` |
 | `first_failed_step` | int32, nullable | the first output step `j` without a PF label; null when all have one |
 | `failure_reason` | string, nullable | the trajectory's failure (warm-up or live divergence, with its engine time); null when it ran to the end |
+| `n_clipped_source_v`, `n_clipped_source_u2`, `n_clipped_cloudiness`, `n_clipped_wind` | int32, nullable | rows (unit-rows for cloud cover and wind) whose driver value was clipped to its bounds over the consumed rows, warm-up included ([Scenarios](scenarios.md#qsts-drivers)); null for a driver the trajectory does not use (a balanced source, no PV, no wind units) |
 
 ### `scenarios/node_results`
 

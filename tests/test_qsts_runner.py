@@ -126,6 +126,7 @@ def build(
     rows_kw: list[float],
     *,
     name: str = "case",
+    start_time_s: int = 0,
 ) -> tuple[QstsRunner, Network, VariantResult]:
     """Write the circuit, generate the identity variant and build a runner whose provider
     serves ``rows_kw`` (kW per row, q = 0.2 p) mapped to every customer."""
@@ -136,8 +137,9 @@ def build(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, root))
     result = generate_variant(
-        network, targets, VariantSpec(cfg.variants, pv=cfg.pv), SEED, 0, options=options, root=root
-    )
+        network, targets, VariantSpec(cfg.variants, pv=cfg.pv, wind=cfg.wind), SEED, 0,
+        options=options, root=root,
+    )  # fmt: skip
     assert result.status == "ok", result.failures
     customers = customers_of(prepare_network(network, options, root))
     p = np.array([[kw * 1e3 for kw in rows_kw]], dtype=np.float64)
@@ -149,7 +151,7 @@ def build(
             unit="W",
             sign=1,
             scale=1.0,
-            start_time_s=0,
+            start_time_s=start_time_s,
             interval_s=cfg.scenarios.trajectories.input_step_s,
         ),
         p_w=p,
@@ -462,20 +464,17 @@ def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
     short = _provider_for(root, network, cfg, [100, 150])
     with pytest.raises(ValueError, match=r"up to 3 .* only 2 rows"):
         QstsRunner(network, result, cfg, 0, root=root, provider=short)
-    # a source unbalance is not reproducible on the Q1A path
-    data = qsts_config(
-        extra_scenarios={"source_unbalance": {"distribution": "uniform", "low": 0.0, "high": 0.02}}
-    )
-    cfg2 = GenerationConfig.model_validate(data)
-    with pytest.raises(ValueError, match="source_unbalance"):
-        QstsRunner(
-            network,
-            result,
-            cfg2,
-            0,
-            root=root,
-            provider=_provider_for(root, network, cfg2, [100, 150, 200]),
-        )
+    # placed storage units have no chronological set-points yet: refused, the kind named
+    from gridfm_datakit_distr.config.schema import PV, Storage
+
+    spec = VariantSpec(cfg.variants, pv=PV(penetration=1.0), storage=Storage(share=1.0))
+    bess = generate_variant(network, targets, spec, SEED, 0, options=options, root=root)
+    assert bess.status == "ok", bess.failures
+    assert bess.perturbation is not None
+    assert bess.perturbation.storage_kw
+    with pytest.raises(ValueError, match="no placed bess units"):
+        QstsRunner(network, bess, cfg, 0, root=root,
+                   provider=_provider_for(root, network, cfg, [100, 150, 200]))  # fmt: skip
 
 
 def _provider_for(
