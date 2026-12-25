@@ -541,6 +541,33 @@ inside the trip thresholds (hysteresis); the curves have none.
 | `scenarios.inverter.max_iterations` | integer ≥ 1 | `500` | Damped steps of volt-var and volt-watt at one tick before the path fails there (`not_converged`). |
 | `scenarios.inverter.relaxation` | number > 0 and ≤ 1 | `1.0` | First and largest damping `w` of the steps `x <- (1 - w) x + w T(x)`; it halves when the residual grows or turns, and regrows by 1.25 up to this value. |
 
+### `scenarios.storage`
+
+The energy of the generated storage units (``storage``) on a QSTS path: each
+unit's capacity, usable range, charge and discharge ratings and efficiencies, its energy at the
+start of each path's warm-up and the baseline policy that requests its active power. The
+placement, power rating, inverter rating and reactive limit are ``storage``'s; its drawn
+``setpoint`` is not used. A unit of rating ``P`` kW has the capacity ``energy_kwh_per_kw · P``
+kWh (3.6e6 J per kWh), the usable range ``[soc_min, soc_max]`` of it, the charge and discharge
+ratings ``charge_rating · P`` and ``discharge_rating · P`` (W at its terminals), and stores
+``eta_charge`` of the energy it charges and delivers ``eta_discharge`` of the energy it
+discharges. Every request is clipped to what the unit can hold for the tick, and the energy
+advances once per accepted control tick. Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.storage.energy_kwh_per_kw` | number > 0 | required | Energy capacity (kWh) per kW of the unit's power rating. |
+| `scenarios.storage.soc_min` | number ≥ 0 and ≤ 1 | `0.0` | Lowest usable energy, as a fraction of capacity. |
+| `scenarios.storage.soc_max` | number ≥ 0 and ≤ 1 | `1.0` | Highest usable energy, as a fraction of capacity. |
+| `scenarios.storage.charge_rating` | number ≥ 0 and ≤ 1 | `1.0` | Largest charging power as a fraction of the unit's power rating. |
+| `scenarios.storage.discharge_rating` | number ≥ 0 and ≤ 1 | `1.0` | Largest discharging power as a fraction of the unit's power rating. |
+| `scenarios.storage.eta_charge` | number > 0 and ≤ 1 | required | Charging efficiency: the share of the energy taken at the terminals that is stored. |
+| `scenarios.storage.eta_discharge` | number > 0 and ≤ 1 | required | Discharging efficiency: the share of the stored energy drawn that reaches the terminals. |
+| `scenarios.storage.initial_soc` | number or list of numbers | required | Energy of every unit at the start of each path's warm-up, as a fraction of capacity within `[soc_min, soc_max]`; a list: one value per path (`start_indices`). |
+| `scenarios.storage.policy` | one of `idle`, `scripted`, `load_following` | `idle` | Baseline request of each unit's active power: `idle` (none), `scripted` (`schedule`) or `load_following` (its customer's demand minus its PV unit's output, as drawn: discharging to cover a net import, charging from a surplus). |
+| `scenarios.storage.schedule` | list of numbers or null | null | With `scripted`: the requested active power of every unit as a fraction of its power rating (positive discharging), one per input row from the first warm-up row (`warmup_steps + steps * M` values), held over the row. |
+| `scenarios.storage.strict` | boolean | `false` | With `scripted`: refuse a schedule that any unit cannot follow exactly on any path, before the first solve; false: clip it and record the limit. |
+
 ## `opf`
 
 OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS, next to the

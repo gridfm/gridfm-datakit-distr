@@ -147,6 +147,7 @@ module = [
     "gridfm_datakit_distr.opf.costs",
     "gridfm_datakit_distr.opf.layout",
     "gridfm_datakit_distr.scenarios.inverter",
+    "gridfm_datakit_distr.scenarios.storage",
     "gridfm_datakit_distr.views.factor_schema",
     "gridfm_datakit_distr.views.factor_physics",
     "gridfm_datakit_distr.views.factor_features",

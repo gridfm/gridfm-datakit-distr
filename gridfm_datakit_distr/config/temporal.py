@@ -33,6 +33,7 @@ __all__ = [
     "FractionProcess",
     "QstsInverter",
     "QstsScenarios",
+    "QstsStorage",
     "QstsTimeControls",
     "QstsTrajectories",
     "SiteProcess",
@@ -334,6 +335,101 @@ class QstsInverter(_Config):
         return self
 
 
+class QstsStorage(_Config):
+    """The energy of the generated storage units (``storage``) on a QSTS path: each
+    unit's capacity, usable range, charge and discharge ratings and efficiencies, its energy at the
+    start of each path's warm-up and the baseline policy that requests its active power. The
+    placement, power rating, inverter rating and reactive limit are ``storage``'s; its drawn
+    ``setpoint`` is not used. A unit of rating ``P`` kW has the capacity ``energy_kwh_per_kw · P``
+    kWh (3.6e6 J per kWh), the usable range ``[soc_min, soc_max]`` of it, the charge and discharge
+    ratings ``charge_rating · P`` and ``discharge_rating · P`` (W at its terminals), and stores
+    ``eta_charge`` of the energy it charges and delivers ``eta_discharge`` of the energy it
+    discharges. Every request is clipped to what the unit can hold for the tick, and the energy
+    advances once per accepted control tick.
+    """
+
+    energy_kwh_per_kw: float = Field(
+        gt=0.0, description="Energy capacity (kWh) per kW of the unit's power rating."
+    )
+    soc_min: float = Field(
+        default=0.0, ge=0.0, le=1.0, description="Lowest usable energy, as a fraction of capacity."
+    )
+    soc_max: float = Field(
+        default=1.0, ge=0.0, le=1.0, description="Highest usable energy, as a fraction of capacity."
+    )
+    charge_rating: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Largest charging power as a fraction of the unit's power rating.",
+    )
+    discharge_rating: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.0,
+        description="Largest discharging power as a fraction of the unit's power rating.",
+    )
+    eta_charge: float = Field(
+        gt=0.0,
+        le=1.0,
+        description="Charging efficiency: the share of the energy taken at the terminals that is "
+        "stored.",
+    )
+    eta_discharge: float = Field(
+        gt=0.0,
+        le=1.0,
+        description="Discharging efficiency: the share of the stored energy drawn that reaches "
+        "the terminals.",
+    )
+    initial_soc: float | list[float] = Field(
+        description="Energy of every unit at the start of each path's warm-up, as a fraction of "
+        "capacity within `[soc_min, soc_max]`; a list: one value per path (`start_indices`).",
+    )
+    policy: Literal["idle", "scripted", "load_following"] = Field(
+        default="idle",
+        description="Baseline request of each unit's active power: `idle` (none), `scripted` "
+        "(`schedule`) or `load_following` (its customer's demand minus its PV unit's output, "
+        "as drawn: discharging to cover a net import, charging from a surplus).",
+    )
+    schedule: list[float] | None = Field(
+        default=None,
+        description="With `scripted`: the requested active power of every unit as a fraction of "
+        "its power rating (positive discharging), one per input row from the first warm-up row "
+        "(`warmup_steps + steps * M` values), held over the row.",
+    )
+    strict: bool = Field(
+        default=False,
+        description="With `scripted`: refuse a schedule that any unit cannot follow exactly on "
+        "any path, before the first solve; false: clip it and record the limit.",
+    )
+
+    @field_validator("initial_soc")
+    @classmethod
+    def _non_empty(cls, value: float | list[float]) -> float | list[float]:
+        if isinstance(value, list) and not value:
+            raise ValueError("initial_soc must not be an empty list")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent(self) -> QstsStorage:
+        if self.soc_min > self.soc_max:
+            raise ValueError(f"need soc_min <= soc_max, got {self.soc_min} and {self.soc_max}")
+        socs = self.initial_soc if isinstance(self.initial_soc, list) else [self.initial_soc]
+        outside = [s for s in socs if not self.soc_min <= s <= self.soc_max]
+        if outside:
+            raise ValueError(
+                f"initial_soc {outside} outside [soc_min, soc_max] = "
+                f"[{self.soc_min}, {self.soc_max}]"
+            )
+        if (self.policy == "scripted") != (self.schedule is not None):
+            raise ValueError("schedule is required with policy scripted, and only with it")
+        if self.schedule is not None and any(not -1.0 <= x <= 1.0 for x in self.schedule):
+            raise ValueError("schedule values must lie in [-1, 1] (fractions of the rating)")
+        if self.strict and self.policy != "scripted":
+            raise ValueError("strict applies to policy scripted only")
+        return self
+
+
 class QstsScenarios(_Config):
     """Chronological trajectories of each variant (QSTS); selected by ``mode: qsts``.
 
@@ -378,6 +474,11 @@ class QstsScenarios(_Config):
         description="Trip delays, return and ramp of the PV inverters and the settling of their "
         "volt-var and volt-watt curves at each tick; used with `pv.trip`, volt-var or volt-watt.",
     )
+    storage: QstsStorage | None = Field(
+        default=None,
+        description="Energy, initial state and baseline policy of the storage units; required "
+        "with `storage`, refused without it.",
+    )
     solar_day_of_year: int | None = Field(
         default=None,
         ge=1,
@@ -400,6 +501,19 @@ class QstsScenarios(_Config):
             raise ValueError(
                 f"R*T = {n} exceeds the 31-bit scenario field (max {MAX_SCENARIOS_PER_VARIANT})"
             )
+        storage = self.storage
+        if storage is not None:
+            n_paths = len(t.start_indices)
+            if isinstance(storage.initial_soc, list) and len(storage.initial_soc) != n_paths:
+                raise ValueError(
+                    f"storage.initial_soc has {len(storage.initial_soc)} values for {n_paths} paths"
+                )
+            rows = t.warmup_steps + t.steps * (t.output_step_s // t.input_step_s)
+            if storage.schedule is not None and len(storage.schedule) != rows:
+                raise ValueError(
+                    f"storage.schedule has {len(storage.schedule)} values for the {rows} input "
+                    "rows of a path (warmup_steps + steps * M)"
+                )
         return self
 
     @computed_field  # type: ignore[prop-decorator]

@@ -94,6 +94,7 @@ from gridfm_datakit_distr.model.units import (
     WIND_PREFIX,
     generator_name,
 )
+from gridfm_datakit_distr.scenarios.storage import q_limit_var
 
 DAY_S = 86400
 
@@ -735,8 +736,7 @@ class StorageSetpoints:
         ``reactive_control``."""
         if not self.spec.reactive_control:
             return np.zeros(len(self.units))
-        room = np.sqrt(np.maximum(self.s_rated_va**2 - np.asarray(p_w) ** 2, 0.0))
-        return np.minimum(self._q_frac * self.s_rated_va, room)
+        return q_limit_var(self._q_frac * self.s_rated_va, self.s_rated_va, p_w)
 
 
 class DGSetpoints:
