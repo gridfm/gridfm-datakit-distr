@@ -45,13 +45,15 @@ NO_PF_LABEL = "no_pf_label"
 
 class _LabelSide:
     """The part of a :class:`VariantRunner` that :class:`OPFLabeller` reads, on the QSTS
-    runner's isolated label context: the placed PV and wind units and the network's own units,
-    fixed (QSTS places no storage or dispatchable generators yet)."""
+    runner's isolated label context: the placed PV, wind and storage units and the network's own
+    units, fixed (QSTS places no dispatchable generators yet). A storage unit's active power is
+    the live path's delivered baseline; the OPF may dispatch only its reactive power, here."""
 
-    storage = dg = None
+    dg = None
 
     def __init__(self, runner: QstsRunner) -> None:
         self.pv, self.wind = runner.pv, runner.wind
+        self.storage = runner.storage_setpoints
         self.ctx = runner.label.ctx
         self.model = runner.label.model
         self.customers = runner.customers

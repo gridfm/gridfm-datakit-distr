@@ -283,6 +283,33 @@ a QSTS trajectory's live path (a tap, capacitor steps, or a PV inverter's status
 1 reconnecting, 2 connected), warm-up included (added in 2.5.0; absent from a snapshot dataset),
 in the part of the trajectory's first chunk (an empty part when nothing moved)."""
 
+TRAJECTORY_STORAGE = pa.schema(
+    [
+        _required("network_id", pa.string()),
+        _required("variant_id", pa.string()),
+        _required("trajectory_id", pa.int32()),
+        _nullable("step_idx", pa.int32()),
+        _required("element_idx", pa.int32()),
+        _required("e_before_j", pa.float64()),
+        _required("e_after_j", pa.float64()),
+        _required("soc", pa.float64()),
+        _required("e_charge_j", pa.float64()),
+        _required("e_discharge_j", pa.float64()),
+        _required("p_req_w", pa.float64()),
+        _required("q_req_var", pa.float64()),
+        _required("p_w", pa.float64()),
+        _required("q_var", pa.float64()),
+        _required("p_ch_limit_w", pa.float64()),
+        _required("p_dis_limit_w", pa.float64()),
+        _required("n_limited_ticks", pa.int32()),
+        _nullable("limit_reason", pa.string()),
+    ]
+)
+"""``trajectories/storage``: one row per generated storage unit and closed interval of a QSTS
+trajectory's live path, the warm-up (``step_idx`` null) then each reached output (added in 2.5.0;
+absent from a snapshot dataset), in the part of the trajectory's first chunk (an empty part
+without storage units)."""
+
 NODE_RESULTS = pa.schema(
     [
         _required("scenario_id", pa.int64()),
@@ -432,6 +459,7 @@ POSSEQ_MAPPING = pa.schema(
 TRAJECTORY_TABLES = {
     "trajectories/paths": TRAJECTORY_PATHS,
     "trajectories/events": TRAJECTORY_EVENTS,
+    "trajectories/storage": TRAJECTORY_STORAGE,
 }
 """Optional tables of a QSTS dataset (one part per trajectory), outside the snapshot table lists
 so that a snapshot dataset reads and merges unchanged."""

@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional tables `trajectories/paths` and `trajectories/events`, whose rows include the PV inverters' status changes ([§6.1](#61-qsts-trajectories)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional tables `trajectories/paths`, `trajectories/events`, whose rows include the PV inverters' status changes, and `trajectories/storage`, the storage units' energy ledger ([§6.1](#61-qsts-trajectories)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 For a scenario whose draws were made, the reader checks that every enabled unit tracked by that dataset's schema has its draw row exactly once in `scenarios/loads` or `scenarios/der`, and that voltages appear exactly once per node of a converged power flow or verified OPF in `scenarios/node_results` and `opf/opf_node_results`. The reader and the factor graph accept shuffled node rows. Streaming export still requires ordered nodes and now aligns shuffled unit values to device names.
 
@@ -79,6 +79,7 @@ This document is the contract between the generator and its consumers (models, b
   trajectories/                    # with scenarios.mode: qsts (§6.1)
     paths/part-*.parquet           # one row per trajectory, in its first chunk's part
     events/part-*.parquet          # its control actions, in the same part (may be empty)
+    storage/part-*.parquet         # its storage units' energy ledger, in the same part (may be empty)
   stats/                           # written by the stats command, not by generate
 ```
 
@@ -414,6 +415,33 @@ its last row before the output's engine time ended at 0).
 | `before`, `after` | float64 | the tap (pu ratio, rounded as in `states/states`) or the capacitor's steps in service, at the end of the previous solved tick and of this one; for a PV unit its status before and after: 0 tripped, 1 reconnecting (back in service under its return ramp), 2 connected |
 | `reason` | string | the controls acting on the device, space-separated: `RegControl.<name>` on that winding, `CapControl.<name>` on that capacitor; for a PV unit the cause: `trip_ov`, `trip_uv` (both, space-separated, when both delays ran out on the same tick), `reconnect` (its return dwell completed) or `ramp_done` |
 
+### `trajectories/storage/part-*.parquet`
+
+The energy of each generated storage unit (`der_type` `bess`) on each trajectory's live path, in the
+part of the trajectory's first chunk (QSTS datasets only; added in 2.5.0); a dataset or trajectory
+without storage units has an empty part. One row per unit for the warm-up (`step_idx` null; none
+without warm-up rows) and for each output the path reached at the end of its interval (none for a
+`diverged` or `unreachable` output). Each interval starts at the energy the previous one ended at,
+and the warm-up at `scenarios.storage.initial_soc` of the capacity, so
+`e_after_j = e_before_j + eta_charge · e_charge_j − e_discharge_j / eta_discharge` (within
+round-off) rebuilds a path from its first row ([Scenarios](scenarios.md#storage-energy)). All
+powers are the unit's terminal powers, positive discharging into the network.
+
+| Column | Type | Description |
+|---|---|---|
+| `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r`, local to the variant |
+| `step_idx` | int32, nullable | the output `j` whose interval closed; null for the warm-up |
+| `element_idx` | int32 | the unit (`variants/elements`; its `scenarios/der` rows) |
+| `e_before_j`, `e_after_j` | float64 | stored energy (J) at the start and at the end of the interval |
+| `soc` | float64 | `e_after_j` over the unit's capacity |
+| `e_charge_j`, `e_discharge_j` | float64 | terminal energy charged and discharged over the interval (J, each ≥ 0): the sum over its accepted ticks of the power times the tick |
+| `p_req_w`, `q_req_var` | float64 | the baseline's request at the interval's last tick (W, var; `q_req_var` 0) |
+| `p_w`, `q_var` | float64 | the power delivered at that tick, the observation's (`scenarios/der.p_w` is its float32) |
+| `p_ch_limit_w`, `p_dis_limit_w` | float64 | the largest charging and discharging power at that tick: ratings, energy room and inverter rating (W) |
+| `n_limited_ticks` | int32 | accepted ticks of the interval whose request was clipped |
+| `limit_reason` | string, nullable | the bounds that clipped any tick of the interval, `+`-joined: `charge_rating`, `discharge_rating`, `energy_max`, `energy_min`, `apparent_power`, `reactive_limit`, `capability_circle`; null when none did |
+
 ### `scenarios/node_results`
 
 | Column | Type | Description |
@@ -483,7 +511,7 @@ converged scenario's loads draw exactly their setpoints, a ZIP load's at its vol
 | `scenario_id` | int64 | |
 | `element_idx` | int32 | DER element (an OpenDSS `Generator`; a network's own `PVSystem` or `Storage`) |
 | `der_type` | string | `pv`, `wind` (wind unit, `Generator.wind_<load>`), `bess` (storage, `Generator.bess_<load>`), `dg` (dispatchable generator, `Generator.dg_<load>`), `generator` (an enabled generator of the network's own files, every one the variant did not place, whatever its name), `pvsystem`, `storage` (an enabled OpenDSS `PVSystem`, `Storage` of the network's own files), `ev`, `hp` (EV and HP are modelled as loads in v1; kept for future use) |
-| `p_w`, `q_var` | float32 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0; DG: `dg.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0; a network's own generator, PV system or storage unit: OpenDSS's `kW` and `kvar` after the scenario's solve, which the set-point check holds it to, never set by the generation: a PV system's output after its efficiency and power-temperature curves, cut-in and cut-out and `kVA` limit, a storage unit's for its state, charging negative, idling its idling losses) |
+| `p_w`, `q_var` | float32 | setpoint used in PF (generation positive; storage: positive discharging, negative charging, `q_var` 0, on a QSTS path the power delivered at the observed tick (`trajectories/storage`); DG: `dg.setpoint` × its available capacity `p_avail_w`, `q_var` 0; a tripped PV unit: 0; a network's own generator, PV system or storage unit: OpenDSS's `kW` and `kvar` after the scenario's solve, which the set-point check holds it to, never set by the generation: a PV system's output after its efficiency and power-temperature curves, cut-in and cut-out and `kVA` limit, a storage unit's for its state, charging negative, idling its idling losses) |
 | `p_avail_w` | float32 | available active power (PV: kWp × the clear-sky plane-of-array irradiance over 1000 W/m² at the variant's latitude, the scenario's day of the year and hour × cloud factor × the unit's availability, [Scenarios](scenarios.md#pv-output); wind: kW × the scenario's capacity factor × the unit's availability, [Scenarios](scenarios.md#wind-output); storage: its set-point `p_w`, as it has nothing to curtail; DG: its available capacity `a · P^max`, `a` the unit's availability in the scenario, 0 when out of service, [Scenarios](scenarios.md#dispatchable-generators); a network's own generator, PV system or storage unit: its `p_w`) |
 | `s_rated_va` | float32 | inverter rating (PV and wind; storage: `storage.inverter_kva_per_kw` times its power rating, from the SMART-DS table on the customer's PV peak power unless `storage.kw` overrides it, [Variants](variants.md#storage); DG: `dg.inverter_kva_per_kw` times its capacity `P^max`, its capability circle at availability 1; also the scale of the OPF's tie-break, [OPF labels](opf.md#the-problem); a network's own generator: its OpenDSS `kVA`, 1.2 × `kW` when its file sets none; a network's own PV system or storage unit: its OpenDSS `kVA`) |
 | `tripped` | bool, nullable | with `pv.trip`, a PV unit that tripped on over- or under-voltage: `p_w` and `q_var` are 0 in the label, `p_avail_w` what it had available ([Scenarios](scenarios.md#pv-voltage-trip)); on a QSTS path, a unit out of service at the observed tick (a reconnecting unit is in service, its `p_w` capped by its ramp: [Scenarios](scenarios.md#local-inverter-behaviour)); null for every other unit and without `pv.trip` |

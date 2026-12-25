@@ -368,13 +368,74 @@ def test_qsts_hash_differs_from_snapshot() -> None:
 # ------------------------------------------------------------------ drivers (B13 D02)
 
 
-@pytest.mark.parametrize(("section", "value"), [("storage", {"share": 0.5}), ("dg", {})])
-def test_qsts_refuses_storage_and_dg(section: str, value: dict[str, Any]) -> None:
-    """Storage and DG set-points have no chronology yet: refused before any work."""
+def test_qsts_refuses_dg() -> None:
+    """DG set-points have no chronology yet: refused before any work."""
     data = copy.deepcopy(QSTS)
-    data[section] = value
+    data["dg"] = {}
     found = issues(data)
-    assert any(f"{section} is not supported with scenarios.mode qsts" in f for f in found), found
+    assert any("dg is not supported with scenarios.mode qsts" in f for f in found), found
+
+
+# ------------------------------------------------------------------ storage (B13 F01, F03)
+
+ENERGY: dict[str, Any] = {"energy_kwh_per_kw": 5.0, "eta_charge": 0.9, "eta_discharge": 0.95,
+                          "initial_soc": 0.5}  # fmt: skip
+
+
+def with_storage(**energy: Any) -> dict[str, Any]:
+    data = copy.deepcopy(QSTS)
+    data["storage"] = {"share": 0.5}
+    data["scenarios"]["storage"] = {**ENERGY, **energy}
+    return data
+
+
+def test_qsts_storage_needs_its_energy_and_the_reverse() -> None:
+    """Placed storage needs ``scenarios.storage`` (capacity, efficiencies, initial energy) and
+    ``scenarios.storage`` needs placed storage; both together validate."""
+    data = copy.deepcopy(QSTS)
+    data["storage"] = {"share": 0.5}
+    assert any("needs scenarios.storage" in f for f in issues(data))
+    data = with_storage()
+    del data["storage"]
+    assert any("needs scenarios.storage" in f for f in issues(data))
+    config = validate_config(with_storage())
+    assert isinstance(config.scenarios, QstsScenarios)
+    assert config.scenarios.storage is not None
+    assert config.scenarios.storage.policy == "idle"
+
+
+@pytest.mark.parametrize("missing", ["energy_kwh_per_kw", "eta_charge", "eta_discharge",
+                                     "initial_soc"])  # fmt: skip
+def test_qsts_storage_has_no_default_energy_efficiency_or_initial_state(missing: str) -> None:
+    data = with_storage()
+    del data["scenarios"]["storage"][missing]
+    assert any(missing in f for f in issues(data))
+
+
+def test_qsts_storage_refuses_the_event_driven_clock() -> None:
+    data = with_storage()
+    data["scenarios"]["controls"]["adaptive"] = True
+    assert any("adaptive cannot be used with storage" in f for f in issues(data))
+
+
+def test_qsts_storage_initial_state_and_schedule_fit_the_paths() -> None:
+    """One initial state per path when listed; a schedule of exactly ``W + T*M`` input rows
+    (2 + 8 here)."""
+    assert any("1 values for 2 paths" in f for f in issues(with_storage(initial_soc=[0.5])))
+    validate_config(with_storage(initial_soc=[0.5, 0.1]))
+    short = with_storage(policy="scripted", schedule=[0.0] * 9)
+    assert any("9 values for the 10 input rows" in f for f in issues(short))
+    validate_config(with_storage(policy="scripted", schedule=[0.0] * 10, strict=True))
+
+
+def test_qsts_storage_leaves_snapshot_hashes_alone() -> None:
+    """The energy block is QSTS only: a snapshot config with storage hashes as before (its dump
+    has no new key)."""
+    config = validate_config(with_("storage", {"share": 0.5}))
+    dump = config.model_dump(mode="json")
+    assert "storage" not in dump["scenarios"]
+    assert set(dump["storage"]) == {"share", "kw", "setpoint", "reactive_control",
+                                    "inverter_kva_per_kw", "reactive_fraction"}  # fmt: skip
 
 
 def test_qsts_wind_needs_its_capacity_factor_process() -> None:

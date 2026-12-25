@@ -943,9 +943,10 @@ class GenerationConfig(_Config):
 
     @model_validator(mode="after")
     def _qsts_restrictions(self) -> GenerationConfig:
-        """QSTS admits only the combinations developed so far: coincident load profiles, no
-        storage or dispatchable generators (their set-points have no chronology yet), wind only
-        with its capacity-factor process, the inverters' local controls (trip, volt-var,
+        """QSTS admits only the combinations developed so far: coincident load profiles, storage
+        only with its energy (``scenarios.storage``) and on fixed ticks, no dispatchable
+        generators (their set-points have no chronology yet), wind only with its capacity-factor
+        process, the inverters' local controls (trip, volt-var,
         volt-watt) on fixed ticks only and with a return band inside the trip thresholds, and no
         static settling or tap jitter (the QSTS controls are the external time clock)."""
         if not isinstance(self.scenarios, QstsScenarios):
@@ -967,9 +968,18 @@ class GenerationConfig(_Config):
                     "scenarios.inverter's return band [reconnect_v_min_pu, reconnect_v_max_pu] "
                     f"must lie strictly inside every pv.trip threshold pair ({uv_max}, {ov_min})"
                 )
-        for name in ("storage", "dg"):  # their set-points have no chronology yet
-            if getattr(self, name) is not None:
-                raise ValueError(f"{name} is not supported with scenarios.mode qsts yet")
+        if self.dg is not None:  # its set-points have no chronology yet
+            raise ValueError("dg is not supported with scenarios.mode qsts yet")
+        if (self.storage is None) != (self.scenarios.storage is None):
+            raise ValueError(
+                "storage with scenarios.mode qsts needs scenarios.storage (its energy, initial "
+                "state and policy), and scenarios.storage needs storage"
+            )
+        if self.storage is not None and self.scenarios.controls.adaptive:
+            raise ValueError(
+                "scenarios.controls.adaptive cannot be used with storage: its energy advances "
+                "at every tick; use fixed ticks"
+            )
         if self.wind is not None and self.scenarios.wind_capacity_factor is None:
             raise ValueError("wind with scenarios.mode qsts needs scenarios.wind_capacity_factor")
         return self

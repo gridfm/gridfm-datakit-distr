@@ -137,8 +137,8 @@ def build(
     options = prepare_options(cfg)
     targets = collect_targets(prepare_network(network, options, root))
     result = generate_variant(
-        network, targets, VariantSpec(cfg.variants, pv=cfg.pv, wind=cfg.wind), SEED, 0,
-        options=options, root=root,
+        network, targets, VariantSpec(cfg.variants, pv=cfg.pv, wind=cfg.wind, storage=cfg.storage),
+        SEED, 0, options=options, root=root,
     )  # fmt: skip
     assert result.status == "ok", result.failures
     customers = customers_of(prepare_network(network, options, root))
@@ -464,7 +464,7 @@ def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
     short = _provider_for(root, network, cfg, [100, 150])
     with pytest.raises(ValueError, match=r"up to 3 .* only 2 rows"):
         QstsRunner(network, result, cfg, 0, root=root, provider=short)
-    # placed storage units have no chronological set-points yet: refused, the kind named
+    # placed storage units without their energy (scenarios.storage): refused, the kind named
     from gridfm_datakit_distr.config.schema import PV, Storage
 
     spec = VariantSpec(cfg.variants, pv=PV(penetration=1.0), storage=Storage(share=1.0))
@@ -472,7 +472,7 @@ def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
     assert bess.status == "ok", bess.failures
     assert bess.perturbation is not None
     assert bess.perturbation.storage_kw
-    with pytest.raises(ValueError, match="no placed bess units"):
+    with pytest.raises(ValueError, match=r"no placed bess units without scenarios\.storage"):
         QstsRunner(network, bess, cfg, 0, root=root,
                    provider=_provider_for(root, network, cfg, [100, 150, 200]))  # fmt: skip
 

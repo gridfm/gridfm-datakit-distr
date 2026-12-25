@@ -164,7 +164,12 @@ def _collection(config: Mapping[str, Any], catalog: Sequence[Mapping[str, Any]])
         and can_be_positive(storage.get("share", 0.0))
         and can_be_positive(pv.get("penetration", 1.0))
     ):
-        inputs.append("battery storage at drawn set-points")
+        energy = config["scenarios"].get("storage")
+        inputs.append(
+            "battery storage at drawn set-points"
+            if energy is None
+            else f"battery storage with its energy ledger ({energy['policy']} baseline)"
+        )
     if config.get("dg") is not None:
         inputs.append("dispatchable generators")
     scenarios = config["scenarios"]

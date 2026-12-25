@@ -15,7 +15,9 @@ actions are logged (:mod:`~gridfm_datakit_distr.solve.qsts_events`, B13 D04). Wi
 volt-var or volt-watt the PV units' set-points are the local inverter loop's
 (:mod:`~gridfm_datakit_distr.solve.qsts_inverter`, B13 E02-E04): settled before each tick's TIME
 solve with the controls off, their trip, return and ramp advanced once on its accepted solution,
-their status changes logged as events.
+their status changes logged as events. With placed storage the units' feasible baseline is written
+before each tick's solve and their energy advances once on its accepted solution
+(:mod:`~gridfm_datakit_distr.solve.qsts_storage`, B13 F01-F03).
 
 Every observation is labelled on the isolated label context with the controls OFF
 (:class:`~gridfm_datakit_distr.solve.frozen.FrozenLabelEvaluator`): the reached
@@ -28,8 +30,9 @@ disturbed by a label failure (B13 A09, failure handling).
 The inputs of every source row come from the provider (the meter demand) and the path's
 correlated drivers (:class:`~gridfm_datakit_distr.scenarios.drivers.PathDrivers`: source voltage
 and unbalance, PV and wind output; B13 D02), applied identically to both contexts. Refused with
-the offending element named: placed storage and dispatchable generators (their set-points have
-no chronology yet), native ``Storage`` units (refused at construction) and ``InvControl``
+the offending element named: placed dispatchable generators (their set-points have no chronology
+yet), placed storage without ``scenarios.storage``, native ``Storage`` units (refused at
+construction) and ``InvControl``
 controls (refused at compile: the extractor names the unsupported element) — native dynamic
 elements whose injection cannot be reproduced exactly — and input providers without indexed
 reads. Static reset, load ramp and tap jitter are snapshot controls and are not part of this
@@ -68,8 +71,10 @@ from gridfm_datakit_distr.scenarios.controls import (
 from gridfm_datakit_distr.scenarios.der import (
     DroopNotConverged,
     PVOutputs,
+    StorageSetpoints,
     WindOutputs,
     pv_units,
+    storage_units,
     wind_units,
 )
 from gridfm_datakit_distr.scenarios.drivers import PathDrivers
@@ -102,6 +107,7 @@ from gridfm_datakit_distr.solve.qsts_outputs import (
     unreachable_output,
 )
 from gridfm_datakit_distr.solve.qsts_schedule import window_issues
+from gridfm_datakit_distr.solve.qsts_storage import StorageLoop
 from gridfm_datakit_distr.validate.residual import check_this_scenario
 from gridfm_datakit_distr.variants.generate import VariantResult
 from gridfm_datakit_distr.variants.perturbation import placed_units
@@ -208,18 +214,28 @@ class QstsRunner:
         self.plan = self.scenarios.plan(config.settings.chunk_size)
         # ---- preflight: refuse what cannot be reproduced exactly yet (B13 A09) -----
         p = variant.perturbation
+        energy = self.scenarios.storage
         for kind, placed in placed_units(p):
-            if placed and kind in ("bess", "dg"):
+            if placed and (kind == "dg" or (kind == "bess" and energy is None)):
                 raise ValueError(
-                    f"{self.variant_id}: QSTS runs no placed {kind} units yet ({len(placed)}): "
+                    f"{self.variant_id}: QSTS runs no placed {kind} units "
+                    f"{'yet' if kind == 'dg' else 'without scenarios.storage'} ({len(placed)}): "
                     "their set-points have no chronology"
                 )
         units = pv_units(p, config.pv)
         self.pv = PVOutputs(units, config.pv, p.pv_latitude) if units else None
         wind = wind_units(p, config.wind) if config.wind is not None else ()
         self.wind = WindOutputs(wind, config.wind) if wind and config.wind else None
-        self.der_generators = tuple([u.generator for u in units] + [u.generator for u in wind])
-        """The placed DER generators: PV units, then wind units (``scenarios/der`` rows)."""
+        bess = storage_units(p, config.storage) if config.storage is not None else ()
+        self.storage_setpoints = (
+            StorageSetpoints(bess, config.storage) if bess and config.storage else None
+        )
+        """The storage units' reactive capability for the snapshot OPF (None without storage)."""
+        self.der_generators = tuple(
+            [u.generator for u in units] + [u.generator for u in wind] + [u.generator for u in bess]
+        )
+        """The placed DER generators: PV units, wind units, then storage units (``scenarios/der``
+        rows)."""
         # ---- compile the same edit script into the live and the label context -----
         start = perf_counter()
         self.live = load_network(
@@ -272,16 +288,20 @@ class QstsRunner:
         self.layout = ChunkLayout(
             load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
             der_idx=np.array([index[u] for u in (*gens, *self.native_live.units)], dtype=np.int32),
-            der_type=("pv",) * len(units) + ("wind",) * len(wind) + self.native_live.classes,
+            der_type=("pv",) * len(units)
+            + ("wind",) * len(wind)
+            + ("bess",) * len(bess)
+            + self.native_live.classes,
             rated=np.r_[
                 [u.s_rated_va for u in units],
                 [u.s_rated_va for u in wind],
+                [u.s_rated_va for u in bess],
                 self.native_live.rated_va,
             ],
             n_pv=len(units),
         )
         """The rows of ``scenarios/loads`` and ``scenarios/der``: the customers' loads; the PV
-        units, the wind units, then the network's own units."""
+        units, the wind units, the storage units, then the network's own units."""
         self.der_penetration = len(units) / len(self.customers) if self.customers else 0.0
         self.controls = read_controls(self.live.ctx)
         self.initial_state = read_state(self.live.ctx, self.variant_id, "as_is", self.controls)
@@ -291,6 +311,20 @@ class QstsRunner:
         self.owners = CommandOwners()
         self.owners.claim([u.generator for u in units], "local" if local else "input")
         self.owners.claim([u.generator for u in wind], "input")
+        self.owners.claim([u.generator for u in bess], "storage")
+        self.storage: StorageLoop | None = None
+        if bess:  # the one writer of their commands and owner of their energy
+            assert energy is not None
+            first = len(units) + len(wind)
+            customer = {e: c for c, e in enumerate(self.load_elements)}
+            pv_of = {u.load: n for n, u in enumerate(units)}
+            self.storage = StorageLoop(
+                self.live.ctx, bess, energy, self.plan,
+                engine_idx=self.live_wiring.der_idx[first : first + len(bess)],
+                element_idx=self.layout.der_idx[first : first + len(bess)],
+                customer_idx=[customer[u.load] for u in bess],
+                pv_idx=[pv_of.get(u.load) for u in bess],
+            )  # fmt: skip
         self.inverter: InverterLoop | None = None
         if local:
             assert self.pv is not None
@@ -346,7 +380,8 @@ class QstsRunner:
         outputs = tuple(self.iter_path(r, log))
         quarantined = any(o.transition == "verification_failed" for o in outputs)
         return QstsPath(r, outputs, log.failure, quarantined, log.digest.hexdigest(),
-                        tuple(log.events), int(log.timings["live_solves"]))  # fmt: skip
+                        tuple(log.events), int(log.timings["live_solves"]),
+                        tuple(log.storage))  # fmt: skip
 
     def iter_path(self, r: int, log: PathLog) -> Iterator[QstsOutput]:
         """Stream the ``T`` outputs of trajectory ``r`` in order (a caller can write them part by
@@ -361,6 +396,9 @@ class QstsRunner:
         self.observer.reset(log.events)
         if self.inverter is not None:
             self.inverter.reset()
+        storage = self.storage
+        if storage is not None:
+            storage.reset(r)
         d, h, m = plan.input_step_s, plan.control_step_s, plan.rows_per_output
         a = plan.start_index(r)
         log.drivers = PathDrivers(self.scenarios, seed=self.seed, net=self.net, k=self.k, r=r,
@@ -385,6 +423,10 @@ class QstsRunner:
                            self.unbalance_live)  # fmt: skip
             if n >= 0 and n % m == 0:
                 energy = [0.0, 0.0]
+                if storage is not None and n == 0 and plan.warmup_steps:
+                    log.storage += storage.record(None)  # the warm-up, whole
+            if storage is not None:
+                storage.begin_row(row - a, frame)
             reports = point is not None and row == point.source_row
             self._cause = None
             bad = self._run_interval((row - a) * d, plan.ticks_per_input_row, h, log,
@@ -397,12 +439,14 @@ class QstsRunner:
                 else:
                     what = cause or "live solve diverged"
                     log.failure = f"{what} at output j={point.j}, engine time {bad} s"
-                    observed = frame if row == point.source_row else None
+                    observed = self._with_storage(frame) if row == point.source_row else None
                     message = f"{what} at engine time {bad} s"
                     yield diverged_output(self, point, observed, message)
                     reported += 1
                 break
             if point is not None and reports:
+                if storage is not None:
+                    log.storage += storage.record(point.j)
                 yield self._observe(r, point, frame, (energy[0], energy[1]), log)
                 reported += 1
         for rest in range(reported, plan.steps):  # the remaining outputs are unreachable
@@ -499,11 +543,13 @@ class QstsRunner:
         the next solved tick (``h`` on the fixed clock: every skipped tick would repeat this
         solution)."""
         ctx, end, t = self.live.ctx, t0 + ticks * h, t0 + h
-        inverter = self.inverter
+        inverter, storage = self.inverter, self.storage
         while t <= end:
             ctx.set_clock(t // 3600, t % 3600)
             start = perf_counter()
             try:
+                if storage is not None:  # held through the tick, the inner solves included
+                    storage.write()
                 if inverter is not None:
                     assert frame is not None
                     assert frame.pv is not None
@@ -519,6 +565,8 @@ class QstsRunner:
                 log.timings["live_solves"] += 1
             if not status.converged:
                 return t
+            if storage is not None:  # once, on the accepted solve
+                storage.commit()
             n = len(log.events)
             self.observer.observe(t)
             if inverter is not None:
@@ -533,9 +581,17 @@ class QstsRunner:
             t = nxt
         return None
 
+    def _with_storage(self, frame: InputFrame) -> InputFrame:
+        """``frame`` with the storage units' power delivered at the last accepted tick."""
+        if self.storage is None:
+            return frame
+        return replace(frame, bess=self.storage.delivered_w())
+
     def _live_frame(self, frame: InputFrame) -> InputFrame:
-        """``frame`` with the PV set-points the inverter loop last applied (it owns them); as
-        drawn without the loop or before its first tick."""
+        """``frame`` with the storage units' delivered power and the PV set-points the inverter
+        loop last applied (it owns them); PV as drawn without the loop or before its first
+        tick."""
+        frame = self._with_storage(frame)
         if self.inverter is None or self.inverter.applied is None or frame.pv is None:
             return frame
         return replace(frame, pv=self.inverter.delivered(frame.pv))

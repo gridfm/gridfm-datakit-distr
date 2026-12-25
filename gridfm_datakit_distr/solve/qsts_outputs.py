@@ -86,6 +86,8 @@ class QstsPath:
     """The control actions of the live path, warm-up included (:class:`PathLog`)."""
     live_solves: int = 0
     """The ticks the live context solved (every tick on the fixed clock)."""
+    storage: tuple[dict[str, Any], ...] = ()
+    """The storage units' interval records, warm-up first (:class:`PathLog`)."""
 
 
 @dataclass(slots=True)
@@ -102,6 +104,9 @@ class PathLog:
     """The path's drivers (their clipping counters and synthetic solar day), once it started."""
     events: list[ControlEvent] = field(default_factory=list)
     """The end-of-tick control actions of the live path, warm-up included (B13 D04)."""
+    storage: list[dict[str, Any]] = field(default_factory=list)
+    """One ``trajectories/storage`` row per storage unit and closed interval (the warm-up, then
+    each reached output), without the path's identity (B13 F03)."""
     timings: dict[str, float] = field(
         default_factory=lambda: {"live_solve_s": 0.0, "label_solve_s": 0.0, "live_solves": 0}
     )

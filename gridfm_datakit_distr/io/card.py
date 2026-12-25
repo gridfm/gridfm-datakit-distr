@@ -185,7 +185,20 @@ def known_limitations(
         and can_be_positive(storage.get("share", 0.0))
         and can_be_positive(pv.get("penetration", 1.0))
     ):
-        if storage.get("reactive_control", True):
+        energy = config["scenarios"].get("storage")
+        if energy is not None:  # QSTS: a baseline with its energy carried from tick to tick
+            limitations.append(
+                f"Storage units follow the `{energy['policy']}` baseline, clipped to their "
+                "ratings and energy, with their energy carried from tick to tick "
+                "(`trajectories/storage`); no standby loss or degradation"
+                + (
+                    "; the OPF holds the delivered active power and dispatches the reactive power "
+                    "within the inverter's limits."
+                    if storage.get("reactive_control", True)
+                    else "; the OPF does not dispatch them."
+                )
+            )
+        elif storage.get("reactive_control", True):
             limitations.append(
                 "Storage units sit at active set-points drawn per scenario: no state of charge; "
                 "the OPF holds the active power at the set-point and dispatches the reactive "

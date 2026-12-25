@@ -1,6 +1,6 @@
 """The files of one QSTS trajectory: its output parts, its ``trajectories/paths`` row, its
-``trajectories/events`` rows and, when missing, its variant's tables, staged under unique names and
-published together.
+``trajectories/events`` and ``trajectories/storage`` rows and, when missing, its variant's tables,
+staged under unique names and published together.
 
 A trajectory is the scheduling grain of a QSTS dataset: its parts are never run independently,
 because each one continues the live control history of the previous one. One worker owns the live
@@ -131,7 +131,8 @@ def write_trajectory(
         start = perf_counter()
         key = part_key(i, k, units[0].chunk)
         for name, table in (("trajectories/paths", path_table(runner, r, log, counts)),
-                            ("trajectories/events", events_table(runner, r, log))):  # fmt: skip
+                            ("trajectories/events", events_table(runner, r, log)),
+                            ("trajectories/storage", storage_table(runner, r, log))):  # fmt: skip
             staged.append(writer.stage_part(name, key, table, schema.TRAJECTORY_TABLES[name]))
         publish(staged)
         write += perf_counter() - start
@@ -174,6 +175,15 @@ def events_table(runner: QstsRunner, r: int, log: PathLog) -> pa.Table:
     path = {"network_id": runner.network_id, "variant_id": runner.variant_id, "trajectory_id": r}
     rows = [path | asdict(e) for e in log.events]
     return pa.Table.from_pylist(rows, schema=schema.TRAJECTORY_EVENTS)
+
+
+def storage_table(runner: QstsRunner, r: int, log: PathLog) -> pa.Table:
+    """The ``trajectories/storage`` rows of trajectory ``r`` once it has ended (none without
+    storage units)."""
+    path = {"network_id": runner.network_id, "variant_id": runner.variant_id, "trajectory_id": r}
+    return pa.Table.from_pylist(
+        [path | row for row in log.storage], schema=schema.TRAJECTORY_STORAGE
+    )
 
 
 def path_table(runner: QstsRunner, r: int, log: PathLog, counts: PathCounts) -> pa.Table:

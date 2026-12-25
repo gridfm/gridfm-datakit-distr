@@ -408,7 +408,8 @@ unit and scenario: positive discharging into the network, negative charging; `q 
 has no state of charge, so any set-point within the rating is admitted, at any hour; its active
 power is fixed in the power flow and in the OPF, which dispatches its reactive power with
 `storage.reactive_control` ([OPF labels](opf.md#the-problem)). In `scenarios/der` its
-rows have `der_type` `bess` and `p_avail_w` equal to `p_w`.
+rows have `der_type` `bess` and `p_avail_w` equal to `p_w`. On a QSTS path the units have an energy
+and follow a baseline instead ([Storage energy](#storage-energy)); `storage.setpoint` is not used.
 
 ## Dispatchable generators
 
@@ -596,6 +597,7 @@ accept them all.
 | `CapControl` type `voltage` or `kvar` (`Delay`, `DelayOff`, `DeadTime`) | yes | yes | switched capacitor: reversal, dead time, an action due exactly at an input boundary, simultaneous with a regulator |
 | `CapControl` type `current`, `pf` or `time` | yes | refused | |
 | Generated PV inverters' trip, return, volt-var and volt-watt (`pv.trip`, `pv.reactive`, `pv.volt_watt`; [below](#local-inverter-behaviour)) | yes | refused (config error) | over-voltage trip, return and ramp across warm-up, rows and parts; volt-var and volt-watt with a delayed regulator |
+| Generated storage units' energy (`storage` with `scenarios.storage`; [below](#storage-energy)) | yes | refused (config error) | charge and discharge on 900, 300, 100 and 60 s ticks, a unit filled during the warm-up, resumed paths, with volt-var |
 | A network's own inverter, switch and protection controls (`InvControl`, `SwtControl`, ...) | unsupported | unsupported | |
 
 Validated cadences: ticks (`controls.step_s`) of 1 s and 10 s, input rows of 20 s, 60 s and
@@ -704,6 +706,58 @@ its warm-up, so a timer or a ramp running across a row, a part or an interruptio
 rows as an uninterrupted run, whatever `chunk_size` or the number of processes. The event-driven
 clock (`controls.adaptive`) is refused with these controls: their timers do not pass through the
 engine's control queue.
+
+### Storage energy
+
+With `storage` a QSTS path gives each generated storage unit (`Generator.bess_<load>`,
+[Variants](variants.md#storage)) an energy, carried from tick to tick, and a baseline it follows;
+`scenarios.storage` ([config](config.md#scenariosstorage)) is then required. A unit of power rating
+`P` (kW, `storage.kw` or the SMART-DS rule) has the capacity `E_cap = energy_kwh_per_kw · P` kWh
+(3.6e6 J per kWh), the usable range `[soc_min, soc_max] · E_cap`, the charge and discharge ratings
+`charge_rating · P` and `discharge_rating · P` at its terminals, the efficiencies `eta_charge` and
+`eta_discharge` (converter losses included, no standby loss or degradation), the inverter rating
+`S = storage.inverter_kva_per_kw · P` and the reactive limit `Q_max = reactive_fraction · S`.
+Capacity, efficiencies and the initial state have no default. Every path starts its warm-up with
+each unit at `initial_soc · E_cap` (one value, or one per path).
+
+**Baseline.** Per input row the policy requests an active power, positive discharging: `idle`
+(none), `scripted` (`schedule`: one fraction of the rating per input row from the first warm-up
+row, `warmup_steps + steps · M` values) or `load_following` (the unit's customer's demand minus its
+PV unit's output as drawn: it discharges to cover a net import and charges from a surplus); it
+requests no reactive power. Before each tick's solve, the request is clipped to what the unit can
+hold for the tick of `h = controls.step_s` seconds from its energy `E`, active power first:
+
+```text
+P = P_dis - P_ch,  P_ch, P_dis >= 0, at most one positive
+P_ch  <= min(P_ch_max,  (E_max - E) / (eta_c · h), S)
+P_dis <= min(P_dis_max, (E - E_min) · eta_d / h,   S)
+|Q|   <= min(Q_max, sqrt(S² - P²))
+E_next = E + h · (eta_c · P_ch - P_dis / eta_d),   SoC = E / E_cap
+```
+
+and the delivered power is written to the unit. The energy advances exactly once per accepted
+tick: a retried solve reuses the same command, and a failed solve or the curves' inner solves
+(volt-var, volt-watt) never move it. A full unit charges nothing, an empty one discharges nothing,
+and a request that would cross a bound within the tick delivers the room left, landing on the bound.
+With `strict` (scripted only), a schedule that any unit cannot follow exactly on any path is refused
+before the first solve, naming the unit, path, row and bound; without it the request is clipped and
+the bound recorded.
+
+**Records.** `scenarios/der` holds each unit's delivered power at the observed tick (`der_type`
+`bess`, `q_var` 0), at which the frozen label is solved. `trajectories/storage`
+([Outputs](outputs.md#trajectoriesstoragepart-parquet)) has one row per unit for the warm-up and
+for each reached output: the energy before and after the interval, the terminal energies charged
+and discharged, the last tick's request, delivery and bounds, and the bounds that clipped any tick,
+all float64, so the energy trace can be rebuilt from the delivered energies alone. With an `opf`
+section each output's snapshot OPF holds the unit's active power at the delivered baseline and may
+dispatch its reactive power within `min(Q_max, sqrt(S² − P²))`, on the label context only: the
+trajectory and its energy are those of `opf: null` ([OPF labels](opf.md#qsts-trajectories)). The
+event-driven clock is refused with storage, and a network's own OpenDSS `Storage` elements still
+are on a QSTS path.
+
+**Example** (`tests/test_qsts_storage.py`): a 2 kW, 10 kWh unit at 5 kWh with efficiencies 0.9,
+an idle warm-up row, then 2 kW charging and 1.8 kW discharging for 900 s each, ends at 5.45 and
+4.95 kWh (49.5 %) on 900, 300, 100 and 60 s ticks.
 
 ## Seeds and reproducibility
 
