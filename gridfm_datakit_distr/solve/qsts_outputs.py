@@ -51,7 +51,8 @@ class QstsOutput:
     outcome: ScenarioOutcome
     """The scenario outcome (origin ``qsts`` when a state was reached)."""
     state: NetworkState | None
-    """The reached control state; None when the live step failed or the output is unreachable."""
+    """The reached control state; None when the live step failed, the output is unreachable or
+    the state could not be rebuilt for storage after a label failure."""
     live_v: NDArray[np.complex128] | None
     """The live context's node voltages (V, model order) at the observation."""
     clock: tuple[int, int] | None
@@ -143,7 +144,7 @@ def observed_output(
     runner: QstsRunner,
     point: TrajectoryPoint,
     frame: InputFrame,
-    state: NetworkState,
+    state: NetworkState | None,
     live_v: NDArray[np.complex128],
     clock: tuple[int, int],
     label: FrozenLabel | None,
@@ -153,7 +154,8 @@ def observed_output(
     *,
     energy_j: tuple[float, float] | None = None,
 ) -> QstsOutput:
-    """The scenario outcome of one observation (B13 A09), with its interval's energies."""
+    """The scenario outcome of one observation (B13 A09), with its interval's energies; ``state``
+    None when the reached state could not be stored (a failed label only)."""
     status: PFStatus = "error"
     v: NDArray[np.complex128] | None = None
     n_off = 0
@@ -186,8 +188,8 @@ def observed_output(
         draws=_draws(runner, point, frame, tripped),
         pf=PFResult(
             pf_status=status,
-            state_id=state.state_id,
-            origin="qsts",
+            state_id=None if state is None else state.state_id,
+            origin=None if state is None else "qsts",
             n_off_setpoint=n_off,
             pf_iterations=iterations,
             residual_rel=rel,

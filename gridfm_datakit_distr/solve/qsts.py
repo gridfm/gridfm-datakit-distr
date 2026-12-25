@@ -563,10 +563,16 @@ class QstsRunner:
             label = self.label_evaluator.evaluate(frame, state, sample_residual=sample)
         except Exception as exc:  # an isolated label failure never disturbs the live context
             log.timings["label_solve_s"] += perf_counter() - start
-            self._remember(state, None)
+            failure = f"label solve failed: {type(exc).__name__}: {exc}"
+            stored: NetworkState | None = state
+            try:
+                self._remember(state, None)
+            except Exception as rebuild:  # no model to store it with: the output names no state
+                failure += f"; its state could not be rebuilt: {type(rebuild).__name__}: {rebuild}"
+                stored = None
             return observed_output(
-                self, point, frame, state, live_v, clock, None, None,
-                f"label solve failed: {type(exc).__name__}: {exc}", True, energy_j=energy_j,
+                self, point, frame, stored, live_v, clock, None, None, failure, True,
+                energy_j=energy_j,
             )  # fmt: skip
         log.timings["label_solve_s"] += perf_counter() - start
         self._remember(state, label.model)

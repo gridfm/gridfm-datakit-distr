@@ -440,6 +440,48 @@ def test_isolated_label_failure_leaves_the_live_path_undisturbed(
     )
 
 
+def test_a_label_failure_whose_state_cannot_be_rebuilt_keeps_both_causes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label failure at a new state whose model cannot be rebuilt either is recorded on that
+    output with both causes and no stored state; the path goes on undisturbed."""
+    rows = [600, 350, 200]
+    cfg = qsts_config(step_s=10, steps=3)
+    reference, _, _ = build(tmp_path, regulated(50), cfg, rows, name="ref")
+    expected = reference.run_path(0)
+    runner, _, _ = build(tmp_path, regulated(50), cfg, rows, name="broken")
+    evaluator = runner.label_evaluator
+    real_evaluate, real_model_at = evaluator.evaluate, evaluator.model_at
+    failing = [True]
+
+    def broken(frame: Any, state: Any, *, sample_residual: bool) -> FrozenLabel:
+        if failing[0]:
+            raise RuntimeError("injected label failure")
+        return real_evaluate(frame, state, sample_residual=sample_residual)
+
+    def no_model(state: Any) -> Any:
+        if failing[0]:
+            failing[0] = False  # the first output's state only
+            raise RuntimeError("injected rebuild failure")
+        return real_model_at(state)
+
+    monkeypatch.setattr(evaluator, "evaluate", broken)
+    monkeypatch.setattr(evaluator, "model_at", no_model)
+    path = runner.run_path(0)
+    assert path.failure is None
+    bad = path.outputs[0]
+    assert bad.outcome.pf_status == "error"
+    message = bad.outcome.pf.message or ""
+    assert "label solve failed: RuntimeError: injected label failure" in message
+    assert "injected rebuild failure" in message
+    assert bad.outcome.state_id is None  # no state rows to point to
+    assert bad.state is None
+    assert bad.label_suppressed
+    assert all(o.state is not None for o in path.outputs[1:])
+    assert_same_outputs(QstsPath(0, path.outputs[1:]), QstsPath(0, expected.outputs[1:]))
+    assert set(runner.new_states()) == {o.outcome.state_id for o in path.outputs[1:]}
+
+
 def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
     """A09: native dynamic elements and non-indexed inputs are refused at construction,
     naming the offending element."""
