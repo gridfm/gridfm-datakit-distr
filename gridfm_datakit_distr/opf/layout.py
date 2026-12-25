@@ -203,3 +203,28 @@ class NLPLayout:
             g_gen_q=g_gen_q, g_vpn2=g_vpn2, g_circle=g_circle,
             g_trafo_power=g_trafo_power, g_split=g_split, g_line=g_line, n_g=g_line.stop,
         )  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
+class StackLayout:
+    """Where each period's ``x``, ``p`` and ``g`` (each in its own :class:`NLPLayout`) sit in
+    the vectors of periods side by side: period ``t``'s block right after period ``t - 1``'s,
+    contiguous and covering each vector exactly. Built with :meth:`of`."""
+
+    x: tuple[slice, ...]
+    p: tuple[slice, ...]
+    g: tuple[slice, ...]
+
+    @classmethod
+    def of(cls, layouts: tuple[NLPLayout, ...]) -> StackLayout:
+        """The stacked layout of the periods ``layouts``, in order."""
+        return cls(
+            _spans(tuple(a.nx for a in layouts)),
+            _spans(tuple(a.n_par for a in layouts)),
+            _spans(tuple(a.n_g for a in layouts)),
+        )
+
+    @staticmethod
+    def offsets(blocks: tuple[slice, ...]) -> list[int]:
+        """``[0, stop_0, stop_1, ...]``: the boundaries of ``blocks`` (CasADi's ``vertsplit``)."""
+        return [0, *(b.stop for b in blocks)]
