@@ -22,7 +22,10 @@ or set on a stored scenario and solved on its tables without OpenDSS
 - control bounds: ``0 <= p <= p_avail`` and ``|q| <= q_max`` of a PV or wind unit, per unit of its
   rating; ``0 <= p <= p_max`` and ``|q| <= q_max`` of a dispatchable generator, per unit of
   ``p_max``; ``p`` at the set-point and ``|q| <= q_max`` of a storage unit, per unit of its
-  inverter rating.
+  inverter rating;
+- a storage schedule over the periods of a horizon (:func:`storage_schedule_excess`), its
+  active power free: the ratings, the reactive limit and the circle at each period's active power,
+  the energy rebuilt from the delivered powers within the usable range.
 
 A unit whose scale (rating or ``p_max``) is 0 has an infinite excess at any nonzero output beyond
 ``tol_pu`` of the NLP's power base (:attr:`OPFScenarioSpec.s_base_va`; any nonzero output
@@ -53,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from gridfm_datakit_distr.config.schema import resolve_v_nev_max_v
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, ValueSummary, to_plain
@@ -73,6 +76,7 @@ from gridfm_datakit_distr.opf.constraints import (
     dg_box_excess,
     inverter_box_excess,
     line_loadings,
+    storage_schedule_check,
     transformer_loadings,
     voltage_excess_pu,
 )
@@ -89,6 +93,7 @@ from gridfm_datakit_distr.opf.support import (
     tiebreak,
     zip_deviation_w,
 )
+from gridfm_datakit_distr.scenarios.storage import StorageLimits
 from gridfm_datakit_distr.validate.closed_loop import fixed_point
 
 if TYPE_CHECKING:
@@ -821,6 +826,23 @@ def control_bound_excess(spec: OPFScenarioSpec, d: OPFDispatch, zero_tol_va: flo
         zero_tol_va,
     )
     return max(_largest(inverters), _largest(dg), _largest(bess))
+
+
+def storage_schedule_excess(
+    limits: StorageLimits,
+    e0_j: ArrayLike,
+    dt_s: ArrayLike,
+    p_w: ArrayLike,
+    q_var: ArrayLike,
+    zero_tol_va: float = 0.0,
+) -> float:
+    """Largest excess of a predicted storage schedule (``(H, n)``: W, var, held ``dt_s`` seconds
+    each, from the energies ``e0_j``) over its units' ``limits``, 0 within them: the ratings, the
+    reactive limit and circle per unit of the rating, the energy per unit of the capacity. Scored
+    by :func:`~gridfm_datakit_distr.opf.constraints.storage_schedule_check`, the same core the
+    coupled OPF and its verification use."""
+    names = tuple(str(u) for u in range(limits.n_units))
+    return storage_schedule_check(limits, e0_j, dt_s, p_w, q_var, names, zero_tol_va).max_excess
 
 
 @dataclass(frozen=True, slots=True)

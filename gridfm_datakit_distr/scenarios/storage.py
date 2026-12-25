@@ -43,6 +43,7 @@ __all__ = [
     "LedgerCheck",
     "StorageLimits",
     "StorageStep",
+    "energy_trace",
     "float32_tolerance_j",
     "float64_tolerance_j",
     "q_limit_var",
@@ -280,6 +281,19 @@ def terminal_energies(
     return dt * np.maximum(-p, 0.0), dt * np.maximum(p, 0.0)
 
 
+def energy_trace(
+    e0_j: ArrayLike, charge_j: ArrayLike, discharge_j: ArrayLike, eta_c: ArrayLike, eta_d: ArrayLike
+) -> NDArray[np.float64]:
+    """The energy (J) at every boundary of a sequence of steps, ``E[0] = e0_j`` then
+    ``E[k + 1] = E[k] + eta_c * charge[k] - discharge[k] / eta_d``, from the terminal energies
+    charged and discharged in each step (J, steps along the first axis, one column per unit or a
+    single unit). Neither the limits nor :func:`transition`: the ledger's own arithmetic."""
+    ch, dis = np.asarray(charge_j, dtype=np.float64), np.asarray(discharge_j, dtype=np.float64)
+    e0 = np.asarray(e0_j, dtype=np.float64)
+    step = np.asarray(eta_c, dtype=np.float64) * ch - dis / np.asarray(eta_d, dtype=np.float64)
+    return np.concatenate([e0[None], e0 + np.cumsum(step, axis=0)])
+
+
 def verify_energy_ledger(
     e0_j: float,
     charge_j: ArrayLike,
@@ -300,7 +314,7 @@ def verify_energy_ledger(
         raise ValueError(f"steps differ: {ch.size} charge, {dis.size} discharge, {rec.size} energy")
     if np.any(ch < 0) or np.any(dis < 0):
         raise ValueError("terminal energies must be non-negative")
-    rebuilt = e0_j + np.cumsum(eta_c * ch - dis / eta_d)
+    rebuilt = energy_trace(e0_j, ch, dis, eta_c, eta_d)[1:]
     error = np.abs(rec - rebuilt)
     bad = np.flatnonzero(error > tol_j)
     return LedgerCheck(float(error.max()) if error.size else 0.0, int(bad[0]) if bad.size else None)

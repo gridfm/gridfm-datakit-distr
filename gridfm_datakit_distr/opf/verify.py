@@ -19,6 +19,11 @@ generators get back their outputs afterwards; a failed check is returned, never 
 
 :func:`solved_dispatch`, the power flow at a dispatch, is shared with the evaluation of
 predicted dispatches (:func:`~gridfm_datakit_distr.evaluation.opf.evaluate_opf_dispatch`).
+A coupled horizon's period carries its planned storage set-point as ``bess_p_set_w`` and the
+reactive envelope at it, ``min(Q_max, sqrt(S^2 - P^2))``, as ``bess_q_max_var``, so :func:`verify`
+checks its AC dispatch unchanged; :func:`verify_schedule` checks the schedule of the periods
+against the units' ratings and energy, without a power flow.
+
 Importing this module imports the engine, not CasADi.
 """
 
@@ -37,6 +42,7 @@ from gridfm_datakit_distr.engine.setpoints import SetpointReport, setpoint_repor
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_nominal_v
 from gridfm_datakit_distr.opf.constraints import (
+    ScheduleCheck,
     bess_box_excess,
     bounded_lines,
     bounded_transformers,
@@ -44,6 +50,7 @@ from gridfm_datakit_distr.opf.constraints import (
     dg_box_excess,
     inverter_box_excess,
     line_loadings,
+    storage_schedule_check,
     transformer_loadings,
     voltage_excess_pu,
 )
@@ -57,6 +64,7 @@ from gridfm_datakit_distr.scenarios.controls import (
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.opf.problem import OPFResult
+    from gridfm_datakit_distr.scenarios.storage import StorageLimits
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +244,23 @@ def verify(
         )
     reason = "; ".join(failed) or None
     return Verification(reason is None, reason, True, dv, excess_max, hold)
+
+
+def verify_schedule(
+    limits: StorageLimits,
+    e0_j: ArrayLike,
+    dt_s: ArrayLike,
+    periods: Sequence[OPFResult],
+    names: Sequence[str],
+    s_base_va: float,
+) -> ScheduleCheck:
+    """The storage schedule of ``periods`` (one result per period of ``dt_s`` seconds, their
+    ``bess_p_w``, ``bess_q_var`` in ``names`` order) from the energies ``e0_j`` against ``limits``
+    (:func:`~gridfm_datakit_distr.opf.constraints.storage_schedule_check`; a unit rated 0 at zero
+    output to :data:`TOLERANCE_PU` of ``s_base_va``)."""
+    p = np.array([r.bess_p_w for r in periods], dtype=np.float64).reshape(len(periods), -1)
+    q = np.array([r.bess_q_var for r in periods], dtype=np.float64).reshape(len(periods), -1)
+    return storage_schedule_check(limits, e0_j, dt_s, p, q, names, TOLERANCE_PU * s_base_va)
 
 
 def voltage_gap(

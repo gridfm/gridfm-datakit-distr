@@ -12,6 +12,10 @@ three cannot drift:
   unit whose scale is 0 (:func:`~gridfm_datakit_distr.opf.support.relative_excess`);
 - the bounded voltages, neutral-to-earth caps included (:func:`voltage_excess_pu`,
   :func:`voltage_within_bounds`);
+- a storage schedule over the periods of a horizon (:func:`storage_schedule_check`): each
+  period's active power within the charge and discharge ratings, its reactive power within the
+  reactive limit and the capability circle at that active power, and the energy rebuilt from the
+  delivered powers within the usable range at every boundary;
 - the transformer thermal ratings and the line ampacities at solved node voltages
   (:func:`transformer_loadings`, :func:`line_loadings`), read from the constraint data pre-built
   per network state (:func:`~gridfm_datakit_distr.opf.support.model_constraints`,
@@ -25,6 +29,7 @@ nor ``evaluation/``: it sits directly on :mod:`~gridfm_datakit_distr.opf.support
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -32,6 +37,7 @@ from numpy.typing import ArrayLike, NDArray
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.opf.support import (
+    TOLERANCE_PU,
     LineThermal,
     OPFBounds,
     TrafoThermalMode,
@@ -43,6 +49,7 @@ from gridfm_datakit_distr.opf.support import (
     transformer_thermal,
     voltage_excess_at,
 )
+from gridfm_datakit_distr.scenarios.storage import StorageLimits, energy_trace, terminal_energies
 
 FloatArray = NDArray[np.float64]
 
@@ -124,6 +131,91 @@ def bess_box_excess(
         initial=0.0,
     )
     return relative_excess(box, np.asarray(s_rated_va, dtype=np.float64), zero_tol)
+
+
+SCHEDULE_CHECKS = (
+    "charge_rating",
+    "discharge_rating",
+    "capability_circle",
+    "reactive_limit",
+    "energy_min",
+    "energy_max",
+)
+"""The checks of :func:`storage_schedule_check`: the power ones per unit of the unit's rating
+``S``, the energy ones per unit of its capacity."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ScheduleCheck:
+    """A storage schedule against its units' limits (:func:`storage_schedule_check`)."""
+
+    excess: dict[str, FloatArray]
+    """Each check of :data:`SCHEDULE_CHECKS` by name: ``(H, n)`` power excesses per unit of the
+    rating, ``(H + 1, n)`` energy excesses per unit of the capacity; 0 within the limit."""
+    e_j: FloatArray
+    """``(H + 1, n)``: the energy (J) at every boundary, rebuilt from the delivered powers."""
+    names: tuple[str, ...]
+    """The units, in column order."""
+
+    @property
+    def max_excess(self) -> float:
+        return max((float(np.max(x, initial=0.0)) for x in self.excess.values()), default=0.0)
+
+    @property
+    def ok(self) -> bool:
+        """Every excess within :data:`~gridfm_datakit_distr.opf.support.TOLERANCE_PU`."""
+        return self.max_excess <= TOLERANCE_PU
+
+    @property
+    def reason(self) -> str | None:
+        """The failed checks, each with its worst unit and period (boundary for the energy);
+        None when :attr:`ok`."""
+        failed = []
+        for name, x in self.excess.items():
+            if not np.max(x, initial=0.0) <= TOLERANCE_PU:
+                t, u = np.unravel_index(int(np.argmax(x)), x.shape)
+                failed.append(f"{name}: {self.names[u]} at {t} by {float(x[t, u]):.2e}")
+        return "; ".join(failed) or None
+
+
+def storage_schedule_check(
+    limits: StorageLimits,
+    e0_j: ArrayLike,
+    dt_s: ArrayLike,
+    p_w: ArrayLike,
+    q_var: ArrayLike,
+    names: Sequence[str],
+    zero_tol_va: float = 0.0,
+) -> ScheduleCheck:
+    """The storage units' schedule ``p_w``, ``q_var`` (``(H, n)``: W, var, positive injected,
+    held for ``dt_s`` seconds each, ``(H,)``) from the energies ``e0_j`` (J) against ``limits``:
+    the charge rating ``-p <= P_ch_max``, the discharge rating ``p <= P_dis_max``, the circle
+    ``|p + jq| <= S`` (which holds ``|p| <= S``), the reactive limit ``|q| <= Q_max``, each per
+    unit of ``S`` (a unit rated 0 VA: an output up to ``zero_tol_va`` is 0, a larger one
+    infinite), and the energy, rebuilt from the delivered powers (charging the negative part,
+    discharging the positive one: one at a time), within ``[E_min, E_max]`` per unit of the
+    capacity at every boundary. ``ValueError`` on arrays of the wrong shape."""
+    p, q = (np.atleast_2d(np.asarray(a, dtype=np.float64)) for a in (p_w, q_var))
+    dt = np.asarray(dt_s, dtype=np.float64).ravel()
+    shape = (dt.size, limits.n_units)
+    if p.shape != shape or q.shape != shape or len(names) != limits.n_units:
+        raise ValueError(f"a schedule of {shape} (periods, units) and {limits.n_units} names, "
+                         f"got p {p.shape}, q {q.shape}, {len(names)} names")  # fmt: skip
+    lim, s = limits, limits.s_rated_va
+    ch, dis = terminal_energies(p.ravel(), np.repeat(dt, shape[1]))
+    e = energy_trace(limits.check_energy(e0_j), ch.reshape(shape), dis.reshape(shape),
+                     lim.eta_c, lim.eta_d)  # fmt: skip
+    cap = lim.e_capacity_j
+    excess = {
+        "charge_rating": relative_excess(np.maximum(-p - lim.p_ch_max_w, 0.0), s, zero_tol_va),
+        "discharge_rating": relative_excess(np.maximum(p - lim.p_dis_max_w, 0.0), s, zero_tol_va),
+        "capability_circle": capability_circle_excess(p, q, np.broadcast_to(s, shape), zero_tol_va),
+        "reactive_limit": relative_excess(np.maximum(np.abs(q) - lim.q_max_var, 0.0), s,
+                                          zero_tol_va),
+        "energy_min": np.maximum(lim.e_min_j - e, 0.0) / cap,
+        "energy_max": np.maximum(e - lim.e_max_j, 0.0) / cap,
+    }  # fmt: skip
+    return ScheduleCheck(excess, e, tuple(names))
 
 
 def voltage_excess_pu(
