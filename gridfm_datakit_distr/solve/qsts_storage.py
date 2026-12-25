@@ -1,4 +1,4 @@
-"""The storage units' feasible baseline on a QSTS live path (B13 F01, F03).
+"""The storage units' feasible baseline on a QSTS live path.
 
 :class:`StorageLoop` is the one writer of the generated storage units' commands on the live context
 (``CommandOwners`` ``storage``) and the one owner of their energy. Per path it starts every unit at

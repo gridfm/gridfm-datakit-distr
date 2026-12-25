@@ -1,10 +1,9 @@
-"""Deterministic indexed input series for regulated MV feeders (B13 A05).
+"""Deterministic indexed input series for regulated MV feeders.
 
 A :class:`MappedSeriesProvider` maps an external input series to each customer of a variant
 explicitly, with full provenance: source ID, checksum, unit conversion, sign, scaling and
-start-time assumption. It reproduces the s91 spike's fixture inputs (EDP rural household
-profiles summed per customer and scaled to the nominal power) as a reusable, testable
-provider rather than an inline script.
+start-time assumption; for example EDP rural household profiles summed per customer and
+scaled to the nominal power.
 
 Every customer must have exactly one assignment: a missing or duplicated assignment is
 rejected at construction. A short profile is never wrapped implicitly: :meth:`read_index`
@@ -79,7 +78,7 @@ def file_checksum(paths: Sequence[Path]) -> str:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class MappedSeriesProvider:
-    """Deterministic indexed input series mapped explicitly to each customer (B13 A05).
+    """Deterministic indexed input series mapped explicitly to each customer.
 
     ``p_w`` and ``q_var`` are ``(n_source_rows, n_times)`` arrays in W and var, already
     converted, signed and scaled by the caller from the source's raw values

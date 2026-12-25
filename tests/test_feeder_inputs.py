@@ -1,4 +1,4 @@
-"""Tests for the mapped feeder input provider (B13 A05).
+"""Tests for the mapped feeder input provider.
 
 ``MappedSeriesProvider`` maps an external series to each customer explicitly, with provenance
 (source ID, checksum, unit conversion, sign, scaling, start-time assumption). Missing or
@@ -227,7 +227,7 @@ def test_start_time_assumption_in_time_s() -> None:
 
 
 def test_provenance_verify_refuses_changed_files(tmp_path) -> None:
-    """D01: an explicit assignment pins its source bytes: unchanged files pass, a changed file
+    """An explicit assignment pins its source bytes: unchanged files pass, a changed file
     (or a missing one) is refused naming the source."""
     f1, f2 = tmp_path / "a.csv", tmp_path / "b.csv"
     f1.write_text("1,2,3")

@@ -127,7 +127,7 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root / "out"
 
 
-# ----------------------------------------------------------------------------- B01 · planning
+# ----------------------------------------------------------------------------- planning
 
 
 def test_units_are_the_trajectory_plans_parts(tmp_path: Path) -> None:
@@ -137,7 +137,7 @@ def test_units_are_the_trajectory_plans_parts(tmp_path: Path) -> None:
                                                            (3, 7, 8)]  # fmt: skip
 
 
-# ------------------------------------------------------------------- B02-B03 · rows and schema
+# ------------------------------------------------------------------- rows and schema
 
 
 def test_a_complete_qsts_dataset(dataset: Path) -> None:
@@ -195,7 +195,7 @@ def test_path_provenance(dataset: Path) -> None:
 
 
 def test_events_explain_every_reported_tap(dataset: Path) -> None:
-    """D04: one ``trajectories/events`` part per trajectory, beside its paths row; replaying a
+    """One ``trajectories/events`` part per trajectory, beside its paths row; replaying a
     path's events from the compiled tap gives the tap of every output's reached state."""
     parts = sorted(p.name for p in (dataset / "trajectories" / "events").glob("*"))
     assert parts == ["part-00000-0000-00000.parquet", "part-00000-0000-00002.parquet"]
@@ -224,7 +224,7 @@ def test_a_missing_events_part_is_an_incomplete_publication(dataset: Path, tmp_p
 
 
 def test_each_trajectory_records_its_timings(dataset: Path) -> None:
-    """D06: every part of a trajectory carries the trajectory's timings in the manifest; the live
+    """Every part of a trajectory carries the trajectory's timings in the manifest; the live
     ticks are all ``(W + T) * d / h`` fixed ticks; the variant's contexts compile once per worker
     (with its first trajectory)."""
     units = sorted(Manifest.load(dataset).units.values(), key=lambda u: u.key)
@@ -326,7 +326,7 @@ def test_warmup_failure_and_live_divergence_are_recorded(
     assert DatasetReader(out).meta.num_rows == 8
 
 
-# ---------------------------------------------------------------- B04-B05 · scheduling, publish
+# ---------------------------------------------------------------- scheduling, publish
 
 
 def test_single_and_multi_worker_runs_agree(dataset: Path, tmp_path: Path) -> None:
@@ -534,7 +534,7 @@ def test_croissant_declares_the_trajectory_and_plan_tables(dataset: Path, tmp_pa
 
 
 def test_calendar_origin_is_recorded_only_when_supplied() -> None:
-    """D01: ``trajectories/paths.calendar_origin`` is the supplied date, else null."""
+    """``trajectories/paths.calendar_origin`` is the supplied date, else null."""
     from types import SimpleNamespace
 
     from gridfm_datakit_distr.solve.qsts import PathLog

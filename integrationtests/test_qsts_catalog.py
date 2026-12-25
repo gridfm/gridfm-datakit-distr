@@ -1,6 +1,6 @@
-"""The QSTS in-memory runner on catalog networks (B13 A07-A10).
+"""The QSTS in-memory runner on catalog networks.
 
-The complete indexing fixture of the B13 plan on the IEEE European LV feeder:
+The complete indexing fixture on the IEEE European LV feeder:
 ``start_indices=[540, 560], W=2, T=8, d=60, h=1`` — 2 paths, 20 consumed input rows, 1,200
 fixed ticks, 16 reported outputs in 6 parts of lengths 3,3,2,3,3,2. The minute-566 output
 (``s=11``) is compared against the on-peak reference of
@@ -34,7 +34,7 @@ ON_PEAK_S = 566 * 60
 
 
 def fixture_config(source_pu: float) -> dict[str, Any]:
-    """The complete indexing fixture of the B13 plan (identity variant, fixed source).
+    """The complete indexing fixture (identity variant, fixed source).
 
     ``source_pu`` is the circuit's compiled source voltage: the comparison against
     test_european_lv_on_peak must run under matching source settings, and that test never

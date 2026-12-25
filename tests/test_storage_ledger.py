@@ -1,4 +1,4 @@
-"""The storage units' energy transition and its independent ledger (B13 F01-F02, R08).
+"""The storage units' energy transition and its independent ledger.
 
 Hand calculation: a 10 kWh unit at 5 kWh, efficiencies 0.9, charges at 2 kW for 900 s (5.45 kWh)
 then discharges at 1.8 kW for 900 s (4.95 kWh, 49.5 %), whole, in 300 s pieces and in finer ticks;
@@ -56,7 +56,7 @@ def boundaries(steps: list[Any], pieces: int) -> list[float]:
     return [float(s.e_next_j[0]) / KWH for s in steps[pieces - 1 :: pieces]]
 
 
-# ------------------------------------------------------------------ R08 hand calculation
+# ---------------------------------------------------------------------- hand calculation
 
 
 @pytest.mark.parametrize("pieces", [1, 3, 9, 900], ids=["900s", "3x300s", "9x100s", "900x1s"])
@@ -254,7 +254,7 @@ def test_a_vector_of_the_wrong_length_is_refused() -> None:
         transition(unit(), [5 * KWH, 5 * KWH], [0.0], [0.0], 60.0)
 
 
-# ------------------------------------------------------------------ F01 · the description
+# ------------------------------------------------------------------ the description
 
 
 def spec(**overrides: Any) -> QstsStorage:

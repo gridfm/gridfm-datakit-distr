@@ -1,11 +1,10 @@
-"""Tests for the engine clock and control-queue API (B13 A08).
+"""Tests for the engine clock and control-queue API.
 
 ``ControlMode=TIME`` lets the controls act at the engine clock; :meth:`DssContext.set_clock`
 sets the integer hour/second and :meth:`DssContext.clock` reads them back. The engine facts
-these tests pin were confirmed by spike s94 (internal/notes/opendss_api.md): ``Set Mode=Snap``
-resets the clock to (0, 0) but preserves the control queue, ``Set ControlMode=...`` leaves the
-clock alone, a Snap solve does not advance it, and ``CtrlQueue.ClearQueue()`` discards pending
-actions (which ``ControlMode=OFF`` does not).
+these tests pin: ``Set Mode=Snap`` resets the clock to (0, 0) but preserves the control queue,
+``Set ControlMode=...`` leaves the clock alone, a Snap solve does not advance it, and
+``CtrlQueue.ClearQueue()`` discards pending actions (which ``ControlMode=OFF`` does not).
 """
 
 from __future__ import annotations
@@ -101,7 +100,7 @@ def test_set_clock_rejects_invalid(
 
 
 def test_snap_mode_resets_the_clock_but_control_mode_does_not(delayed: Path) -> None:
-    """Spike s94, SQ2: every ``Set Mode=Snap`` zeroes the clock; ControlMode commands and
+    """Every ``Set Mode=Snap`` zeroes the clock; ControlMode commands and
     solves leave it where it was set."""
     ctx = _loaded(delayed)
     ctx.command("Set Mode=Snap")
@@ -123,8 +122,7 @@ def test_snap_mode_resets_the_clock_but_control_mode_does_not(delayed: Path) -> 
 
 
 def test_snap_preserves_the_queue_and_clearqueue_discards_it(delayed: Path) -> None:
-    """Spike s94, SQ1/SQ4: Snap keeps pending actions; ClearQueue discards them (OFF does
-    not)."""
+    """Snap keeps pending actions; ClearQueue discards them (OFF does not)."""
     ctx = _loaded(delayed)
     _queue_action(ctx)
     assert ctx.control_queue_size() >= 1
@@ -142,7 +140,7 @@ def test_snap_preserves_the_queue_and_clearqueue_discards_it(delayed: Path) -> N
 
 
 def test_off_keeps_pending_actions_they_fire_late(delayed: Path) -> None:
-    """Spike s94, SQ4: ControlMode=OFF does not discard a pending action; it executes late
+    """ControlMode=OFF does not discard a pending action; it executes late
     when TIME resumes."""
     ctx = _loaded(delayed)
     _queue_action(ctx)

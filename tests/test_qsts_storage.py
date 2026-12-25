@@ -1,5 +1,4 @@
-"""Storage units on the QSTS runner: feasible baseline, energy ledger and isolation (B13 F01-F03,
-R08).
+"""Storage units on the QSTS runner: feasible baseline, energy ledger and isolation.
 
 The 8-ohm lateral of ``test_qsts_inverter`` with one customer (100 kW) carrying a 5 kWp PV unit and
 a 2 kW, 2.2 kVA, 10 kWh storage unit (efficiencies 0.9, 5 kWh at the start of the warm-up). 900 s
@@ -68,7 +67,7 @@ def energies(path: QstsPath) -> list[tuple[int | None, float, float]]:
     return [(r["step_idx"], r["e_before_j"] / KWH, r["e_after_j"] / KWH) for r in path.storage]
 
 
-# ------------------------------------------------------------------ R08 on the live path
+# ------------------------------------------------------- the hand calculation on the live path
 
 
 @pytest.mark.parametrize("step_s", [900, 300, 100, 60])
@@ -234,7 +233,7 @@ def test_load_following_requests_the_net_demand(tmp_path: Path) -> None:
         assert rec["limit_reason"] == "charge_rating"
 
 
-# ------------------------------------------------------------------ Q1C: counterfactual OPF
+# ------------------------------------------------------------------ counterfactual OPF
 
 
 def test_the_opf_keeps_the_delivered_power_and_never_moves_the_ledger(tmp_path: Path) -> None:

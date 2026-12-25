@@ -1,4 +1,4 @@
-"""Tests for the in-memory QSTS runner (B13 A07-A10).
+"""Tests for the in-memory QSTS runner.
 
 ``QstsRunner`` compiles one variant edit script into a live context (external fixed-step
 clock, ``ControlMode=TIME``) and an isolated label context (controls OFF), runs each
@@ -6,7 +6,7 @@ trajectory and labels every observation frozen. The regulated fixture is a singl
 12.47 kV lateral whose regulator band is [0.99306, 1.00694] pu at the regulated bus with a
 tap step of 0.00625 pu; at 600 kW the voltage leaves the band below, at 200 kW both the
 compiled tap and one step up hold it inside the band — so rising and falling histories that
-end at the same 200 kW frame reach different taps (A10).
+end at the same 200 kW frame reach different taps.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ Set VoltageBases=[12.47]
 CalcVoltageBases
 """
 
-# the same lateral without the RegControl: the tap never moves (A10 no-control case)
+# the same lateral without the RegControl: the tap never moves (the no-control case)
 PLAIN = REGULATED.replace(
     "New RegControl.reg transformer=reg winding=2 vreg=120 band=2 ptratio=60 delay={delay}\n", ""
 )
@@ -198,11 +198,11 @@ def assert_same_outputs(a: QstsPath, b: QstsPath) -> None:
             np.testing.assert_array_equal(oa.live_v, ob.live_v)
 
 
-# ===================================================================== A07: the contexts
+# ===================================================================== the contexts
 
 
 def test_live_and_label_contexts_match(tmp_path: Path) -> None:
-    """A07: both contexts compile the same edit script; names, node mapping, compiled taps,
+    """Both contexts compile the same edit script; names, node mapping, compiled taps,
     source and voltage bases agree, and each context's indices are derived independently."""
     runner, _, _ = build(tmp_path, regulated(50), qsts_config(), [100, 150, 200])
     assert runner.live_wiring.source == runner.label_wiring.source
@@ -216,7 +216,7 @@ def test_live_and_label_contexts_match(tmp_path: Path) -> None:
 
 
 def test_context_equivalence_names_the_mismatch(tmp_path: Path) -> None:
-    """A07: the equivalence check raises naming the difference (here: compiled taps)."""
+    """The equivalence check raises naming the difference (here: compiled taps)."""
     runner, _, _ = build(tmp_path, regulated(50), qsts_config(), [100, 150, 200])
     api = runner.label.ctx.api
     api.Transformers.Name("reg")
@@ -234,7 +234,7 @@ def test_context_equivalence_names_the_mismatch(tmp_path: Path) -> None:
 
 
 def test_same_runner_trajectory_order_independence(tmp_path: Path) -> None:
-    """A07: running trajectory 0 then trajectory 1 in one runner gives exactly what running
+    """Running trajectory 0 then trajectory 1 in one runner gives exactly what running
     trajectory 1 fresh gives — the per-path reset leaves no device history behind."""
     rows = [600.0, 350.0, 200.0, 100.0, 150.0, 200.0]
     cfg = qsts_config(step_s=10, steps=3, starts=(0, 3))
@@ -267,7 +267,7 @@ def test_each_in_memory_path_keeps_only_its_own_states(tmp_path: Path) -> None:
 
 
 def test_reset_clears_a_diverged_paths_state(tmp_path: Path) -> None:
-    """A07: after a path whose live solve diverged (NaN input), the next path on the same
+    """After a path whose live solve diverged (NaN input), the next path on the same
     runner is bitwise what a fresh runner produces."""
     rows = [float("nan"), 100.0, 150.0, 200.0, 100.0, 150.0]
     cfg = qsts_config(step_s=10, steps=2, starts=(0, 3))
@@ -281,11 +281,11 @@ def test_reset_clears_a_diverged_paths_state(tmp_path: Path) -> None:
     assert_same_outputs(good, expected)
 
 
-# ===================================================================== A08: fixed steps
+# ===================================================================== fixed steps
 
 
 def test_delay_expiring_exactly_on_the_boundary(tmp_path: Path) -> None:
-    """A08: with d=60, h=10 the voltage leaves the band at the row's first tick (t=10), so a
+    """With d=60, h=10 the voltage leaves the band at the row's first tick (t=10), so a
     delay of 50 s comes due exactly at the end tick t=60; the end-tick solve processes it
     before the observation is emitted."""
     runner, _, _ = build(tmp_path, regulated(50), qsts_config(step_s=10, steps=2), [600, 600])
@@ -297,7 +297,7 @@ def test_delay_expiring_exactly_on_the_boundary(tmp_path: Path) -> None:
 
 
 def test_delay_crossing_the_boundary_is_retained(tmp_path: Path) -> None:
-    """A08: a delay of 60 s comes due at t=70 — the next row's first tick. The observation at
+    """A delay of 60 s comes due at t=70 — the next row's first tick. The observation at
     the boundary (t=60) still shows the old tap; the queued action is retained across the
     input boundary and fires at t=70, visible at the next observation."""
     runner, _, _ = build(tmp_path, regulated(60), qsts_config(step_s=10, steps=2), [600, 600])
@@ -309,7 +309,7 @@ def test_delay_crossing_the_boundary_is_retained(tmp_path: Path) -> None:
 
 
 def test_fixed_steps_match_the_fine_step_reference(tmp_path: Path) -> None:
-    """A08/A10: the tap trace at the observation times is independent of the tick (h=10 vs
+    """The tap trace at the observation times is independent of the tick (h=10 vs
     the h=1 fine-step reference) on both histories."""
     for rows in ([100, 150, 200], [600, 350, 200]):
         traces = []
@@ -328,7 +328,7 @@ def test_fixed_steps_match_the_fine_step_reference(tmp_path: Path) -> None:
 
 
 def test_snapshot_controls_are_prohibited(tmp_path: Path) -> None:
-    """A08: static reset, load ramp and tap jitter are snapshot controls; the QSTS config
+    """Static reset, load ramp and tap jitter are snapshot controls; the QSTS config
     branch admits only the TIME clock and the runner refuses a snapshot config."""
     data = qsts_config()
     data["scenarios"]["controls"] = {"mode": "static"}  # type: ignore[index]
@@ -343,11 +343,11 @@ def test_snapshot_controls_are_prohibited(tmp_path: Path) -> None:
         )
 
 
-# ===================================================================== A09: frozen labels
+# ===================================================================== frozen labels
 
 
 def test_every_label_is_frozen_verified_and_qsts_origin(tmp_path: Path) -> None:
-    """A09: each observation carries origin qsts, the reached state, setpoint-clean frozen
+    """Each observation carries origin qsts, the reached state, setpoint-clean frozen
     voltages within the existing tolerance of the live ones, and a sampled KCL residual."""
     runner, _, _ = build(tmp_path, regulated(50), qsts_config(step_s=10, steps=3), [600, 350, 200])
     path = runner.run_path(0)
@@ -373,7 +373,7 @@ def test_every_label_is_frozen_verified_and_qsts_origin(tmp_path: Path) -> None:
 def test_frozen_disagreement_is_an_error_and_suppresses_the_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A09: a frozen result outside the tolerance is an explicit verification error; the
+    """A frozen result outside the tolerance is an explicit verification error; the
     affected label is suppressed (no voltage presented as verified) and the path is flagged,
     while the reached state and the live voltages are kept."""
     runner, _, _ = build(tmp_path, regulated(50), qsts_config(step_s=10, steps=3), [600, 350, 200])
@@ -430,7 +430,7 @@ def test_a_nan_voltage_gap_fails_the_verification() -> None:
 def test_isolated_label_failure_leaves_the_live_path_undisturbed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A09: an isolated label failure is recorded on that output only; the live context
+    """An isolated label failure is recorded on that output only; the live context
     continues and later outputs are labelled exactly as without the failure."""
     rows = [600, 350, 200]
     cfg = qsts_config(step_s=10, steps=3)
@@ -509,7 +509,7 @@ def test_a_label_failure_whose_state_cannot_be_rebuilt_keeps_both_causes(
 
 
 def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
-    """A09: native dynamic elements and non-indexed inputs are refused at construction,
+    """Native dynamic elements and non-indexed inputs are refused at construction,
     naming the offending element."""
     with pytest.raises(ValueError, match="storage"):
         build(tmp_path, NATIVE_STORAGE, qsts_config(), [100, 150, 200], name="storage")
@@ -528,7 +528,7 @@ def test_preflight_rejects_unsupported_combinations(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="indexed input reads"):
         QstsRunner(network, result, cfg, 0, root=root)
-    # D01: an explicit series one row short of the window (a missing hour) is refused
+    # An explicit series one row short of the window (a missing hour) is refused
     short = _provider_for(root, network, cfg, [100, 150])
     with pytest.raises(ValueError, match=r"up to 3 .* only 2 rows"):
         QstsRunner(network, result, cfg, 0, root=root, provider=short)
@@ -567,11 +567,11 @@ def _provider_for(
     )
 
 
-# ===================================================================== A10: history matters
+# ===================================================================== history matters
 
 
 def test_rising_and_falling_histories_reach_different_taps(tmp_path: Path) -> None:
-    """A10: rising and falling demand sequences ending at the identical 200 kW frame (inside
+    """Rising and falling demand sequences ending at the identical 200 kW frame (inside
     the regulator deadband) reach two distinct end taps, each matching the fine-step
     reference; the full tap traces and the frozen end labels differ."""
     ends = {}
@@ -619,7 +619,7 @@ def test_rising_and_falling_histories_reach_different_taps(tmp_path: Path) -> No
 
 
 def test_no_control_reordering_recovers_the_labels(tmp_path: Path) -> None:
-    """A10: without controls the state never moves, so reordering independent end frames
+    """Without controls the state never moves, so reordering independent end frames
     recovers the corresponding labels: frame A labelled in path 0 equals frame A labelled in
     path 1."""
     rows = [100.0, 600.0, 100.0]  # path 0 reads [A, B]; path 1 reads [B, A]
@@ -646,7 +646,7 @@ def test_no_control_reordering_recovers_the_labels(tmp_path: Path) -> None:
 
 
 def test_first_interval_after_midnight(tmp_path: Path) -> None:
-    """A10: with hourly input rows the engine clock rolls over at 3600 s; the first interval
+    """With hourly input rows the engine clock rolls over at 3600 s; the first interval
     after midnight (row 1) is solved at hour 1 and observed at (2, 0)."""
     cfg = qsts_config(step_s=60, steps=2, input_step_s=3600)
     runner, _, _ = build(tmp_path, regulated(50), cfg, [100, 100], name="midnight")
@@ -661,7 +661,7 @@ def test_first_interval_after_midnight(tmp_path: Path) -> None:
 
 
 def test_first_interval_after_warmup_carries_its_history(tmp_path: Path) -> None:
-    """A10: the warm-up rows move the tap; the first reported interval observes the state the
+    """The warm-up rows move the tap; the first reported interval observes the state the
     warm-up reached, at engine time (W+1)*d — not the compiled state."""
     rows = [600, 600, 200, 200]
     cfg = qsts_config(step_s=10, steps=2, warmup=2)
@@ -679,11 +679,11 @@ def test_first_interval_after_warmup_carries_its_history(tmp_path: Path) -> None
     assert taps_of(path0) == [1.0, 1.0]
 
 
-# ===================================================================== A10: failure handling
+# ===================================================================== failure handling
 
 
 def test_warmup_failure_makes_every_output_unreachable(tmp_path: Path) -> None:
-    """A10: a warm-up divergence ends the path; every requested output is unreachable with no
+    """A warm-up divergence ends the path; every requested output is unreachable with no
     fabricated state, voltage or draw."""
     rows = [float("nan"), 100.0, 150.0, 200.0]
     cfg = qsts_config(step_s=10, steps=3, warmup=1)
@@ -706,10 +706,10 @@ def test_warmup_failure_makes_every_output_unreachable(tmp_path: Path) -> None:
 
 
 def test_warmup_draw_failure_makes_every_output_unreachable(tmp_path: Path) -> None:
-    """A10: a warm-up input draw past the end of the series fails the path the same way."""
+    """A warm-up input draw past the end of the series fails the path the same way."""
     cfg = qsts_config(step_s=10, steps=2, warmup=1, starts=(5,))
     runner, _, _ = build(tmp_path, regulated(50), cfg, [100.0] * 8, name="short")
-    # the constructor refuses a series shorter than the window (D01): shorten it afterwards
+    # the constructor refuses a series shorter than the window: shorten it afterwards
     provider = runner.provider
     assert isinstance(provider, MappedSeriesProvider)
     runner.provider = dataclasses.replace(
@@ -723,7 +723,7 @@ def test_warmup_draw_failure_makes_every_output_unreachable(tmp_path: Path) -> N
 
 
 def test_live_divergence_keeps_inputs_and_makes_the_rest_unreachable(tmp_path: Path) -> None:
-    """A10: a live step divergence records the true status with the complete inputs, no state
+    """A live step divergence records the true status with the complete inputs, no state
     or voltage, and the remaining outputs are unreachable."""
     rows = [100.0, float("nan"), 150.0]
     cfg = qsts_config(step_s=10, steps=3)

@@ -1,4 +1,4 @@
-"""The records of a QSTS path with storage and the paired comparison of two runs (B13 F06).
+"""The records of a QSTS path with storage and the paired comparison of two runs.
 
 **Records** (one path ``r``, float64 powers in W and var, energies in J, times in seconds of the
 engine clock since the start of the path's warm-up):

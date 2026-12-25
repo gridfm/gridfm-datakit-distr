@@ -1,6 +1,6 @@
-"""The event-driven QSTS clock on catalog regulated feeders (B13 D05).
+"""The event-driven QSTS clock on catalog regulated feeders.
 
-IEEE 13 and IEEE 34 with the input deck of spike s91 (EDP rural households, 50 per customer,
+IEEE 13 and IEEE 34 with the EDP rural household deck (50 households per customer,
 scaled to its nominal peak, hourly rows mapped explicitly per customer), source at 1 pu, no DER,
 ticks of 1 s: the event-driven clock reproduces the fixed ticks' control events exactly, and
 every hourly output's state, status, live and frozen voltages and interval energies within the
@@ -26,7 +26,7 @@ from gridfm_datakit_distr.solve.qsts import QstsPath, QstsRunner
 from gridfm_datakit_distr.variants.generate import generate_variant
 from gridfm_datakit_distr.variants.perturbation import VariantSpec
 from gridfm_datakit_distr.variants.targets import collect_targets
-from integrationtests.test_qsts_windows import households, s91_deck
+from integrationtests.test_qsts_windows import household_deck, households
 from tests.test_qsts_clock import assert_same_path
 
 pytestmark = [pytest.mark.network_data, pytest.mark.slow]
@@ -66,7 +66,7 @@ def path_of(network_id: str, index: int, adaptive: bool) -> QstsPath:
     prepared = prepare_network(network, options)
     customers = customers_of(prepared)
     houses, _ = households()
-    p = s91_deck(customers, houses, index)
+    p = household_deck(customers, houses, index)
     q = p * np.array([c.q_var / c.p_w for c in customers])[:, None]
     provenance = SeriesProvenance(
         source_id="edp/rural households x50", checksum="-", unit="W", sign=1, scale=1.0,

@@ -17,7 +17,7 @@ share a key with a scenario. Each quantity has its own stream ``t``, a name chos
 process (unlike ``hash``): enabling or resizing one quantity never shifts another's draws. The
 ``seed`` columns (outputs.md §4, §5) are 64-bit fingerprints of a node's sequence.
 
-The trajectory namespace (B13 A03) sits at ``2**32``, disjoint from the 31-bit scenario field
+The trajectory namespace sits at ``2**32``, disjoint from the 31-bit scenario field
 (``s < 2**31``) and the variant-stream marker (``2**31``). Path-level draws (initial weather,
 date, customer mapping) are keyed by ``(r, tag(t))``; per-input-interval draws (covering warm-up,
 independent of solver retries, chunk boundaries and worker IDs) by ``(r, i, tag(t))`` with ``i``
@@ -102,7 +102,7 @@ def scenario_seed(seed: int, net: int, k: int, s: int) -> int:
     return int(scenario_sequence(seed, net, k, s).generate_state(1, np.uint64)[0])
 
 
-# ---------------------------------------------------------------- trajectory namespace (B13 A03)
+# ---------------------------------------------------------------- trajectory namespace
 
 TRAJECTORY_MARKER = 1 << 32
 """Namespace marker of the trajectory streams: disjoint from the 31-bit scenario field

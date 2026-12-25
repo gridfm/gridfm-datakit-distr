@@ -1,4 +1,4 @@
-"""Deterministic feedback controllers for storage units on a QSTS path (B13 F05).
+"""Deterministic feedback controllers for storage units on a QSTS path.
 
 :class:`ReplayController` re-issues a recorded run's feasible commands, tick by tick: a baseline
 replayed through the feedback loop in a separate context reproduces its own path.

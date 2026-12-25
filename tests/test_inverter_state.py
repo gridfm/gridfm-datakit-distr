@@ -1,4 +1,4 @@
-"""The PV inverters' trip, return and ramp on a QSTS path, without the engine (B13 E01-E02, E04).
+"""The PV inverters' trip, return and ramp on a QSTS path, without the engine.
 
 Hand-built voltage traces, one value per accepted tick (the highest and the lowest voltage a unit
 reads are equal unless stated). A decision taken on the solution of tick ``k`` applies from tick
@@ -50,7 +50,7 @@ def run(
     return statuses, ceilings, reasons
 
 
-# ------------------------------------------------------------------------------ E02 · trip
+# ------------------------------------------------------------------------------ trip
 
 
 @pytest.mark.parametrize(
@@ -114,7 +114,7 @@ def test_delays_round_up_to_whole_ticks() -> None:
         assert statuses.index(TRIPPED) == ticks
 
 
-# ------------------------------------------------------------------------ E02 · return
+# ------------------------------------------------------------------------ return
 
 
 def test_return_needs_a_continuous_dwell_then_ramps() -> None:
@@ -235,7 +235,7 @@ def test_settings_from_the_config() -> None:
         QstsInverter(reconnect_v_min_pu=1.05, reconnect_v_max_pu=1.0)
 
 
-# ------------------------------------------------------------------------ E04 · owners
+# ------------------------------------------------------------------------ owners
 
 
 def test_each_unit_has_one_command_owner() -> None:

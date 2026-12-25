@@ -1,4 +1,4 @@
-"""Frozen-label evaluation on one isolated engine context (B13 A07-A09).
+"""Frozen-label evaluation on one isolated engine context.
 
 A frozen label applies an :class:`~gridfm_datakit_distr.solve.frames.InputFrame` and a
 reached :class:`~gridfm_datakit_distr.model.state.NetworkState` to a context whose controls
@@ -48,7 +48,7 @@ RETRY_FACTOR = 5
 
 
 class ContextWiring(NamedTuple):
-    """The per-context engine indices and node mapping of a compiled variant (B13 A07).
+    """The per-context engine indices and node mapping of a compiled variant.
 
     Derived independently for each context from that context's own engine (:func:`wire_context`):
     never shared between the live and the label context.
@@ -70,7 +70,7 @@ def wire_context(
     load_elements: Sequence[str],
     der_generators: Sequence[str],
 ) -> ContextWiring:
-    """Derive one context's own indices and node mapping (B13 A07)."""
+    """Derive one context's own indices and node mapping."""
     api = ctx.api
     api.Vsources.First()
     return ContextWiring(
@@ -84,7 +84,7 @@ def wire_context(
 def apply_frame_to(
     ctx: DssContext, wiring: ContextWiring, frame: InputFrame, unbalance: Source | None
 ) -> None:
-    """Apply an input frame to one context via :func:`set_setpoints` (B13 A06, A09).
+    """Apply an input frame to one context via :func:`set_setpoints`.
 
     The application responsibility shared by the snapshot runner and the QSTS runner: the same
     frame applied to two contexts gives identical setpoints. ``unbalance`` is the context's
@@ -119,7 +119,7 @@ def apply_frame_to(
 
 
 class NativeUnits(NamedTuple):
-    """The network's own units of a compiled variant, wired to one context (B13 A09)."""
+    """The network's own units of a compiled variant, wired to one context."""
 
     generators: tuple[str, ...]
     """The network's own enabled generators (never set here), in name order."""
@@ -192,7 +192,7 @@ def native_outputs_of(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FrozenLabel:
-    """The outcome of one frozen label solve on an isolated context (B13 A09)."""
+    """The outcome of one frozen label solve on an isolated context."""
 
     status: SolveStatus
     """The label solve's status."""
@@ -210,7 +210,7 @@ class FrozenLabel:
 
 class FrozenLabelEvaluator:
     """Applies an input frame and a reached state to one context, controls OFF, and evaluates
-    the frozen label (B13 A09).
+    the frozen label.
 
     The label mechanics are the snapshot runner's (:meth:`VariantRunner.run`): ``Set Mode=Snap``
     solves with the controls OFF and one retry at ``MaxIterations`` x :data:`RETRY_FACTOR`, the

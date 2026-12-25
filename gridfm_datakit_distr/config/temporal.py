@@ -251,7 +251,7 @@ class QstsTimeControls(_Config):
 
 
 class QstsInverter(_Config):
-    """Time-dependent local behaviour of the PV inverters on a QSTS path (B13 E01-E03): their trip
+    """Time-dependent local behaviour of the PV inverters on a QSTS path: their trip
     delays, return to service and ramp with ``pv.trip``, and the settling of their volt-var and
     volt-watt curves (``pv.reactive``, ``pv.volt_watt``) at each tick. The thresholds and curves
     themselves are ``pv``'s. A synthetic setting patterned on IEEE 1547-2018's Category II
@@ -435,7 +435,7 @@ class QstsScenarios(_Config):
 
     The source voltage and unbalance, the PV units' cloud cover and the wind units' capacity
     factor are slowly varying processes (:class:`Ar1Process`) advanced once per input row from
-    the trajectory seed streams (B13 A03, D02), not drawn per independent scenario. The path
+    the trajectory seed streams, not drawn per independent scenario. The path
     count ``R`` and the total observations ``R * T`` are derived from ``trajectories``;
     ``n_scenarios_per_variant`` is the derived ``R * T`` in the resolved config, for existing
     consumers; a config may give it only with that value (a stored resolved config validates

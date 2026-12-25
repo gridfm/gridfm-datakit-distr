@@ -1,4 +1,4 @@
-"""Sampling and reporting separated (B13 D03): an output every ``M`` input rows.
+"""Sampling and reporting separated: an output every ``M`` input rows.
 
 Thinning only chooses which instants are reported: the live path (inputs keyed by source row,
 controls, taps, voltages) is the one of ``M = 1``, and each output's energies integrate the whole

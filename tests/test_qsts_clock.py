@@ -1,10 +1,10 @@
-"""The event-driven QSTS clock (B13 D05) against the fixed-tick reference.
+"""The event-driven QSTS clock against the fixed-tick reference.
 
 Between two mandatory stops (an input row's first tick, a reported instant, the first tick at or
 after a queued action's due time) the inputs and the controlled devices are unchanged, so every
 skipped tick would solve the same network and its controls would sample the same values: the
 candidate solves fewer ticks and must reproduce the reference's events, states, statuses, voltages
-and interval energies. Each fixture of the D04 tests is replayed with both clocks.
+and interval energies. Each fixture of ``test_qsts_events`` is replayed with both clocks.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def test_next_tick_without_queued_actions() -> None:
 
 
 def test_next_tick_rounds_a_due_time_up_to_the_grid() -> None:
-    """An action executes in the first solve at or after its due time (spike s96): 91.4 on the
+    """An action executes in the first solve at or after its due time: 91.4 on the
     1 s grid is 92, on the 10 s grid 100; an exact due time is that tick."""
     assert next_tick(61, 120, 1, [91.4], observe_end=True) == 92
     assert next_tick(61, 120, 1, [91.0], observe_end=True) == 91
@@ -57,7 +57,7 @@ def assert_same_path(fixed: QstsPath, adaptive: QstsPath) -> None:
     transition, status and state, live and frozen voltages and the interval energies within the
     existing tolerance. The energies cannot agree to round-off: after a device moves, the fixed
     clock's next re-solves of the unchanged network still refine the solution by the solver's
-    convergence (power by ~5e-11 relative over 2-3 ticks, spike s96), and the candidate weights
+    convergence (power by ~5e-11 relative over 2-3 ticks), and the candidate weights
     the first solution over the skipped ticks (largest relative gap seen: 1.1e-8)."""
     assert adaptive.events == fixed.events
     assert adaptive.failure == fixed.failure

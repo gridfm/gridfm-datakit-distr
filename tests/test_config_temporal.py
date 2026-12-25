@@ -1,4 +1,4 @@
-"""Tests for the discriminated temporal branch of the generation config (B13 A01).
+"""Tests for the discriminated temporal branch of the generation config.
 
 ``scenarios.mode`` selects ``"snapshot"`` (the existing independent scenarios, the default)
 or ``"qsts"`` (chronological trajectories over the source profiles). Snapshot configs keep
@@ -102,7 +102,7 @@ def test_snapshot_config_hash_unchanged_by_mode_field() -> None:
     assert "mode" not in dump_omitted["scenarios"]
     assert "mode" not in dump_explicit["scenarios"]
     assert config_hash(dump_omitted) == config_hash(dump_explicit)
-    # the dump is exactly the pre-A01 shape: no new key in scenarios
+    # the dump is exactly the shape from before the temporal branch: no new key in scenarios
     assert set(dump_omitted["scenarios"]) == {
         "n_scenarios_per_variant",
         "source_voltage_pu",
@@ -381,7 +381,7 @@ def test_qsts_hash_differs_from_snapshot() -> None:
     )
 
 
-# ------------------------------------------------------------------ drivers (B13 D02)
+# ------------------------------------------------------------------ drivers
 
 
 def test_qsts_refuses_dg() -> None:
@@ -392,7 +392,7 @@ def test_qsts_refuses_dg() -> None:
     assert any("dg is not supported with scenarios.mode qsts" in f for f in found), found
 
 
-# ------------------------------------------------------------------ storage (B13 F01, F03)
+# ------------------------------------------------------------------ storage
 
 ENERGY: dict[str, Any] = {"energy_kwh_per_kw": 5.0, "eta_charge": 0.9, "eta_discharge": 0.95,
                           "initial_soc": 0.5}  # fmt: skip

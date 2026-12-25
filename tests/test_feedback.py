@@ -1,4 +1,4 @@
-"""The decision instant of storage feedback, without an engine (B13 F04).
+"""The decision instant of storage feedback, without an engine.
 
 Ticks of 300 s: the tick starting at ``s`` is governed by the command whose window
 ``[effective, expiry)`` holds ``s``, the latest issued first; with none the unit holds the idle

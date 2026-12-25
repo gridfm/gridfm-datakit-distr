@@ -27,7 +27,7 @@ admits at most ``2**31`` outputs. Chunking is per path: the global
 vs 6 parts) and the plan always uses the per-path layout. A path consumes
 ``W + M*T`` source rows; rows ``a[r] + W + j*M .. i`` are output ``j``'s interval.
 
-Boundary convention (as in spike s91): each source row ``i`` holds its input for
+Boundary convention: each source row ``i`` holds its input for
 ticks ``1..d/h`` following that row's start; control actions due at the end tick
 are processed before the observation is emitted; the next row is installed only
 after logging the current one.

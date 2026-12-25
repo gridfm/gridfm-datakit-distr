@@ -1,5 +1,5 @@
 """QSTS datasets with storage units: the stored energy ledger, resume, chunk and worker invariance,
-merge (B13 F01-F03, R08).
+merge.
 
 A single-phase lateral whose customer follows a 15-minute shape carries a 5 kWp PV unit and a
 2 kW, 2.2 kVA, 10 kWh storage unit (efficiencies 0.9). Two paths of two warm-up rows and four

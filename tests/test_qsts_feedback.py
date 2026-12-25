@@ -1,5 +1,4 @@
-"""Storage feedback on the QSTS runner: self-replay, single commit, fallbacks and paired records
-(B13 F04-F06, R09).
+"""Storage feedback on the QSTS runner: self-replay, single commit, fallbacks and paired records.
 
 The storage lateral of ``test_qsts_storage`` (one customer, 5 kWp PV, a 2 kW, 2.2 kVA, 10 kWh
 unit with efficiencies 0.9 at 5 kWh) on 900 s rows and 300 s ticks: one warm-up row, then four
@@ -140,7 +139,7 @@ def fail_at(monkeypatch: pytest.MonkeyPatch, built: QstsRunner, engine_s: int) -
     monkeypatch.setattr(built, "_solve_tick", solve)
 
 
-# ------------------------------------------------------------------ R09: replay
+# ------------------------------------------------------------------ replay
 
 
 def test_a_record_only_loop_leaves_the_baseline_unchanged(tmp_path: Path) -> None:
@@ -207,7 +206,7 @@ def test_a_changed_command_alters_only_its_interval_and_later(tmp_path: Path) ->
     assert delivered(other.path)[2] != delivered(base.path)[2]
 
 
-# ------------------------------------------------------------------ F04-F05 on the live path
+# ------------------------------------------------------------------ feedback on the live path
 
 
 def test_peak_shaving_closes_the_loop_through_the_local_limits(tmp_path: Path) -> None:
@@ -453,7 +452,7 @@ def test_a_crash_is_replayed_from_the_warm_up(tmp_path: Path) -> None:
     assert again.commands == clean.commands
 
 
-# ------------------------------------------------------------------ F06: paired records
+# ------------------------------------------------------------------ paired records
 
 
 def test_paired_summary_on_matched_spans_and_missing_exposure(

@@ -1,11 +1,11 @@
-"""Control actions of a QSTS live path (B13 D04): one event per device whose state differs at the
+"""Control actions of a QSTS live path: one event per device whose state differs at the
 end of a solved tick from the tick before.
 
 The fixture is a single-phase 12.47 kV lateral: a source transformer under a delayed RegControl
 (band 119-121 V on a 120 V base, tap step 0.00625 pu), a line, a constant-power load and a
 300 kvar capacitor under a voltage CapControl at the load bus (close below 118 V, open above
 121.5 V). Inputs are rows of ``d`` seconds held constant (q = 0.2 p); the clock ticks every
-second. The expected ticks follow from the engine's rules (spike s96): an action is queued at the
+second. The expected ticks follow from the engine's rules: an action is queued at the
 first solve that sees its condition, executes in the solve at its due time, and is deleted when a
 solve sees the condition cleared before then.
 """

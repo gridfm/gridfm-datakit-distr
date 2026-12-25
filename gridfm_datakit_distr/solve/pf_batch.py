@@ -557,7 +557,7 @@ class VariantRunner:
         ``scenarios/der``)."""
         placed = {g.lower() for g in names}
         self.native = read_native_units(self.ctx, self.model, placed)
-        """The network's own units, wired to this context (B13 A09)."""
+        """The network's own units, wired to this context."""
         self.native_generators = self.native.generators
         """The network's own enabled generators (every enabled generator the variant did not
         place), in name order: never set here."""
@@ -604,7 +604,7 @@ class VariantRunner:
         if not self._settles:
             self.ctx.command("Set ControlMode=OFF")
         self.wiring = wire_context(self.ctx, self.model, self.load_elements, self.der_generators)
-        """This context's own indices and node mapping, derived independently (B13 A07)."""
+        """This context's own indices and node mapping, derived independently."""
         self._states: BoundedCache[str, ElectricalModel] = BoundedCache(MAX_CACHED_STATES)
         """The models at the last states met, whatever the unit (:meth:`state_model`)."""
         self._unit_states: dict[str, tuple[NetworkState, ElectricalModel]] = {}
@@ -630,7 +630,7 @@ class VariantRunner:
 
     def draw_frame(self, s: int) -> InputFrame:
         """The immutable input frame of scenario ``s``: every draw from the scenario's own
-        streams, before anything is applied to the engine (B13 A06).
+        streams, before anything is applied to the engine.
 
         Separated from application so the same frame can be applied to a live context and an
         isolated label context identically, and a solve retry reuses the exact same frame.
@@ -780,7 +780,7 @@ class VariantRunner:
     # ------------------------------------------------------------------ steps
 
     def apply_frame(self, draws: InputFrame) -> None:
-        """Apply an input frame to the engine via :func:`set_setpoints` (B13 A06).
+        """Apply an input frame to the engine via :func:`set_setpoints`.
 
         The application responsibility, separated from the draw: the same frame applied to a
         live context and an isolated label context gives identical setpoints.

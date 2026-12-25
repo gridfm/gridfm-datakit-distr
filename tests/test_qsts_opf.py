@@ -1,4 +1,4 @@
-"""Snapshot OPF labels of QSTS outputs (B13 Q1C).
+"""Snapshot OPF labels of QSTS outputs.
 
 The OPF labels each reported output right after its frozen label solve, on the isolated label
 context: never at warm-up rows or internal ticks, never on the live context, never by settling a
@@ -79,7 +79,7 @@ def same_live_path(a: list[QstsOutput], b: list[QstsOutput]) -> None:
         assert oa.outcome.source_v_pu == ob.outcome.source_v_pu
 
 
-# ===================================================================== C01: when and where
+# ===================================================================== when and where
 
 
 def test_only_reported_outputs_are_labelled_on_the_label_context(
@@ -244,7 +244,7 @@ def test_sampled_costs_follow_the_source_row_not_the_output_index(tmp_path: Path
     assert costs[3].c2[0] == costs[2].c2[0]
 
 
-# ===================================================================== C03: contamination
+# ===================================================================== contamination
 
 
 def sabotage(runner: QstsRunner) -> None:

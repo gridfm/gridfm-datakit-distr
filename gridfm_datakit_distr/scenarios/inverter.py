@@ -1,5 +1,5 @@
 """Time-dependent local behaviour of the PV inverters on a QSTS path: trip, return to service and
-ramp (B13 E01-E02), and the one owner of each unit's command (E04). Engine-free and deterministic.
+ramp, and the one owner of each unit's command. Engine-free and deterministic.
 
 **State per unit** (:class:`InverterState`): the connection status (``connected``, ``tripped`` or
 ``reconnecting``: back in service under the return ramp), the time spent above the over-voltage
@@ -206,7 +206,7 @@ def p_ceiling(
 
 
 class CommandOwners:
-    """The one writer of each controllable unit's ``(P, Q)`` command on the live context (B13 E04):
+    """The one writer of each controllable unit's ``(P, Q)`` command on the live context:
     ``input`` (the input frame's set-point) or ``local`` (the inverter loop); a later stage can add
     a central owner whose target the local loop resolves. Names are case-insensitive."""
 

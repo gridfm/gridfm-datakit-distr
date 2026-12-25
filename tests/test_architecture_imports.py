@@ -1,7 +1,7 @@
 """Automated architectural gate over the import graph of ``gridfm_datakit_distr``.
 
-Static (AST-based) enforcement of the architectural rules of ``internal/CLAUDE.md``
-("Architectural rules", rule 1), so structural drift fails CI instead of hiding in review:
+Static (AST-based) enforcement of the project's architectural rules (the acyclic package
+layering), so structural drift fails CI instead of hiding in review:
 
 - **zero cycles** among the top-level packages, over every runtime import (module top level
   and function bodies; ``if TYPE_CHECKING:`` imports are inert at runtime and excluded);

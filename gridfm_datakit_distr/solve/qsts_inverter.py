@@ -1,4 +1,4 @@
-"""The local behaviour of a variant's PV inverters on a QSTS live path (B13 E02-E04).
+"""The local behaviour of a variant's PV inverters on a QSTS live path.
 
 Each accepted control tick has two phases, kept apart:
 
@@ -7,7 +7,7 @@ Each accepted control tick has two phases, kept apart:
    the tick's inputs, written to the live context. With volt-var or volt-watt it is the damped
    fixed point of :class:`~gridfm_datakit_distr.scenarios.der.DroopLoop` over solves with
    ``ControlMode=OFF``: such a solve neither samples, queues, cancels nor executes a control
-   action (spike s98), so no regulator or capacitor steps inside the contraction. It starts from
+   action, so no regulator or capacitor steps inside the contraction. It starts from
    the last applied set-points with the protection applied, so a tripped unit stays at exactly 0.
 2. **Physical**: the runner solves the tick once with ``ControlMode=TIME`` at those set-points
    (the controls sample and act on that solution), then :meth:`InverterLoop.accept` advances the

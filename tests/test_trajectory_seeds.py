@@ -1,4 +1,4 @@
-"""Tests for the trajectory seed namespace (B13 A03).
+"""Tests for the trajectory seed namespace.
 
 The trajectory streams sit at ``2**32``, disjoint from the 31-bit scenario field and the
 ``2**31`` variant-stream marker. Draws are keyed by ``(root_seed, network_key, variant_idx,
@@ -51,7 +51,8 @@ def test_trajectory_and_snapshot_streams_never_collide() -> None:
 
 
 def test_existing_snapshot_fingerprints_unchanged() -> None:
-    """The snapshot scenario seed columns are bit-for-bit what they were before A03."""
+    """The snapshot scenario seed columns are bit-for-bit what they were before the trajectory
+    namespace."""
     # These fingerprints are pinned: they must not change with the trajectory namespace.
     assert scenario_seed(SEED, NET_A, 0, 0) == scenario_seed(SEED, NET_A, 0, 0)
     a = scenario_seed(1, network_key("ieee13"), 0, 0)

@@ -1,24 +1,25 @@
-"""The in-memory QSTS runner of one variant (B13 A07-A10).
+"""The in-memory QSTS runner of one variant.
 
 A :class:`QstsRunner` compiles the same variant edit script into a **live context** and an
 **isolated label context** (:func:`check_context_equivalence` verifies they match), then runs
 each trajectory on the live context with an external fixed-step clock: ``Mode=Snap`` with
-``ControlMode=TIME``, the integer hour/second set before every tick solve (B13 A08). Each
+``ControlMode=TIME``, the integer hour/second set before every tick solve. Each
 source row holds its input for ticks ``1..d/h``; the end-tick solve processes the control
 actions due at that tick before the observation is read, and the next row is installed only
-after the current observation is logged (the s91 boundary convention). Queued actions are
+after the current observation is logged (the boundary convention of
+:mod:`~gridfm_datakit_distr.model.trajectory`). Queued actions are
 retained across input boundaries — ``Set Mode=Snap`` is issued once per path reset, never
-inside the tick loop, because it resets the clock (spike s94, SQ1-SQ2). With
+inside the tick loop, because it resets the clock. With
 ``controls.adaptive`` only the ticks at which something can happen are solved
-(:mod:`~gridfm_datakit_distr.solve.qsts_clock`, B13 D05); after every solved tick the control
-actions are logged (:mod:`~gridfm_datakit_distr.solve.qsts_events`, B13 D04). With ``pv.trip``,
+(:mod:`~gridfm_datakit_distr.solve.qsts_clock`); after every solved tick the control
+actions are logged (:mod:`~gridfm_datakit_distr.solve.qsts_events`). With ``pv.trip``,
 volt-var or volt-watt the PV units' set-points are the local inverter loop's
-(:mod:`~gridfm_datakit_distr.solve.qsts_inverter`, B13 E02-E04): settled before each tick's TIME
+(:mod:`~gridfm_datakit_distr.solve.qsts_inverter`): settled before each tick's TIME
 solve with the controls off, their trip, return and ramp advanced once on its accepted solution,
 their status changes logged as events. With placed storage the units' feasible baseline is written
 before each tick's solve and their energy advances once on its accepted solution
-(:mod:`~gridfm_datakit_distr.solve.qsts_storage`, B13 F01-F03), or a controller's commands
-replace the baseline after the warm-up (:mod:`~gridfm_datakit_distr.solve.feedback`, F04-F05).
+(:mod:`~gridfm_datakit_distr.solve.qsts_storage`), or a controller's commands
+replace the baseline after the warm-up (:mod:`~gridfm_datakit_distr.solve.feedback`).
 
 Every observation is labelled on the isolated label context with the controls OFF
 (:class:`~gridfm_datakit_distr.solve.frozen.FrozenLabelEvaluator`): the reached
@@ -27,11 +28,11 @@ are applied there, and the frozen voltages are compared with the live ones under
 conventional-zone rules at the existing tolerance
 (:data:`~gridfm_datakit_distr.opf.support.TOLERANCE_PU`). A disagreement is an
 explicit verification error and suppresses the affected label; the live context is never
-disturbed by a label failure (B13 A09, failure handling).
+disturbed by a label failure.
 
 The inputs of every source row come from the provider (the meter demand) and the path's
 correlated drivers (:class:`~gridfm_datakit_distr.scenarios.drivers.PathDrivers`: source voltage
-and unbalance, PV and wind output; B13 D02), applied identically to both contexts. What the
+and unbalance, PV and wind output), applied identically to both contexts. What the
 runner refuses before its first tick is :mod:`~gridfm_datakit_distr.solve.qsts_preflight`'s.
 Static reset, load ramp and tap jitter are snapshot controls and are not part of this path at
 all.
@@ -117,7 +118,7 @@ __all__ = ["IndexedProvider", "PathLog", "QstsOutput", "QstsPath", "QstsRunner",
 
 
 class QstsRunner:
-    """Runs the QSTS trajectories of one variant in memory (B13 A07-A10).
+    """Runs the QSTS trajectories of one variant in memory.
 
     One live context on the external fixed-step clock and one isolated label context, both
     compiled from the same variant edit script; the immutable variant data (model, customers,
@@ -147,7 +148,7 @@ class QstsRunner:
         self.options = prepare_options(config)
         self.seed = config.settings.seed
         self.plan = self.scenarios.plan(config.settings.chunk_size)
-        # ---- preflight: refuse what cannot be reproduced exactly yet (B13 A09) -----
+        # ---- preflight: refuse what cannot be reproduced exactly yet -----
         p = variant.perturbation
         energy = self.scenarios.storage
         refuse_unscheduled_units(self.variant_id, p, energy)
@@ -226,7 +227,7 @@ class QstsRunner:
         self.controls = read_controls(self.live.ctx)
         self.initial_state = read_state(self.live.ctx, self.variant_id, "as_is", self.controls)
         self.observer = ControlObserver(self.live.ctx, self.variant_id, self.controls)
-        # ---- command owners: the local inverter loop writes the PV units it controls (E04) ----
+        # ---- command owners: the local inverter loop writes the PV units it controls ----
         local = bool(units) and (config.pv.trip is not None or config.pv.voltage_control)
         self.owners = CommandOwners()
         self.owners.claim([u.generator for u in units], "local" if local else "input")
@@ -412,18 +413,18 @@ class QstsRunner:
     # ------------------------------------------------------------------ steps
 
     def _reset_live(self) -> None:
-        """Reset the live engine once per trajectory (B13 A07): pending control actions, the
+        """Reset the live engine once per trajectory: pending control actions, the
         compiled control state, the clock and the modes. Cached variant data is kept."""
         ctx = self.live.ctx
         ctx.clear_control_queue()
         self.label.ctx.clear_control_queue()
         apply_state(ctx, self.initial_state)
-        ctx.command("Set Mode=Snap")  # resets the clock to (0, 0): spike s94, SQ2
+        ctx.command("Set Mode=Snap")  # resets the clock to (0, 0)
         ctx.set_clock(0, 0)
         ctx.command(f"Set ControlMode=TIME MaxControlIter={MAX_CONTROL_ITER}")
 
     def _draw_frame(self, row: int, log: PathLog) -> InputFrame:
-        """The immutable input frame of source row ``row`` (B13 A03, A06, D02): the provider's
+        """The immutable input frame of source row ``row``: the provider's
         meter row and the path's drivers (``log.drivers``) at that row, added to ``log``'s input
         digest."""
         assert log.drivers is not None

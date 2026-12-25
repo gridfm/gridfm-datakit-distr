@@ -757,7 +757,8 @@ class SnapshotScenarios(_Config):
 
     @model_serializer(mode="wrap")
     def _omit_snapshot_mode(self, handler: Any) -> dict[str, Any]:
-        """Drop ``"mode": "snapshot"`` from the dump: the pre-A01 hashed shape is unchanged."""
+        """Drop ``"mode": "snapshot"`` from the dump: a snapshot config hashes as it did before
+        the temporal branch existed."""
         data: dict[str, Any] = handler(self)
         if data.get("mode") == "snapshot":
             data.pop("mode")
@@ -769,7 +770,7 @@ Scenarios = Annotated[
     Field(discriminator="mode"),
     _tag_default("mode", "snapshot"),
 ]
-"""The temporal branch: independent snapshots (default) or QSTS trajectories (B13 A01)."""
+"""The temporal branch: independent snapshots (default) or QSTS trajectories."""
 
 
 # ------------------------------------------------------------------------------------- OPF

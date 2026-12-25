@@ -1,4 +1,4 @@
-"""Causal feedback of storage commands on a QSTS live path (B13 F04-F05).
+"""Causal feedback of storage commands on a QSTS live path.
 
 **Time.** Engine seconds since the start of the path's warm-up. The accepted solve of the tick
 ending at ``t`` stands for the interval ``(t - h, t]`` (``h`` the control step), as the interval

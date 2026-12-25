@@ -1,4 +1,4 @@
-"""Tests for the deterministic indexed access of LoadshapeProvider (B13 A04).
+"""Tests for the deterministic indexed access of LoadshapeProvider.
 
 ``read_index(t)`` reads the customers' setpoints at the series' time index ``t`` without any
 random draw: first/last rows, constant (one-point) customers, mixed profile lengths truncated to

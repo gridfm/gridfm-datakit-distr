@@ -1,10 +1,10 @@
-"""The control actions of a QSTS live path (B13 D04): end-of-tick differences of the controlled
+"""The control actions of a QSTS live path: end-of-tick differences of the controlled
 devices, stored in ``trajectories/events``.
 
 After every solved tick the :class:`ControlObserver` reads the taps of the regulated transformers
 and the steps of the controlled capacitors (the :class:`~gridfm_datakit_distr.model.state.
 NetworkState` of the tick) and logs one :class:`ControlEvent` per device whose value differs from
-the previous tick's. What the engine exposes (spike s96): an action executes in the solve at the
+the previous tick's. What the engine exposes: an action executes in the solve at the
 first tick at or after its due time, and a cancelled one (its condition cleared before then)
 leaves no trace in the state; a device moves at most once per solve while its next action is
 delayed (``TapDelay``, ``Delay``, ``DelayOff`` > 0), so then every movement is an event; with a

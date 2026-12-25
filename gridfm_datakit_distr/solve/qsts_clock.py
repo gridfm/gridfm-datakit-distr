@@ -1,10 +1,10 @@
-"""The event-driven clock of a QSTS live path (B13 D05), opt-in with ``controls.adaptive``.
+"""The event-driven clock of a QSTS live path, opt-in with ``controls.adaptive``.
 
 The fixed clock solves every tick of ``h`` seconds. Between two ticks at which nothing can happen
 the network is the same: the row's inputs are held, no queued action is due, so no device moves;
 every skipped tick would solve the same equations and its controls would sample the same values.
 For the validated devices that sampling only queues, keeps or deletes actions in the engine's
-control queue (spike s96: a RegControl arms once per excursion and deletes its action when the
+control queue (a RegControl arms once per excursion and deletes its action when the
 voltage returns; a CapControl folds its dead time into the delay it queues), so the earliest
 queued due time is their next possible wake-up. The candidate therefore solves only the mandatory
 stops (:func:`next_tick`): the first tick of every input row, the end tick of a reported row, and
@@ -25,13 +25,13 @@ from gridfm_datakit_distr.scenarios.controls import enabled_controls
 __all__ = ["CAPCONTROL_TYPES", "adaptive_issues", "next_tick"]
 
 CAPCONTROL_TYPES = {1: "voltage", 2: "kvar"}
-"""``CapControls.Mode`` values validated with the event-driven clock (spike s96); ``time``
+"""``CapControls.Mode`` values validated with the event-driven clock; ``time``
 (a clock-driven switch) and the untested ``current`` and ``pf`` types are refused."""
 
 
 def next_tick(t: int, end: int, h: int, due_s: Sequence[float], *, observe_end: bool) -> int:
     """The next tick to solve after tick ``t`` (s) of an input row whose last tick is ``end``,
-    on the grid of ``h`` s (B13 D05): the first grid tick at or after the earliest due time of
+    on the grid of ``h`` s: the first grid tick at or after the earliest due time of
     ``due_s`` (an action executes in the first solve at or after it), else the row's end tick
     when it is reported (``observe_end``), else ``end + h`` — the next row's first tick: the rest
     of the row would repeat the last solution. Never before ``t + h``; ``end + h`` once ``t`` is

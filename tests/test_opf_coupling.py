@@ -186,7 +186,7 @@ def chp(net: Net, p_w: float) -> Iterator[None]:
         net.ctx.command("Edit Generator.chp kW=1")
 
 
-# --------------------------------------------------------------- G06: money and terminal rules
+# --------------------------------------------------------------- money and terminal rules
 
 
 def test_the_two_price_arbitrage_saves_ten_cents(toy: Net) -> None:
@@ -317,7 +317,7 @@ def test_the_coupled_derivatives_given_to_ipopt_are_exact(toy: Net, feeder: Net)
         assert_exact_derivatives(horizon, par, rng)  # type: ignore[arg-type]
 
 
-# ----------------------------------------------------------- G04: free storage power, circle
+# ----------------------------------------------------------- free storage power, circle
 
 
 def feeder_inputs(net: Net, chp_w: float) -> SolveInputs:
@@ -424,7 +424,7 @@ def test_the_circle_row_admits_a_reactive_command_at_zero_power_not_at_rated(
     assert circle(1.5e3, 1e3) - bound == pytest.approx((1e3 / s) ** 2, rel=1e-12)
 
 
-# ---------------------------------------------- G05: linking, exclusivity, ramps and outages
+# ---------------------------------------------- linking, exclusivity, ramps and outages
 
 
 def test_a_full_unit_under_overvoltage_absorbs_only_by_charging_and_discharging_at_once(

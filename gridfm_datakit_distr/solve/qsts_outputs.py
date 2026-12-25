@@ -1,4 +1,4 @@
-"""The outputs of a QSTS trajectory: their records and scenario outcomes (B13 A09-A10, D02).
+"""The outputs of a QSTS trajectory: their records and scenario outcomes.
 
 :class:`QstsOutput` is one reported output, :class:`QstsPath` one trajectory, :class:`PathLog`
 what a streamed trajectory learns about itself (failure, input digest, drivers). The outcome
@@ -44,7 +44,7 @@ Transition = Literal["ok", "verification_failed", "diverged", "unreachable"]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class QstsOutput:
-    """One reported output of a QSTS path (B13 A07-A10)."""
+    """One reported output of a QSTS path."""
 
     point: TrajectoryPoint
     """The output's full time-contract mapping."""
@@ -74,7 +74,7 @@ class QstsOutput:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class QstsPath:
-    """The result of one trajectory (B13 A07-A10)."""
+    """The result of one trajectory."""
 
     r: int
     outputs: tuple[QstsOutput, ...]
@@ -105,10 +105,10 @@ class PathLog:
     drivers: PathDrivers | None = None
     """The path's drivers (their clipping counters and synthetic solar day), once it started."""
     events: list[ControlEvent] = field(default_factory=list)
-    """The end-of-tick control actions of the live path, warm-up included (B13 D04)."""
+    """The end-of-tick control actions of the live path, warm-up included."""
     storage: list[dict[str, Any]] = field(default_factory=list)
     """One ``trajectories/storage`` row per storage unit and closed interval (the warm-up, then
-    each reached output), without the path's identity (B13 F03)."""
+    each reached output), without the path's identity."""
     timings: dict[str, float] = field(
         default_factory=lambda: {"live_solve_s": 0.0, "label_solve_s": 0.0, "live_solves": 0}
     )
@@ -154,7 +154,7 @@ def observed_output(
     *,
     energy_j: tuple[float, float] | None = None,
 ) -> QstsOutput:
-    """The scenario outcome of one observation (B13 A09), with its interval's energies; ``state``
+    """The scenario outcome of one observation, with its interval's energies; ``state``
     None when the reached state could not be stored (a failed label only)."""
     status: PFStatus = "error"
     v: NDArray[np.complex128] | None = None

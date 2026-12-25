@@ -1,5 +1,4 @@
-"""QSTS datasets with the PV inverters' local behaviour: stored rows, chunk invariance and resume
-(B13 E02, E04).
+"""QSTS datasets with the PV inverters' local behaviour: stored rows, chunk invariance and resume.
 
 A single-phase lateral whose customer follows a half-hourly shape around noon (rows 19 to 26:
 10:00 to 13:30 solar time) and carries a 600 kWp PV unit with trip (1.05 pu for 600 s, return band

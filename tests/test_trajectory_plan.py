@@ -1,7 +1,6 @@
-"""Tests for the QSTS trajectory plan's time contract (B13 P01).
+"""Tests for the QSTS trajectory plan's time contract.
 
-Pure integer arithmetic over the indexing fixture of
-``internal/notes/qsts_implementation.md`` ("A complete indexing fixture"): no OpenDSS
+Pure integer arithmetic over a complete indexing fixture: no OpenDSS
 engine and no Parquet I/O are involved. The plan owns ranges, cadences and keys; with
 ``r`` the zero-based trajectory index, ``a[r]`` its source start, ``W`` the warm-up input
 rows, ``T`` the number of outputs per path, ``d`` the input step in seconds, ``h`` the

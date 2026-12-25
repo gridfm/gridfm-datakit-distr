@@ -1,4 +1,4 @@
-"""The PV inverters' local behaviour on the QSTS runner (B13 E02-E04).
+"""The PV inverters' local behaviour on the QSTS runner.
 
 A single-phase 12.47 kV lateral with an 8-ohm line to one customer, whose PV unit (600 kWp at
 noon on day 172, latitude 40) lifts its bus above 1.05 pu when the customer draws 100 kW and not
@@ -97,7 +97,7 @@ def record_accepts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, float, fl
     return calls
 
 
-# ------------------------------------------------------------------- E02 · trip and return
+# ------------------------------------------------------------------- trip and return
 
 
 def test_trip_return_and_ramp_match_a_hand_trace(
@@ -181,7 +181,7 @@ def test_paths_restart_from_a_connected_state(tmp_path: Path) -> None:
     assert a.events == b.events
 
 
-# ---------------------------------------------------------- E03 · algebraic vs physical time
+# ---------------------------------------------------------- algebraic vs physical time
 
 
 def test_one_time_solve_and_one_state_advance_per_tick(
@@ -352,7 +352,7 @@ def test_an_unsettled_tick_in_the_observed_steps_is_recorded(tmp_path: Path) -> 
     assert "not settled" in bad.message
 
 
-# ------------------------------------------------------------------------ E04 · owners
+# ------------------------------------------------------------------------ owners
 
 
 def test_the_local_loop_owns_the_pv_commands_and_native_inverter_controls_are_refused(

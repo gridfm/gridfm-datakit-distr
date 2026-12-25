@@ -1,4 +1,4 @@
-"""Correlated temporal drivers of QSTS trajectories, without an engine (B13 D02).
+"""Correlated temporal drivers of QSTS trajectories, without an engine.
 
 Every synthetic driver is a stationary Gaussian AR(1) sampled on the input grid with
 ``rho = exp(-d / tau)`` and innovation scale ``sigma sqrt(1 - rho^2)``, clipped after the fact.

@@ -1,4 +1,4 @@
-"""What a QSTS runner refuses or verifies before its first tick (B13 A04-A09).
+"""What a QSTS runner refuses or verifies before its first tick.
 
 Refused with the offending element named: placed dispatchable generators (their set-points have
 no chronology yet), placed storage without ``scenarios.storage``, native ``Storage`` units and
@@ -36,7 +36,7 @@ __all__ = [
 
 
 class IndexedProvider(Protocol):
-    """An input provider with deterministic indexed reads (B13 A04, A05)."""
+    """An input provider with deterministic indexed reads."""
 
     name: str
 
@@ -66,7 +66,7 @@ def refuse_native_storage(variant_id: str, native: NativeUnits) -> None:
     dynamic = [u for u, c in zip(native.units, native.classes, strict=True) if c == "storage"]
     if dynamic:
         raise ValueError(
-            f"{variant_id}: native dynamic elements are not supported on the Q1A "
+            f"{variant_id}: native dynamic elements are not supported on the QSTS "
             f"path (their injection cannot be reproduced exactly): storage {dynamic}"
         )
 
@@ -110,7 +110,7 @@ def check_context_equivalence(
     live_wiring: ContextWiring,
     label_wiring: ContextWiring,
 ) -> None:
-    """Verify that two compilations of the same variant edit script match (B13 A07).
+    """Verify that two compilations of the same variant edit script match.
 
     Names, node mapping, compiled taps and capacitor steps, source and voltage bases must
     agree, and each context's independently derived indices must map to the same elements.

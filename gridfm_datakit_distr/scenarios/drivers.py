@@ -1,4 +1,4 @@
-"""Correlated temporal drivers of a QSTS trajectory (B13 D02).
+"""Correlated temporal drivers of a QSTS trajectory.
 
 A trajectory's inputs change together: one meter row for every customer, one sky over the
 feeder, one wind regime, one upstream grid. :class:`PathDrivers` advances every driver of one

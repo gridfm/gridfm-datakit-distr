@@ -1,4 +1,4 @@
-"""Tests for QSTS preflight range checks and dry-run output (B13 A02).
+"""Tests for QSTS preflight range checks and dry-run output.
 
 ``qsts_range_issues`` verifies, for every network, that the requested source range
 ``max(start_indices) + warmup_steps + steps`` fits the available profile rows and that the
@@ -211,7 +211,7 @@ def test_dry_run_snapshot_unchanged() -> None:
     assert "10 scenarios" in text
 
 
-# ------------------------------------------------------------------ window limits (D01)
+# ------------------------------------------------------------------ window limits
 
 
 def test_window_issues_last_valid_start_and_overshoot() -> None:

@@ -1,4 +1,4 @@
-"""Correlated drivers on the QSTS runner and in datasets (B13 D02).
+"""Correlated drivers on the QSTS runner and in datasets.
 
 PV, wind, a varying source voltage and a varying source unbalance drive the live path and its
 frozen labels identically: every label verifies against the live state, the units' rows are

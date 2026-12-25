@@ -1,5 +1,5 @@
 """The energy of the storage units on a QSTS path: their description, one feasible transition per
-control tick and an independent ledger check (B13 F01-F02). Engine-free and deterministic.
+control tick and an independent ledger check. Engine-free and deterministic.
 
 **Description** (:class:`StorageLimits`, one array entry per unit, SI): capacity ``E_cap`` (J,
 3.6e6 J per kWh), usable range ``[E_min, E_max]`` within ``[0, E_cap]``, charge and discharge

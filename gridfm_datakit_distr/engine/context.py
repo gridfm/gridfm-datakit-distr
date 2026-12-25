@@ -21,12 +21,12 @@ from opendssdirect.OpenDSSDirect import OpenDSSDirect
 
 ControlMode = Literal["OFF", "STATIC", "TIME"]
 """``OFF`` freezes the controls, ``STATIC`` lets them settle within one solve, ``TIME``
-lets them act at the engine clock's time (the QSTS external clock, B13 A08)."""
+lets them act at the engine clock's time (the QSTS external clock)."""
 
 MAX_CONTROL_ITERATIONS_EXCEEDED = 485
 """OpenDSS error number of a control loop that reached ``MaxControlIter``."""
 QUEUE_HEADER = ("Handle", "Hour", "Sec", "ActionCode", "ProxyDevRef", "Device")
-"""The header line of ``CtrlQueue.Queue`` (spike s96)."""
+"""The header line of ``CtrlQueue.Queue``."""
 
 
 class DssError(RuntimeError):
@@ -224,11 +224,11 @@ class DssContext:
     def set_clock(self, hour: int, second: int) -> None:
         """Set the engine clock to the integer ``hour`` and ``second`` (``0 <= second < 3600``).
 
-        The clock is what ``ControlMode=TIME`` controls act at (B13 A08). Two engine facts
-        (spike s94, SQ2): ``Set Mode=Snap`` **resets** the clock to (0, 0) every time it is
-        issued, even when the mode is already Snap, so the mode command must be issued
-        before setting the clock, never between two clock sets; and a Snap solve does not
-        advance the clock — it stays where it was set.
+        The clock is what ``ControlMode=TIME`` controls act at. Two engine facts:
+        ``Set Mode=Snap`` **resets** the clock to (0, 0) every time it is issued, even when the
+        mode is already Snap, so the mode command must be issued before setting the clock, never
+        between two clock sets; and a Snap solve does not advance the clock — it stays where it
+        was set.
         """
         for name, value, lo, hi in (("hour", hour, 0, None), ("second", second, 0, 3599)):
             if isinstance(value, bool) or not isinstance(value, int):
@@ -251,7 +251,7 @@ class DssContext:
 
     def control_queue_due_s(self) -> list[float]:
         """The engine time (s, ``3600 * Hour + Sec``) at which each pending control action is
-        due, from ``CtrlQueue.Queue`` (spike s96: one line per action after a fixed header, a
+        due, from ``CtrlQueue.Queue`` (one line per action after a fixed header, a
         fractional due time printed exactly; an action executes in the first solve at or after
         it). ``ValueError`` if the engine's format is not that one."""
         if self.control_queue_size() == 0:
@@ -270,7 +270,7 @@ class DssContext:
         """Discard every pending control action (``CtrlQueue.ClearQueue``).
 
         ``ControlMode=OFF`` does not discard pending actions — they execute late when TIME
-        resumes (spike s94, SQ4) — so a per-trajectory reset must clear the queue explicitly.
+        resumes — so a per-trajectory reset must clear the queue explicitly.
         """
         with self.engine_call("CtrlQueue.ClearQueue"):
             self._dss.CtrlQueue.ClearQueue()

@@ -1,12 +1,12 @@
-"""The input frame of one solve and its application to an engine context (B13 A06, A09).
+"""The input frame of one solve and its application to an engine context.
 
 :class:`InputFrame` is the immutable per-step input frame: load P/Q, DER set-points, source
 magnitude and angle data, in W and var. :func:`set_setpoints` applies it to an engine
 (:meth:`~gridfm_datakit_distr.solve.frozen.apply_frame_to` wraps it with the per-context
 indices); :func:`add_negative_sequence_source` and :func:`negative_sequence_current` build the
 current source that gives a voltage source its negative sequence. Factored out of
-``solve/pf_batch.py`` so the snapshot runner and the QSTS runner share one application path
-(B13 A09); ``solve/pf_batch.py`` re-exports everything here.
+``solve/pf_batch.py`` so the snapshot runner and the QSTS runner share one application path;
+``solve/pf_batch.py`` re-exports everything here.
 """
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ def der_setpoints(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class InputFrame:
-    """The immutable per-step input frame of one scenario (B13 A06).
+    """The immutable per-step input frame of one scenario.
 
     Separates the **draw** responsibility (:meth:`VariantRunner.draw_frame`) from the
     **application** responsibility (:meth:`VariantRunner.apply_frame`, which calls

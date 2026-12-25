@@ -1,4 +1,4 @@
-"""Snapshot OPF labels of QSTS outputs, on the isolated label context (B13 Q1C).
+"""Snapshot OPF labels of QSTS outputs, on the isolated label context.
 
 At each reported output, right after its frozen label solve, the snapshot
 :class:`~gridfm_datakit_distr.solve.opf_labeller.OPFLabeller` labels the reached

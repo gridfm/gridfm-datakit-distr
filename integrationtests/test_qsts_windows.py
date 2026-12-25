@@ -12,7 +12,7 @@ networks' own loadshapes (:func:`qsts_range_issues`) and for an explicit externa
   read P and Q with the constants present; hour 481 is refused (the shortest shape ends while
   others go on).
 - EDP urban (35,297 loads, 24 x 1 h): one day fits, with the series' memory; 25 h is refused.
-- IEEE 13 and 34 (the s91 deck: EDP rural households mapped per customer): 24 h warm-up +
+- IEEE 13 and 34 (the household deck: EDP rural households mapped per customer): 24 h warm-up +
   144 h fit; a missing mapping, a changed checksum and a missing hour are refused.
 """
 
@@ -163,7 +163,7 @@ def test_edp_urban_one_day(network_master: Callable[[str], Path]) -> None:
 
 
 def households() -> tuple[np.ndarray, list[Path]]:
-    """The EDP rural household profiles of spike s91 (2,422 x 168 h, kW) and their files."""
+    """The EDP rural household profiles (2,422 x 168 h, kW) and their files."""
     files = sorted((source_dir("edp") / "Rural" / "PQ_csv").glob("P*.csv"))
     p = np.stack([np.loadtxt(f, delimiter=",", ndmin=2)[:, 0] for f in files])
     p = p[(p >= 0).all(axis=1) & (p.max(axis=1) > 0)]
@@ -171,8 +171,8 @@ def households() -> tuple[np.ndarray, list[Path]]:
     return p, files
 
 
-def s91_deck(customers: list[Customer], houses: np.ndarray, index: int) -> np.ndarray:
-    """s91's input: per customer the sum of 50 households, scaled to its nominal peak (W)."""
+def household_deck(customers: list[Customer], houses: np.ndarray, index: int) -> np.ndarray:
+    """Per customer the sum of 50 households, scaled to its nominal peak (W)."""
     rng = np.random.default_rng(np.random.SeedSequence([20261123, index]))
     raw = np.array([houses[rng.choice(len(houses), 50, replace=False)].sum(axis=0)
                     for _ in customers])  # fmt: skip
@@ -188,7 +188,7 @@ def test_regulated_feeders_explicit_assignment(
     network_master("edp/rural")
     houses, files = households()
     customers = customers_of(prepare_network(load_catalog().network(network_id)))
-    p = s91_deck(customers, houses, index)
+    p = household_deck(customers, houses, index)
     q = p * np.array([c.q_var / c.p_w for c in customers])[:, None]
     provenance = SeriesProvenance(
         source_id="edp/rural households x50", checksum=file_checksum(files), unit="W", sign=1,
