@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import math
 import re
 from pathlib import Path
@@ -30,6 +31,7 @@ from gridfm_datakit_distr.config.load import _UniqueKeyLoader
 from gridfm_datakit_distr.config.reference import reference_markdown
 from gridfm_datakit_distr.config.schema import SampledCosts, SpecRange, Variants
 from gridfm_datakit_distr.config.value_spec import NON_NEGATIVE, Fixed, Floor, Normal, Uniform
+from gridfm_datakit_distr.io.manifest import config_hash
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
 REPO = Path(__file__).resolve().parents[1]
@@ -104,6 +106,20 @@ def test_example_configs_validate(path: Path) -> None:
         pytest.importorskip("casadi")  # refused without the `opf` extra, by design
     config = load_config(path)
     assert config.dataset_name
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=[p.name for p in CONFIGS])
+def test_a_stored_config_validates_again_to_the_same_hash(path: Path) -> None:
+    """The resolved config a manifest stores (its JSON dump, a QSTS config's derived scenario
+    count included) validates again to the same config and hash."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if raw.get("opf") is not None:
+        pytest.importorskip("casadi")
+    config = load_config(path)
+    stored = config.model_dump(mode="json")
+    again = GenerationConfig.model_validate_json(json.dumps(stored))
+    assert again == config
+    assert config_hash(again.model_dump(mode="json")) == config_hash(stored)
 
 
 def test_there_are_example_configs() -> None:

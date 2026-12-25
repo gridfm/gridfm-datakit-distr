@@ -438,7 +438,8 @@ class QstsScenarios(_Config):
     the trajectory seed streams (B13 A03, D02), not drawn per independent scenario. The path
     count ``R`` and the total observations ``R * T`` are derived from ``trajectories``;
     ``n_scenarios_per_variant`` is the derived ``R * T`` in the resolved config, for existing
-    consumers.
+    consumers; a config may give it only with that value (a stored resolved config validates
+    again).
     """
 
     mode: Literal["qsts"] = "qsts"
@@ -487,6 +488,30 @@ class QstsScenarios(_Config):
         "only; it advances with the profile time across midnight. Null: drawn uniformly per "
         "trajectory.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derived_count(cls, data: Any) -> Any:
+        """Accept ``n_scenarios_per_variant`` (the computed field a resolved config's dump
+        carries, so that a stored config validates again) only as the derived ``R * T``, and drop
+        it before the fields are validated."""
+        if not isinstance(data, dict) or "n_scenarios_per_variant" not in data:
+            return data
+        data = dict(data)
+        given = data.pop("n_scenarios_per_variant")
+        t = data.get("trajectories")
+        if isinstance(t, QstsTrajectories):
+            derived: int | None = len(t.start_indices) * t.steps
+        elif isinstance(t, dict) and isinstance(t.get("start_indices"), list):
+            steps = t.get("steps")
+            derived = len(t["start_indices"]) * steps if type(steps) is int else None
+        else:
+            derived = None  # the trajectories fail their own validation
+        if derived is not None and not (type(given) is int and given == derived):
+            raise ValueError(
+                f"n_scenarios_per_variant is derived (R * T = {derived}), got {given!r}; omit it"
+            )
+        return data
 
     @model_validator(mode="after")
     def _bounds(self) -> QstsScenarios:

@@ -407,7 +407,8 @@ factor are slowly varying processes (:class:`Ar1Process`) advanced once per inpu
 the trajectory seed streams (B13 A03, D02), not drawn per independent scenario. The path
 count ``R`` and the total observations ``R * T`` are derived from ``trajectories``;
 ``n_scenarios_per_variant`` is the derived ``R * T`` in the resolved config, for existing
-consumers.
+consumers; a config may give it only with that value (a stored resolved config validates
+again).
 
 | Key | Type | Default | Description |
 |---|---|---|---|

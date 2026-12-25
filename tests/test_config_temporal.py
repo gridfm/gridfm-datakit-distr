@@ -17,6 +17,7 @@ import pytest
 
 from gridfm_datakit_distr.config import ConfigError, validate_config
 from gridfm_datakit_distr.config.schema import (
+    GenerationConfig,
     QstsScenarios,
     SnapshotScenarios,
 )
@@ -190,12 +191,27 @@ def test_qsts_yaml_roundtrip(tmp_path: Path) -> None:
 # ------------------------------------------------------------------ QSTS mode: rejections
 
 
-def test_qsts_rejects_user_n_scenarios() -> None:
-    one_issue(
-        with_("scenarios.n_scenarios_per_variant", 16, copy.deepcopy(QSTS)),
-        "scenarios.n_scenarios_per_variant",
-        ".*",
-    )
+def test_qsts_rejects_a_conflicting_n_scenarios() -> None:
+    """A given ``n_scenarios_per_variant`` must be the derived ``R * T`` (16 here)."""
+    for value in (17, 16.0, True):
+        found = issues(with_("scenarios.n_scenarios_per_variant", value, copy.deepcopy(QSTS)))
+        assert len(found) == 1, found
+        assert "n_scenarios_per_variant" in found[0], found
+        assert "R * T = 16" in found[0], found
+
+
+def test_a_qsts_dump_validates_again() -> None:
+    """The dump carries the derived ``R * T`` (a manifest stores it): validating it again
+    accepts that value and gives the same config and hash."""
+    config = validate_config(copy.deepcopy(QSTS))
+    s = config.scenarios
+    assert isinstance(s, QstsScenarios)
+    assert QstsScenarios.model_validate(s.model_dump()) == s
+    again = GenerationConfig.model_validate_json(config.model_dump_json())
+    assert again == config
+    stored = config.model_dump(mode="json")
+    assert config_hash(again.model_dump(mode="json")) == config_hash(stored)
+    assert validate_config(with_("scenarios.n_scenarios_per_variant", 16, copy.deepcopy(QSTS)))
 
 
 def test_qsts_rejects_empty_start_indices() -> None:
