@@ -252,6 +252,20 @@ def test_same_runner_trajectory_order_independence(tmp_path: Path) -> None:
     assert_same_outputs(second, expected)
 
 
+def test_each_in_memory_path_keeps_only_its_own_states(tmp_path: Path) -> None:
+    """The states a runner keeps for the writer are those of the last path it ran in memory, so
+    running many paths does not accumulate their models."""
+    rows = [600.0, 350.0, 200.0, 100.0, 150.0, 200.0]
+    cfg = qsts_config(step_s=10, steps=3, starts=(0, 3))
+    runner, _, _ = build(tmp_path, regulated(50), cfg, rows)
+    first = runner.run_path(0)
+    assert set(runner.new_states()) == {o.outcome.state_id for o in first.outputs}
+    second = runner.run_path(1)
+    mine = {o.outcome.state_id for o in second.outputs}
+    assert mine.isdisjoint(o.outcome.state_id for o in first.outputs)  # other taps
+    assert set(runner.new_states()) == mine
+
+
 def test_reset_clears_a_diverged_paths_state(tmp_path: Path) -> None:
     """A07: after a path whose live solve diverged (NaN input), the next path on the same
     runner is bitwise what a fresh runner produces."""

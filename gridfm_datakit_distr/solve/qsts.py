@@ -292,7 +292,9 @@ class QstsRunner:
         return tuple(self.run_path(r) for r in range(self.plan.n_paths))
 
     def run_path(self, r: int) -> QstsPath:
-        """One trajectory in memory: reset the live engine, warm up, then report each output."""
+        """One trajectory in memory: reset the live engine, warm up, then report each output;
+        :meth:`new_states` then reports this path's states only (they never accumulate)."""
+        self.begin_unit()
         log = PathLog()
         outputs = tuple(self.iter_path(r, log))
         quarantined = any(o.transition == "verification_failed" for o in outputs)
