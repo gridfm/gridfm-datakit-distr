@@ -27,7 +27,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.config.schema import GenerationConfig, UniformReactive
+from gridfm_datakit_distr.config.schema import GenerationConfig, QstsScenarios, UniformReactive
 from gridfm_datakit_distr.io.reader import DatasetReader, ScenarioData, read_table
 from gridfm_datakit_distr.model.electrical import GROUND
 from gridfm_datakit_distr.model.ids import network_key, split_scenario_id
@@ -185,9 +185,15 @@ class StoredPV:
 def stored_pv(reader: DatasetReader, sc: ScenarioData) -> StoredPV:
     """The PV units of a stored scenario with volt-var or volt-watt: their curves from the
     dataset's config and the variant's perturbation, their setpoints from ``scenarios/der``.
-    ``ValueError`` if the dataset has neither control or the scenario no PV unit."""
+    ``ValueError`` if the dataset is a QSTS one, has neither control or the scenario no PV
+    unit."""
     # JSON object keys are strings, including the voltage levels of nominal_kv_ln.
     config = GenerationConfig.model_validate_json(json.dumps(reader.manifest.config))
+    if isinstance(config.scenarios, QstsScenarios):
+        raise ValueError(
+            "the droop check covers snapshot datasets only: a QSTS output's PV setpoints also "
+            "follow trip timers and return ramps that the dataset does not store"
+        )
     spec = config.pv
     if not spec.voltage_control:
         raise ValueError("the dataset has neither volt-var nor volt-watt")

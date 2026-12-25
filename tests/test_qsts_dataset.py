@@ -250,6 +250,18 @@ def test_the_reader_opens_a_complete_qsts_dataset(dataset: Path) -> None:
     assert reader.meta.num_rows == 8
 
 
+def test_the_droop_check_refuses_a_qsts_dataset(dataset: Path) -> None:
+    """The stored config validates again, and the snapshot droop check names why it does not
+    apply: a QSTS output's PV setpoints depend on timers and ramps no table stores."""
+    from gridfm_datakit_distr.validate.closed_loop import droop_check
+
+    reader = DatasetReader(dataset)
+    GenerationConfig.model_validate_json(json.dumps(reader.manifest.config))
+    sc = next(reader.scenarios([meta_of(dataset)[0]["scenario_id"]]))
+    with pytest.raises(ValueError, match="QSTS"):
+        droop_check(reader, sc)
+
+
 # ------------------------------------------------------------------------- failure handling
 
 
