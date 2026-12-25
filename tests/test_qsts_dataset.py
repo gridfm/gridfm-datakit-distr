@@ -513,6 +513,26 @@ def test_the_card_and_croissant_describe_trajectories(dataset: Path) -> None:
     assert f"- {chronology}" in card
 
 
+def test_croissant_declares_the_trajectory_and_plan_tables(dataset: Path, tmp_path: Path) -> None:
+    """Croissant describes the optional QSTS tables a dataset holds: trajectories, and planned
+    windows once written, each with the columns its files store."""
+    from gridfm_datakit_distr.io.croissant import croissant
+    from gridfm_datakit_distr.io.windows import write_window_parts
+
+    out = tmp_path / "d"
+    shutil.copytree(dataset, out)
+    names = {r["name"] for r in croissant(out)["recordSet"]}
+    assert set(schema.TRAJECTORY_TABLES) <= names
+    assert names.isdisjoint(schema.WINDOW_TABLES)  # none written yet
+    write_window_parts(out, 0, 0, 0, "run", {})  # an empty part of every plans table
+    doc = croissant(out)
+    sets = {r["name"]: r for r in doc["recordSet"]}
+    files = {d["@id"]: d for d in doc["distribution"]}
+    for name, expected in {**schema.TRAJECTORY_TABLES, **schema.WINDOW_TABLES}.items():
+        assert [f["name"] for f in sets[name]["field"]] == expected.names, name
+        assert files[f"{name}-files"]["includes"] == f"{name}/*.parquet"
+
+
 def test_calendar_origin_is_recorded_only_when_supplied() -> None:
     """D01: ``trajectories/paths.calendar_origin`` is the supplied date, else null."""
     from types import SimpleNamespace

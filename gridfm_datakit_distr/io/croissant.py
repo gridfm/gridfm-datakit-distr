@@ -3,7 +3,8 @@
 ``croissant.json`` describes the dataset in MLCommons Croissant 1.0 (JSON-LD): one file set per
 partitioned table (``<table>/*.parquet``), one file object with its SHA-256 per single-file table,
 one record set per table with the columns its files store (``io/schema.py`` for this schema
-version; a list column is a repeated field), licences and citations from ``catalog/networks``, and
+version; a list column is a repeated field; a QSTS dataset's trajectory and plan tables when it
+holds them), licences and citations from ``catalog/networks``, and
 the Responsible-AI (RAI) fields: those this generator knows from the resolved config (how the data
 were made, its known limitations: those of the dataset card), the others as placeholders for the
 publisher, who may set any RAI field (``rai``). Nothing in it depends on the date or the machine,
@@ -248,7 +249,9 @@ def croissant(root: Path, *, rai: Mapping[str, Any] | None = None) -> dict[str, 
     catalog = pq.read_table(root / "catalog" / "networks.parquet").to_pylist()
     distribution: list[dict[str, Any]] = []
     record_sets: list[dict[str, Any]] = []
-    for name in {**schema.SCENARIO_TABLES, **schema.TABLES}:
+    tables = {**schema.SCENARIO_TABLES, **schema.TABLES, **schema.TRAJECTORY_TABLES,
+              **schema.WINDOW_TABLES}  # fmt: skip
+    for name in tables:  # those the dataset holds: the QSTS ones are optional
         single, parts = root / f"{name}.parquet", root / name
         first = min(parts.glob("*.parquet"), default=None) if parts.is_dir() else None
         file_id = f"{name}-files"

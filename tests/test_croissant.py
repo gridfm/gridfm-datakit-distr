@@ -56,6 +56,7 @@ def test_record_sets_follow_the_schema(dataset: Path) -> None:
     sets = {r["name"]: r for r in doc["recordSet"]}
     assert {"scenarios/node_results", "states/states"} <= set(sets)
     assert not any(name.startswith("views/") for name in sets)  # no view by default
+    assert not any(name.startswith(("trajectories/", "plans/")) for name in sets)  # QSTS only
     for name, record_set in sets.items():
         expected = {**schema.SCENARIO_TABLES, **schema.TABLES}[name]
         assert [f["name"] for f in record_set["field"]] == expected.names, name
