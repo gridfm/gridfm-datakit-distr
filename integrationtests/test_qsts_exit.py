@@ -242,7 +242,7 @@ def test_qsts_labels_match_the_snapshot_nlp_on_the_same_frozen_inputs() -> None:
             assert row.result is not None
             assert row.costs is not None
             assert o.state_id is not None
-            problem = opf.labeller._problem(o.state_id, row.costs.export_split)
+            problem = opf.labeller.problem(o.state_id, row.costs.export_split)
             own_p = o.native_p_w if o.native_p_w is not None else z
             own_q = o.native_q_var if o.native_q_var is not None else z
             nlp = problem.solve(
