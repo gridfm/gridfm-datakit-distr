@@ -351,6 +351,38 @@ def test_an_input_whose_states_were_not_merged(pf: dict[str, Path], tmp_path: Pa
     same_dataset(out, pf["full"])
 
 
+def test_the_plans_of_every_input_are_kept(pf: dict[str, Path], tmp_path: Path) -> None:
+    """``t/reg`` is network 0 of ``a`` and 1 of ``full``, both holding its variants: the plans
+    of each run on it, whichever input the variant is taken from, and those of ``t/feeder`` are
+    renamed with their network and keep every row; a part in both inputs is kept once, and two
+    inputs with other rows for one run and trajectory are refused."""
+    from gridfm_datakit_distr.io.windows import read_windows, write_window_parts
+    from tests.test_plan_windows import concat, same, tables
+
+    a, full = tmp_path / "a", tmp_path / "full"
+    shutil.copytree(pf["a"], a)
+    shutil.copytree(pf["full"], full)
+    reg_a, reg_f = tables("ra", "t/reg", 0, 0), tables("rf", "t/reg", 1, 2)
+    feeder, shared = tables("rf", "t/feeder", 1, 0), tables("rs", "t/reg", 0, 1)
+    write_window_parts(a, 0, 0, 0, "ra", reg_a)
+    write_window_parts(full, 1, 1, 2, "rf", reg_f)
+    write_window_parts(full, 0, 1, 0, "rf", feeder)
+    for root, i in ((a, 0), (full, 1)):
+        write_window_parts(root, i, 0, 1, "rs", shared)
+    out = tmp_path / "m"
+    merge([a, full], out)
+    same(read_windows(out), concat(reg_a, reg_f, feeder, shared))
+    assert sorted(p.name for p in (out / "plans" / "windows").iterdir()) == [
+        "part-00000-0001-r00000-rf.parquet",
+        "part-00001-0000-r00000-ra.parquet",
+        "part-00001-0000-r00001-rs.parquet",
+        "part-00001-0001-r00002-rf.parquet",
+    ]
+    write_window_parts(full, 1, 0, 1, "rs", tables("rs", "t/reg", 0, 1, p_w=2e3))
+    with pytest.raises(ValueError, match="different plans"):
+        merge([a, full], tmp_path / "m2")
+
+
 # ---------------------------------------------------------------------------------- OPF labels
 
 

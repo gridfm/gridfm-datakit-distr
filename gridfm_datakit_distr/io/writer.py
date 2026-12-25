@@ -49,7 +49,7 @@ VARIANT_PART_TABLES = tuple(
     name for name in schema.TABLES if name not in STATE_TABLES and name != "catalog/networks"
 )
 """The tables of a variant's own parts ``part-{i}-{k}.parquet``."""
-TABLE_DIRS = ("variants", "states", "scenarios", "opf", "trajectories")
+TABLE_DIRS = ("variants", "states", "scenarios", "opf", "trajectories", "plans")
 """The top-level directories of the part tables: a resume cleans every one of them."""
 STAGED = ".staged"
 """Suffix of a staged part (:meth:`DatasetWriter.stage_part`), hidden until published."""

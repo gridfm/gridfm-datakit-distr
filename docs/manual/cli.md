@@ -155,6 +155,10 @@ seed, network id and indices), are not read, but their `variants/variants` row (
 `perturbation`, `perturbation_script_sha1`) must be the copied one's, and so must a network state
 they share (`states/states`: `taps`, `capacitor_states`).
 
+**Planned windows.** The optional `plans/` parts ([Outputs §6.2](outputs.md#62-planned-windows))
+of a variant are copied from every input holding it, not only from the one its other parts come
+from; a part held by several inputs (one run and trajectory) must have the same rows in each.
+
 **Renumbering.** Networks are numbered by id in the merged dataset ([Outputs
 §1](outputs.md#1-conventions)), so a network's `network_idx` can change: its parts are renamed and
 the network bits of `scenario_id` rewritten in every scenario and OPF table. The key

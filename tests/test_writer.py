@@ -71,6 +71,8 @@ def test_every_documented_table_has_its_schema() -> None:
             actual = schema.SCENARIO_TABLES[name].names
         elif name in schema.TRAJECTORY_TABLES:
             actual = schema.TRAJECTORY_TABLES[name].names
+        elif name in schema.WINDOW_TABLES:
+            actual = schema.WINDOW_TABLES[name].names
         elif name in schema.TABLES:
             actual = schema.TABLES[name].names
         else:

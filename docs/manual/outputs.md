@@ -1,6 +1,6 @@
 # Data schema — gridfm-datakit-distr
 
-`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional tables `trajectories/paths`, `trajectories/events`, whose rows include the PV inverters' status changes, and `trajectories/storage`, the storage units' energy ledger ([§6.1](#61-qsts-trajectories)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
+`schema_version: 2.5.0` · Status: 2.0.0 (frozen for v2.0) plus the nullable ZIP columns (2.1.0), the phases and connection of loads and generators (2.2.0) and the ratings of each transformer winding (2.3.0) in `variants/elements`, the source's export price and the OPF's network state in `opf/opf_meta` (2.3.0), a network's own OpenDSS `PVSystem` and `Storage` elements as units (2.4.0): their phases and connection in `variants/elements`, their output in `scenarios/der` (`der_type` `pvsystem`, `storage`), and QSTS trajectories (2.5.0): the nullable temporal columns of `scenarios/scenario_meta` and the optional tables `trajectories/paths`, `trajectories/events`, whose rows include the PV inverters' status changes, and `trajectories/storage`, the storage units' energy ledger ([§6.1](#61-qsts-trajectories)), and the optional planned windows under `plans/` ([§6.2](#62-planned-windows)). A reader of 2.5.0 reads 2.4.0 datasets with null temporal columns, and 2.0.0 to 2.3.0 datasets as before: their loads at constant power (2.0.0), their branches from the nodes (see [`scenarios/loads`](#scenariosloads)), every winding of a transformer at its `rating_va`, the source's export at its import price and each OPF at its scenario's state (see [`opf/opf_meta`](#opfopf_meta)), and their own PV systems and storage units as no units (see [`scenarios/der`](#scenariosder)). Any change gets a new `schema_version` and a migration note (CHANGELOG).
 
 For a scenario whose draws were made, the reader checks that every enabled unit tracked by that dataset's schema has its draw row exactly once in `scenarios/loads` or `scenarios/der`, and that voltages appear exactly once per node of a converged power flow or verified OPF in `scenarios/node_results` and `opf/opf_node_results`. The reader and the factor graph accept shuffled node rows. Streaming export still requires ordered nodes and now aligns shuffled unit values to device names.
 
@@ -80,6 +80,12 @@ This document is the contract between the generator and its consumers (models, b
     paths/part-*.parquet           # one row per trajectory, in its first chunk's part
     events/part-*.parquet          # its control actions, in the same part (may be empty)
     storage/part-*.parquet         # its storage units' energy ledger, in the same part (may be empty)
+  plans/                           # optional planned windows, written by the planning API (§6.2)
+    windows/part-*.parquet         # one part per trajectory and run
+    window_steps/part-*.parquet
+    window_actions/part-*.parquet
+    window_energy/part-*.parquet
+    executions/part-*.parquet
   stats/                           # written by the stats command, not by generate
 ```
 
@@ -441,6 +447,175 @@ powers are the unit's terminal powers, positive discharging into the network.
 | `p_ch_limit_w`, `p_dis_limit_w` | float64 | the largest charging and discharging power at that tick: ratings, energy room and inverter rating (W) |
 | `n_limited_ticks` | int32 | accepted ticks of the interval whose request was clipped |
 | `limit_reason` | string, nullable | the bounds that clipped any tick of the interval, `+`-joined: `charge_rating`, `discharge_rating`, `energy_max`, `energy_min`, `apparent_power`, `reactive_limit`, `capability_circle`; null when none did |
+
+### 6.2 Planned windows
+
+Optional tables of storage dispatch plans over windows of a QSTS trajectory and of their live
+execution (added in 2.5.0). `generate` does not write them: they are written by the planning API
+(`solve.qsts_plan`, `solve.plan_tables`, `io.windows.write_window_parts`) and read with
+`io.windows.read_windows`, which gives empty tables for a dataset without them. They are a
+separate target from the snapshot OPF labels of [§8](#8-opf): no planned action enters an `opf/`
+table, and the trajectory, its states and every power-flow table are those of the same dataset
+without plans.
+
+A **window** of trajectory `r` starts at the end of output `j0 − 1` (the warm-up's end for
+`j0 = 0`) and plans the `H` outputs `j0` to `j0 + H − 1`: period `k` is the interval that output
+`j0 + k` closes, at the network state that output reached (`states/states`), with the loads, source
+voltage and PV and wind availability of its scenario (`scenario_meta` row of the trajectory and
+`step_idx = j0 + k`; perfect foresight, so no forecast is stored), and the storage energy the
+live path held at the window's start (`trajectories/storage.e_before_j`). One AC OPF per period,
+coupled by the storage energy, the DG ramps and the tariff, minimises the tariff's cost over the
+window (EUR); storage units dispatch active power only. A window that cannot be planned
+(outputs past the path's end, an output without a PF label, no storage units) has its `windows`
+row with `complete` false and the reason, and no other rows.
+
+**Four verdicts, kept apart.** `solver_status` is Ipopt's. `stage_verified` holds when every period
+is verified in OpenDSS at its state, as a snapshot label ([§8](#8-opf); `max_dv_pu` ≤ 1e-6 pu).
+`joint_verified` holds when the joint checks, outside the solver, pass on the planned powers: each
+period's state and duration, the ratings and the capability circle, no unit charging and
+discharging at once, the DG ramps, the period's cost from its prices, the energy rebuilt from the
+initial energy and the planned powers (`window_energy.e_rebuilt_j`) against the planned one and the
+bounds, and the terminal rule. `plan_verified` = `complete`, solved (`Solve_Succeeded`), every
+stage verified and the joint checks passed; `failure_reason` names the first failure in time. The
+**replay** (`replay_status`; windows starting at the warm-up's end) runs the plan's commands
+live, from the same warm-up, through the units' local limits and the trajectory's time-driven
+controls; it never changes the plan's verdict. `failed`: the live path did not reach the window's
+end (`replay_reason`); else `violated`: a voltage or thermal limit exceeded at a period's end
+(`n_violations`); else `overridden`: some command clipped or replaced (`n_overridden`,
+`unserved_j`); else `ok`. Periods whose live state differs from the planned one (the controls
+moved otherwise) are counted apart (`n_changed_states`), whatever the status. A planned target is a row of a window
+with `plan_verified` (`io.windows.verified_plan_mask`); an executed command is an `executions` row
+with `outcome = executed` (`io.windows.executed_mask`).
+
+**Parts and keys.** One part per trajectory and run in each table,
+`part-{network_idx:05d}-{variant_idx:04d}-r{r:05d}-{run_id}.parquet` (`run_id`: letters, digits
+and `_`), written whole and atomically: its name depends neither on `settings.chunk_size` nor on
+the number of processes, and writing it again (a resume) replaces it. Every row carries its key:
+`(run_id, variant_id, trajectory_id, window_id)` for a window, plus `k` for a period, `k,
+element_idx` for an action, `boundary, element_idx` for an energy and `decision_id, segment,
+element_idx` for an execution; a key is unique within the dataset. Two windows may plan the same
+output (overlapping windows): they are told apart by `window_id`, never merged. [`merge`](cli.md#merge)
+copies the parts of every input holding a variant, renamed with its network, their rows unchanged
+(no `scenario_id` is stored).
+
+### `plans/windows/part-*.parquet`
+
+One row per window.
+
+| Column | Type | Description |
+|---|---|---|
+| `run_id`, `network_id`, `variant_id` | string | the planning run, the variant |
+| `trajectory_id` | int32 | `r`, local to the variant |
+| `window_id` | int32 | the window, local to the run and trajectory |
+| `issue_time_s` | int64 | when the plan was issued (s of engine clock since the trajectory's start, warm-up included); `start_s` for an offline window |
+| `start_s` | int64 | the window's start: the end of output `j0 − 1` (s of engine clock) |
+| `start_step`, `horizon` | int32 | `j0` and `H` |
+| `information` | string | the inputs the plan saw: `perfect_foresight` (each period's realised inputs) |
+| `model_digest` | string | SHA-256 over the periods' states, the controllable units, the objective weights, the coupling and the export split; empty without a plan |
+| `initial_digest` | string | SHA-256 over the start time, the initial energies and the first state; empty without a plan |
+| `storage_mode` | string | `fixed`, `prescribed` (each period's charge or discharge mode given) or `relaxed` |
+| `terminal_rule` | string | the final energy's rule: `free`, `cyclic` (back to the initial energy), `cyclic_min` (at least it), `band` or `value` |
+| `complete` | bool | the window has all its `H` periods |
+| `solver_status` | string, nullable | Ipopt's return status; null without a plan |
+| `iterations` | int32, nullable | Ipopt's iterations |
+| `objective_eur`, `cost_eur` | float64, nullable | the solver's objective (EUR, tie-break terms included) and the tariff's cost over the window without them: the periods' `cost_eur` plus the terminal value (EUR) |
+| `stage_verified`, `joint_verified`, `plan_verified` | bool | the verdicts above |
+| `failure_reason` | string, nullable | why the plan is not verified (the solver status, the first period not verified, or the first failed joint check, e.g. `energy: boundary 2 Generator.bess_1 by 3.1e+02`); null when verified |
+| `replay_status` | string, nullable | `ok`, `overridden`, `violated` or `failed`; null without a replay |
+| `replay_reason` | string, nullable | the replay's first finding |
+| `n_changed_states` | int32, nullable | periods whose live state at their end (taps, capacitors) is not the planned one |
+| `n_overridden` | int32, nullable | unit-ticks whose command was clipped |
+| `n_violations` | int32, nullable | period ends with a voltage or thermal limit exceeded |
+| `max_dispatch_gap_va` | float64, nullable | largest `|S_delivered − S_planned|` over the ticks (VA) |
+| `unserved_j` | float64, nullable | planned terminal energy not delivered (J) |
+| `max_energy_gap_j` | float64, nullable | largest gap between the live and the planned energy at a period's end (J) |
+| `max_v_excess_pu` | float64, nullable | largest voltage-bound excess at a period's end (pu; 0 within) |
+| `max_loading` | float64, nullable | largest transformer or line loading at a period's end (1: at its rating) |
+| `t_build_s`, `t_solve_s`, `t_verify_s`, `t_replay_s` | float64, nullable | wall times (s): building the horizon (near 0 when cached), solving it, verifying its periods, replaying it |
+
+### `plans/window_steps/part-*.parquet`
+
+One row per period of a planned window.
+
+| Column | Type | Description |
+|---|---|---|
+| `run_id`, `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r` |
+| `window_id` | int32 | |
+| `k` | int32 | the period, `0` to `H − 1` |
+| `target_time_s` | int64 | the period's end, the time of output `j0 + k` (s of engine clock) |
+| `step_idx` | int32 | `j0 + k`: the output whose scenario gives the period's inputs (`scenario_meta.step_idx`) |
+| `dt_s` | float64 | the period's duration (s) |
+| `state_id` | string | the network state the period is planned at (`states/states`) |
+| `source_p_w` | float64 | the planned active power imported at the source (W) |
+| `cost_eur` | float64, nullable | the period's cost (EUR): energy bought at the source minus energy sold, storage throughput and DG energy at their prices |
+| `stage_verified` | bool | the period verified in OpenDSS |
+| `stage_reason` | string, nullable | why not; null when verified |
+| `max_dv_pu` | float64, nullable | largest voltage difference to OpenDSS (pu) |
+| `max_bound_excess_pu` | float64, nullable | largest bound excess in the verification (pu) |
+| `controls_hold` | bool, nullable | whether `ControlMode=STATIC` keeps the period's state (as `opf_meta.controls_hold`) |
+
+### `plans/window_actions/part-*.parquet`
+
+One row per period and controllable unit of a planned window: PV, wind, storage, then DG units
+(as in `opf/opf_der`).
+
+| Column | Type | Description |
+|---|---|---|
+| `run_id`, `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r` |
+| `window_id` | int32 | |
+| `k` | int32 | the period |
+| `element_idx` | int32 | the unit (`variants/elements`) |
+| `der_type` | string | `pv`, `wind`, `bess` or `dg` |
+| `owner` | string | what commands the unit on the live path: `input` (the scenario's set-points), `local` (its inverter's local control), `storage` (the storage loop) or `none` |
+| `mode` | string, nullable | a storage unit's mode: `charge`, `discharge` (prescribed) or `free`; null for other units |
+| `p_w`, `q_var` | float64 | the planned terminal powers (W, var; positive into the network) |
+| `p_charge_w`, `p_discharge_w` | float64, nullable | a storage unit's charging and discharging powers (W, each ≥ 0); null for other units |
+| `p_avail_w` | float64, nullable | a PV or wind unit's availability, a DG unit's rating (W); null for storage |
+| `p_min_w`, `p_max_w` | float64 | the active-power bounds of the period (W) |
+| `q_max_var` | float64 | the reactive-power bound (var) |
+| `s_rated_va` | float64 | the inverter's apparent-power rating (VA) |
+
+### `plans/window_energy/part-*.parquet`
+
+One row per energy boundary and storage unit of a planned window: boundary `b` is the start of
+period `b` (`b = 0`, the window's start) or the end of period `b − 1`.
+
+| Column | Type | Description |
+|---|---|---|
+| `run_id`, `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r` |
+| `window_id` | int32 | |
+| `boundary` | int32 | `b`, `0` to `H` |
+| `element_idx` | int32 | the unit |
+| `time_s` | int64 | the boundary's time (s of engine clock) |
+| `e_planned_j` | float64 | the stored energy the plan holds (J) |
+| `e_rebuilt_j` | float64 | the energy rebuilt by the joint checks from the initial energy and the planned powers (J) |
+| `error_j` | float64 | `e_planned_j − e_rebuilt_j` (J) |
+| `e_lo_j`, `e_hi_j` | float64 | the energy bounds (J); at `b = H` the terminal rule's interval |
+
+### `plans/executions/part-*.parquet`
+
+One row per storage unit and accepted live tick of a replayed window.
+
+| Column | Type | Description |
+|---|---|---|
+| `run_id`, `network_id`, `variant_id` | string | |
+| `trajectory_id` | int32 | `r` |
+| `decision_id` | int32 | the command the tick executed: the plan's period, counted in the replay |
+| `segment` | int32 | the tick's position within the decision |
+| `element_idx` | int32 | the unit |
+| `window_id` | int32 | the replayed window |
+| `k` | int32 | the window's period holding the tick |
+| `start_s`, `end_s` | int64 | the tick (s of engine clock) |
+| `p_cmd_w`, `q_cmd_var` | float64 | the plan's command (W, var) |
+| `p_applied_w`, `q_applied_var` | float64 | the command after the unit's local limits |
+| `p_delivered_w`, `q_delivered_var` | float64 | what the unit delivered |
+| `e_before_j`, `e_after_j` | float64 | the stored energy at the tick's start and end (J) |
+| `outcome` | string | `executed` (delivered unchanged), `overridden` (clipped) or `fallback` (the unit fell back to its baseline) |
+| `override` | string, nullable | the local limits that changed the command, `+`-joined (as `trajectories/storage.limit_reason`); null when it held |
+| `fallback_reason` | string, nullable | why the unit fell back |
 
 ### `scenarios/node_results`
 

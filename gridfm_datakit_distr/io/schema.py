@@ -11,6 +11,8 @@ from typing import Any
 import pyarrow as pa
 
 from gridfm_datakit_distr.io import datakit_columns as datakit
+from gridfm_datakit_distr.io.window_schema import WINDOW_KEYS as WINDOW_KEYS
+from gridfm_datakit_distr.io.window_schema import WINDOW_TABLES as WINDOW_TABLES
 
 SCHEMA_VERSION = "2.5.0"
 

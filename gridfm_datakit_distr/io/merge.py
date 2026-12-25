@@ -13,7 +13,8 @@ generation, so a fresh run of the merged config can sample other scenarios.
 
 QSTS datasets are cut per trajectory (:class:`~gridfm_datakit_distr.io.layout.PartLayout`) and
 copy their ``trajectories/paths`` parts (keyed by network and variant id, no ``scenario_id``);
-they may differ only by whole paths appended at the end (:mod:`.merge_paths`).
+they may differ only by whole paths appended at the end (:mod:`.merge_paths`). The optional
+``plans/`` parts of a variant are copied with it, renamed as its other parts, their rows unchanged.
 
 Nothing here imports the engine (a test checks it).
 """
@@ -73,8 +74,10 @@ COPIED = [
     *(t for t in schema.TABLES if t != "catalog/networks"),
     *schema.SCENARIO_TABLES,
     *schema.TRAJECTORY_TABLES,
+    *schema.WINDOW_TABLES,
 ]
-"""The tables copied per variant: variant, state, scenario and (QSTS) trajectory level."""
+"""The tables copied per variant: variant, state, scenario and (QSTS) trajectory level, and the
+optional planned windows (whose rows carry their own keys)."""
 _MISSING = object()
 
 
@@ -139,6 +142,9 @@ def merge(inputs: Sequence[Path], out: Path, *, overwrite: bool = False) -> Mani
         for (network_id, k), j in sorted(source.items()):
             i_src, i = _idx(manifests[j], network_id), index[network_id]
             _copy_variant(roots[j], tmp, i_src, i, k)
+            for other in holders[network_id]:  # their plans of the variant too, none dropped
+                if other != j and k < _counts(manifests[other])[0]:
+                    _copy_plans(roots[other], tmp, _idx(manifests[other], network_id), i, k)
             for c in range(PartLayout.of(config).n_chunks):  # the source holds all n_scenarios
                 moved = replace(manifests[j].units[part_key(i_src, k, c)], network_idx=i)
                 units[moved.key] = moved
@@ -546,6 +552,23 @@ def _copy_variant(src: Path, dst: Path, i_src: int, i: int, k: int) -> None:
                 target = dst / table / f"part-{key}.parquet"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, target)
+
+
+def _copy_plans(src: Path, dst: Path, i_src: int, i: int, k: int) -> None:
+    """The ``plans/`` parts of variant ``k`` of network ``i_src`` in ``src`` into ``dst`` as
+    network ``i``, beside those already there; ``ValueError`` when a part of the same run and
+    trajectory is already there with other rows."""
+    old, new = part_key(i_src, k), part_key(i, k)
+    for table in schema.WINDOW_TABLES:
+        for path in (src / table).glob(f"part-{old}-*.parquet"):
+            target = dst / table / f"part-{new}{path.stem.removeprefix(f'part-{old}')}.parquet"
+            if target.exists():
+                if not pq.read_table(target).equals(pq.read_table(path)):
+                    raise ValueError(f"{table}/{target.name}: two inputs hold different plans of "
+                                     "one run and trajectory")  # fmt: skip
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
 
 
 def _counts(manifest: Manifest) -> tuple[int, int]:
