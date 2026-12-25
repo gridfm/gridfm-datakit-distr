@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import astuple, replace
 
 import numpy as np
 import pytest
@@ -205,3 +205,31 @@ def test_no_window_short_of_a_stage_or_a_solve_is_verified(toy: Net) -> None:
     stages = verify_stages(r, [toy.problem().bounds] * 4, failing)
     assert [s.reason for s in stages] == [f"RuntimeError: no context for period {k}"
                                           for k in range(4)]  # fmt: skip
+
+
+def repeated(h: int) -> TemporalInputs:
+    """:func:`four_hours` repeated over ``h`` periods (a multiple of 4)."""
+    base = four_hours()
+    assert base.charging is not None
+    return replace(
+        base, dt_s=[3600.0] * h, charging=list(base.charging) * (h // 4),
+        tariff=Tariff(buy_eur_per_mwh=[20.0, 30.0, 120.0, 110.0] * (h // 4)),
+    )  # fmt: skip
+
+
+def test_the_nlp_grows_affinely_with_the_horizon(toy: Net) -> None:
+    """One block per period and a fixed coupling overhead: variables, rows and both derivative
+    nonzero counts are affine in ``H``, so H = 8 is predicted from H = 2 and 4 exactly; the
+    longer window solves and verifies as the short one, saving twice as much."""
+    sizes = {
+        h: astuple(OPFHorizon([toy.problem()] * h, [1.0] * h, coupling=four_hours().coupling)
+                   .size())
+        for h in (2, 4, 8)
+    }  # fmt: skip
+    per_period = np.subtract(sizes[4], sizes[2]) // 2
+    assert np.all(per_period > 0)
+    assert np.array_equal(sizes[8], np.add(sizes[4], 4 * per_period))
+    plan, verdict = plan_and_verdict(toy, repeated(8))
+    assert verdict.plan_verified, (verdict.stage_reason, verdict.joint and verdict.joint.reason)
+    idle = np.dot([20.0, 30.0, 120.0, 110.0] * 2, plan.source_p_w + plan.bess_p_w[:, 0]) / 1e6
+    assert idle - np.sum(plan.period_eur) == pytest.approx(2 * 0.18, abs=1e-6)

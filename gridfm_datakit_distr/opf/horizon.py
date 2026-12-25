@@ -76,6 +76,20 @@ def devices(problem: OPFProblem) -> Devices:
             problem.dg_names, problem.fixed_names)  # fmt: skip
 
 
+@dataclass(frozen=True, slots=True)
+class NLPSize:
+    """The size of a horizon's NLP as Ipopt sees it: what its sparse factorisation scales with."""
+
+    variables: int
+    rows: int
+    """Constraint rows (equalities and inequalities)."""
+    jac_nnz: int
+    """Structural nonzeros of the constraint Jacobian."""
+    hess_nnz: int
+    """Structural nonzeros of the Lagrangian Hessian, as the solver's Hessian function stores
+    them."""
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class HorizonResult:
     """One solve of a horizon, whatever its outcome."""
@@ -161,6 +175,13 @@ class OPFHorizon:
     def horizon(self) -> int:
         """``H``, the number of periods."""
         return len(self.problems)
+
+    def size(self) -> NLPSize:
+        """The NLP's variables, rows and derivative nonzeros (affine in ``H`` for a fixed
+        network and coupling)."""
+        jac = self._solver.get_function("nlp_jac_g").sparsity_out(1)
+        hess = self._solver.get_function("nlp_hess_l").sparsity_out(0)
+        return NLPSize(jac.size2(), jac.size1(), jac.nnz(), hess.nnz())
 
     def solve(
         self, periods: Sequence[SolveInputs], temporal: TemporalInputs | None = None
