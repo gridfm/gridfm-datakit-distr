@@ -82,6 +82,40 @@ def test_the_storage_limitation_reflects_reactive_control(tmp_path: Path) -> Non
     assert "reactive power zero" in text
 
 
+QSTS_LOADS = {"provider": "network_loadshapes", "same_timestamp": True}
+TRAJECTORIES = {"start_indices": [0], "steps": 2, "input_step_s": 60, "output_step_s": 60}
+QSTS_STORAGE = {"energy_kwh_per_kw": 2.0, "eta_charge": 0.95, "eta_discharge": 0.95,
+                "initial_soc": 0.5}  # fmt: skip
+
+
+def qsts(tmp_path: Path, name: str, **scenarios: Any) -> dict[str, Any]:
+    """The keys of a QSTS config (``scenarios`` added to its scenarios), in its own folder."""
+    (tmp_path / name).mkdir()
+    return {
+        "loads": QSTS_LOADS,
+        "scenarios": {"mode": "qsts", "trajectories": TRAJECTORIES, **scenarios},
+    }
+
+
+def test_a_qsts_dataset_states_its_chronology(tmp_path: Path) -> None:
+    """A QSTS dataset is no set of independent snapshots: its limitations name the trajectories,
+    their control history and, with storage, the energy carried between ticks; its wind follows
+    the AR(1) capacity factor process, not a draw per scenario."""
+    m = manifest(tmp_path / "a", **qsts(tmp_path, "a"))
+    limitations = known_limitations(m, [NETWORK])
+    assert not any(ALWAYS[1] in x for x in limitations)
+    assert "chronological" in limitations[1]
+    assert "`trajectories/events`" in limitations[1]
+    assert "`trajectories/storage`" not in limitations[1]
+    keys = qsts(tmp_path, "b", wind_capacity_factor={"mean": 0.3}, storage=QSTS_STORAGE)
+    m = manifest(tmp_path / "b", wind={"penetration": 0.2}, storage={"share": 0.5}, **keys)
+    limitations = known_limitations(m, [NETWORK])
+    assert "`trajectories/storage`" in limitations[1]
+    wind = next(x for x in limitations if x.startswith(WIND))
+    assert "AR(1)" in wind
+    assert "per scenario" not in wind
+
+
 def test_the_card_skips_a_network_without_a_citation(tmp_path: Path) -> None:
     """An empty citation renders no bare bullet in the card's Citation section."""
     m = manifest(tmp_path)

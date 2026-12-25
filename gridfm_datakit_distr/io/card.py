@@ -145,11 +145,26 @@ def known_limitations(
     reactive = pv.get("reactive") or {}
     wind = config.get("wind")
     qsts = (config.get("scenarios") or {}).get("mode") == "qsts"
+    storage = config.get("storage")
+    has_storage = (
+        storage is not None
+        and can_be_positive(storage.get("share", 0.0))
+        and can_be_positive(pv.get("penetration", 1.0))
+    )
     limitations = [
         "Only `converged` scenarios have result rows; the others are listed in "
         "`scenarios/scenario_meta` with their status.",
-        "Each operating point is an independent snapshot: no time series, regulator tap "
-        "history or battery state of charge.",
+        (
+            "Each trajectory is a chronological series of quasi-static operating points: the "
+            "regulator taps and capacitor states carry their control history from tick to tick "
+            "(`trajectories/events`)"
+            + (", the storage units their energy (`trajectories/storage`)" if has_storage else "")
+            + "; no dynamics within a tick, and each trajectory starts from the variant's "
+            "compiled control state at its first warm-up row."
+            if qsts
+            else "Each operating point is an independent snapshot: no time series, regulator "
+            "tap history or battery state of charge."
+        ),
     ]
     if config["loads"]["provider"] == "network_loadshapes":
         limitations.append(
@@ -176,15 +191,16 @@ def known_limitations(
         )
     if wind is not None and can_be_positive(wind["penetration"]):
         limitations.append(
-            "Wind output is a capacity factor drawn per scenario, independent of the time of "
-            "day, the cloud cover and the loads."
+            "Wind output is a capacity factor "
+            + (
+                "common to the network plus a residual per unit, each a clipped AR(1) process "
+                "advanced at every input row"
+                if qsts
+                else "drawn per scenario"
+            )
+            + ", independent of the time of day, the cloud cover and the loads."
         )
-    storage = config.get("storage")
-    if (
-        storage is not None
-        and can_be_positive(storage.get("share", 0.0))
-        and can_be_positive(pv.get("penetration", 1.0))
-    ):
+    if storage is not None and has_storage:
         energy = config["scenarios"].get("storage")
         if energy is not None:  # QSTS: a baseline with its energy carried from tick to tick
             limitations.append(

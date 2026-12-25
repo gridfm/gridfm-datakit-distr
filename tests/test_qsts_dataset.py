@@ -488,6 +488,19 @@ def test_a_thinned_dataset_reports_every_second_instant(dataset: Path, tmp_path:
     assert paths == (60, 120)
 
 
+def test_the_card_and_croissant_describe_trajectories(dataset: Path) -> None:
+    """The card's and Croissant's known limitations describe a QSTS dataset's chronology, not
+    independent snapshots."""
+    from gridfm_datakit_distr.io.croissant import croissant
+
+    limitations = croissant(dataset)["rai:dataLimitations"]
+    card = (dataset / "README.md").read_text(encoding="utf-8")
+    assert not any("independent snapshot" in x for x in limitations)
+    assert "independent snapshot" not in card
+    (chronology,) = [x for x in limitations if "chronological" in x]
+    assert f"- {chronology}" in card
+
+
 def test_calendar_origin_is_recorded_only_when_supplied() -> None:
     """D01: ``trajectories/paths.calendar_origin`` is the supplied date, else null."""
     from types import SimpleNamespace
