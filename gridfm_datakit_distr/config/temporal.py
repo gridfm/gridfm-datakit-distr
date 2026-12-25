@@ -1,4 +1,4 @@
-"""The QSTS (quasi-static time-series) branch of the generation config (B13 A01).
+"""The QSTS (quasi-static time-series) branch of the generation config.
 
 ``scenarios.mode: qsts`` replaces the independent snapshot scenarios with ``R`` chronological
 trajectories over the source load profiles. Each trajectory ``r`` starts at source row
@@ -10,11 +10,11 @@ count ``R = len(start_indices)`` and the total observations ``R * T`` are derive
 ``n_scenarios_per_variant`` is a computed field of the resolved config so existing consumers
 (manifest, card, Croissant, merge) keep working.
 
-Rejected in Q1 (validated here and in ``schema.py``'s cross-field rules): a user-set
-``n_scenarios_per_variant``, empty or negative ``start_indices``, negative ``warmup_steps``,
-``steps < 1``, a non-integral cadence (``input_step_s % step_s != 0`` or ``output_step_s %
-input_step_s != 0``), ``R * T > 2**31``, tap jitter, static settling, ``same_timestamp: false``,
-``pv.trip``, ``pv.reactive.mode: volt_var`` and ``pv.volt_watt``.
+Rejected (validated here and in ``schema.py``'s cross-field rules): an
+``n_scenarios_per_variant`` other than ``R * T``, empty or negative ``start_indices``, negative
+``warmup_steps``, ``steps < 1``, a non-integral cadence (``input_step_s % step_s != 0`` or
+``output_step_s % input_step_s != 0``), ``R * T > 2**31``, tap jitter, static settling,
+``same_timestamp: false`` and dispatchable generators.
 """
 
 from __future__ import annotations

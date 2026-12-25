@@ -629,9 +629,10 @@ variant's latitude and the profile time of day (the source's first row is solar 
 profile time crosses midnight, times `1 - 0.75 c^3.4` of each unit's cover `c`: exactly 0 below
 the horizon. Each unit's availability (and, with `pv.reactive.mode: uniform`, its reactive draw)
 is drawn once per trajectory. `trajectories/paths` records the synthetic day and the clipped
-values per driver (a unit-row counts once). Storage and dispatchable generators have no
-chronological set-points yet and are refused with `scenarios.mode: qsts`. `pv.trip`, volt-var
-and volt-watt act on the live path with their own timing ([below](#local-inverter-behaviour)).
+values per driver (a unit-row counts once). Dispatchable generators have no chronological
+set-points yet and are refused with `scenarios.mode: qsts`; storage units carry their energy from
+tick to tick ([below](#storage-energy)). `pv.trip`, volt-var and volt-watt act on the live path
+with their own timing ([below](#local-inverter-behaviour)).
 
 **Windows.** Every trajectory must lie inside its source: `max(start_indices) + W + M·T` rows at
 most, at the source's own interval (`input_step_s`); a profile is never wrapped, and with meters of

@@ -24,9 +24,9 @@ ControlMode = Literal["OFF", "STATIC", "TIME"]
 lets them act at the engine clock's time (the QSTS external clock, B13 A08)."""
 
 MAX_CONTROL_ITERATIONS_EXCEEDED = 485
+"""OpenDSS error number of a control loop that reached ``MaxControlIter``."""
 QUEUE_HEADER = ("Handle", "Hour", "Sec", "ActionCode", "ProxyDevRef", "Device")
 """The header line of ``CtrlQueue.Queue`` (spike s96)."""
-"""OpenDSS error number of a control loop that reached ``MaxControlIter``."""
 
 
 class DssError(RuntimeError):

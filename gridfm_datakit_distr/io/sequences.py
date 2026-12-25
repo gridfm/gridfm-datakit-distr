@@ -19,9 +19,9 @@ __all__ = ["path_outputs", "sequence_windows"]
 
 
 def path_outputs(meta: pa.Table, variant_id: str, trajectory_id: int) -> pa.Table:
-    """The rows of ``meta`` (``scenarios/scenario_meta``, e.g. ``DatasetReader.meta`` or its
-    :meth:`~gridfm_datakit_distr.io.reader.DatasetReader.rows`) of one trajectory, by
-    ``step_idx``: every planned output, labelled or not."""
+    """The rows of ``meta`` (``scenarios/scenario_meta`` with ``variant_id``, ``trajectory_id``
+    and ``step_idx``, e.g. ``read_table(root / "scenarios" / "scenario_meta")``) of one
+    trajectory, by ``step_idx``: every planned output, labelled or not."""
     mine = meta.filter(
         pc.and_(
             pc.equal(meta["variant_id"], pa.scalar(variant_id)),

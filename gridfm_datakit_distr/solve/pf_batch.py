@@ -514,11 +514,13 @@ class VariantRunner:
             raise ValueError(f"{variant.variant_id} failed: no scenarios to run")
         if not isinstance(config.scenarios, SnapshotScenarios):
             raise ValueError(
-                f"{variant.variant_id}: QSTS execution is not implemented yet (B13 A07-A10)"
+                f"{variant.variant_id}: VariantRunner runs snapshot scenarios only; QSTS "
+                "trajectories run on QstsRunner"
             )
         self.config = config
         self.scenarios = config.scenarios
-        """The snapshot scenarios (QSTS is refused above: execution is a later stage)."""
+        """The snapshot scenarios (QSTS trajectories run on
+        :class:`~gridfm_datakit_distr.solve.qsts.QstsRunner`)."""
         self.i, self.k = i, variant.variant_idx
         self.net = network_key(network.id)
         """Key of the network's draws (the index ``i`` only numbers its scenario ids)."""
