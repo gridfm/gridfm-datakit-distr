@@ -1,4 +1,4 @@
-"""The storage schedule check shared by the coupled OPF, its verification and the evaluation:
+"""The storage schedule check shared by the coupled OPF and the joint checks of its plans:
 ratings, the capability circle at the planned power, the reactive limit and the energy rebuilt
 from the net power, each per unit of its rating or of the capacity. Engine- and CasADi-free."""
 
@@ -7,7 +7,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.evaluation.opf import storage_schedule_excess
 from gridfm_datakit_distr.opf.constraints import (
     SCHEDULE_CHECKS,
     bess_box_excess,
@@ -34,8 +33,8 @@ def unit(**given: float) -> StorageLimits:
 
 def test_a_reactive_command_feasible_at_zero_power_fails_at_rated_power() -> None:
     """``Q = 1 kvar`` is within ``Q_max`` and within the circle at ``P = 0``; at the rated
-    ``P = 2 kW`` the circle leaves nothing: the schedule check, the evaluation and the snapshot's
-    fixed-P box at the envelope of that power all refuse it, by the same excess."""
+    ``P = 2 kW`` the circle leaves nothing: the schedule check and the snapshot's
+    fixed-P box at the envelope of that power both refuse it, by the same excess."""
     lim, names = unit(), ("Generator.bess_1",)
     q = np.array([[1e3]])
     at_zero = storage_schedule_check(lim, [5 * J_PER_KWH], [900.0], [[0.0]], q, names)
@@ -47,10 +46,8 @@ def test_a_reactive_command_feasible_at_zero_power_fails_at_rated_power() -> Non
     assert rated.reason.startswith("capability_circle: Generator.bess_1 at 0")
     excess = float(np.hypot(2e3, 1e3) / 2e3 - 1)
     assert rated.excess["capability_circle"][0, 0] == pytest.approx(excess, rel=1e-15)
-    assert storage_schedule_excess(lim, [5 * J_PER_KWH], [900.0], [[0.0]], q) == 0.0
-    assert storage_schedule_excess(lim, [5 * J_PER_KWH], [900.0], [[2e3]], q) == pytest.approx(
-        excess, rel=1e-15
-    )
+    assert at_zero.max_excess == 0.0
+    assert rated.max_excess == pytest.approx(excess, rel=1e-15)
     envelope = q_limit_var(lim.q_max_var, lim.s_rated_va, [0.0, 2e3])
     assert envelope == pytest.approx([1.2e3, 0.0])
     box = bess_box_excess([0.0, 2e3], [1e3, 1e3], [0.0, 2e3], envelope, [2e3, 2e3])

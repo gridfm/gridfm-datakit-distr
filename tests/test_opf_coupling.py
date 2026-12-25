@@ -24,6 +24,7 @@ pytest.importorskip("casadi")
 from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.networks.prepare import customers_of
 from gridfm_datakit_distr.opf.horizon import HorizonCache, HorizonResult, OPFHorizon, devices
+from gridfm_datakit_distr.opf.plan import check_plan, plan_of
 from gridfm_datakit_distr.opf.problem import Costs, OPFProblem, SolveInputs
 from gridfm_datakit_distr.opf.support import SOLVED, tiebreak
 from gridfm_datakit_distr.opf.temporal import (
@@ -33,7 +34,7 @@ from gridfm_datakit_distr.opf.temporal import (
     TemporalInputs,
     TerminalRule,
 )
-from gridfm_datakit_distr.opf.verify import verify, verify_schedule
+from gridfm_datakit_distr.opf.verify import verify
 from gridfm_datakit_distr.scenarios.storage import (
     J_PER_KWH,
     StorageLimits,
@@ -387,10 +388,11 @@ def test_storage_power_is_free_only_in_the_coupled_model(feeder: Net) -> None:
         )
         vpn = np.abs(pair_voltages(period.v, problem.pairs))
         assert np.max(vpn / problem.vpn_hi_v) == pytest.approx(1.0, abs=1e-6)  # binding
-    check = verify_schedule(
-        lim, [0.5 * J_PER_KWH], [900.0, 900.0], r.periods, problem.bess_names, problem.s_base_va
-    )
-    assert check.ok, check.reason
+    states = ("s",) * 2
+    plan = plan_of(r, temporal, problem, start_s=0.0, target_s=np.cumsum(temporal.dt_s),
+                   states=states, state_ids=states)  # fmt: skip
+    joint = check_plan(plan)
+    assert joint.ok, joint.reason
     verified_periods(feeder, problem, r, CHP_W)
 
 
