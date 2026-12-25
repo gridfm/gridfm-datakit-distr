@@ -401,6 +401,18 @@ def test_frozen_disagreement_is_an_error_and_suppresses_the_label(
     assert not path.outputs[2].label_suppressed
 
 
+def test_a_nan_voltage_gap_fails_the_verification() -> None:
+    """A gap that is not a number is no agreement: the label is refused, before any native unit
+    is compared."""
+    from types import SimpleNamespace
+
+    from gridfm_datakit_distr.solve.qsts_outputs import verification_note
+
+    note = verification_note(SimpleNamespace(), float("nan"))  # type: ignore[arg-type]
+    assert note is not None
+    assert "voltage gap nan pu" in note
+
+
 def test_isolated_label_failure_leaves_the_live_path_undisturbed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

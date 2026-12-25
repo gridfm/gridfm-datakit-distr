@@ -245,8 +245,8 @@ def unreachable_output(runner: QstsRunner, point: TrajectoryPoint, cause: str) -
 def verification_note(runner: QstsRunner, gap: float) -> str | None:
     """The explicit verification error when the frozen label disagrees with the live state
     (voltage gap ``gap`` beyond the existing tolerance, or a native injection that cannot be
-    reproduced); None when the label is verified."""
-    if gap > TOLERANCE_PU:
+    reproduced); None when the label is verified. A gap that is not a number fails."""
+    if not gap <= TOLERANCE_PU:
         return (
             f"frozen label disagrees with the live state: voltage gap {gap:.3e} pu "
             f"exceeds {TOLERANCE_PU:.0e} pu"
