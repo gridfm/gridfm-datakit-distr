@@ -50,7 +50,7 @@ from gridfm_datakit_distr.opf.problem import (
     StageNLP,
     economic,
 )
-from gridfm_datakit_distr.opf.support import tiebreak
+from gridfm_datakit_distr.opf.support import SOLVED, tiebreak
 from gridfm_datakit_distr.opf.verify import Verification, verify
 from gridfm_datakit_distr.scenarios.controls import apply_state, model_at_state, read_state
 from tests.circuits import OPF_DEVICES, OPF_FEEDER, write_circuit
@@ -614,3 +614,31 @@ def test_horizons_are_kept_by_structure_and_boundedly(feeder: Net) -> None:
     with pytest.raises(ValueError, match="does not match"):
         wrong.horizon(["a"], False)
     assert len(wrong) == 0
+
+
+# Storage the only controls: a load behind a short line, the unit at the source's terminal.
+STORAGE_ONLY = {
+    "master.dss": """\
+Clear
+New Circuit.st basekv=0.4 pu=1.0 phases=3 bus1=src.1.2.3 MVAsc3=100 MVAsc1=100
+New Line.l1 bus1=src.1.2.3 bus2=b.1.2.3 phases=3 r1=0.01 x1=0.01 r0=0.01 x0=0.01 c1=0 c0=0
+~ length=0.01 units=km
+New Load.l bus1=b.1.2.3 phases=3 kV=0.4 kW=5 kvar=0 model=1
+New Generator.bess_1 bus1=src.1.2.3 phases=3 kV=0.4 kW=1 kvar=0 model=1
+Set VoltageBases=[0.4]
+CalcVoltageBases
+"""
+}
+
+
+def test_storage_alone_adds_no_circle_row(tmp_path: Path) -> None:
+    """With storage the only controls no unit has a capability-circle row: the snapshot builds
+    and solves at the storage unit's set point."""
+    net = make_net(tmp_path, STORAGE_ONLY)
+    problem = net.problem()
+    assert problem.bess_names
+    assert problem.pv_names + problem.wind_names + problem.dg_names == ()
+    inputs = net.inputs(problem)
+    result = snapshot(problem, inputs)
+    assert result.status == SOLVED
+    np.testing.assert_allclose(result.bess_p_w, inputs.bess_p_w, rtol=1e-9)

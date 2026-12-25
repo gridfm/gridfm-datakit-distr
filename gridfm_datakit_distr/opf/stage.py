@@ -230,12 +230,14 @@ def _device_rows(data: StageData, x: ca.SX, par: ca.SX) -> tuple[ca.SX, ca.SX, c
         if data.zip_objective == "loss_aware":  # minus c1 times the loads' deviation
             f -= par[layout.p_c1][0] * ca.dot(par[layout.p_zip_p], fp - 1)
     circle = data.circle.tolist()
+    # gp[[]] is 1x0, which vertcat counts as a row: storage the only controls, no circle at all
+    circles = gp[circle] ** 2 + gq[circle] ** 2 if circle else ca.SX(0, 1)
     h = ca.vertcat(
         p_l, q_l,  # load branch P, Q
         ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
         ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
         dvr**2 + dvi**2,  # |V_p - V_n|^2, then a capped neutral's |V_n|^2
-        gp[circle] ** 2 + gq[circle] ** 2,  # circles
+        circles,  # p^2 + q^2 of the circled controls
         *phases,  # (n |V_coil| |I_coil| / rating)^2
         *split,  # p_imp - p_exp - p_src = 0
     )  # fmt: skip
