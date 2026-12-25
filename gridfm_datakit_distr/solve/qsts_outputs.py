@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.model.seeds import trajectory_path_seed
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.model.trajectory import TrajectoryPoint
+from gridfm_datakit_distr.opf.support import TOLERANCE_PU
 from gridfm_datakit_distr.scenarios.drivers import PathDrivers
 from gridfm_datakit_distr.solve.frames import InputFrame
 from gridfm_datakit_distr.solve.frozen import FrozenLabel, native_outputs_of
@@ -237,3 +238,29 @@ def unreachable_output(runner: QstsRunner, point: TrajectoryPoint, cause: str) -
         opf_inputs=OPFInputs(),
     )
     return QstsOutput(point, outcome, None, None, None, None, True, "unreachable")
+
+
+def verification_note(runner: QstsRunner, gap: float) -> str | None:
+    """The explicit verification error when the frozen label disagrees with the live state
+    (voltage gap ``gap`` beyond the existing tolerance, or a native injection that cannot be
+    reproduced); None when the label is verified."""
+    if gap > TOLERANCE_PU:
+        return (
+            f"frozen label disagrees with the live state: voltage gap {gap:.3e} pu "
+            f"exceeds {TOLERANCE_PU:.0e} pu"
+        )
+    if not runner.native_live.units:
+        return None
+    p_live, q_live = native_outputs_of(runner.live.ctx, runner.native_live)
+    p_label, q_label = native_outputs_of(runner.label.ctx, runner.native_label)
+    if p_live is None or q_live is None or p_label is None or q_label is None:
+        return None
+    scale = max(1.0, float(np.max(np.abs(p_live))), float(np.max(np.abs(q_live))))
+    dp = float(np.max(np.abs(p_live - p_label))) if p_live.size else 0.0
+    dq = float(np.max(np.abs(q_live - q_label))) if q_live.size else 0.0
+    if max(dp, dq) > 1e-6 * scale:
+        return (
+            "frozen label disagrees with the live state: a native unit's "
+            f"injection differs by {max(dp, dq):.3e} W/var"
+        )
+    return None

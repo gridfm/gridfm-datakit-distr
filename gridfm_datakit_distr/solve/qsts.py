@@ -23,20 +23,17 @@ Every observation is labelled on the isolated label context with the controls OF
 (:class:`~gridfm_datakit_distr.solve.frozen.FrozenLabelEvaluator`): the reached
 :class:`~gridfm_datakit_distr.model.state.NetworkState` (origin ``qsts``) and the input frame
 are applied there, and the frozen voltages are compared with the live ones under the
-conventional-zone rules at the existing tolerance (:data:`TOLERANCE_PU`). A disagreement is an
+conventional-zone rules at the existing tolerance
+(:data:`~gridfm_datakit_distr.opf.support.TOLERANCE_PU`). A disagreement is an
 explicit verification error and suppresses the affected label; the live context is never
 disturbed by a label failure (B13 A09, failure handling).
 
 The inputs of every source row come from the provider (the meter demand) and the path's
 correlated drivers (:class:`~gridfm_datakit_distr.scenarios.drivers.PathDrivers`: source voltage
-and unbalance, PV and wind output; B13 D02), applied identically to both contexts. Refused with
-the offending element named: placed dispatchable generators (their set-points have no chronology
-yet), placed storage without ``scenarios.storage``, native ``Storage`` units (refused at
-construction) and ``InvControl``
-controls (refused at compile: the extractor names the unsupported element) — native dynamic
-elements whose injection cannot be reproduced exactly — and input providers without indexed
-reads. Static reset, load ramp and tap jitter are snapshot controls and are not part of this
-path at all.
+and unbalance, PV and wind output; B13 D02), applied identically to both contexts. What the
+runner refuses before its first tick is :mod:`~gridfm_datakit_distr.solve.qsts_preflight`'s.
+Static reset, load ramp and tap jitter are snapshot controls and are not part of this path at
+all.
 """
 
 from __future__ import annotations
@@ -47,7 +44,6 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
-from typing import Protocol
 
 import numpy as np
 
@@ -59,8 +55,7 @@ from gridfm_datakit_distr.model.seeds import network_key
 from gridfm_datakit_distr.model.state import NetworkState
 from gridfm_datakit_distr.model.trajectory import TrajectoryPoint
 from gridfm_datakit_distr.networks.catalog import Network
-from gridfm_datakit_distr.networks.prepare import LoadedNetwork, customers_of, load_network
-from gridfm_datakit_distr.opf.support import TOLERANCE_PU
+from gridfm_datakit_distr.networks.prepare import customers_of, load_network
 from gridfm_datakit_distr.opf.verify import voltage_gap
 from gridfm_datakit_distr.scenarios.controls import (
     MAX_CONTROL_ITER,
@@ -79,18 +74,11 @@ from gridfm_datakit_distr.scenarios.der import (
 )
 from gridfm_datakit_distr.scenarios.drivers import PathDrivers
 from gridfm_datakit_distr.scenarios.inverter import CommandOwners
-from gridfm_datakit_distr.scenarios.profiles import (
-    LoadDraw,
-    SyntheticProvider,
-    make_provider,
-)
 from gridfm_datakit_distr.solve.frames import InputFrame, add_negative_sequence_source
 from gridfm_datakit_distr.solve.frozen import (
     RETRY_FACTOR,
-    ContextWiring,
     FrozenLabelEvaluator,
     apply_frame_to,
-    native_outputs_of,
     read_native_units,
     wire_context,
 )
@@ -105,80 +93,22 @@ from gridfm_datakit_distr.solve.qsts_outputs import (
     diverged_output,
     observed_output,
     unreachable_output,
+    verification_note,
 )
-from gridfm_datakit_distr.solve.qsts_schedule import window_issues
+from gridfm_datakit_distr.solve.qsts_preflight import (
+    IndexedProvider,
+    check_context_equivalence,
+    check_provider_window,
+    indexed_provider,
+    refuse_native_storage,
+    refuse_unscheduled_units,
+)
 from gridfm_datakit_distr.solve.qsts_storage import StorageLoop
 from gridfm_datakit_distr.validate.residual import check_this_scenario
 from gridfm_datakit_distr.variants.generate import VariantResult
-from gridfm_datakit_distr.variants.perturbation import placed_units
 
 __all__ = ["IndexedProvider", "PathLog", "QstsOutput", "QstsPath", "QstsRunner",
            "check_context_equivalence"]  # fmt: skip
-
-
-class IndexedProvider(Protocol):
-    """An input provider with deterministic indexed reads (B13 A04, A05)."""
-
-    name: str
-
-    @property
-    def n_times(self) -> int: ...
-
-    @property
-    def interval_s(self) -> int: ...
-
-    def read_index(self, t: int) -> LoadDraw: ...
-
-
-def check_context_equivalence(
-    live: LoadedNetwork,
-    label: LoadedNetwork,
-    variant_id: str,
-    load_elements: tuple[str, ...],
-    live_wiring: ContextWiring,
-    label_wiring: ContextWiring,
-) -> None:
-    """Verify that two compilations of the same variant edit script match (B13 A07).
-
-    Names, node mapping, compiled taps and capacitor steps, source and voltage bases must
-    agree, and each context's independently derived indices must map to the same elements.
-    Raises :class:`ValueError` naming every mismatch.
-    """
-    problems: list[str] = []
-    if live.ctx.ynode_order() != label.ctx.ynode_order():
-        problems.append("node mapping (YNodeOrder) differs")
-    live_nodes = [(n.opendss_node, n.kv_base_ln) for n in live.model.nodes]
-    label_nodes = [(n.opendss_node, n.kv_base_ln) for n in label.model.nodes]
-    if [n for n, _ in live_nodes] != [n for n, _ in label_nodes]:
-        problems.append("model nodes differ")
-    elif not np.allclose(
-        [b for _, b in live_nodes], [b for _, b in label_nodes], rtol=0.0, atol=1e-12
-    ):
-        problems.append("voltage bases differ")
-    live_elements = [(e.name, e.element_class, e.enabled) for e in live.model.elements]
-    label_elements = [(e.name, e.element_class, e.enabled) for e in label.model.elements]
-    if live_elements != label_elements:
-        problems.append("element names, classes or enabled flags differ")
-    state_live = read_state(live.ctx, variant_id, "as_is", read_controls(live.ctx))
-    state_label = read_state(label.ctx, variant_id, "as_is", read_controls(label.ctx))
-    if state_live.taps != state_label.taps:
-        problems.append(f"compiled taps differ: {state_live.taps} vs {state_label.taps}")
-    if state_live.capacitors != state_label.capacitors:
-        problems.append("compiled capacitor steps differ")
-    if live_wiring.source != label_wiring.source:
-        problems.append(f"source differs: {live_wiring.source} vs {label_wiring.source}")
-    for ctx, wiring, what in (
-        (live.ctx, live_wiring, "live"),
-        (label.ctx, label_wiring, "label"),
-    ):
-        names = [n.lower() for n in ctx.api.Loads.AllNames()]
-        for idx, element in zip(wiring.load_idx, load_elements, strict=True):
-            if names[idx - 1] != element.split(".", 1)[1].lower():
-                problems.append(f"{what} context: load index {idx} is not {element}")
-    if problems:
-        raise ValueError(
-            f"{variant_id}: the live and label contexts differ: " + "; ".join(problems)
-        )
 
 
 class QstsRunner:
@@ -215,13 +145,7 @@ class QstsRunner:
         # ---- preflight: refuse what cannot be reproduced exactly yet (B13 A09) -----
         p = variant.perturbation
         energy = self.scenarios.storage
-        for kind, placed in placed_units(p):
-            if placed and (kind == "dg" or (kind == "bess" and energy is None)):
-                raise ValueError(
-                    f"{self.variant_id}: QSTS runs no placed {kind} units "
-                    f"{'yet' if kind == 'dg' else 'without scenarios.storage'} ({len(placed)}): "
-                    "their set-points have no chronology"
-                )
+        refuse_unscheduled_units(self.variant_id, p, energy)
         units = pv_units(p, config.pv)
         self.pv = PVOutputs(units, config.pv, p.pv_latitude) if units else None
         wind = wind_units(p, config.wind) if config.wind is not None else ()
@@ -274,16 +198,7 @@ class QstsRunner:
         placed_names = {g.lower() for g in gens}
         self.native_live = read_native_units(self.live.ctx, self.model, placed_names)
         self.native_label = read_native_units(self.label.ctx, self.label.model, placed_names)
-        dynamic = [
-            u
-            for u, c in zip(self.native_live.units, self.native_live.classes, strict=True)
-            if c == "storage"
-        ]
-        if dynamic:
-            raise ValueError(
-                f"{self.variant_id}: native dynamic elements are not supported on the Q1A "
-                f"path (their injection cannot be reproduced exactly): storage {dynamic}"
-            )
+        refuse_native_storage(self.variant_id, self.native_live)
         index = {e.name: e.idx for e in self.model.elements}
         self.layout = ChunkLayout(
             load_idx=np.array([index[e] for e in self.load_elements], dtype=np.int32),
@@ -341,16 +256,10 @@ class QstsRunner:
         # ---- inputs -----------------------------------------------------------------
         start = perf_counter()
         if provider is None:
-            built = make_provider(config.loads, self.customers, network, root, p.variant_scale)
-            if isinstance(built, SyntheticProvider):
-                raise ValueError(
-                    f"{self.variant_id}: QSTS needs indexed input reads; the synthetic "
-                    "provider draws randomly"
-                )
-            provider = built
-        window = window_issues(self.scenarios.trajectories, provider.n_times, provider.interval_s)
-        if window:  # the preflight refuses this for catalog profiles; here for any provider
-            raise ValueError(f"{self.variant_id}: " + "; ".join(window))
+            provider = indexed_provider(config, self.customers, network, root, p.variant_scale,
+                                        self.variant_id)  # fmt: skip
+        else:
+            check_provider_window(config, provider, self.variant_id)
         self.provider = provider
         self.provider_name = getattr(provider, "name", type(provider).__name__)
         self.build_timings["profile_load_s"] = perf_counter() - start
@@ -419,7 +328,7 @@ class QstsRunner:
                 log.failure = f"{at} source row {row}: {exc}"
                 break
             # the next row is installed only after the previous observation was logged
-            apply_frame_to(self.live.ctx, self.live_wiring, self._live_frame(frame),
+            apply_frame_to(self.live.ctx, self.live_wiring, self.live_frame(frame),
                            self.unbalance_live)  # fmt: skip
             if n >= 0 and n % m == 0:
                 energy = [0.0, 0.0]
@@ -587,7 +496,7 @@ class QstsRunner:
             return frame
         return replace(frame, bess=self.storage.delivered_w())
 
-    def _live_frame(self, frame: InputFrame) -> InputFrame:
+    def live_frame(self, frame: InputFrame) -> InputFrame:
         """``frame`` with the storage units' delivered power and the PV set-points the inverter
         loop last applied (it owns them); PV as drawn without the loop or before its first
         tick."""
@@ -623,7 +532,7 @@ class QstsRunner:
         """Read the reached state and live voltages at the end tick, then label them frozen;
         ``energy_j`` are the live path's energies over the output's interval."""
         ctx = self.live.ctx
-        frame = self._live_frame(frame)  # the PV set-points the live path applied
+        frame = self.live_frame(frame)  # the PV set-points the live path applied
         state = read_state(ctx, self.variant_id, "qsts", self.controls)
         live_v = ctx.ynode_voltages()[self.live_wiring.to_model]
         clock = ctx.clock()
@@ -645,32 +554,7 @@ class QstsRunner:
         note: str | None = None
         if label.v is not None:
             gap = voltage_gap(live_v, label.v, self.base_v, self.zones)
-            note = self._verification_note(gap)
+            note = verification_note(self, gap)
         return observed_output(
             self, point, frame, state, live_v, clock, label, gap, note, energy_j=energy_j
         )
-
-    def _verification_note(self, gap: float) -> str | None:
-        """The explicit verification error when the frozen label disagrees with the live
-        state (voltage gap beyond the existing tolerance, or a native injection that cannot
-        be reproduced); None when the label is verified."""
-        if gap > TOLERANCE_PU:
-            return (
-                f"frozen label disagrees with the live state: voltage gap {gap:.3e} pu "
-                f"exceeds {TOLERANCE_PU:.0e} pu"
-            )
-        if not self.native_live.units:
-            return None
-        p_live, q_live = native_outputs_of(self.live.ctx, self.native_live)
-        p_label, q_label = native_outputs_of(self.label.ctx, self.native_label)
-        if p_live is None or q_live is None or p_label is None or q_label is None:
-            return None
-        scale = max(1.0, float(np.max(np.abs(p_live))), float(np.max(np.abs(q_live))))
-        dp = float(np.max(np.abs(p_live - p_label))) if p_live.size else 0.0
-        dq = float(np.max(np.abs(q_live - q_label))) if q_live.size else 0.0
-        if max(dp, dq) > 1e-6 * scale:
-            return (
-                "frozen label disagrees with the live state: a native unit's "
-                f"injection differs by {max(dp, dq):.3e} W/var"
-            )
-        return None
