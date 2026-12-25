@@ -343,6 +343,16 @@ class OPFProblem:
         """Power base of the NLP's scaling (VA)."""
         return self.bounds.s_base_va
 
+    @property
+    def control_kinds(self) -> tuple[slice, slice, slice, slice]:
+        """Where the PV, wind, storage and DG units sit among the controls (the blocks
+        ``x_gp``, ``x_gq`` of :attr:`layout`), in ``DER_ORDER``."""
+        npv, nb = self._n_pv, self._n_bess
+        nw, nd = self._n_inv - npv, self._ng - self._n_inv - nb
+        a = itertools.accumulate((0, npv, nw, nb, nd))
+        pv, wind, bess, dg = (slice(i, j) for i, j in itertools.pairwise(a))
+        return pv, wind, bess, dg
+
     def _set_devices(self, model: ElectricalModel, fixed: list[Element]) -> sp.csr_matrix:
         """The loads, then the network's own units ``fixed``, and the controls (PV units, wind
         units, storage units, then DG) with their branches, the node bases and the ideal grounds;
@@ -772,10 +782,7 @@ class OPFProblem:
             xf[layout.x_p_exp] = max(-p_src, 0.0)
             objective = float(self._f(xf, nlp.par))
         p, q = x[layout.x_gp] * s, x[layout.x_gq] * s
-        npv, nb = self._n_pv, self._n_bess
-        nw, nd = self._n_inv - npv, self._ng - self._n_inv - nb
-        kinds = np.cumsum([0, npv, nw, nb, nd])
-        pv, wind, bess, dg = (slice(a, b) for a, b in itertools.pairwise(kinds))
+        pv, wind, bess, dg = self.control_kinds
         return OPFResult(
             status=status,
             objective=objective * s,
