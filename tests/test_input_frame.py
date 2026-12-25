@@ -1,9 +1,8 @@
-"""Tests for the InputFrame separation and solar time helper (B13 A06).
+"""Tests for the InputFrame separation.
 
 ``InputFrame`` is the immutable per-step input frame: ``draw_frame`` produces it from the
 scenario's streams, ``apply_frame`` applies it via ``set_setpoints``. The same frame applied
 to two contexts gives identical setpoints; a solve retry reuses the exact same frame.
-``solar_hour_at`` documents the start-of-interval vs end-of-interval solar sampling.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ import dataclasses
 import numpy as np
 import pytest
 
-from gridfm_datakit_distr.scenarios.der import solar_day_at, solar_hour_at
 from gridfm_datakit_distr.solve.pf_batch import InputFrame
 
 
@@ -71,51 +69,3 @@ def test_input_frame_fields_documented() -> None:
     assert frame.dg[0] == 30.0
     assert frame.dg_avail is not None
     assert frame.dg_avail[0] == 100.0
-
-
-# ------------------------------------------------------------------ solar time helper
-
-
-def test_solar_hour_start_of_interval() -> None:
-    """Start-of-interval sampling: the sky at the interval's first instant (s91 convention)."""
-    assert solar_hour_at(0, sampling="start") == 0.0  # midnight
-    assert solar_hour_at(3600, sampling="start") == 1.0  # 01:00
-    assert solar_hour_at(12 * 3600, sampling="start") == 12.0  # noon
-    assert solar_hour_at(23 * 3600, sampling="start") == 23.0
-
-
-def test_solar_hour_end_of_interval() -> None:
-    """End-of-interval sampling: one second before the interval's end."""
-    assert solar_hour_at(3600, sampling="end") == pytest.approx(3599 / 3600)
-    assert solar_hour_at(0, sampling="end") == pytest.approx(86399 / 3600)  # wraps to 23:59:59
-
-
-def test_solar_hour_daylight_rollover() -> None:
-    """Hours wrap at 24: time_s beyond a day rolls over."""
-    assert solar_hour_at(24 * 3600, sampling="start") == 0.0  # next midnight
-    assert solar_hour_at(25 * 3600, sampling="start") == 1.0
-    assert solar_hour_at(90 * 60, sampling="start") == 1.5  # 01:30
-
-
-def test_solar_day_index() -> None:
-    """Zero-based day index maps to clear_sky's 1-365 range."""
-    assert solar_day_at(0) == 1
-    assert solar_day_at(171) == 172  # s91 uses day 172 (summer solstice)
-    assert solar_day_at(364) == 365
-
-
-def test_solar_day_out_of_range() -> None:
-    with pytest.raises(ValueError, match="day index"):
-        solar_day_at(365)
-    with pytest.raises(ValueError, match="day index"):
-        solar_day_at(-1)
-
-
-def test_solar_sampling_convention_documented() -> None:
-    """Start and end sampling differ by one second; s91 uses start-of-hour."""
-    # s91: clear_sky(h % 24, ...) at the hour start -> sampling="start"
-    start = solar_hour_at(9 * 3600, sampling="start")
-    end = solar_hour_at(9 * 3600, sampling="end")
-    assert start == 9.0
-    assert end < start  # end is one second earlier
-    assert start - end == pytest.approx(1 / 3600)

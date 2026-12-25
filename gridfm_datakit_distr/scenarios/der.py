@@ -69,7 +69,6 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -150,37 +149,6 @@ def clear_sky(
 def cloud_factor(cloudiness: ArrayLike) -> NDArray[np.float64]:
     """Share of clear-sky irradiance under a cloud cover fraction (Kasten and Czeplak)."""
     return 1.0 - 0.75 * np.asarray(cloudiness, dtype=np.float64) ** 3.4
-
-
-def solar_hour_at(time_s: int, *, sampling: Literal["start", "end"] = "start") -> float:
-    """The solar hour (h, 0-24) of a profile time ``time_s`` (seconds from the profile start,
-    taken as midnight), for indexed PV output in QSTS (B13 A06).
-
-    ``sampling`` declares whether the solar power is sampled at the **start** or the **end** of
-    the input interval that ``time_s`` opens. The s91 clock comparison uses start-of-interval
-    (start-of-hour) solar power: the row installed at the interval's start carries the sky at
-    that instant. Snapshot scenarios sample at the profile time itself, which is the interval's
-    end in the loadshape convention (point ``k`` applies at ``k * interval``); the two
-    conventions coincide when the input step equals the profile interval and the profile time
-    is read as the interval start.
-
-    No longitude, time zone or daylight saving: the profile start is solar midnight.
-    """
-    offset_s = 0 if sampling == "start" else -1
-    return ((time_s + offset_s) % DAY_S) / 3600.0
-
-
-def solar_day_at(day_index: int) -> int:
-    """The day of the year (1-365) for an indexed day in QSTS (B13 A06).
-
-    In QSTS the day of the year is a path-level draw (B13 A03), fixed for the whole trajectory,
-    not redrawn per input interval: an isolated random time/day redraw would break the
-    chronological consistency of the path. This helper maps a zero-based day index to the
-    1-365 range :func:`clear_sky` expects.
-    """
-    if not 0 <= day_index < 365:
-        raise ValueError(f"day index must be in [0, 365), got {day_index}")
-    return day_index + 1
 
 
 @dataclass(frozen=True, slots=True)
