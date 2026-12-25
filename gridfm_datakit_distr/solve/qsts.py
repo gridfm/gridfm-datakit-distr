@@ -17,7 +17,8 @@ volt-var or volt-watt the PV units' set-points are the local inverter loop's
 solve with the controls off, their trip, return and ramp advanced once on its accepted solution,
 their status changes logged as events. With placed storage the units' feasible baseline is written
 before each tick's solve and their energy advances once on its accepted solution
-(:mod:`~gridfm_datakit_distr.solve.qsts_storage`, B13 F01-F03).
+(:mod:`~gridfm_datakit_distr.solve.qsts_storage`, B13 F01-F03), or a controller's commands
+replace the baseline after the warm-up (:mod:`~gridfm_datakit_distr.solve.feedback`, F04-F05).
 
 Every observation is labelled on the isolated label context with the controls OFF
 (:class:`~gridfm_datakit_distr.solve.frozen.FrozenLabelEvaluator`): the reached
@@ -44,6 +45,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -106,6 +108,9 @@ from gridfm_datakit_distr.solve.qsts_preflight import (
 from gridfm_datakit_distr.solve.qsts_storage import StorageLoop
 from gridfm_datakit_distr.validate.residual import check_this_scenario
 from gridfm_datakit_distr.variants.generate import VariantResult
+
+if TYPE_CHECKING:
+    from gridfm_datakit_distr.solve.feedback import FeedbackLoop
 
 __all__ = ["IndexedProvider", "PathLog", "QstsOutput", "QstsPath", "QstsRunner",
            "check_context_equivalence"]  # fmt: skip
@@ -251,6 +256,9 @@ class QstsRunner:
                 timing=self.scenarios.inverter,
                 voltage_control=config.pv.voltage_control,
             )  # fmt: skip
+        self.feedback: FeedbackLoop | None = None
+        """Records the storage executions and applies a controller's commands
+        (:class:`~gridfm_datakit_distr.solve.feedback.FeedbackLoop` attaches itself)."""
         self._cause: str | None = None
         """Why the last failed :meth:`_run_interval` failed, when not a diverged solve."""
         # ---- inputs -----------------------------------------------------------------
@@ -308,6 +316,8 @@ class QstsRunner:
         storage = self.storage
         if storage is not None:
             storage.reset(r)
+        if self.feedback is not None:
+            self.feedback.reset(r)
         d, h, m = plan.input_step_s, plan.control_step_s, plan.rows_per_output
         a = plan.start_index(r)
         log.drivers = PathDrivers(self.scenarios, seed=self.seed, net=self.net, k=self.k, r=r,
@@ -360,6 +370,8 @@ class QstsRunner:
                 reported += 1
         for rest in range(reported, plan.steps):  # the remaining outputs are unreachable
             yield unreachable_output(self, plan.point(r, rest), log.failure or "")
+        if self.feedback is not None:
+            self.feedback.finish()
 
     # ------------------------------------------------------------------ states
 
@@ -452,12 +464,14 @@ class QstsRunner:
         the next solved tick (``h`` on the fixed clock: every skipped tick would repeat this
         solution)."""
         ctx, end, t = self.live.ctx, t0 + ticks * h, t0 + h
-        inverter, storage = self.inverter, self.storage
+        inverter, storage, feedback = self.inverter, self.storage, self.feedback
         while t <= end:
             ctx.set_clock(t // 3600, t % 3600)
             start = perf_counter()
             try:
                 if storage is not None:  # held through the tick, the inner solves included
+                    if feedback is not None:
+                        feedback.before_tick(t - h)
                     storage.write()
                 if inverter is not None:
                     assert frame is not None
@@ -474,12 +488,18 @@ class QstsRunner:
                 log.timings["live_solves"] += 1
             if not status.converged:
                 return t
-            if storage is not None:  # once, on the accepted solve
+            if storage is not None:  # once, on the accepted solve its units delivered
+                if (off := storage.check_delivery()) is not None:
+                    self._cause = off
+                    return t
                 storage.commit()
             n = len(log.events)
             self.observer.observe(t)
             if inverter is not None:
                 log.events.extend(inverter.accept(t, h, len(log.events) - n))
+            if feedback is not None:
+                assert frame is not None
+                feedback.after_tick(t, frame)
             nxt = t + h
             if self.adaptive:
                 nxt = next_tick(t, end, h, ctx.control_queue_due_s(), observe_end=observe_end)

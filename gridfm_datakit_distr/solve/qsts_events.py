@@ -100,5 +100,11 @@ class ControlObserver:
             self.events.append(ControlEvent(t, order, device, winding, float(x), float(y), reason))
         self._last = now
 
+    @property
+    def state(self) -> NetworkState:
+        """The control state at the last observation (or reset)."""
+        assert self._last is not None, "reset first"
+        return self._last
+
     def _read(self) -> NetworkState:
         return read_state(self.ctx, self.variant_id, "qsts", self.controls)

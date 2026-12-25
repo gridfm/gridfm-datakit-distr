@@ -736,7 +736,9 @@ E_next = E + h · (eta_c · P_ch - P_dis / eta_d),   SoC = E / E_cap
 ```
 
 and the delivered power is written to the unit. The energy advances exactly once per accepted
-tick: a retried solve reuses the same command, and a failed solve or the curves' inner solves
+tick, once the power each unit injects, read back from the engine, matches its command (within
+1e-6 of `max(|S|, 1 VA)`, the set-point check's rule; a unit off its command fails the path at that
+tick): a retried solve reuses the same command, and a failed solve or the curves' inner solves
 (volt-var, volt-watt) never move it. A full unit charges nothing, an empty one discharges nothing,
 and a request that would cross a bound within the tick delivers the room left, landing on the bound.
 With `strict` (scripted only), a schedule that any unit cannot follow exactly on any path is refused
@@ -758,6 +760,22 @@ are on a QSTS path.
 **Example** (`tests/test_qsts_storage.py`): a 2 kW, 10 kWh unit at 5 kWh with efficiencies 0.9,
 an idle warm-up row, then 2 kW charging and 1.8 kW discharging for 900 s each, ends at 5.45 and
 4.95 kWh (49.5 %) on 900, 300, 100 and 60 s ticks.
+
+**Feedback (Python API).** `solve.feedback.FeedbackLoop` attaches a controller to a `QstsRunner`
+(`tests/test_qsts_feedback.py`). The warm-up runs the baseline; after it, the controller decides
+every `decision_step_s` from the last accepted tick (live voltages, reached control state, source
+power, the units' energy and delivered power), or from a declared initial estimate of the
+energies for its first decision. Each command carries its observation, issue, effective and expiry
+times, `observation <= issue <= effective < expiry`, so a measurement never controls the tick that
+produced it. A tick is governed by the latest command whose window holds its start; the units hold
+an idle fallback when none does, and for a whole decision when the controller raises or returns an
+invalid command, with the reason recorded. Commands pass through the unit's limits as above
+(active power only: a reactive request is overridden and recorded). The loop records every command
+with its outcome, every accepted tick of every unit (requested, feasible and delivered power,
+energy before and after, overrides, fallback) and of the network (state, source power, losses,
+PV), in float64; `solve.feedback_records.paired_summary` compares a controlled run with its baseline
+on the output intervals both reached and reports the missing intervals and their duration. These
+records are not part of the generated dataset.
 
 ## Seeds and reproducibility
 

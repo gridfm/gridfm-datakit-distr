@@ -8,9 +8,10 @@ value times the unit's rating; ``load_following``: its customer's demand minus i
 output) and no reactive power. At every control tick, before the solve,
 :func:`~gridfm_datakit_distr.scenarios.storage.transition` clips the request to what the unit can
 hold for the tick (``h`` seconds) and the feasible ``(P, Q)`` is written to its generator; only
-once the tick's solve is accepted is its energy advanced (:meth:`StorageLoop.commit`). A retried
-solve reuses the same command, and a failed solve, inner volt-var iteration or rejected tick never
-advances the energy: it is integrated exactly once per accepted tick.
+once the tick's solve is accepted and every unit delivers its command
+(:meth:`StorageLoop.check_delivery`) is its energy advanced (:meth:`StorageLoop.commit`). A retried
+solve reuses the same command, and a failed solve, inner volt-var iteration, undelivered command
+or rejected tick never advances the energy: it is integrated exactly once per accepted tick.
 
 The delivered ``(P, Q)`` of the observed tick are the frame's storage set-points (``scenarios/der``,
 the frozen label and the snapshot OPF, which keeps ``P`` and may dispatch ``Q`` within
@@ -44,7 +45,12 @@ from gridfm_datakit_distr.scenarios.storage import (
 )
 from gridfm_datakit_distr.solve.frames import InputFrame
 
-__all__ = ["StorageLoop"]
+__all__ = ["DELIVERY_REL_TOL", "StorageLoop"]
+
+DELIVERY_REL_TOL = 1e-6
+"""A unit delivers its command when ``|S_delivered - S_command| <= DELIVERY_REL_TOL *
+max(|S_command|, 1 VA)``: the snapshot set-point check's rule and default
+(:func:`~gridfm_datakit_distr.engine.setpoints.setpoint_report`)."""
 
 
 class StorageLoop:
@@ -96,6 +102,8 @@ class StorageLoop:
         self.request = np.zeros(n)
         self.pending: StorageStep | None = None
         self.last: StorageStep | None = None
+        self.delivered = np.zeros(n, dtype=np.complex128)
+        """``P + jQ`` each unit injected at the last checked solve (W, var)."""
         self.begin_interval()
 
     def begin_interval(self) -> None:
@@ -136,6 +144,27 @@ class StorageLoop:
             gens.kvar(float(q) / 1e3)
         self.pending = step
         return step
+
+    def check_delivery(self) -> str | None:
+        """Read back what each unit injects at the accepted solve into :attr:`delivered`; why the
+        tick cannot be accepted when a unit is off its pending command (:data:`DELIVERY_REL_TOL`),
+        None when every unit delivers it."""
+        step = self.pending
+        assert step is not None, "write a tick first"
+        for u, name in enumerate(self.generators):
+            self.ctx.activate_element(name)
+            powers = np.asarray(self.ctx.api.CktElement.Powers(), dtype=np.float64)
+            self.delivered[u] = -1e3 * complex(powers[0::2].sum(), powers[1::2].sum())
+        command = step.p_w + 1j * step.q_var
+        rel = np.abs(self.delivered - command) / np.maximum(np.abs(command), 1.0)
+        off = np.flatnonzero(~(rel <= DELIVERY_REL_TOL))  # NaN is off
+        if not off.size:
+            return None
+        u = int(off[0])
+        return (
+            f"storage unit {self.generators[u]} delivered {self.delivered[u]:.6g} VA against its "
+            f"command {command[u]:.6g} VA"
+        )
 
     def commit(self) -> None:
         """Advance the energy by the written tick, once, on its accepted solve."""
