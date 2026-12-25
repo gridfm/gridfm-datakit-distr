@@ -13,7 +13,7 @@ built once per network state; each scenario is one Ipopt solve from a flat start
 start, scaled to per unit on each node's base voltage and a power base (:func:`power_base`);
 inputs and results are SI.
 
-The formulation is split over four modules, and the exact position of every block of the flat
+The formulation is split over five modules, and the exact position of every block of the flat
 vectors ``x``, ``p`` and ``g`` is specified once, in
 :class:`~gridfm_datakit_distr.opf.layout.NLPLayout`:
 
@@ -22,9 +22,12 @@ vectors ``x``, ``p`` and ``g`` is specified once, in
   and ``g`` (which block lives where, in which order);
 - :mod:`~gridfm_datakit_distr.opf.matrices` — the CasADi-free assembly helpers (the scaled
   source, the closed switches, the incidence and current matrices, the zone rows, the flat start);
-- this module — :class:`OPFProblem` (the orchestration), :class:`SolveInputs`,
-  :class:`OPFResult`, :class:`PowerFlowStart`, :func:`power_base` and the ZIP loads'
-  ``ca.sqrt(u2)`` zero-derivative guard (:func:`_zip_magnitude`).
+- :mod:`~gridfm_datakit_distr.opf.stage` — the NLP of one period as CasADi functions of its own
+  ``x`` and ``p`` (:class:`~gridfm_datakit_distr.opf.stage.ACStage`), its exact derivatives, the
+  ZIP loads' ``ca.sqrt(u2)`` zero-derivative guard, and stages side by side as one Ipopt NLP;
+- this module — :class:`OPFProblem` (the network state's rows, the stage built from them, the
+  scenario's bounds and start, the result), :class:`SolveInputs`, :class:`OPFResult`,
+  :class:`PowerFlowStart` and :func:`power_base`.
 
 Names importable from here before the split are re-exported for backward compatibility.
 
@@ -37,14 +40,12 @@ import itertools
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
-import casadi as ca
 import numpy as np
 import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, zip_power
+from gridfm_datakit_distr.model.electrical import ElectricalModel, Element, zip_power
 from gridfm_datakit_distr.model.ground import capacitive_zones
 from gridfm_datakit_distr.model.source import Source, SourcePowerAt, negative_sequence
 from gridfm_datakit_distr.opf.costs import DG_C1 as DG_C1
@@ -75,9 +76,17 @@ from gridfm_datakit_distr.opf.matrices import (
 from gridfm_datakit_distr.opf.matrices import (
     _shunt_yprim as _shunt_yprim,
 )
+from gridfm_datakit_distr.opf.stage import _ZIP_SQRT_EPS as _ZIP_SQRT_EPS
+from gridfm_datakit_distr.opf.stage import IPOPT_OPTIONS as IPOPT_OPTIONS
+from gridfm_datakit_distr.opf.stage import (
+    ACStage,
+    StageData,
+    build_stage,
+    stage_solver,
+)
+from gridfm_datakit_distr.opf.stage import _zip_magnitude as _zip_magnitude
 from gridfm_datakit_distr.opf.support import (
     SOLVED,
-    ThermalRows,
     TrafoThermalMode,
     ZIPObjective,
     build_bounds,
@@ -97,12 +106,6 @@ from gridfm_datakit_distr.opf.support import (
 
 S_BASE_VA = 1e3
 """Default and smallest power base of the NLP's scaling (VA): :func:`power_base`."""
-IPOPT_OPTIONS: dict[str, Any] = {"tol": 1e-9, "max_iter": 3000, "bound_relax_factor": 0.0}
-"""With ``max_wall_time`` from :class:`OPFProblem` (a limit hit ends as
-``Maximum_WallTime_Exceeded``). Bounds are not relaxed: Ipopt's default relaxes each by 1e-8 of
-``max(1, |bound|)``, a relative ``1e-8 (s_base / S)^2`` on an inverter circle in units of the
-power base (5.6e-4 on ``|S|`` for 30 kVA under 10 MVA). Writing the circle per unit of the rating
-instead cost EDP rural 11 of its 139 solved labels; unrelaxed, 153 of 200 solve (job 130114)."""
 
 FloatArray = NDArray[np.float64]
 
@@ -248,12 +251,23 @@ class OPFProblem:
             n_line_rows=m_rated.shape[0], export_split=export_split,
         )  # fmt: skip
         """The exact slices of the NLP's vectors ``x``, ``p`` and ``g`` (:class:`NLPLayout`)."""
-        x, par, f, h = self._device_rows(scaled, cl, cg, pv_share, power)
         a_kcl, b_kcl = self._kcl(model, scaled, cl, cg, y_net)
         assert a_kcl.shape[0] == self.layout.g_kcl.stop
         if export_split:  # p_imp, p_exp: no KCL coefficient
             a_kcl = sp.hstack([a_kcl, sp.csr_matrix((a_kcl.shape[0], 2))], format="csr")
-        self._solver = self._nlp(x, par, f, h, a_kcl, b_kcl, m_rated, time_limit_s)
+        self.stage: ACStage = build_stage(StageData(
+            layout=self.layout, vb=vb, pairs=self.pairs, load_incidence=cl, gen_incidence=cg,
+            gen_share=pv_share, circle=self._circle, zip_branches=self._zip,
+            zip_scale=self._zip_scale, zip_weights=self._zip_w, source=scaled,
+            rated_power=tuple(power), a_kcl=a_kcl, b_kcl=b_kcl, m_rated=m_rated,
+            source_power_at=source_power_at, export_split=export_split,
+            zip_objective=zip_objective,
+        ))  # fmt: skip
+        """This network state's NLP as one period: CasADi functions of its own ``x`` and ``p``."""
+        self._nt, self._nl_lim = self.stage.n_trafo_power, self.stage.n_rated
+        self._p_source, self._f = self.stage.p_source, self.stage.f
+        self._o_s = self.layout.x_isr.start
+        self._solver = stage_solver([self.stage], [1.0], time_limit_s)
         g = self._grounded
         if g.size:  # an ideal ground's KCL row on the full Y_state (switches included), per unit
             # shortcut: a source node at an ideal ground keeps no Y_s coupling here, as in the
@@ -407,86 +421,6 @@ class OPFProblem:
         self._e_node = _flat_start(model, source, e)
         return _ScaledSource(src, ys, e, en)
 
-    def _device_rows(
-        self,
-        s: _ScaledSource,
-        cl: sp.csc_matrix,
-        cg: sp.csc_matrix,
-        pv_share: sp.csr_matrix,
-        rated: Sequence[tuple[Element, ThermalRows]],
-    ) -> tuple[ca.SX, ca.SX, ca.SX, ca.SX]:
-        """The NLP's variables ``x`` and parameters in SX, its objective and its device rows
-        (branch powers, voltage magnitudes, inverter circles, the power rows of the ``rated``
-        transformers); also the source's active power as a function of both."""
-        layout = self.layout
-        n, vb = self._n, self._vb
-        d = _incidence(n, self.pairs, vb).T  # (V_p - V_n) / base_p per pair
-        # Device rows, bounds and objective in SX; KCL and the line currents as sparse constants
-        # in MX: through SX AD the KCL Jacobian costs one colour per nonzero of the densest row
-        # (hub buses), and the line rows in SX build slower (IEEE 8500: 16.1 s, in MX 11.8 s).
-        nz = self._zip.size
-        x = ca.SX.sym("x", layout.nx)
-        par = ca.SX.sym("p", layout.n_par)
-        vr, vi = x[layout.x_vr], x[layout.x_vi]
-        lr, li = x[layout.x_lr], x[layout.x_li]
-        gr, gi = x[layout.x_gr], x[layout.x_gi]
-        gp, gq = x[layout.x_gp], x[layout.x_gq]
-        self._o_s = layout.x_isr.start
-        isr, isi = x[layout.x_isr], x[layout.x_isi]  # I_s
-        ulr, uli = ca.mtimes(_dm(cl.T), vr), ca.mtimes(_dm(cl.T), vi)
-        ugr, ugi = ca.mtimes(_dm(cg.T), vr), ca.mtimes(_dm(cg.T), vi)
-        dvr, dvi = ca.mtimes(_dm(d), vr), ca.mtimes(_dm(d), vi)
-        share = _dm(pv_share)
-        e, en, src = s.e, s.en, s.nodes
-        v_pu, wr, wi = par[layout.p_v_pu], par[layout.p_wr], par[layout.p_wi]
-        er = v_pu * ca.DM(e.real) + wr * ca.DM(en.real) - wi * ca.DM(en.imag)
-        ei = v_pu * ca.DM(e.imag) + wr * ca.DM(en.imag) + wi * ca.DM(en.real)
-        ks = src.tolist()
-        # Re(V_s^H I_s) at the terminal, or Re(E^H I_s), larger by I_s^H R_s I_s
-        terminal = self.source_power_at == "terminal"
-        vsr, vsi = (vr[ks], vi[ks]) if terminal else (er, ei)
-        p_src = ca.dot(vsr, isr) + ca.dot(vsi, isi)
-        c1, c2 = par[layout.p_c1], par[layout.p_c2]
-        cq = par[layout.p_cq]
-        split = []
-        if self.export_split:  # p_src = p_imp - p_exp, both >= 0
-            p_imp, p_exp = x[layout.x_p_imp], x[layout.x_p_exp]
-            c1e, c2e = par[layout.p_c1_export], par[layout.p_c2_export]
-            f = c2[0] * p_imp**2 + c1[0] * p_imp - c1e * p_exp + c2e * p_exp**2
-            c1g = par[layout.p_c1_controls]  # the controls' coefficients, without the source's
-            c2g = par[layout.p_c2_controls]  # (empty slices when ng = 0: slice par, not c1)
-            f += ca.dot(c1g, gp) + ca.dot(c2g, gp**2) + ca.dot(cq, gq**2)
-            split = [p_imp - p_exp - p_src]
-        else:
-            p_k = ca.vertcat(p_src, gp)
-            f = ca.dot(c1, p_k) + ca.dot(c2, p_k**2) + ca.dot(cq, gq**2)
-        phases = [_power_loadings2(e, rows, vb, vr, vi) for e, rows in rated]
-        p_l, q_l = ulr * lr + uli * li, uli * lr - ulr * li  # load branch P, Q
-        if nz:  # minus a ZIP branch's f_p(u) P_0, f_q(u) Q_0: rows of 0 (parameters P_0, Q_0)
-            kzip = self._zip.tolist()
-            u2 = (ulr[kzip] ** 2 + uli[kzip] ** 2) * ca.DM(self._zip_scale**2)
-            u = _zip_magnitude(u2)
-            w = [ca.DM(col) for col in self._zip_w.T]
-            fp = w[0] * u2 + w[1] * u + w[2]
-            p_l[kzip] = p_l[kzip] - par[layout.p_zip_p] * fp
-            q_l[kzip] = q_l[kzip] - par[layout.p_zip_q] * (w[3] * u2 + w[4] * u + w[5])
-            if self.zip_objective == "loss_aware":  # minus c1 times the loads' deviation
-                f -= c1[0] * ca.dot(par[layout.p_zip_p], fp - 1)
-        h = ca.vertcat(
-            p_l, q_l,  # load branch P, Q
-            ugr * gr + ugi * gi - ca.mtimes(share, gp),  # PV branch p
-            ugi * gr - ugr * gi - ca.mtimes(share, gq),  # PV branch q
-            dvr**2 + dvi**2,  # |V_p - V_n|^2, then a capped neutral's |V_n|^2
-            gp[self._circle.tolist()] ** 2 + gq[self._circle.tolist()] ** 2,  # circles
-            *phases,  # (n |V_coil| |I_coil| / rating)^2
-            *split,  # p_imp - p_exp - p_src = 0
-        )  # fmt: skip
-        self._nt = sum(p.numel() for p in phases)
-        assert self._nt == layout.g_trafo_power.stop - layout.g_trafo_power.start
-        self._p_source = ca.Function("p_source", [x, par], [p_src])
-        self._f = ca.Function("f", [x, par], [f])
-        return x, par, f, h
-
     def _kcl(
         self,
         model: ElectricalModel,
@@ -535,64 +469,6 @@ class OPFProblem:
         grounded = self._grounded
         keep = np.setdiff1d(np.arange(a_kcl.shape[0]), np.r_[grounded, n + grounded])  # no ground
         return a_kcl[keep], b[:, keep]
-
-    def _nlp(
-        self,
-        x: ca.SX,
-        par: ca.SX,
-        f: ca.SX,
-        h: ca.SX,
-        a_kcl: sp.csr_matrix,
-        b_kcl: FloatArray,
-        m_line: sp.csc_matrix,
-        time_limit_s: float,
-    ) -> ca.Function:
-        """The Ipopt solver of the NLP in MX: the KCL rows (:meth:`_kcl`) and the rated currents
-        ``m_line`` (``(m, n + n_e)``, per unit of their limits, from the node voltages and the
-        closed switches' currents ``I_e``: transformer coils and terminals in ``current`` mode,
-        then line and switch conductors) as sparse constants, the device rows of
-        :meth:`_device_rows`."""
-        layout = self.layout
-        n, nx = self._n, x.numel()
-        self._nl_lim = m_line.shape[0]
-        assert layout.nx == nx
-        assert layout.n_par == par.numel()
-        assert layout.n_g == a_kcl.shape[0] + h.numel() + self._nl_lim
-        xm, pm = ca.MX.sym("x", nx), ca.MX.sym("p", par.numel())
-        f_m, h_m = ca.Function("fh", [x, par], [f, h])(xm, pm)
-        a_keep = _dm(a_kcl)
-        kcl = ca.mtimes(a_keep, xm) - pm[layout.p_v_pu] * ca.DM(b_kcl[0])
-        g = ca.vertcat(kcl - pm[layout.p_wr] * ca.DM(b_kcl[1])
-                       - pm[layout.p_wi] * ca.DM(b_kcl[2]), h_m)  # fmt: skip
-        # Exact derivatives written out (KCL constant, device rows by SX AD): CasADi's MX AD of g
-        # colours the whole Jacobian, most of the build, memory and solve time (EDP rural: 16.5 s,
-        # 2.8 GiB, 387 ms a Jacobian call).
-        sig, lam_h = ca.SX.sym("sig"), ca.SX.sym("lam_h", h.numel())
-        jac_h = ca.Function("jac_h", [x, par], [ca.jacobian(h, x)])
-        hess_h = ca.Function(
-            "hess_h", [x, par, sig, lam_h], [ca.triu(ca.hessian(sig * f + ca.dot(lam_h, h), x)[0])]
-        )
-        sig_m, lam_m = ca.MX.sym("sig"), ca.MX.sym("lam_g", layout.n_g)
-        jac = ca.vertcat(a_keep, jac_h(xm, pm))
-        hess = hess_h(xm, pm, sig_m, lam_m[layout.g_device])
-        if self._nl_lim:  # (|I_k| / limit)^2 = (A x)^2 + (B x)^2, from V and I_e
-            mv, me = m_line[:, :n], m_line[:, n:]
-            pad = sp.csc_matrix((self._nl_lim, layout.x_ier.start - layout.x_vi.stop))
-            tail = sp.csc_matrix((self._nl_lim, layout.x_p_exp.stop - layout.x_p_imp.start))
-            a = _dm(sp.hstack([mv.real, -mv.imag, pad, me.real, -me.imag, tail]))
-            b = _dm(sp.hstack([mv.imag, mv.real, pad, me.imag, me.real, tail]))
-            irm, iim = ca.mtimes(a, xm), ca.mtimes(b, xm)
-            g = ca.vertcat(g, irm**2 + iim**2)
-            jac = ca.vertcat(jac, 2 * (ca.mtimes(ca.diag(irm), a) + ca.mtimes(ca.diag(iim), b)))
-            lam = ca.diag(lam_m[layout.g_line])
-            hess += ca.triu(2 * (ca.mtimes([a.T, lam, a]) + ca.mtimes([b.T, lam, b])))
-        opts: dict[str, Any] = {"print_time": False, "error_on_fail": False}
-        opts["jac_g"] = ca.Function("jac_g", [xm, pm], [g, jac])
-        opts["hess_lag"] = ca.Function("hess_lag", [xm, pm, sig_m, lam_m], [hess])
-        opts |= {"ipopt.print_level": 0, "ipopt.sb": "yes"}
-        opts |= {f"ipopt.{key}": value for key, value in IPOPT_OPTIONS.items()}
-        opts["ipopt.max_wall_time"] = time_limit_s
-        return ca.nlpsol("opf", "ipopt", {"x": xm, "p": pm, "f": f_m, "g": g}, opts)
 
     def parameters(
         self,
@@ -746,11 +622,25 @@ class OPFProblem:
 
     def _solve(self, inputs: SolveInputs) -> OPFResult:
         """One solve from structured :class:`SolveInputs` (:meth:`solve` builds them)."""
+        nlp = self.stage_nlp(inputs)
+        bounds = {"lbx": nlp.lbx, "ubx": nlp.ubx, "lbg": nlp.lbg, "ubg": nlp.ubg}
+        t0 = time.perf_counter()
+        sol = self._solver(x0=nlp.x0, p=nlp.par, **bounds)
+        t_solve = time.perf_counter() - t0
+        stats = self._solver.stats()
+        x = np.asarray(sol["x"], dtype=np.float64).ravel()
+        return self.read_result(nlp, x, float(sol["f"]), str(stats["return_status"]),
+                                int(stats["iter_count"]), t_solve)  # fmt: skip
+
+    def stage_nlp(self, inputs: SolveInputs) -> StageNLP:
+        """The numbers of one scenario on this network state's NLP (:attr:`stage`): its start,
+        parameters and bounds, and the limits its result reports; ``ValueError`` on inputs of the
+        wrong size or costs whose :attr:`Costs.export_split` is not the problem's."""
         costs = inputs.costs
         if costs.export_split != self.export_split:
             raise ValueError(f"costs with export_split={costs.export_split} on a problem built "
                              f"with export_split={self.export_split}")  # fmt: skip
-        n, nc, ng, s = self._n, self._n_loads, self._ng, self.s_base_va
+        nc, ng, s = self._n_loads, self._ng, self.s_base_va
         nb, npv, ninv = self._n_bess, self._n_pv, self._n_inv
         nw, nd, nf = ninv - npv, ng - ninv - nb, self._nl - nc
         p_own = _vector(inputs.p_fixed_w, nf, "p_fixed_w")
@@ -786,13 +676,10 @@ class OPFProblem:
             if inputs.wind_q_max_var is None
             else _vector(inputs.wind_q_max_var, nw, "wind_q_max_var") / s
         )
+        p_avail = _vector(inputs.pv_p_avail_w, npv, "pv_p_avail_w")
+        w_avail = _vector(inputs.wind_p_avail_w, nw, "wind_p_avail_w")
         p_lo = np.r_[np.zeros(ninv), p_bess, np.zeros(nd)]
-        p_hi = np.r_[
-            _vector(inputs.pv_p_avail_w, npv, "pv_p_avail_w") / s,
-            _vector(inputs.wind_p_avail_w, nw, "wind_p_avail_w") / s,
-            p_bess,
-            p_max,
-        ]
+        p_hi = np.r_[p_avail / s, w_avail / s, p_bess, p_max]
         q_hi = np.r_[q_pv, q_w, q_bess, q_dg]
         circle = self._circle
         s_rated = np.r_[pv_rated, w_rated, dg_rated]
@@ -805,10 +692,45 @@ class OPFProblem:
         c1 = _vector(costs.c1, 1 + ng, "c1")
         c2 = _vector(costs.c2, 1 + ng, "c2") * s
         cq = None if costs.cq is None else _vector(costs.cq, ng, "cq") * s
-        layout = self.layout
         plb, qlb = self._load_share @ pl, self._load_share @ ql
         zip_pu = plb[self._zip] + 1j * qlb[self._zip]
         plb[self._zip] = qlb[self._zip] = 0.0  # a ZIP branch's row: its power minus f(u) P_0
+        lbx, ubx, lbg, ubg = self._bounds(p_lo, p_hi, q_hi, plb, qlb, circle_hi)
+        export = (costs.c1_export, costs.source_c2_export * s)
+        par = self.parameters(inputs.source_v_pu, inputs.source_u2, inputs.source_u2_angle_rad,
+                              c1, c2, zip_pu, cq, export)  # fmt: skip
+        e = self._source_e(par)
+        if inputs.start is None:  # I_e = 0: a switch's ends start at the same voltage
+            v0 = inputs.source_v_pu * self._e_node
+            v0[self._source.nodes] = e  # with its negative sequence: I_s = 0, no Y_s in ∎f(x0)
+            i_s = self._source_current(v0, e)
+            x0 = np.zeros(self.layout.nx)
+            x0[self.layout.x_vr], x0[self.layout.x_vi] = v0.real, v0.imag
+            x0[self.layout.x_isr], x0[self.layout.x_isi] = i_s.real, i_s.imag
+        else:
+            x0 = self._start_from(inputs.start, pl + 1j * ql, p_bess, e)
+        tied = np.r_[self._grounded, self._n + self._grounded]
+        x0[tied] = lbx[tied] = ubx[tied] = 0.0  # V = 0 at an ideal ground
+        return StageNLP(
+            x0=x0, par=par, lbx=lbx, ubx=ubx, lbg=lbg, ubg=ubg,
+            pv_s_rated_va=pv_rated * s, pv_p_avail_w=p_avail, pv_q_max_var=q_pv * s,
+            wind_s_rated_va=w_rated * s, wind_p_avail_w=w_avail, wind_q_max_var=q_w * s,
+            dg_p_max_w=p_max * s, dg_s_rated_va=dg_rated * s, dg_q_max_var=q_dg * s,
+            bess_p_set_w=p_bess * s, bess_q_max_var=q_bess * s, bess_s_rated_va=bess_rated * s,
+        )  # fmt: skip
+
+    def _bounds(
+        self,
+        p_lo: FloatArray,
+        p_hi: FloatArray,
+        q_hi: FloatArray,
+        plb: FloatArray,
+        qlb: FloatArray,
+        circle_hi: FloatArray,
+    ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+        """``lbx, ubx, lbg, ubg`` of one scenario (per unit): the controls' boxes, the load
+        branches' powers, the voltage pairs, the circles and every rated row at 1."""
+        layout = self.layout
         lo, hi = self._vpn2
         lbx = np.full(layout.nx, -np.inf)
         ubx = np.full(layout.nx, np.inf)
@@ -827,64 +749,60 @@ class OPFProblem:
         ubg[layout.g_trafo_power] = 1.0
         lbg[layout.g_split] = ubg[layout.g_split] = 0.0
         ubg[layout.g_line] = 1.0
-        bounds = {"lbx": lbx, "ubx": ubx, "lbg": lbg, "ubg": ubg}
-        export = (costs.c1_export, costs.source_c2_export * s)
-        par = self.parameters(inputs.source_v_pu, inputs.source_u2, inputs.source_u2_angle_rad,
-                              c1, c2, zip_pu, cq, export)  # fmt: skip
-        e = self._source_e(par)
-        if inputs.start is None:  # I_e = 0: a switch's ends start at the same voltage
-            v0 = inputs.source_v_pu * self._e_node
-            v0[self._source.nodes] = e  # with its negative sequence: I_s = 0, no Y_s in ∎f(x0)
-            i_s = self._source_current(v0, e)
-            x0 = np.zeros(layout.nx)
-            x0[layout.x_vr], x0[layout.x_vi] = v0.real, v0.imag
-            x0[layout.x_isr], x0[layout.x_isi] = i_s.real, i_s.imag
-        else:
-            x0 = self._start_from(inputs.start, pl + 1j * ql, p_bess, e)
-        tied = np.r_[self._grounded, n + self._grounded]
-        x0[tied] = bounds["lbx"][tied] = bounds["ubx"][tied] = 0.0  # V = 0 at an ideal ground
-        t0 = time.perf_counter()
-        sol = self._solver(x0=x0, p=par, **bounds)
-        t_solve = time.perf_counter() - t0
-        stats = self._solver.stats()
-        x = np.asarray(sol["x"], dtype=np.float64).ravel()
-        p_src = float(self._p_source(x, par))
-        objective = sol["f"]
+        return lbx, ubx, lbg, ubg
+
+    def read_result(
+        self,
+        nlp: StageNLP,
+        x: FloatArray,
+        f: float,
+        status: str,
+        iterations: int,
+        t_solve_s: float,
+    ) -> OPFResult:
+        """The :class:`OPFResult` of ``x``, this stage's block of a solution of the scenario
+        ``nlp`` (``f``: its objective as solved, per unit; ``status``, ``iterations`` and
+        ``t_solve_s``: the solve's)."""
+        layout, s = self.layout, self.s_base_va
+        p_src = float(self._p_source(x, nlp.par))
+        objective = f
         if self.export_split:  # the source's cost of p alone, without the barrier's slack
             xf = x.copy()
             xf[layout.x_p_imp] = max(p_src, 0.0)
             xf[layout.x_p_exp] = max(-p_src, 0.0)
-            objective = self._f(xf, par)
+            objective = float(self._f(xf, nlp.par))
         p, q = x[layout.x_gp] * s, x[layout.x_gq] * s
+        npv, nb = self._n_pv, self._n_bess
+        nw, nd = self._n_inv - npv, self._ng - self._n_inv - nb
         kinds = np.cumsum([0, npv, nw, nb, nd])
         pv, wind, bess, dg = (slice(a, b) for a, b in itertools.pairwise(kinds))
         return OPFResult(
-            status=str(stats["return_status"]),
-            objective=float(objective) * s,
-            iterations=int(stats["iter_count"]),
-            t_solve_s=t_solve,
+            status=status,
+            objective=objective * s,
+            iterations=iterations,
+            t_solve_s=t_solve_s,
             v=self._grounded_voltages(x) * self._vb,
             pv_p_w=p[pv],
             pv_q_var=q[pv],
             source_p_w=p_src * s,
             dg_p_w=p[dg],
             dg_q_var=q[dg],
-            pv_s_rated_va=pv_rated * s,
+            pv_s_rated_va=nlp.pv_s_rated_va,
             wind_p_w=p[wind],
             wind_q_var=q[wind],
-            wind_s_rated_va=w_rated * s,
-            dg_s_rated_va=dg_rated * s,
-            dg_q_max_var=q_dg * s,
+            wind_s_rated_va=nlp.wind_s_rated_va,
+            dg_s_rated_va=nlp.dg_s_rated_va,
+            dg_q_max_var=nlp.dg_q_max_var,
             bess_p_w=p[bess],
             bess_q_var=q[bess],
-            bess_q_max_var=q_bess * s,
-            pv_p_avail_w=_vector(inputs.pv_p_avail_w, npv, "pv_p_avail_w"),
-            pv_q_max_var=q_pv * s,
-            wind_p_avail_w=_vector(inputs.wind_p_avail_w, nw, "wind_p_avail_w"),
-            wind_q_max_var=q_w * s,
-            dg_p_max_w=p_max * s,
-            bess_p_set_w=p_bess * s,
-            bess_s_rated_va=bess_rated * s,
+            bess_q_max_var=nlp.bess_q_max_var,
+            pv_p_avail_w=nlp.pv_p_avail_w,
+            pv_q_max_var=nlp.pv_q_max_var,
+            wind_p_avail_w=nlp.wind_p_avail_w,
+            wind_q_max_var=nlp.wind_q_max_var,
+            dg_p_max_w=nlp.dg_p_max_w,
+            bess_p_set_w=nlp.bess_p_set_w,
+            bess_s_rated_va=nlp.bess_s_rated_va,
         )
 
     def _grounded_voltages(self, x: FloatArray) -> NDArray[np.complex128]:
@@ -903,6 +821,32 @@ class OPFProblem:
             r = y @ v + cl @ il - cg @ ig
             v[g] -= np.linalg.solve(y[:, g].toarray(), r)  # the rows are linear in v
         return v
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class StageNLP:
+    """One scenario on a network state's NLP (:meth:`OPFProblem.stage_nlp`): its start,
+    parameters and bounds, per unit in the stage's layout, and the limits its result reports
+    (SI, as :class:`OPFResult`)."""
+
+    x0: FloatArray
+    par: FloatArray
+    lbx: FloatArray
+    ubx: FloatArray
+    lbg: FloatArray
+    ubg: FloatArray
+    pv_s_rated_va: FloatArray
+    pv_p_avail_w: FloatArray
+    pv_q_max_var: FloatArray
+    wind_s_rated_va: FloatArray
+    wind_p_avail_w: FloatArray
+    wind_q_max_var: FloatArray
+    dg_p_max_w: FloatArray
+    dg_s_rated_va: FloatArray
+    dg_q_max_var: FloatArray
+    bess_p_set_w: FloatArray
+    bess_q_max_var: FloatArray
+    bess_s_rated_va: FloatArray
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -970,20 +914,6 @@ class SolveInputs:
     """Each own unit's reactive output (var)."""
 
 
-_ZIP_SQRT_EPS = 1e-12
-"""Squared-voltage floor of the ZIP loads' ``sqrt`` (:func:`_zip_magnitude`), in pu^2. At
-``u2 = 0`` the derivative of ``sqrt(u2)`` is infinite and Ipopt would read NaN derivatives of a
-ZIP row there; ``sqrt(u2 + eps)`` keeps it finite (at most ``1 / (2 sqrt(eps))``) while moving
-``u`` by about ``eps / 2`` at 1 pu, far below the solver's tolerance."""
-
-
-def _zip_magnitude(u2: ca.SX) -> ca.SX:
-    """``u = sqrt(u2)`` of a ZIP load's branch voltage, guarded at ``u2 = 0``
-    (:data:`_ZIP_SQRT_EPS`): the derivative stays finite everywhere, so Ipopt never sees NaN
-    derivatives at zero voltage."""
-    return ca.sqrt(u2 + _ZIP_SQRT_EPS)
-
-
 def power_base(load_va: ArrayLike) -> float:
     """Power base (VA) of the NLP's scaling: the power of ten at or below a tenth of the total
     nominal load, at least 1 kVA. Measured: with the median load, MV networks of small
@@ -997,31 +927,3 @@ def power_base(load_va: ArrayLike) -> float:
     if total <= 0:
         return S_BASE_VA
     return max(S_BASE_VA, 10.0 ** np.floor(np.log10(total / 10.0)))
-
-
-def _power_loadings2(
-    element: Element, rows: ThermalRows, vb: FloatArray, vr: ca.SX, vi: ca.SX
-) -> ca.SX:
-    """``(n |V| |I| / rating)^2`` of every row of a rated transformer with a rating
-    (:class:`~gridfm_datakit_distr.opf.support.ThermalRows`), 1 at the rating, the node voltages
-    per unit on their bases ``vb``."""
-    local = element.local_nodes()
-    zero = ca.SX(0)
-    ar = ca.vertcat(*[zero if node == GROUND else vb[node] * vr[node] for node in local])  # V
-    ai = ca.vertcat(*[zero if node == GROUND else vb[node] * vi[node] for node in local])
-    keep = rows.share_va > 0
-    c = rows.current[keep] / rows.share_va[keep][:, None]  # A per VA of the row's share
-    g, b = _dm(sp.csc_matrix(c.real)), _dm(sp.csc_matrix(c.imag))
-    u = _dm(sp.csc_matrix(rows.voltage[keep]))
-    ir, ii = ca.mtimes(g, ar) - ca.mtimes(b, ai), ca.mtimes(b, ar) + ca.mtimes(g, ai)
-    dr, di = ca.mtimes(u, ar), ca.mtimes(u, ai)
-    return (dr**2 + di**2) * (ir**2 + ii**2)
-
-
-def _dm(a: sp.spmatrix) -> ca.DM:
-    """A SciPy sparse matrix as a CasADi sparse ``DM``."""
-    a = sp.csc_matrix(a, copy=True)  # .real/.imag share data: eliminate_zeros would rewrite it
-    a.eliminate_zeros()
-    a.sort_indices()
-    sparsity = ca.Sparsity(a.shape[0], a.shape[1], a.indptr.tolist(), a.indices.tolist())
-    return ca.DM(sparsity, a.data.tolist())
