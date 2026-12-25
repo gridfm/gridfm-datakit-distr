@@ -51,6 +51,7 @@ from gridfm_datakit_distr.opf.problem import (
     economic,
 )
 from gridfm_datakit_distr.opf.support import SOLVED, tiebreak
+from gridfm_datakit_distr.opf.temporal import UNCOUPLED
 from gridfm_datakit_distr.opf.verify import Verification, verify
 from gridfm_datakit_distr.scenarios.controls import apply_state, model_at_state, read_state
 from tests.circuits import OPF_DEVICES, OPF_FEEDER, write_circuit
@@ -598,7 +599,8 @@ def test_horizons_are_kept_by_structure_and_boundedly(feeder: Net) -> None:
     assert len(asked) == 2
     key = cache.key(["a", "b"], False)
     assert key in cache
-    assert (key.horizon, key.devices, key.weights, key.coupling) == (2, layout, (1.0, 1.0), ())
+    assert (key.horizon, key.devices, key.weights, key.coupling) == (2, layout, (1.0, 1.0),
+                                                                     UNCOUPLED)  # fmt: skip
     weighted = cache.horizon(["a", "b"], False, [0.25, 0.25])  # other weights: another NLP
     assert weighted is not first
     assert weighted.weights == (0.25, 0.25)

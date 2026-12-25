@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.model.electrical import GROUND, Element
 from gridfm_datakit_distr.model.source import SourcePowerAt
+from gridfm_datakit_distr.opf.coupling import CouplingBlock
 from gridfm_datakit_distr.opf.layout import NLPLayout, StackLayout
 from gridfm_datakit_distr.opf.matrices import _incidence, _ScaledSource
 from gridfm_datakit_distr.opf.support import FloatArray, ThermalRows, ZIPObjective
@@ -157,39 +158,78 @@ def build_stage(data: StageData) -> ACStage:
 
 
 def stage_solver(
-    stages: Sequence[ACStage], weights: Sequence[float], time_limit_s: float
+    stages: Sequence[ACStage],
+    weights: Sequence[float],
+    time_limit_s: float,
+    coupling: CouplingBlock | None = None,
 ) -> ca.Function:
     """The Ipopt solver of ``stages`` side by side: ``x``, ``p``, ``g`` (and the multipliers)
     each stage's block after the previous one's, the objective ``sum_t weights[t] f_t``, the
     Jacobian and the Lagrangian Hessian the stages' own exact blocks on the diagonal, nothing off
-    it. ``time_limit_s``: Ipopt's wall-clock limit of one solve."""
+    it. ``time_limit_s``: Ipopt's wall-clock limit of one solve. With a ``coupling`` block its
+    ``z``, ``p_c`` and ``g_c`` follow the stages' vectors and its objective adds to theirs: its
+    rows' Jacobian reads the stage entries it selects, its Hessian adds to theirs."""
     if not stages or len(stages) != len(weights):
         raise ValueError(f"{len(stages)} stages and {len(weights)} weights: one each, at least one")
     if not all(np.isfinite(w) and w > 0 for w in weights):
         raise ValueError(f"stage weights must be positive and finite, not {list(weights)}")
     stack = StackLayout.of(tuple(s.layout for s in stages))
-    x, p = ca.MX.sym("x", stack.x[-1].stop), ca.MX.sym("p", stack.p[-1].stop)
-    sig, lam = ca.MX.sym("sig"), ca.MX.sym("lam_g", stack.g[-1].stop)
+    c = coupling.layout if coupling is not None else None
+    tails = (0, 0, 0) if c is None else (c.nz, c.n_par, c.n_g)
+    x = ca.MX.sym("x", stack.x[-1].stop + tails[0])
+    p = ca.MX.sym("p", stack.p[-1].stop + tails[1])
+    sig, lam = ca.MX.sym("sig"), ca.MX.sym("lam_g", stack.g[-1].stop + tails[2])
     pieces = [
-        ca.vertsplit(v, stack.offsets(blocks))
-        for v, blocks in ((x, stack.x), (p, stack.p), (lam, stack.g))
-    ]
+        ca.vertsplit(v, stack.offsets(blocks) + ([blocks[-1].stop + n] if c else []))
+        for v, blocks, n in ((x, stack.x, tails[0]), (p, stack.p, tails[1]),
+                             (lam, stack.g, tails[2]))
+    ]  # fmt: skip
+    own = [part[: len(stages)] for part in pieces]
     f: Any = 0
     g, jac, hess = [], [], []
-    for s, w, xt, pt, lt in zip(stages, weights, *pieces, strict=True):
+    for s, w, xt, pt, lt in zip(stages, weights, *own, strict=True):
         ft, gt = s.fg(xt, pt)
         f += w * ft
         g.append(gt)
         jac.append(s.jac_g(xt, pt)[1])
         hess.append(s.hess_lag(xt, pt, w * sig, lt))
+    jac_all, hess_all = ca.diagcat(*jac), ca.diagcat(*hess)
+    if coupling is not None:  # z, p_c, lam_c: the last pieces
+        f, g_c, jac_all, hess_all = _coupled(coupling, x, [v[-1] for v in pieces], sig,
+                                             (f, jac_all, hess_all))  # fmt: skip
+        g.append(g_c)
     g_all = ca.vertcat(*g)
     opts: dict[str, Any] = {"print_time": False, "error_on_fail": False}
-    opts["jac_g"] = ca.Function("jac_g", [x, p], [g_all, ca.diagcat(*jac)])
-    opts["hess_lag"] = ca.Function("hess_lag", [x, p, sig, lam], [ca.diagcat(*hess)])
+    opts["jac_g"] = ca.Function("jac_g", [x, p], [g_all, jac_all])
+    opts["hess_lag"] = ca.Function("hess_lag", [x, p, sig, lam], [hess_all])
     opts |= {"ipopt.print_level": 0, "ipopt.sb": "yes"}
     opts |= {f"ipopt.{key}": value for key, value in IPOPT_OPTIONS.items()}
     opts["ipopt.max_wall_time"] = time_limit_s
     return ca.nlpsol("opf", "ipopt", {"x": x, "p": p, "f": f, "g": g_all}, opts)
+
+
+def _coupled(
+    block: CouplingBlock,
+    x: ca.MX,
+    tails: list[ca.MX],
+    sig: ca.MX,
+    stages: tuple[Any, ca.MX, ca.MX],
+) -> tuple[Any, ca.MX, ca.MX, ca.MX]:
+    """The objective, the coupling rows, the Jacobian and the Hessian of the stages' ``stages``
+    (objective, Jacobian, Hessian) with ``block`` appended: ``tails`` its ``z``, ``p_c`` and
+    ``lam_c``, ``x`` the whole decision vector. The block reads ``y = S x``, ``S`` selecting its
+    stage entries and ``z``: its Jacobian rows ``J_c S``, its Hessian ``triu(S^T H_c S)``."""
+    z, pc, lam_c = tails
+    f, jac, hess = stages
+    nx, nz = x.numel(), z.numel()
+    rows = np.r_[block.select, np.arange(nx - nz, nx)]
+    pick = ca.DM(ca.Sparsity.triplet(rows.size, nx, list(range(rows.size)), rows.tolist()),
+                 [1.0] * rows.size)  # fmt: skip
+    y = ca.vertcat(x[block.select.tolist()], z)
+    f_c, g_c = block.fg(y, pc)
+    jac = ca.vertcat(ca.horzcat(jac, ca.MX(jac.size1(), nz)), ca.mtimes(block.jac_g(y, pc), pick))
+    h_c = ca.mtimes([pick.T, block.hess_lag(y, pc, sig, lam_c), pick])
+    return f + f_c, g_c, jac, ca.diagcat(hess, ca.MX(nz, nz)) + ca.triu(h_c)
 
 
 def _device_rows(data: StageData, x: ca.SX, par: ca.SX) -> tuple[ca.SX, ca.SX, ca.SX, int]:

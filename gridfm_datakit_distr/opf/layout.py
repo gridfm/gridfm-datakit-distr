@@ -36,12 +36,18 @@ circularly bounded control's ``p^2 + q^2``), ``g_trafo_power`` (the rated transf
 rows), ``g_split`` (the import/export equality, only when the cost splits) and ``g_line`` (the
 rated conductors' and transformer coils' squared current loadings).
 
+A horizon of periods stacks the periods' vectors one after the other (:class:`StackLayout`);
+a coupled horizon appends one more block to each, the coupling's (:class:`CouplingLayout`).
+
 CasADi-free and engine-free: pure data, importable without the ``opf`` extra.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
 
 
 def _spans(widths: tuple[int, ...]) -> tuple[slice, ...]:
@@ -228,3 +234,98 @@ class StackLayout:
     def offsets(blocks: tuple[slice, ...]) -> list[int]:
         """``[0, stop_0, stop_1, ...]``: the boundaries of ``blocks`` (CasADi's ``vertsplit``)."""
         return [0, *(b.stop for b in blocks)]
+
+    def x_index(self, t: int, block: slice) -> NDArray[np.int64]:
+        """Where period ``t``'s ``block`` (a slice of its own layout's ``x``) sits in the stacked
+        ``x``."""
+        start = self.x[t].start
+        return np.arange(start + block.start, start + block.stop, dtype=np.int64)
+
+
+def within(block: slice, part: slice) -> slice:
+    """``part``, a slice relative to ``block``'s start (``0 <= start <= stop``), as a slice of
+    the vector ``block`` is a slice of."""
+    return slice(block.start + part.start, block.start + part.stop)
+
+
+@dataclass(frozen=True, slots=True)
+class CouplingLayout:
+    """The coupling block of a horizon of ``H`` periods, its ``n`` storage units and ``m``
+    ramped DG (:mod:`~gridfm_datakit_distr.opf.coupling`): its own decision vector ``z``, rows
+    ``g_c`` and parameters ``p_c``, appended after the stacked periods' ``x``, ``g`` and ``p``;
+    the slices are relative to the start of each. Built with :meth:`of`.
+
+    ``z`` (per unit of the power base, energies of the power base for one hour): ``z_ch``,
+    ``z_dis``, each storage unit's charging and discharging power in each period, and ``z_e``,
+    its energy at each of the ``H + 1`` boundaries; period-major, ``n`` entries per period
+    (:meth:`ch`, :meth:`dis`, :meth:`e`).
+
+    ``g_c``: ``g_link`` (``P - (P_dis - P_ch)``, period-major), ``g_circle`` (``P^2 + Q^2``),
+    ``g_energy`` (``E[t + 1] - E[t] - dt (eta_c P_ch - P_dis / eta_d)``), ``g_ramp`` (each ramped
+    DG's ``P[0]``, then ``P[t] - P[t - 1]``), ``g_terminal`` (``E[H] - E[0]`` of a cyclic rule,
+    empty otherwise).
+
+    ``p_c``: ``p_dt_h`` (each period's duration, h), ``p_eta_c``, ``p_inv_eta_d`` (each unit's
+    ``eta_c`` and ``1 / eta_d``), ``p_use`` (each period's throughput price per unit of the
+    price scale), ``p_value`` (each unit's terminal value per unit of the price scale)."""
+
+    horizon: int
+    n_bess: int
+    z_ch: slice
+    z_dis: slice
+    z_e: slice
+    g_link: slice
+    g_circle: slice
+    g_energy: slice
+    g_ramp: slice
+    g_terminal: slice
+    p_dt_h: slice
+    p_eta_c: slice
+    p_inv_eta_d: slice
+    p_use: slice
+    p_value: slice
+
+    @classmethod
+    def of(cls, horizon: int, n_bess: int, n_dg: int, cyclic: bool) -> CouplingLayout:
+        """The block of ``horizon`` periods, ``n_bess`` coupled storage units (0: none), ``n_dg``
+        ramped DG (0: none), with a cyclic terminal row per unit when ``cyclic``."""
+        h, n = horizon, n_bess
+        z = _spans((h * n, h * n, (h + 1) * n))
+        g = _spans((h * n, h * n, h * n, h * n_dg, n if cyclic else 0))
+        return cls(h, n, *z, *g, *_spans((h, n, n, h, n)))
+
+    @property
+    def nz(self) -> int:
+        """The length of ``z``."""
+        return int(self.z_e.stop)
+
+    @property
+    def n_g(self) -> int:
+        """The number of rows ``g_c``."""
+        return int(self.g_terminal.stop)
+
+    @property
+    def n_par(self) -> int:
+        """The length of ``p_c``."""
+        return int(self.p_value.stop)
+
+    @property
+    def n_dg(self) -> int:
+        """The ramped DG."""
+        return int(self.g_ramp.stop - self.g_ramp.start) // self.horizon
+
+    def ch(self, t: int) -> slice:
+        """The storage units' charging powers in period ``t``, in ``z``."""
+        return self._row(self.z_ch, t)
+
+    def dis(self, t: int) -> slice:
+        """The storage units' discharging powers in period ``t``, in ``z``."""
+        return self._row(self.z_dis, t)
+
+    def e(self, k: int) -> slice:
+        """The storage units' energies at boundary ``k`` (``0 <= k <= H``), in ``z``."""
+        return self._row(self.z_e, k)
+
+    def _row(self, block: slice, k: int) -> slice:
+        start = block.start + k * self.n_bess
+        return slice(start, start + self.n_bess)
