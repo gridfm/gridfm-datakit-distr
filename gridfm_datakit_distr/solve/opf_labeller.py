@@ -254,7 +254,7 @@ class OPFLabeller:
             elif not free and idle:
                 return self._fixed(o, costs, limits, model)
             assert state_id is not None  # labelled, or class C at a state
-            problem = self._problem(state_id, costs.export_split)
+            problem = self.problem(state_id, costs.export_split)
 
             bess_s_rated = np.array([u.s_rated_va for u in self.bess_units], dtype=np.float64)
 
@@ -439,7 +439,9 @@ class OPFLabeller:
             source_c1_export=spec.export_price_ratio * source[0],
         )
 
-    def _problem(self, state_id: str, split: bool) -> OPFProblem:
+    def problem(self, state_id: str, split: bool) -> OPFProblem:
+        """The problem of the network state ``state_id`` (its model known to the runner) and the
+        source's export ``split``, kept in a bounded cache."""
         return self._problems.get_or_set(
             (state_id, split), lambda: self._new_problem(state_id, split)
         )

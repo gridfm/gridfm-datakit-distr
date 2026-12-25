@@ -313,7 +313,7 @@ def test_a_variant_without_pv_is_labelled_without_a_solve(
     def no_problem(self: OPFLabeller, state_id: str, split: bool) -> Any:
         pytest.fail("no OPF problem is built for a class-A scenario with nothing free")
 
-    monkeypatch.setattr(OPFLabeller, "_problem", no_problem)
+    monkeypatch.setattr(OPFLabeller, "problem", no_problem)
     out = tmp_path / "out"
     data = config(**{"pv.penetration": 0.0, "networks.include": ["t/lv"]})
     generate(data, out, catalog=catalog(tmp_path), root=tmp_path)
@@ -446,7 +446,7 @@ def test_a_fixed_label_is_the_solution_of_the_nlp(
         row = real(self, o)
         if row.status != FIXED_FEASIBLE or row.result is None or row.costs is None or o.v is None:
             return row
-        problem = self._problem(str(o.state_id), row.costs.export_split)
+        problem = self.problem(str(o.state_id), row.costs.export_split)
         s = problem.s_base_va
         x = np.zeros(problem._p_source.size1_in(0))
         v = o.v / problem._vb
@@ -973,7 +973,7 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
     cat = executor_catalog(tmp_path)
     generate(cfg, tmp_path / "a", catalog=cat, root=tmp_path)
     sizes: list[int] = []
-    real = labels.OPFLabeller._problem
+    real = labels.OPFLabeller.problem
 
     def recording(self: Any, state_id: str, split: bool) -> Any:
         problem = real(self, state_id, split)
@@ -981,7 +981,7 @@ def test_the_problem_cache_stays_bounded(tmp_path: Path, monkeypatch: pytest.Mon
         return problem
 
     monkeypatch.setattr(labels, "MAX_CACHED_PROBLEMS", 1, raising=False)
-    monkeypatch.setattr(labels.OPFLabeller, "_problem", recording)
+    monkeypatch.setattr(labels.OPFLabeller, "problem", recording)
     generate(cfg, tmp_path / "b", catalog=cat, root=tmp_path)
     states = read(tmp_path / "b", "scenarios/scenario_meta").column("state_id").to_pylist()
     assert len(set(states) - {None}) > 1  # the cap is exercised
