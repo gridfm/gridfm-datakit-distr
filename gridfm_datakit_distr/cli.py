@@ -546,8 +546,8 @@ def splits(
         str,
         typer.Option(
             "--regime",
-            help="in_distribution, held_out_variants, held_out_feeders, held_out_source, wiring "
-            "or der_bin.",
+            help="Snapshot: in_distribution, held_out_variants, held_out_feeders, "
+            "held_out_source, wiring or der_bin. QSTS: temporal or temporal_held_out_feeders.",
         ),
     ] = "in_distribution",
     out: Annotated[
@@ -569,8 +569,8 @@ def splits(
         tuple[float, float, float],
         typer.Option(
             "--fractions",
-            help="Train, val and test shares of in_distribution, held_out_variants and "
-            "held_out_feeders.",
+            help="Train, val and test shares of in_distribution, held_out_variants, "
+            "held_out_feeders and temporal (when --cutoffs is omitted).",
         ),
     ] = (0.70, 0.15, 0.15),
     test_source: Annotated[
@@ -609,12 +609,71 @@ def splits(
             "feeders of a CSIRO network, ieee_eulv with ENWL's n01_f1), not networks.",
         ),
     ] = False,
+    cutoffs: Annotated[
+        tuple[int, int] | None,
+        typer.Option(
+            "--cutoffs",
+            help="temporal, temporal_held_out_feeders: chronological cutoffs (t1 t2, seconds "
+            "of the source series); default: derived from --fractions.",
+        ),
+    ] = None,
+    test_networks: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--test-network",
+            help="temporal_held_out_feeders: network id held out for test (repeatable).",
+        ),
+    ] = None,
 ) -> None:
     """Split the scenarios of a dataset into train, val and test (docs/manual/evaluation.md) and
     print the counts; --out writes the split table."""
-    from gridfm_datakit_distr.evaluation.splits import make_splits, split_counts, write_splits
+    from gridfm_datakit_distr.evaluation.splits import (
+        TEMPORAL_REGIMES,
+        make_splits,
+        make_temporal_splits,
+        split_counts,
+        write_splits,
+    )
 
     _require_dataset(dataset)
+    if regime in TEMPORAL_REGIMES:
+        if grouped:
+            typer.echo("error: --grouped is always applied by temporal regimes; omit it", err=True)
+            raise typer.Exit(2)
+        if test_source is not None:
+            typer.echo("error: --test-source applies to held_out_source alone", err=True)
+            raise typer.Exit(2)
+        t_opts: dict[str, Any] = {
+            "regime": regime,
+            "cutoffs_s": cutoffs,
+            "fractions": fractions,
+            "test_networks": test_networks or (),
+            "task": task,
+            "only_labelled": not all_scenarios,
+        }
+        try:
+            table, report = make_temporal_splits(dataset, **t_opts)
+        except ValueError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(2) from exc
+        except FileNotFoundError as exc:
+            typer.echo(f"error: no table {exc}", err=True)
+            raise typer.Exit(2) from exc
+        counts = ", ".join(f"{name} {n}" for name, n in split_counts(table).items())
+        typer.echo(f"{regime} ({task}): {counts} of {table.num_rows} scenarios")
+        typer.echo(
+            f"temporal: {report.n_paths} paths, {report.n_groups} overlap group(s), "
+            f"cutoffs {report.cutoffs_s[0]}..{report.cutoffs_s[1]} s, "
+            f"{report.crossing_paths} crossing ({report.crossing_outputs} outputs), "
+            f"{len(report.conflicting)} conflicting ({report.conflicting_outputs} outputs), "
+            f"{report.unlabelled_outputs} unlabelled"
+        )
+        if out is not None:
+            typer.echo(f"splits: {write_splits(table, out)}")
+        return
+    if cutoffs is not None or test_networks:
+        typer.echo("error: --cutoffs and --test-network apply to temporal regimes alone", err=True)
+        raise typer.Exit(2)
     options: dict[str, Any] = {  # strings: make_splits checks their values (ValueError)
         "regime": regime,
         "fractions": fractions,

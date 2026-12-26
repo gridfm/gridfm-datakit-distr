@@ -66,7 +66,12 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS as PF_LABEL_STATUS
-from gridfm_datakit_distr.io.reader import DatasetReader, labelled_ids, read_table
+from gridfm_datakit_distr.io.reader import (
+    DatasetReader,
+    labelled_ids,
+    read_table,
+    read_table_or_none,
+)
 from gridfm_datakit_distr.io.schema import check_schema
 from gridfm_datakit_distr.io.writer import write_parquet
 from gridfm_datakit_distr.model.ids import (
@@ -119,6 +124,12 @@ def _cut(u: float, fractions: tuple[float, float, float]) -> str:
     return "val" if u < fractions[0] + fractions[1] else "test"
 
 
+def _is_qsts(dataset: Path) -> bool:
+    """Whether ``dataset`` holds QSTS trajectories (non-empty ``trajectories/paths``)."""
+    paths = read_table_or_none(dataset / "trajectories" / "paths", columns=["trajectory_id"])
+    return paths is not None and paths.num_rows > 0
+
+
 def make_splits(
     dataset: Path,
     regime: SplitRegime = "in_distribution",
@@ -155,6 +166,13 @@ def make_splits(
         raise ValueError(f"grouped applies to {GROUPED_REGIMES}, not to {regime!r}")
     if require_controls_hold and task != "opf":
         raise ValueError("require_controls_hold applies to task 'opf' alone")
+    if regime == "in_distribution" and _is_qsts(dataset):
+        warnings.warn(
+            "in_distribution hashes individual scenarios and splits correlated timesteps of a "
+            "QSTS trajectory across train/val/test; use make_temporal_splits(..., "
+            "regime='temporal') for overlap-safe chronological splits",
+            stacklevel=2,
+        )
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
     meta = read_table(dataset / "scenarios" / "scenario_meta", columns=columns)
     if only_labelled or require_controls_hold:
@@ -343,6 +361,12 @@ def select_scenarios(
     fewer scenarios than the dataset, and may have been made on another whose rows match, such as a
     merge's input whose networks kept their index: it selects that input's scenarios alone."""
     if splits is None:
+        if _is_qsts(reader.root):
+            raise ValueError(
+                f"{reader.root}: QSTS dataset — pass an explicit temporal split table from "
+                f"make_temporal_splits(...) via splits=... instead of split={split!r} alone "
+                "(the default in_distribution hash splits correlated timesteps of one trajectory)"
+            )
         table = make_splits(reader.root, task=task)
     elif isinstance(splits, pa.Table):
         table = splits

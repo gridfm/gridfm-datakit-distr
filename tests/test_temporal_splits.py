@@ -159,5 +159,87 @@ def test_default_cutoffs_follow_the_fractions(dataset: Path) -> None:
 def test_the_snapshot_regimes_are_unchanged(dataset: Path) -> None:
     assert not set(TEMPORAL_REGIMES) & set(REGIMES)
     assert len(REGIMES) == 6
-    table = make_splits(dataset, "in_distribution", allow_empty=True)  # key-local hash as before
+    with pytest.warns(UserWarning, match="make_temporal_splits"):
+        table = make_splits(dataset, "in_distribution", allow_empty=True)  # key-local hash
     assert table.num_rows == 18 * T - T
+
+
+def test_temporal_splits_exported_from_evaluation_and_guard_default_select(
+    tmp_path: Path, dataset: Path
+) -> None:
+    import gridfm_datakit_distr.evaluation as evaluation
+    from gridfm_datakit_distr.io.splits import select_scenarios
+
+    assert evaluation.make_temporal_splits is not None
+    assert evaluation.TEMPORAL_REGIMES == TEMPORAL_REGIMES
+    assert hasattr(evaluation, "TemporalSplitReport")
+
+    class _StubReader:
+        root = dataset
+
+    with pytest.raises(ValueError, match="make_temporal_splits"):
+        select_scenarios(_StubReader(), "pf", splits=None, split="train")  # type: ignore[arg-type]
+
+
+def test_cli_splits_supports_temporal_regimes(tmp_path: Path, dataset: Path) -> None:
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+    from gridfm_datakit_distr.io.manifest import Manifest
+    from gridfm_datakit_distr.io.splits import read_splits
+
+    root = tmp_path / "ds"
+    for rel in ("trajectories/paths", "scenarios/scenario_meta"):
+        (root / rel).mkdir(parents=True)
+        for src in (dataset / rel).glob("*.parquet"):
+            (root / rel / src.name).write_bytes(src.read_bytes())
+    (root / "catalog").mkdir()
+    pq.write_table(
+        pa.Table.from_pylist([{"network_id": n, "source": "local"} for n in INDEX]),
+        root / "catalog" / "networks.parquet",
+    )
+    Manifest.create(root, config={}, versions={})
+    runner = CliRunner()
+    out = tmp_path / "temporal.parquet"
+    res = runner.invoke(
+        app,
+        [
+            "splits",
+            str(root),
+            "--regime",
+            "temporal",
+            "--cutoffs",
+            str(17 * D),
+            str(38 * D),
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "temporal (pf):" in res.output
+    assert "overlap group" in res.output
+    assert read_splits(out).num_rows > 0
+
+    res_ho = runner.invoke(
+        app,
+        [
+            "splits",
+            str(root),
+            "--regime",
+            "temporal_held_out_feeders",
+            "--cutoffs",
+            str(17 * D),
+            str(17 * D),
+            "--test-network",
+            "n/b",
+        ],
+    )
+    assert res_ho.exit_code == 0, res_ho.output
+    assert "temporal_held_out_feeders (pf):" in res_ho.output
+
+    bad = runner.invoke(app, ["splits", str(root), "--regime", "temporal", "--grouped"])
+    assert bad.exit_code == 2
+    bad2 = runner.invoke(
+        app, ["splits", str(root), "--regime", "in_distribution", "--cutoffs", "0", "10"]
+    )
+    assert bad2.exit_code == 2
