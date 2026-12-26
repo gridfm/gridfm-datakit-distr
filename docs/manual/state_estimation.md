@@ -313,8 +313,13 @@ from gridfm_datakit_distr.views.state_estimation import read_estimates_parquet
 limits = test.reader.manifest.config["networks"]["voltage_limits"]
 references = [
     ReferenceSample(
-        r.key, test.reader.model_at(r.variant_id, r.state_id), r.v_true, r.bundle.layout,
-        r.observation.present, vmin_pu=limits["vmin_pu"], vmax_pu=limits["vmax_pu"],
+        r.key,
+        test.reader.model_at(r.variant_id, r.state_id),
+        r.v_true,
+        r.bundle.layout,
+        r.observation.present,
+        vmin_pu=limits["vmin_pu"],
+        vmax_pu=limits["vmax_pu"],
     )
     for r in test.reference_records()
     if r.eligible
@@ -325,10 +330,13 @@ rows = read_estimates_parquet(
     expected_dataset_digest=test.dataset_digest,
 )
 report = evaluate_dsse(references, [EstimateRecord(*row) for row in rows])
-flat = evaluate_dsse(references, [
-    EstimateRecord(r.key, "ok", nominal_flat_voltage(r.model, r.layout.reference))
-    for r in references
-])
+flat = evaluate_dsse(
+    references,
+    [
+        EstimateRecord(r.key, "ok", nominal_flat_voltage(r.model, r.layout.reference))
+        for r in references
+    ],
+)
 print(report.counts.success_rate, report.pooled.subsets["unmetered_customer"].mag_pu)
 print(compare_dsse_reports(report, flat).mag_pu["unmetered_customer"])
 ```
