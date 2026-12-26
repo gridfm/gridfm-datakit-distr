@@ -342,6 +342,27 @@ def test_invalid_inputs_raise() -> None:
 # ---------------------------------------------------------------- estimator-safe input
 
 
+def test_priors_fitted_on_the_network_are_found_from_the_measurement_data() -> None:
+    """Service ids read OpenDSS node names (``b1.1``, not ``b1.a``): the services an estimator
+    enumerates on the rebuilt model are those the priors were fitted on, none left to the
+    population fallback."""
+    model, drawn = four_wire_feeder()
+    truth = solve(model, drawn)
+    rebuilt = model_from_measurement_data(NetworkMeasurementData.from_model(model))
+    assert [n.opendss_node for n in rebuilt.nodes] == [n.opendss_node for n in model.nodes]
+    services, _ = enumerate_service_points(rebuilt)
+    own, _ = enumerate_service_points(model)
+    assert [s.service_id for s in services] == [s.service_id for s in own]
+    priors = fit_service_priors_from_samples([(model.network_id, model, truth)])
+    layout = feeder_layout(model)
+    obs = observe(model, layout, truth)
+    augmented = augment_with_priors(
+        layout, obs, services, priors, network_id=model.network_id, unmetered_only=False
+    )
+    assert augmented.n_added_services == len(services) > 0
+    assert augmented.n_fallback_services == 0
+
+
 def test_the_measurement_data_input_gives_the_same_estimate_bit_for_bit() -> None:
     """The model rebuilt from :class:`NetworkMeasurementData` has the same constraints and
     operators as the network's own, so the estimate and its diagnostics are identical."""

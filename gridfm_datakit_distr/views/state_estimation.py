@@ -62,7 +62,7 @@ from gridfm_datakit_distr.measurements.types import (
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.views.factor_schema import CONDUCTOR_CLASSES
 
-BUNDLE_FORMAT_VERSION = "1.0.0"
+BUNDLE_FORMAT_VERSION = "1.1.0"
 VIEW_VERSION = "1.0.0"
 ASSUMPTIONS = ("exact_topology", "exact_line_parameters", "exact_tap_and_capacitor_state")
 """What an estimator is given as exact (all of it in the network state's admittances)."""
@@ -91,7 +91,8 @@ _NODE_ARRAYS: dict[str, type[np.generic]] = {
 _OBSERVATION_VECTORS: dict[str, type[np.generic]] = {
     "z": np.float64, "sigma": np.float64, "present": np.bool_, "sensor_online": np.bool_,
 }  # fmt: skip
-_NAME_FIELDS = ("node_buses", "node_conductors", "pd_element_names", "pd_element_classes")
+_NAME_FIELDS = ("node_buses", "node_conductors", "node_opendss_names", "pd_element_names",
+                "pd_element_classes")  # fmt: skip
 _REPORTED = ("study", "public_study_digest", "dataset_manifest_digest", "split", "split_digest",
              "reference")  # fmt: skip
 """The fields of the study report a bundle manifest repeats at its top."""

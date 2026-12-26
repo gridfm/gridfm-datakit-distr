@@ -444,6 +444,9 @@ class NetworkMeasurementData:
     n_nodes: int
     node_buses: tuple[str, ...]
     node_conductors: tuple[str, ...]
+    node_opendss_names: tuple[str, ...]
+    """``bus.terminal`` OpenDSS names: service point ids (and the priors keyed by them) read
+    these, never ``bus.conductor``."""
     base_v: NDArray[np.float64]
     nominal_v: NDArray[np.float64]
     source_nodes: NDArray[np.int64]
@@ -475,6 +478,7 @@ class NetworkMeasurementData:
             n_nodes=model.n_nodes,
             node_buses=tuple(node.bus for node in model.nodes),
             node_conductors=tuple(node.conductor for node in model.nodes),
+            node_opendss_names=tuple(node.opendss_node for node in model.nodes),
             base_v=_read_only(model.base_v()),
             nominal_v=_read_only(np.array([n.nominal_v_ln for n in model.nodes], np.float64)),
             source_nodes=_read_only(model.source_nodes()),

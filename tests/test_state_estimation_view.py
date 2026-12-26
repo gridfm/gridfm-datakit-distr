@@ -106,8 +106,8 @@ def fingerprint(sample: StateEstimationSample) -> str:
     """SHA-256 of everything an estimator receives in ``sample``."""
     digest = hashlib.sha256()
     net = sample.network
-    names = (net.node_buses, net.node_conductors, net.pd_element_names, net.pd_element_classes,
-             net.pd_terminals, net.allowed_device_branches)  # fmt: skip
+    names = (net.node_buses, net.node_conductors, net.node_opendss_names, net.pd_element_names,
+             net.pd_element_classes, net.pd_terminals, net.allowed_device_branches)  # fmt: skip
     text = (repr(sample.key), sample.layout.digest(), sample.reference, sample.assumptions, names)
     digest.update(repr(text).encode())
     for name, array in sorted(arrays_of([sample]).items()):

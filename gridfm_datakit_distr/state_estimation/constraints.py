@@ -313,20 +313,21 @@ def reference_node(model: ElectricalModel, reference: Reference) -> int | None:
 def model_from_measurement_data(
     data: NetworkMeasurementData, *, layout: MeasurementLayout | None = None
 ) -> ElectricalModel:
-    """The model an estimator may build from ``data``: its nodes, its PD elements (Yprims at
-    their element indices), a disabled placeholder at every other index up to the largest one
-    ``data`` or ``layout`` names, and after them one anonymous single-branch unit per allowed
-    device branch. :func:`linear_constraints` and
+    """The model an estimator may build from ``data``: its nodes (OpenDSS names included, so
+    service point ids match the network's own), its PD elements (Yprims at their element
+    indices), a disabled placeholder at every other index up to the largest one ``data`` or
+    ``layout`` names, and after them one anonymous single-branch unit per allowed device
+    branch. :func:`linear_constraints` and
     :func:`~gridfm_datakit_distr.measurements.operators.compile_operators` read the same model
     as from the network's own: no unit name, setpoint or power."""
     grounded = set(data.grounded_nodes.tolist())
     sources = set(data.source_nodes.tolist())
     nodes = [
-        Node(k, bus, conductor, f"{bus}.{conductor}", base / 1e3, is_grounded=k in grounded,
+        Node(k, bus, conductor, name, base / 1e3, is_grounded=k in grounded,
              is_source=k in sources, kv_nominal_ln=None if nominal == base else nominal / 1e3)
-        for k, (bus, conductor, base, nominal) in enumerate(
-            zip(data.node_buses, data.node_conductors, data.base_v.tolist(),
-                data.nominal_v.tolist(), strict=True)
+        for k, (bus, conductor, name, base, nominal) in enumerate(
+            zip(data.node_buses, data.node_conductors, data.node_opendss_names,
+                data.base_v.tolist(), data.nominal_v.tolist(), strict=True)
         )
     ]  # fmt: skip
     pd = {
