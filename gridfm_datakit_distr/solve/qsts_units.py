@@ -41,6 +41,7 @@ from gridfm_datakit_distr.variants.generate import VariantResult
 if TYPE_CHECKING:  # CasADi loads only with OPF labels
     from gridfm_datakit_distr.solve.opf_labeller import OPFRow
     from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
+    from gridfm_datakit_distr.solve.qsts_plan import WindowPlanner
 
 INIT_METHOD = "compiled_state"
 """``trajectories/paths.init_method``: every path starts from the variant's compiled control state
@@ -89,14 +90,19 @@ def write_trajectory(
     units: Sequence[Unit],
     out: Path,
     opf: QstsOPF | None = None,
+    *,
+    planner: WindowPlanner | None = None,
 ) -> dict[str, float]:
     """Run the trajectory whose parts are ``units`` and publish its files (module docstring);
     raises on any failure, leaving none of its staged files. With ``opf``, each output gets its
-    snapshot OPF row right after its frozen label solve, on the label context. Returns the
-    trajectory's timings (:data:`~gridfm_datakit_distr.io.manifest.TIMING_KEYS`)."""
+    snapshot OPF row right after its frozen label solve, on the label context. With
+    ``scenarios.plans``, plans and optionally replays each configured window once the baseline
+    trajectory's parts are staged, publishing ``plans/*`` atomically with the trajectory. Returns
+    the trajectory's timings (:data:`~gridfm_datakit_distr.io.manifest.TIMING_KEYS`)."""
     r = trajectory_of(runner, units)
     writer = DatasetWriter(out)
     i, k = units[0].network_idx, units[0].variant_idx
+    plans_cfg = runner.scenarios.plans
     staged: list[tuple[Path, Path]] = []
     try:
         # each missing one: a run killed while publishing can leave some of them only
@@ -110,10 +116,13 @@ def write_trajectory(
         log, counts, write = PathLog(), PathCounts(), 0.0
         part: list[QstsOutput] = []
         rows: list[OPFRow] = []
+        all_outputs: list[QstsOutput] = []
         runner.begin_unit()
         for output in runner.iter_path(r, log):
             counts.add(output)
             part.append(output)
+            if plans_cfg is not None:
+                all_outputs.append(output)
             if opf is not None:  # before the next output: the label context still holds this one
                 rows.append(opf.label(output))
             if output.point.offset + 1 == runner.plan.part_length(output.point.chunk):
@@ -134,6 +143,13 @@ def write_trajectory(
                             ("trajectories/events", events_table(runner, r, log)),
                             ("trajectories/storage", storage_table(runner, r, log))):  # fmt: skip
             staged.append(writer.stage_part(name, key, table, schema.TRAJECTORY_TABLES[name]))
+        if plans_cfg is not None:
+            assert opf is not None
+            from gridfm_datakit_distr.solve.qsts_plan_run import stage_trajectory_plans
+
+            staged += stage_trajectory_plans(
+                writer, runner, opf, r, all_outputs, log, plans_cfg, i, k, planner=planner
+            )
         publish(staged)
         write += perf_counter() - start
     except BaseException:

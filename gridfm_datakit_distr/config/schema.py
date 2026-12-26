@@ -983,4 +983,19 @@ class GenerationConfig(_Config):
             )
         if self.wind is not None and self.scenarios.wind_capacity_factor is None:
             raise ValueError("wind with scenarios.mode qsts needs scenarios.wind_capacity_factor")
+        if self.scenarios.plans is not None:
+            if self.opf is None:
+                raise ValueError("scenarios.plans requires opf")
+            if self.storage is None or self.scenarios.storage is None:
+                raise ValueError("scenarios.plans requires storage and scenarios.storage")
+            starts = self.scenarios.plans.window_starts(self.scenarios.trajectories.steps)
+            if (
+                self.scenarios.plans.replay
+                and any(j0 > 0 for j0 in starts)
+                and self.scenarios.storage.policy != "idle"
+            ):
+                raise ValueError(
+                    "scenarios.plans.replay with start_step > 0 requires "
+                    "scenarios.storage.policy: idle (or set plans.replay: false)"
+                )
         return self

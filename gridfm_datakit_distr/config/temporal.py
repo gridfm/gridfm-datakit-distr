@@ -23,17 +23,20 @@ import math
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import Field, computed_field, field_validator, model_validator
+from pydantic import Field, computed_field, field_validator, model_serializer, model_validator
 
 from gridfm_datakit_distr.config._base import MAX_SCENARIOS_PER_VARIANT, _Config
+from gridfm_datakit_distr.config.plans import QstsPlans, QstsTariff
 from gridfm_datakit_distr.model.trajectory import TrajectoryPlan
 
 __all__ = [
     "Ar1Process",
     "FractionProcess",
     "QstsInverter",
+    "QstsPlans",
     "QstsScenarios",
     "QstsStorage",
+    "QstsTariff",
     "QstsTimeControls",
     "QstsTrajectories",
     "SiteProcess",
@@ -480,6 +483,11 @@ class QstsScenarios(_Config):
         description="Energy, initial state and baseline policy of the storage units; required "
         "with `storage`, refused without it.",
     )
+    plans: QstsPlans | None = Field(
+        default=None,
+        description="Optional multi-period storage planning windows (`plans/*` tables); requires "
+        "`opf`, `storage` and `scenarios.storage`.",
+    )
     solar_day_of_year: int | None = Field(
         default=None,
         ge=1,
@@ -539,7 +547,35 @@ class QstsScenarios(_Config):
                     f"storage.schedule has {len(storage.schedule)} values for the {rows} input "
                     "rows of a path (warmup_steps + steps * M)"
                 )
+        if self.plans is not None:
+            p = self.plans
+            if p.horizon > t.steps:
+                raise ValueError(f"plans.horizon {p.horizon} exceeds trajectories.steps {t.steps}")
+            starts = p.window_starts(t.steps)
+            if not starts:
+                raise ValueError("plans produces no window on this trajectory")
+            bad = [j0 for j0 in starts if j0 + p.horizon > t.steps]
+            if bad:
+                raise ValueError(
+                    f"plans.start_steps {bad} with horizon {p.horizon} exceed "
+                    f"trajectories.steps {t.steps}"
+                )
+            if p.terminal_soc_band is not None and storage is not None:
+                lo, hi = p.terminal_soc_band
+                if not (storage.soc_min <= lo <= hi <= storage.soc_max):
+                    raise ValueError(
+                        f"plans.terminal_soc_band {(lo, hi)} outside storage usable range "
+                        f"[{storage.soc_min}, {storage.soc_max}]"
+                    )
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_plans(self, handler: Any) -> dict[str, Any]:
+        """Drop ``"plans": None`` from the dump so existing QSTS configs keep their hash."""
+        data: dict[str, Any] = handler(self)
+        if data.get("plans") is None:
+            data.pop("plans", None)
+        return data
 
     @computed_field  # type: ignore[prop-decorator]
     @property

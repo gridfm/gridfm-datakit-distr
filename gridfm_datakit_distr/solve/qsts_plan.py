@@ -209,6 +209,7 @@ class WindowPlanner:
         terminal: TerminalRule = "cyclic",
         charging: Sequence[Sequence[bool]] | None = None,
         terminal_band_j: tuple[FloatArray, FloatArray] | None = None,
+        terminal_value_eur_per_mwh: float | FloatArray | None = None,
     ) -> PlannedWindow:
         """Plan ``periods`` under ``tariff`` and ``terminal`` (``charging``: prescribed modes,
         ``(H, n)``; None: relaxed), then verify the plan (module docstring)."""
@@ -219,7 +220,8 @@ class WindowPlanner:
         limits = replace(storage.limits, q_max_var=np.zeros(storage.limits.n_units))
         temporal = TemporalInputs(
             dt_s=[step] * h, storage=limits, e0_j=periods.e0_j, charging=charging,
-            terminal=terminal, terminal_band_j=terminal_band_j, tariff=tariff,
+            terminal=terminal, terminal_band_j=terminal_band_j,
+            terminal_value_eur_per_mwh=terminal_value_eur_per_mwh, tariff=tariff,
         )  # fmt: skip
         prices = resolve(temporal, np.full(h, step / S_PER_H), storage.limits.n_units,
                          len(self.labeller.dg_units)).prices  # fmt: skip
@@ -328,10 +330,12 @@ def replay_window(runner: QstsRunner, planned: PlannedWindow) -> ReplayOutcome:
     """Replay ``planned`` on the runner's live path (module docstring); the runner's feedback
     loop is restored afterwards."""
     periods, plan = planned.periods, planned.plan
-    if periods.j0 != 0:
-        # shortcut: the prefix before a later window would run idle, not the baseline's commands;
-        # replaying the prefix (ReplayController) is the rolling-horizon stage's work
-        raise ValueError("a live replay starts at the end of the warm-up (j0 = 0)")
+    storage_cfg = runner.scenarios.storage
+    if periods.j0 != 0 and (storage_cfg is None or storage_cfg.policy != "idle"):
+        # a non-idle baseline prefix before j0 would run idle under PlanController alone
+        raise ValueError(
+            "a live replay starts at the end of the warm-up (j0 = 0) unless storage.policy is idle"
+        )
     previous = runner.feedback
     t0 = time.perf_counter()
     loop = FeedbackLoop(runner, PlanController(plan),

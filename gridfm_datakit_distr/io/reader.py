@@ -590,6 +590,26 @@ def check_publication(manifest: Manifest, root: Path) -> None:
                 f"{root}: incomplete publication of {table}: parts {extra} are not recorded "
                 f"done, parts {missing} of done units are missing; resume the generation"
             )
+    plans = scenarios.get("plans")
+    if isinstance(plans, dict) and plans.get("run_id"):
+        run_id = str(plans["run_id"])
+        expected_plans = {
+            f"{part_key(u.network_idx, u.variant_idx)}-r{u.first // steps:05d}-{run_id}"
+            for u in done
+            if u.first % steps == 0
+        }
+        suffix = f"-{run_id}"
+        for table in schema.WINDOW_TABLES:
+            found = {
+                p.stem.removeprefix("part-") for p in (root / table).glob(f"part-*{suffix}.parquet")
+            }
+            if found != expected_plans:
+                extra = sorted(found - expected_plans)
+                missing = sorted(expected_plans - found)
+                raise ValueError(
+                    f"{root}: incomplete publication of {table}: parts {extra} are not recorded "
+                    f"done, parts {missing} of done units are missing; resume the generation"
+                )
 
 
 def _meta_columns(path: Path) -> list[str]:

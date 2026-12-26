@@ -377,6 +377,14 @@ def _dry_run(config: GenerationConfig, jobs: list[Job], cache: Path | None, out:
             f"  output parts: {plan.n_parts} per variant (lengths {plan.part_lengths()})",
             f"  label solves: {plan.n_outputs} per variant (one frozen PF per output)",
         ]
+        if config.scenarios.plans is not None:
+            p = config.scenarios.plans
+            n_win = len(p.window_starts(t.steps))
+            lines.append(
+                f"  planned windows: {plan.n_paths * n_win} per variant "
+                f"({n_win} per trajectory, horizon {p.horizon}, run_id {p.run_id!r}, "
+                f"replay {'on' if p.replay else 'off'})"
+            )
     lines.append("network: nodes, customers")
     for job in jobs:
         prepared = load_network(job.network, options, cache)

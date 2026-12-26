@@ -549,6 +549,8 @@ class _Slot:
     """With QSTS, the variant's live and label contexts (instead of ``runner``)."""
     qsts_opf: QstsOPF | None = None
     """With QSTS and OPF labels, the labeller bound to ``qsts``'s label context."""
+    qsts_planner: Any = None
+    """With QSTS and ``scenarios.plans``, the variant's cached :class:`WindowPlanner`."""
 
 
 _WORKER: _Worker | None = None
@@ -623,11 +625,20 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
             assert slot.variant is not None
             for unit in units:  # a partial path of an earlier attempt: rerun from its start
                 _remove_unit_files(worker.out, unit, variant_tables=False)
-            timings = write_trajectory(slot.qsts, slot.variant, units, worker.out, slot.qsts_opf)
+            _remove_plan_files(worker.out, worker.config, units[0])
+            timings = write_trajectory(
+                slot.qsts,
+                slot.variant,
+                units,
+                worker.out,
+                slot.qsts_opf,
+                planner=slot.qsts_planner,
+            )
     except Exception as exc:  # recorded, never dropped; no partial trajectory stays
         with suppress(OSError):
             for unit in units:
                 _remove_unit_files(worker.out, unit, variant_tables=False)
+            _remove_plan_files(worker.out, worker.config, units[0])
         first = str(exc).splitlines()[0] if str(exc) else ""
         status, message = "failed", f"{type(exc).__name__}: {first}"
     rss = peak_rss_mib()
@@ -662,6 +673,20 @@ def run_unit(unit: Unit) -> UnitResult:
 
 _CHUNK_TABLES = (*schema.SCENARIO_TABLES, *STATE_TABLES, *schema.TRAJECTORY_TABLES)
 """The tables a unit writes as chunk parts ``part-{i}-{k}-{c}.parquet``."""
+
+
+def _remove_plan_files(out: Path, config: GenerationConfig, first_unit: Unit) -> None:
+    """Remove any ``plans/*`` parts of the trajectory starting at ``first_unit``."""
+    if not isinstance(config.scenarios, QstsScenarios) or config.scenarios.plans is None:
+        return
+    from gridfm_datakit_distr.io.windows import part_name
+
+    r = first_unit.first // config.scenarios.trajectories.steps
+    key = part_name(
+        first_unit.network_idx, first_unit.variant_idx, r, config.scenarios.plans.run_id
+    )
+    for table in schema.WINDOW_TABLES:
+        (out / table / f"part-{key}.parquet").unlink(missing_ok=True)
 
 
 def _remove_unit_files(out: Path, unit: Unit, *, variant_tables: bool = True) -> None:
@@ -717,6 +742,10 @@ def _slot(job: Job, k: int, config: GenerationConfig, root: Path | None, digest:
             from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
 
             slot.qsts_opf = QstsOPF(slot.qsts, config)
+            if isinstance(config.scenarios, QstsScenarios) and config.scenarios.plans is not None:
+                from gridfm_datakit_distr.solve.qsts_plan import WindowPlanner
+
+                slot.qsts_planner = WindowPlanner(slot.qsts, slot.qsts_opf)
     elif variant.status == "ok":
         runner = VariantRunner(network, variant, config, i, root=root, prepared=variant.prepared)
         slot.runner = runner
