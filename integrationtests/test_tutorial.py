@@ -119,6 +119,10 @@ def test_the_opf_example_runs(
 
 def test_the_example_configs_validate() -> None:
     from gridfm_datakit_distr.config.load import load_config
+    from gridfm_datakit_distr.measurements.config import load_measurement_config
 
     for path in sorted((REPO / "scripts" / "config").glob("*.yaml")):
-        load_config(path)  # raises ConfigError with every issue
+        if path.name.startswith("dsse_"):
+            load_measurement_config(path)
+        else:
+            load_config(path)  # raises ConfigError with every issue
