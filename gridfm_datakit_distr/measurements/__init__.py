@@ -8,6 +8,13 @@ from gridfm_datakit_distr.measurements.operators import (
     evaluate_channels,
     reconcile_service_power,
 )
+from gridfm_datakit_distr.measurements.placement import (
+    build_measurement_layout,
+    enumerate_feeder_heads,
+    enumerate_service_points,
+    select_feeder_heads,
+    select_services,
+)
 from gridfm_datakit_distr.measurements.types import (
     CHANNEL_UNITS,
     ChannelKind,
@@ -39,7 +46,12 @@ __all__ = [
     "SensorKind",
     "SensorSpec",
     "ServicePoint",
+    "build_measurement_layout",
     "compile_operators",
+    "enumerate_feeder_heads",
+    "enumerate_service_points",
     "evaluate_channels",
     "reconcile_service_power",
+    "select_feeder_heads",
+    "select_services",
 ]
