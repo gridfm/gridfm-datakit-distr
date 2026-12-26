@@ -23,13 +23,16 @@ explicit neutral. It is the distribution counterpart of
   with Ipopt and verified in OpenDSS.
 - **Reproducible.** On one machine the same config, seed and library versions give the same
   tables, whatever the number of processes; only the measured wall times differ.
+- **State estimation.** Meters placed on the stored power flows, their noisy readings simulated
+  on demand, reference estimators and a scorer centred on the customers no meter reads
+  (`dsse-export`, `dsse-evaluate`).
 - **gridfm-graphkit.** `export-posseq` writes the positive-sequence equivalent of a dataset in
   gridfm-datakit's format.
 
 Start with [Installation](installation.md) and [Getting started](manual/getting_started.md). The
 manual explains [networks](manual/networks.md), [variants](manual/variants.md),
 [scenarios](manual/scenarios.md), [OPF labels](manual/opf.md),
-[evaluation](manual/evaluation.md) and the [factor-graph view](manual/factor_graph.md) for
-machine learning; the references list every
+[evaluation](manual/evaluation.md), the [factor-graph view](manual/factor_graph.md) for
+machine learning and [state estimation](manual/state_estimation.md); the references list every
 [output table](manual/outputs.md), [config key](manual/config.md) and
 [command](manual/cli.md).
