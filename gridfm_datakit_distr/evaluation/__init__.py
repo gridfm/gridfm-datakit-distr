@@ -1,5 +1,6 @@
 """Evaluation protocol: benchmark splits and metrics of predictions against a dataset's labels;
-:func:`evaluate_predictions` scores a Parquet file of them (``gridfm_datakit_distr evaluate``).
+:func:`evaluate_predictions` scores a Parquet file of them (``gridfm_datakit_distr evaluate``),
+:func:`evaluate_dsse` state estimates (``gridfm_datakit_distr dsse-evaluate``).
 
 Importing this package imports neither the engine nor CasADi.
 """
@@ -43,14 +44,29 @@ from gridfm_datakit_distr.evaluation.splits import (
     split_counts,
     write_splits,
 )
+from gridfm_datakit_distr.evaluation.state_estimation import (
+    DSSEEvaluationReport,
+    EstimateRecord,
+    EstimateStatus,
+    PairedComparison,
+    ReferenceSample,
+    StatusCounts,
+    align_reference_frame,
+    compare_dsse_reports,
+    evaluate_dsse,
+    nominal_flat_voltage,
+)
 
 __all__ = [
     "OPF_LABEL_STATUSES",
     "PREDICTION_COLUMNS",
     "SPLIT_SCHEMA",
     "ConfusionCounts",
+    "DSSEEvaluationReport",
     "DispatchError",
     "ErrorSummary",
+    "EstimateRecord",
+    "EstimateStatus",
     "EvaluationResult",
     "OPFDispatch",
     "OPFMetrics",
@@ -58,12 +74,18 @@ __all__ = [
     "OPFScenarioSpec",
     "PFMetrics",
     "PFScenarioEvaluation",
+    "PairedComparison",
+    "ReferenceSample",
     "SplitRegime",
+    "StatusCounts",
     "ValueSummary",
     "aggregate_opf",
     "aggregate_pf",
+    "align_reference_frame",
+    "compare_dsse_reports",
     "denormalize_opf_dispatch",
     "dispatch_error",
+    "evaluate_dsse",
     "evaluate_opf",
     "evaluate_opf_dispatch",
     "evaluate_opf_scenario",
@@ -71,6 +93,7 @@ __all__ = [
     "evaluate_pf_scenario",
     "evaluate_predictions",
     "make_splits",
+    "nominal_flat_voltage",
     "read_splits",
     "split_counts",
     "write_splits",
