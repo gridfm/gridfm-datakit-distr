@@ -33,7 +33,10 @@ from gridfm_datakit_distr.config.value_spec import NON_NEGATIVE, Fixed, Floor, N
 from gridfm_datakit_distr.networks.catalog import load_catalog
 
 REPO = Path(__file__).resolve().parents[1]
-CONFIGS = sorted((REPO / "scripts" / "config").glob("*.yaml"))
+# dsse_*.yaml are measurement studies (measurements.config), not generation configs.
+CONFIGS = sorted(
+    p for p in (REPO / "scripts" / "config").glob("*.yaml") if not p.name.startswith("dsse_")
+)
 
 MINIMAL: dict[str, Any] = {
     "dataset_name": "t",
