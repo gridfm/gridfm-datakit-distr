@@ -155,6 +155,7 @@ module = [
     "gridfm_datakit_distr.views.factor_graph",
     "gridfm_datakit_distr.views.bus_graph",
     "gridfm_datakit_distr.views.torch_graph",
+    "gridfm_datakit_distr.views.window_graph",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true
