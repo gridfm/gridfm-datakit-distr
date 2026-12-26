@@ -268,6 +268,11 @@ def test_digests_are_deterministic_hex() -> None:
     assert a.study_digest() == b.study_digest()
     assert a.placement_digest() == b.placement_digest()
     assert a.study_digest() != a.placement_digest()
+    assert a.public_study_digest() not in (a.study_digest(), a.placement_digest())
+    reseeded = a.with_updates(seed=a.seed + 1)
+    assert reseeded.study_digest() != a.study_digest()
+    assert reseeded.public_study_digest() == a.public_study_digest()
+    assert a.with_updates(replicate=1).public_study_digest() != a.public_study_digest()
 
 
 def test_an_integer_and_a_float_value_give_the_same_digest() -> None:

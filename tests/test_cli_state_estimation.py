@@ -78,14 +78,14 @@ def test_the_flat_baseline_is_scored(dataset: Path, study: Path, tmp_path: Path)
     pairs = report["pooled"]["subsets"]["all_pairs"]["mag_pu"]
     assert pairs["count"] > 0
     assert pairs["mae"] > 1e-4
-    assert report["study_report"]["study_digest"] == STUDY.study_digest()
-    assert "seed" not in report["study_report"]
+    assert report["study_report"]["public_study_digest"] == STUDY.public_study_digest()
+    assert not {"seed", "study_digest", "placement_digest"} & set(report["study_report"])
 
 
 def test_exact_estimates_score_no_error(dataset: Path, study: Path, tmp_path: Path) -> None:
     data = StateEstimationDataset(dataset, STUDY)
     manifest = {
-        "study_digest": STUDY.study_digest(),
+        "public_study_digest": STUDY.public_study_digest(),
         "dataset_manifest_digest": data.dataset_digest,
     }
     path = write_estimates_parquet(
@@ -107,7 +107,7 @@ def test_exact_estimates_score_no_error(dataset: Path, study: Path, tmp_path: Pa
 def test_stale_or_partial_estimates(dataset: Path, study: Path, tmp_path: Path) -> None:
     rows = truth(dataset)
     digest = StateEstimationDataset(dataset, STUDY).dataset_digest
-    other = {"study_digest": STUDY.with_updates(replicate=1).study_digest(),
+    other = {"public_study_digest": STUDY.with_updates(replicate=1).public_study_digest(),
              "dataset_manifest_digest": digest}  # fmt: skip
     stale = write_estimates_parquet(rows, tmp_path / "stale.parquet", bundle_manifest=other)
     result = cli("dsse-evaluate", dataset, study, stale)

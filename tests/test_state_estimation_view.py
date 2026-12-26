@@ -251,9 +251,28 @@ def test_the_bundle_names_no_truth(bundle: Path, dataset: Path) -> None:
     assert not leaks
     manifest = json.loads(files[MANIFEST_FILE])
     assert manifest["bundle_format_version"] == BUNDLE_FORMAT_VERSION
-    assert manifest["study_digest"] == STUDY.study_digest()
+    assert manifest["public_study_digest"] == STUDY.public_study_digest()
     assert manifest["n_samples"] == len(manifest["sample_keys"]) > 0
-    assert "seed" not in manifest["study_report"]
+    for private in (STUDY.study_digest(), STUDY.placement_digest()):  # digests over the seed
+        assert not [name for name, content in files.items() if private.encode() in content]
+
+
+def test_the_seed_changes_the_private_digest_alone(dataset: Path, tmp_path: Path) -> None:
+    """The bundle names the study by a digest without the seed: a low-entropy seed cannot be
+    found by trial from it. The private report still tells the two studies apart."""
+    reseeded = STUDY.with_updates(seed=STUDY.seed + 1)
+    manifests, reports = [], []
+    for name, study in (("a", STUDY), ("b", reseeded)):
+        data = StateEstimationDataset(dataset, study)
+        out = export_dsse_bundle(data, tmp_path / name)
+        manifests.append(json.loads((out / MANIFEST_FILE).read_text(encoding="utf-8")))
+        reports.append(data.study_report())
+    assert reports[0].study_digest != reports[1].study_digest
+    assert reports[0].placement_digest != reports[1].placement_digest
+    assert manifests[0]["public_study_digest"] == manifests[1]["public_study_digest"]
+    assert manifests[0]["study_report"] == manifests[1]["study_report"]
+    for manifest in manifests:
+        assert not {"seed", "study_digest", "placement_digest"} & set(manifest["study_report"])
 
 
 def test_a_bundle_loads_in_a_fresh_process_without_the_dataset(
@@ -407,7 +426,7 @@ def test_estimates_round_trip_and_stale_ones_are_refused(bundle: Path, tmp_path:
     rows[1] = (rows[1][0], "not_converged", None, None)
     path = write_estimates_parquet(rows, tmp_path / "est.parquet", bundle_manifest=manifest)
     assert not list(tmp_path.glob(".*.tmp"))
-    digests = {"expected_study_digest": manifest["study_digest"],
+    digests = {"expected_public_study_digest": manifest["public_study_digest"],
                "expected_dataset_digest": manifest["dataset_manifest_digest"]}  # fmt: skip
     back = read_estimates_parquet(path, **digests)
     assert [(k, st, t) for k, st, _, t in back] == [(k, st, t) for k, st, _, t in rows]
@@ -416,7 +435,7 @@ def test_estimates_round_trip_and_stale_ones_are_refused(bundle: Path, tmp_path:
             v is not None and w is not None and v.tobytes() == w.tobytes()
         )
     with pytest.raises(ValueError, match="another study or dataset"):
-        read_estimates_parquet(path, expected_study_digest="0" * 64)
+        read_estimates_parquet(path, expected_public_study_digest="0" * 64)
     with pytest.raises(ValueError, match="another study or dataset"):
         read_estimates_parquet(path, expected_dataset_digest="0" * 64)
     plain = write_estimates_parquet(rows, tmp_path / "plain.parquet")

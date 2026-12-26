@@ -854,7 +854,7 @@ def dsse_evaluate(
         else:
             rows = read_estimates_parquet(
                 estimates,
-                expected_study_digest=data.config.study_digest(),
+                expected_public_study_digest=data.config.public_study_digest(),
                 expected_dataset_digest=data.dataset_digest,
             )
             records = [EstimateRecord(k, cast(EstimateStatus, st), v, t) for k, st, v, t in rows]

@@ -10,11 +10,12 @@ to the dataset reaches it; the truth stays with the evaluator
 
 A bundle (:func:`export_dsse_bundle`, read without the dataset by :func:`load_dsse_bundle`):
 ``bundle_manifest.json`` (versions, digests, split, keys, state files, the study report without
-its seed, which regenerates every noise draw); ``states/<hash>.npz`` and
+its seed, which regenerates every noise draw, nor the digests over it); ``states/<hash>.npz`` and
 ``states/<hash>.layout.json`` per network state (sparse ``y_state``, PD Yprims, node data,
 layout); ``observations.parquet``, a row per sample. Estimates come back as one Parquet file
-(:func:`write_estimates_parquet`) whose schema metadata names the study and dataset digests, so
-that estimates made for another are refused (:func:`read_estimates_parquet`). Every file is
+(:func:`write_estimates_parquet`) whose schema metadata names the study (its seedless digest) and
+the dataset, so that estimates made for another are refused (:func:`read_estimates_parquet`; a
+study run again under another seed alone is not told apart). Every file is
 written under a unique temporary name and renamed into place.
 """
 
@@ -91,11 +92,14 @@ _OBSERVATION_VECTORS: dict[str, type[np.generic]] = {
     "z": np.float64, "sigma": np.float64, "present": np.bool_, "sensor_online": np.bool_,
 }  # fmt: skip
 _NAME_FIELDS = ("node_buses", "node_conductors", "pd_element_names", "pd_element_classes")
-_REPORTED = ("study", "study_digest", "placement_digest", "dataset_manifest_digest", "split",
-             "split_digest", "reference")  # fmt: skip
+_REPORTED = ("study", "public_study_digest", "dataset_manifest_digest", "split", "split_digest",
+             "reference")  # fmt: skip
 """The fields of the study report a bundle manifest repeats at its top."""
-DIGEST_KEYS = ("study_digest", "dataset_manifest_digest")
-"""The schema metadata of an estimates file that ties it to a study and a dataset."""
+_PRIVATE = frozenset({"seed", "study_digest", "placement_digest"})
+"""The seed and the digests over it: a low-entropy seed would be found by trial from them."""
+DIGEST_KEYS = ("public_study_digest", "dataset_manifest_digest")
+"""The schema metadata of an estimates file that ties it to a study (all but its seed) and a
+dataset."""
 
 EstimateRow = tuple[SampleKey, str, NDArray[np.complex128] | None, float | None]
 """An estimate: key, status, node voltages in V (None unless solved), wall time in s."""
@@ -174,6 +178,7 @@ class StudyReport:
 
     study: str
     study_digest: str
+    public_study_digest: str
     placement_digest: str
     generator_version: str
     view_version: str
@@ -203,8 +208,9 @@ class StudyReport:
         return out
 
     def public_dict(self) -> dict[str, Any]:
-        """:meth:`to_dict` without the seed, which regenerates every noise draw of the study."""
-        return {k: v for k, v in self.to_dict().items() if k != "seed"}
+        """:meth:`to_dict` without the seed, which regenerates every noise draw of the study,
+        nor the digests over it (``public_study_digest`` names the study)."""
+        return {k: v for k, v in self.to_dict().items() if k not in _PRIVATE}
 
 
 class StateEstimationDataset:
@@ -308,6 +314,7 @@ class StateEstimationDataset:
         return StudyReport(
             study=config.study,
             study_digest=config.study_digest(),
+            public_study_digest=config.public_study_digest(),
             placement_digest=config.placement_digest(),
             generator_version=str(self.reader.manifest.versions.get("generator", "")),
             view_version=VIEW_VERSION,
@@ -574,7 +581,7 @@ def write_estimates_parquet(
 def read_estimates_parquet(
     path: Path | str,
     *,
-    expected_study_digest: str | None = None,
+    expected_public_study_digest: str | None = None,
     expected_dataset_digest: str | None = None,
 ) -> list[EstimateRow]:
     """The estimates of a file of :func:`write_estimates_parquet`. ``ValueError`` if its schema
@@ -582,7 +589,8 @@ def read_estimates_parquet(
     ``node_idx`` other than each node once."""
     table = pq.read_table(path)
     stored = {k.decode(): v.decode() for k, v in (table.schema.metadata or {}).items()}
-    expected = dict(zip(DIGEST_KEYS, (expected_study_digest, expected_dataset_digest), strict=True))
+    wanted = (expected_public_study_digest, expected_dataset_digest)
+    expected = dict(zip(DIGEST_KEYS, wanted, strict=True))
     for name, want in expected.items():
         if want is not None and name in stored and stored[name] != want:
             raise ValueError(f"{path}: estimates of {name} {stored[name][:12]}..., not "

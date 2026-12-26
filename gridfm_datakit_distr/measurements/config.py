@@ -189,12 +189,19 @@ class MeasurementConfig(_Config):
         return self.services.channels()
 
     def study_digest(self) -> str:
-        """SHA-256 of the canonical JSON of the whole resolved config, defaults included."""
+        """SHA-256 of the canonical JSON of the whole resolved config, defaults included:
+        private provenance, as it holds the seed."""
         return _sha256(self.model_dump(mode="json"))
+
+    def public_study_digest(self) -> str:
+        """:meth:`study_digest` without ``seed``, for what an estimator sees: a digest over a
+        low-entropy seed and fields it knows would let it find the seed by trial, and with it
+        every noise draw."""
+        return _sha256(self.model_dump(mode="json", exclude={"seed"}))
 
     def placement_digest(self) -> str:
         """SHA-256 of the fields that decide where meters go and what they report: it ignores
-        the noise, the sigma values and ``replicate``."""
+        the noise, the sigma values and ``replicate``. Private, as it holds the seed."""
         return _sha256(
             {
                 "study": self.study,
