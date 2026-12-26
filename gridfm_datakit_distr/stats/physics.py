@@ -63,7 +63,7 @@ from gridfm_datakit_distr.opf.support import (
     thermal_mode_of,
     thermal_rows,
 )
-from gridfm_datakit_distr.stats.compute import OPFSummary
+from gridfm_datakit_distr.stats.compute import OPFSummary, PlanSummary, TrajectorySummary
 
 RANGES = {
     "vm": (0.0, 2.0, 4000),
@@ -420,6 +420,8 @@ def write_report(
     *,
     opf: Mapping[str, OPFSummary] | None = None,
     rated: Mapping[str, Mapping[str, int]] | None = None,
+    trajectories: Mapping[str, TrajectorySummary] | None = None,
+    plans: Mapping[str, PlanSummary] | None = None,
 ) -> Path:
     """``stats/stats.json`` (per network: violation rates, distribution summaries and the
     histograms' counts in :data:`STORED_BINS` bins; with ``opf``, a top-level ``opf`` map:
@@ -441,6 +443,10 @@ def write_report(
         data["opf"] = {nid: o.to_dict() for nid, o in sorted(opf.items())}
     if rated:
         data["rated_elements"] = {nid: dict(c) for nid, c in sorted(rated.items())}
+    if trajectories:
+        data["trajectories"] = {nid: t.to_dict() for nid, t in sorted(trajectories.items())}
+    if plans:
+        data["plans"] = {nid: p.to_dict() for nid, p in sorted(plans.items())}
     path = root / "stats" / "stats.json"
     atomic_write_text(path, _json(data) + "\n")
     return path

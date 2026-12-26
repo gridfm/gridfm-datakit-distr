@@ -76,6 +76,48 @@ class OPFSummary:
 
 
 @dataclass(slots=True)
+class TrajectorySummary:
+    """QSTS trajectories of one network (``trajectories/paths``)."""
+
+    n_paths: int = 0
+    n_complete: int = 0
+    n_planned_outputs: int = 0
+    n_converged: int = 0
+    n_failed: int = 0
+    n_unreachable: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "n_paths": self.n_paths,
+            "n_complete": self.n_complete,
+            "n_planned_outputs": self.n_planned_outputs,
+            "n_converged": self.n_converged,
+            "n_failed": self.n_failed,
+            "n_unreachable": self.n_unreachable,
+        }
+
+
+@dataclass(slots=True)
+class PlanSummary:
+    """Multi-period planned windows of one network (``plans/windows``)."""
+
+    n_windows: int = 0
+    n_complete: int = 0
+    n_verified: int = 0
+    solver_statuses: Counter[str] = field(default_factory=Counter)
+    replay_statuses: Counter[str] = field(default_factory=Counter)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "n_windows": self.n_windows,
+            "n_complete": self.n_complete,
+            "n_verified": self.n_verified,
+            "solver_statuses": dict(sorted(self.solver_statuses.items())),
+            "replay_statuses": dict(sorted(self.replay_statuses.items())),
+        }
+
+
+@dataclass(slots=True)
 class Summary:
     name: str
     schema_version: str
@@ -91,6 +133,10 @@ class Summary:
     """network_id -> its rated lines and switches and rated transformers, and their totals
     (:func:`~gridfm_datakit_distr.io.card.rated_elements`); empty without
     ``variants/elements``."""
+    trajectories: dict[str, TrajectorySummary] = field(default_factory=dict)
+    """network_id -> QSTS trajectory counts; empty for snapshot datasets."""
+    plans: dict[str, PlanSummary] = field(default_factory=dict)
+    """network_id -> multi-period planned window counts; empty without ``plans/windows``."""
 
 
 def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
@@ -136,6 +182,38 @@ def _opf(table: pa.Table, network_of: dict[int, str]) -> dict[str, OPFSummary]:
     return out
 
 
+def _trajectories(table: pa.Table) -> dict[str, TrajectorySummary]:
+    out: dict[str, TrajectorySummary] = {}
+    for row in table.to_pylist():
+        nid = str(row["network_id"])
+        s = out.setdefault(nid, TrajectorySummary())
+        steps = int(row["steps"])
+        conv = int(row["n_converged"])
+        s.n_paths += 1
+        s.n_complete += int(conv == steps)
+        s.n_planned_outputs += steps
+        s.n_converged += conv
+        s.n_failed += int(row["n_failed"])
+        s.n_unreachable += int(row["n_unreachable"])
+    return dict(sorted(out.items()))
+
+
+def _plans(table: pa.Table) -> dict[str, PlanSummary]:
+    out: dict[str, PlanSummary] = {}
+    for row in table.to_pylist():
+        nid = str(row["network_id"])
+        s = out.setdefault(nid, PlanSummary())
+        complete = bool(row["complete"])
+        s.n_windows += 1
+        s.n_complete += int(complete)
+        s.n_verified += int(complete and bool(row["plan_verified"]))
+        if row["solver_status"] is not None:
+            s.solver_statuses[str(row["solver_status"])] += 1
+        if row["replay_status"] is not None:
+            s.replay_statuses[str(row["replay_status"])] += 1
+    return dict(sorted(out.items()))
+
+
 def summary(dataset: Path) -> Summary:
     """The summary of the dataset in ``dataset``."""
     manifest = Manifest.load(dataset)
@@ -162,6 +240,8 @@ def summary(dataset: Path) -> Summary:
         if opf_meta is not None:
             sids = meta.column("scenario_id").to_numpy().tolist()
             opf = _opf(opf_meta, dict(zip(sids, networks.tolist(), strict=True)))
+    paths = read_table_or_none(dataset / "trajectories" / "paths")
+    windows = read_table_or_none(dataset / "plans" / "windows")
     sizes: Counter[str] = Counter()
     for path in dataset.rglob("*"):
         if path.is_file():
@@ -175,6 +255,8 @@ def summary(dataset: Path) -> Summary:
         bytes_by_dir=dict(sorted(sizes.items())),
         opf=opf,
         rated=rated_elements(dataset),
+        trajectories={} if paths is None else _trajectories(paths),
+        plans={} if windows is None else _plans(windows),
     )
 
 
@@ -218,6 +300,26 @@ def summary_text(s: Summary) -> str:
         if o.solve_ms is not None:
             line += f"; solve {o.solve_ms[0]:.1f} ms median, {o.solve_ms[1]:.1f} ms p95"
         lines.append(line)
+    if s.trajectories:
+        n_paths = sum(t.n_paths for t in s.trajectories.values())
+        n_complete = sum(t.n_complete for t in s.trajectories.values())
+        lines.append(f"trajectories: {n_complete}/{n_paths} complete")
+        for network_id, t in s.trajectories.items():
+            lines.append(
+                f"  {network_id}: {t.n_complete}/{t.n_paths} complete; outputs "
+                f"{t.n_converged}/{t.n_planned_outputs} converged, {t.n_failed} failed, "
+                f"{t.n_unreachable} unreachable"
+            )
+    if s.plans:
+        n_win = sum(p.n_windows for p in s.plans.values())
+        n_ver = sum(p.n_verified for p in s.plans.values())
+        lines.append(f"plans: {n_ver}/{n_win} verified")
+        for network_id, p in s.plans.items():
+            replay = f"; replay {counts(p.replay_statuses)}" if p.replay_statuses else ""
+            lines.append(
+                f"  {network_id}: {p.n_complete}/{p.n_windows} complete, "
+                f"{p.n_verified} verified{replay}"
+            )
     size = sum(s.bytes_by_dir.values())
     lines.append(
         f"size: {size / 1e6:.1f} MB ("

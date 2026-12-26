@@ -47,11 +47,13 @@ def dataset_card(
     opf_statuses: Counter[str] | None = None,
     rated: Mapping[str, RatedCounts] | None = None,
     paths: Sequence[Mapping[str, Any]] | None = None,
+    windows: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     """The dataset's ``README.md`` from its manifest and its ``catalog/networks`` rows;
     ``opf_statuses`` with OPF labels; ``rated``, each network's rated lines and transformers
     (:func:`rated_elements`), in the table of networks and the known limitations; ``paths``, the
-    ``trajectories/paths`` rows of a QSTS dataset (:func:`trajectory_lines`)."""
+    ``trajectories/paths`` rows of a QSTS dataset (:func:`trajectory_lines`); ``windows``, the
+    ``plans/windows`` rows of planned multi-period windows (:func:`plan_lines`)."""
     config = manifest.config
     name = config["dataset_name"]
     units = Counter(u.status for u in manifest.units.values())
@@ -119,6 +121,7 @@ def dataset_card(
         "config is in `manifest.json`.",
         "",
         *trajectory_lines(paths or []),
+        *plan_lines(windows or []),
         "## Known limitations",
         "",
         *(f"- {limitation}" for limitation in known_limitations(manifest, networks, rated)),
@@ -299,9 +302,11 @@ def write_card(root: Path, manifest: Manifest) -> None:
     )
     networks = read_table(root / "catalog" / "networks").to_pylist()
     paths = read_table_or_none(root / "trajectories" / "paths")
+    windows = read_table_or_none(root / "plans" / "windows")
     card = dataset_card(
         manifest, networks, statuses, opf_statuses, rated_elements(root),
         None if paths is None else paths.to_pylist(),
+        None if windows is None else windows.to_pylist(),
     )  # fmt: skip
     atomic_write_text(root / "README.md", card)
 
@@ -351,6 +356,34 @@ def trajectory_lines(paths: Sequence[Mapping[str, Any]]) -> list[str]:
         if len(failed) > MAX_LISTED_FAILURES:
             lines.append(f"- and {len(failed) - MAX_LISTED_FAILURES} more")
         lines.append("")
+    return lines
+
+
+def plan_lines(windows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The card's section on multi-period planned windows (``plans/windows`` rows; none: no
+    section): per network and ``run_id``, complete and verified windows and live replay outcomes."""
+    if not windows:
+        return []
+    lines = [
+        "## Planned windows",
+        "",
+        "| Network | Run | Complete | Verified | Replay ok | Overridden | Violated | Failed |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for w in windows:
+        groups.setdefault((str(w["network_id"]), str(w["run_id"])), []).append(w)
+    for (network_id, run_id), rows in sorted(groups.items()):
+        n = len(rows)
+        complete = sum(bool(r["complete"]) for r in rows)
+        verified = sum(bool(r["complete"]) and bool(r["plan_verified"]) for r in rows)
+        replays = Counter(str(r["replay_status"]) for r in rows if r["replay_status"] is not None)
+        lines.append(
+            f"| `{network_id}` | `{run_id}` | {complete} of {n} | {verified} of {n} | "
+            f"{replays['ok']} | {replays['overridden']} | {replays['violated']} | "
+            f"{replays['failed']} |"
+        )
+    lines.append("")
     return lines
 
 

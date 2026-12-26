@@ -178,6 +178,30 @@ def test_generate_with_plans_publishes_verifies_and_isolates_baseline(tmp_path: 
     text = _dry_run(cfg_plan, jobs_of(cfg_plan, cat), tmp_path, out_plan)
     assert "planned windows: 2 per variant" in text
 
+    # Card and stats report both trajectories and plans
+    import json
+
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+    from gridfm_datakit_distr.stats.compute import summary, summary_text
+
+    card_text = (out_plan / "README.md").read_text(encoding="utf-8")
+    assert "## Planned windows" in card_text
+    assert "| `t/q` | `arb` | 2 of 2 | 2 of 2 | 2 | 0 | 0 | 0 |" in card_text
+    s = summary(out_plan)
+    assert s.trajectories["t/q"].n_complete == 2
+    assert s.plans["t/q"].n_verified == 2
+    assert s.plans["t/q"].replay_statuses["ok"] == 2
+    stext = summary_text(s)
+    assert "trajectories: 2/2 complete" in stext
+    assert "plans: 2/2 verified" in stext
+    res = CliRunner().invoke(app, ["stats", str(out_plan)])
+    assert res.exit_code == 0, res.output
+    report = json.loads((out_plan / "stats" / "stats.json").read_text(encoding="utf-8"))
+    assert report["trajectories"]["t/q"]["n_complete"] == 2
+    assert report["plans"]["t/q"]["n_verified"] == 2
+
     # Removing one plans part breaks publication check
     part = next((out_plan / "plans" / "windows").glob("part-*.parquet"))
     part.unlink()

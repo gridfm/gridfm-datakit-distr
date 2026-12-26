@@ -453,7 +453,16 @@ def stats(
     vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
     found = physics(dataset, vmin, vmax)
     typer.echo(report_text(found), nl=False)
-    path = write_report(dataset, found, vmin, vmax, opf=s.opf or None, rated=s.rated or None)
+    path = write_report(
+        dataset,
+        found,
+        vmin,
+        vmax,
+        opf=s.opf or None,
+        rated=s.rated or None,
+        trajectories=s.trajectories or None,
+        plans=s.plans or None,
+    )
     typer.echo(f"statistics: {path}")
     if plots:
         for path in figures.write_plots(dataset, found):
