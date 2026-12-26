@@ -141,6 +141,8 @@ warn_unused_ignores = true
 module = [
     "gridfm_datakit_distr.model.*",
     "gridfm_datakit_distr.io.*",
+    "gridfm_datakit_distr.measurements.*",
+    "gridfm_datakit_distr.state_estimation.*",
     "gridfm_datakit_distr.validate.*",
     "gridfm_datakit_distr.config.*",
     "gridfm_datakit_distr.evaluation.*",
@@ -153,6 +155,7 @@ module = [
     "gridfm_datakit_distr.views.factor_graph",
     "gridfm_datakit_distr.views.bus_graph",
     "gridfm_datakit_distr.views.torch_graph",
+    "gridfm_datakit_distr.views.state_estimation",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

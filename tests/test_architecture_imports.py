@@ -35,7 +35,15 @@ TYPECHECKING = "type_checking"  # inert at runtime
 
 MODEL_FORBIDDEN_THIRD_PARTY = {"opendssdirect", "casadi", "pyarrow"}
 ENGINE_THIRD_PARTY = {"casadi", "opendssdirect"}
-ENGINE_FREE_DIRECTORIES = ("model", "io", "stats", "views", "evaluation")
+ENGINE_FREE_DIRECTORIES = (
+    "model",
+    "io",
+    "measurements",
+    "state_estimation",
+    "stats",
+    "views",
+    "evaluation",
+)
 ENGINE_FREE_FILES = (f"{PKG}/validate/closed_loop.py",)
 EXPECTED_TOPS = {
     "config",
@@ -43,12 +51,14 @@ EXPECTED_TOPS = {
     "evaluation",
     "extract",
     "io",
+    "measurements",
     "model",
     "networks",
     "normalize",
     "opf",
     "scenarios",
     "solve",
+    "state_estimation",
     "stats",
     "validate",
     "variants",
