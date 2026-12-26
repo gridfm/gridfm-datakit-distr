@@ -47,6 +47,9 @@ CONSTANT_POWER = (0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
 META_COLUMNS = ("variant_id", "state_id", "pf_status", "source_v_pu", "source_u2",
                 "source_u2_angle_rad")  # fmt: skip
 """The ``scenarios/scenario_meta`` columns :meth:`FactorGraphDataset.load` reads."""
+TEMPORAL_META_COLUMNS = ("trajectory_id", "step_idx", "elapsed_s", "duration_s")
+"""Optional temporal columns of ``scenarios/scenario_meta`` (schema 2.5.0+; None for snapshots
+and earlier schemas)."""
 DEFAULT_CACHE_SIZE = 64
 """``(variant_id, state_id)`` whose arrays a :class:`FactorGraphDataset` keeps."""
 
@@ -303,6 +306,14 @@ class FactorGraph:
     """``(N, 2)``: the power flow's node voltages (re, im); None without a power-flow label (a
     class-C scenario of task ``opf``)."""
     opf: OPFTargets | None = None
+    trajectory_id: int | None = None
+    """QSTS trajectory index (local to the variant); None for a snapshot scenario."""
+    step_idx: int | None = None
+    """Zero-based output step within the trajectory; None for a snapshot scenario."""
+    elapsed_s: int | None = None
+    """Seconds since the end of warm-up; None for a snapshot scenario."""
+    duration_s: int | None = None
+    """Duration of this output interval (s); None for a snapshot scenario."""
 
     def opf_device_power(self) -> tuple[FloatArray, FloatArray]:
         """``(p, q)`` drawn per device at the OPF label: the set-points with the controls at their

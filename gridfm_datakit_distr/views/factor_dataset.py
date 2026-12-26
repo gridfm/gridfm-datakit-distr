@@ -56,6 +56,7 @@ from gridfm_datakit_distr.views.factor_schema import (
     DEVICE_KINDS,
     META_COLUMNS,
     OPF_KINDS,
+    TEMPORAL_META_COLUMNS,
     ComplexArray,
     Conductors,
     Devices,
@@ -279,7 +280,11 @@ class FactorGraphDataset:
             at = reader.meta_rows(ids)  # the reader's index: a binary search, not a scan
         except KeyError as exc:
             raise ValueError(str(exc.args[0])) from None
-        m = reader.meta.select(list(META_COLUMNS)).take(at).to_pydict()
+        meta_cols = [
+            *META_COLUMNS,
+            *(c for c in TEMPORAL_META_COLUMNS if c in reader.meta.column_names),
+        ]
+        m = reader.meta.select(meta_cols).take(at).to_pydict()
         not_converged = [(sid, s) for sid, s in zip(ids, m["pf_status"], strict=True)
                          if s != PF_LABEL_STATUS]  # fmt: skip
         if not_converged and not opf:
@@ -334,6 +339,10 @@ class FactorGraphDataset:
                     q0_pu=q0,
                     v_pf_pu=v_pf,
                     opf=targets,
+                    trajectory_id=_opt_int(m, "trajectory_id", n),
+                    step_idx=_opt_int(m, "step_idx", n),
+                    elapsed_s=_opt_int(m, "elapsed_s", n),
+                    duration_s=_opt_int(m, "duration_s", n),
                 )
             )
         return out
@@ -414,6 +423,13 @@ class FactorGraphDataset:
         the network state of its OPF with task ``opf``."""
         opf_state = self.task == "opf"
         return next(iter(self.reader.scenarios([graph.scenario_id], opf_state=opf_state)))
+
+
+def _opt_int(meta: dict[str, list[Any]], col: str, row: int) -> int | None:
+    vals = meta.get(col)
+    if vals is None or vals[row] is None:
+        return None
+    return int(vals[row])
 
 
 def _devices_of(dev: Devices, element_idx: NDArray[np.generic], sid: int) -> IntArray:

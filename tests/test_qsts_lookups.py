@@ -90,6 +90,46 @@ def test_iteration_views_and_export_on_the_tails(dataset: Path, tmp_path: Path) 
     assert len(graphs) == 3
     for g in graphs:
         assert kcl_residual(g, g.v_pf_pu, g.p0_pu, g.q0_pu).backward() <= 1e-6
+        assert g.trajectory_id is not None
+        assert g.step_idx is not None
+        assert g.elapsed_s == (g.step_idx + 1) * 60
+        assert g.duration_s == 60
+    # Split-aware sequence windows stay inside each split and refuse split= alone on QSTS
+    from gridfm_datakit_distr.evaluation import SPLIT_SCHEMA, make_temporal_splits
+    from gridfm_datakit_distr.io.sequences import dataset_windows
+
+    with pytest.raises(ValueError, match="make_temporal_splits"):
+        dataset_windows(dataset, 3, split="train")
+    with pytest.raises(ValueError, match="make_temporal_splits"):
+        FactorGraphDataset(dataset, split="train")
+
+    # With T=7 and start_indices=[0, 6], W=1, paths [0, 8) and [6, 14) overlap into one group
+    splits_all, report = make_temporal_splits(dataset, cutoffs_s=(900, 900), allow_empty=True)
+    assert report.n_groups == 1
+    assert len(dataset_windows(dataset, 3, stride=2, splits=splits_all, split="train")) == 6
+
+    # An explicit per-path split table isolates windows per split cleanly
+    per_path = pa.table(
+        {
+            "network_id": ["t/q"] * (2 * T),
+            "variant_idx": pa.array([0] * (2 * T), pa.int32()),
+            "s": pa.array(list(range(2 * T)), pa.int32()),
+            "scenario_id": pa.array([scenario_id(0, 0, s) for s in range(2 * T)], pa.int64()),
+            "split": ["train"] * T + ["test"] * T,
+        },
+        schema=SPLIT_SCHEMA,
+    )
+    train_wins = dataset_windows(dataset, 3, stride=2, splits=per_path, split="train")
+    test_wins = dataset_windows(dataset, 3, stride=2, splits=per_path, split="test")
+    assert len(train_wins) == 3  # path 0 steps 0..6: [0,1,2], [2,3,4], [4,5,6]
+    assert len(test_wins) == 3  # path 1 steps 0..6
+    assert {int(x) for w in train_wins for x in w}.isdisjoint(
+        {int(x) for w in test_wins for x in w}
+    )
+    loaded = FactorGraphDataset(dataset, splits=per_path, split="train")
+    assert [g.step_idx for g in loaded.load(train_wins[0].tolist())] == [0, 1, 2]
+    assert all(g.trajectory_id == 0 for g in loaded.load(train_wins[0].tolist()))
+
     exported = export_posseq(dataset, tmp_path / "posseq")
     assert (
         sum(e.scenarios for e in exported)

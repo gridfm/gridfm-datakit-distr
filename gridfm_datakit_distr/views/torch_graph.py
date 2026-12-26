@@ -85,6 +85,14 @@ def to_hetero_data(graph: FactorGraph, *, dtype: str = "float32") -> Any:
     data["conductor"].base_v = tensor(st.base_v)
     data.scenario_id = torch.as_tensor([graph.scenario_id], dtype=torch.long)
     data.s_base_va = tensor(np.array([st.s_base_va]))
+    if graph.trajectory_id is not None:
+        data.trajectory_id = torch.as_tensor([graph.trajectory_id], dtype=torch.long)
+        if graph.step_idx is not None:
+            data.step_idx = torch.as_tensor([graph.step_idx], dtype=torch.long)
+        if graph.elapsed_s is not None:
+            data.elapsed_s = torch.as_tensor([graph.elapsed_s], dtype=torch.long)
+        if graph.duration_s is not None:
+            data.duration_s = torch.as_tensor([graph.duration_s], dtype=torch.long)
     o = graph.opf
     if o is not None:
         n = st.devices.kind.size

@@ -89,6 +89,8 @@ META_COLUMNS = (
     "source_u2_angle_rad",
 )  # fmt: skip
 """The columns of ``scenarios/scenario_meta`` the reader needs."""
+TEMPORAL_META_COLUMNS = ("trajectory_id", "step_idx", "elapsed_s", "duration_s")
+"""Optional temporal columns of ``scenarios/scenario_meta`` (schema 2.5.0+), loaded when present."""
 OPF_META_COLUMNS = (
     "scenario_id", "opf_status", "opf_class", "verified", "controls_hold", "objective",
     "source_p_w", "source_c1", "source_c2", "curtailment_w", "source_c1_export",
@@ -590,6 +592,16 @@ def check_publication(manifest: Manifest, root: Path) -> None:
             )
 
 
+def _meta_columns(path: Path) -> list[str]:
+    """``META_COLUMNS`` plus whichever of ``TEMPORAL_META_COLUMNS`` the stored schema holds."""
+    source = _source(path)
+    if source is None:
+        return list(META_COLUMNS)
+    sample = next(iter(sorted(source.glob("*.parquet")))) if source.is_dir() else source
+    stored = set(pq.read_schema(sample).names)
+    return [*META_COLUMNS, *(c for c in TEMPORAL_META_COLUMNS if c in stored)]
+
+
 class DatasetReader:
     """Read a generated dataset. Each read opens the parts its keys name; the most recent
     variants and network states (model and ``Y_state``) are cached (:data:`MAX_CACHED_VARIANTS`,
@@ -600,7 +612,8 @@ class DatasetReader:
         self.manifest = manifest = Manifest.load(root)
         check_version(manifest, root)
         check_publication(manifest, root)
-        self.meta = read_table(root / "scenarios" / "scenario_meta", columns=list(META_COLUMNS))
+        meta_path = root / "scenarios" / "scenario_meta"
+        self.meta = read_table(meta_path, columns=_meta_columns(meta_path))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
         self.layout = PartLayout.of(manifest.config)
         """Which chunk part holds a scenario (per trajectory in a QSTS dataset)."""

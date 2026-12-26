@@ -41,6 +41,16 @@ def test_windows_never_cross_a_gap_or_a_trajectory() -> None:
     assert [w.tolist() for w in sequence_windows(meta(), 1)][:2] == [[0], [1]]  # 99 has none
 
 
+def test_windows_respect_allowed_ids() -> None:
+    # Restricting allowed_ids to path 1 excludes path 0 and breaks across removed steps
+    allowed = [5, 6, 8, 9]
+    assert [w.tolist() for w in sequence_windows(meta(), 2, allowed_ids=allowed)] == [
+        [5, 6],
+        [8, 9],
+    ]
+    assert sequence_windows(meta(), 3, allowed_ids=allowed) == []
+
+
 def test_one_path_is_read_back_in_order() -> None:
     path = path_outputs(meta(), "n/v0000", 0)
     assert path["step_idx"].to_pylist() == [0, 1, 2, 3, 4]
