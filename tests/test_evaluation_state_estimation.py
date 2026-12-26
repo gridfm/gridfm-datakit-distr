@@ -1,0 +1,424 @@
+"""State-estimation evaluation: reference frames, customer subsets, statuses, aggregation and the
+flat-voltage baseline, on hand-built circuits solved exactly."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from gridfm_datakit_distr.evaluation.state_estimation import (
+    DSSEEvaluationReport,
+    EstimateRecord,
+    EstimateStatus,
+    ReferenceSample,
+    align_reference_frame,
+    compare_dsse_reports,
+    evaluate_dsse,
+    nominal_flat_voltage,
+)
+from gridfm_datakit_distr.measurements.types import ChannelSpec, SampleKey
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.ground import conventional_zones
+from tests.test_dsse_constraints import circuit, delta_secondary, load, node, series
+from tests.test_measurement_operators import channel, layout_of, two_wire
+from tests.test_measurement_placement import four_wire_feeder, solve
+
+STUDY = "study"
+SHIFT = np.exp(0.7j)
+# four-wire feeder: src a, b, c, n = 0..3; b1 a, b, c, n = 4..7; a house on each b1 phase
+CHANNELS = [
+    channel("head/va", "v_mag", node_p=0, node_q=3),
+    channel("head/vb", "v_mag", node_p=1, node_q=3),
+    channel("head/vc", "v_mag", node_p=2, node_q=3),
+    channel("ma/v", "v_mag", node_p=4, node_q=7),  # present: instrumented
+    channel("mb/v", "v_mag", node_p=5, node_q=7),  # absent: outage only
+    channel("mc/p", "p_service", node_p=6, node_q=7),  # power only: never metered
+    channel("mc/q", "q_service", node_p=6, node_q=7),
+]
+PRESENT = np.array([True, True, True, True, False, True, True])
+PAIR = {"a": (4, 7), "b": (5, 7), "c": (6, 7)}
+
+
+def key(s: int = 0, network: str = "feeder", study: str = STUDY) -> SampleKey:
+    return SampleKey(network, 0, s, study, 0, 0)
+
+
+def feeder(network: str = "feeder") -> tuple[ElectricalModel, NDArray[np.complex128]]:
+    """The four-wire feeder (its cable rated 200 A) and its power-flow voltages."""
+    model, drawn = four_wire_feeder()
+    elements = list(model.elements)
+    elements[1] = dataclasses.replace(elements[1], rating_a=200.0)
+    model = ElectricalModel(network, f"{network}/v0000", model.nodes, elements)
+    return model, solve(model, drawn)
+
+
+def reference(
+    model: ElectricalModel,
+    v_true: NDArray[np.complex128],
+    k: SampleKey,
+    channels: list[ChannelSpec] = CHANNELS,
+    present: NDArray[np.bool_] = PRESENT,
+    sync: str = "source_phase_a",
+    **kwargs: object,
+) -> ReferenceSample:
+    layout = dataclasses.replace(layout_of(model, channels), reference=sync)
+    return ReferenceSample(k, model, v_true, layout, present, **kwargs)  # type: ignore[arg-type]
+
+
+def ok(k: SampleKey, v: NDArray[np.complex128] | None, **kwargs: object) -> EstimateRecord:
+    return EstimateRecord(k, "ok", v, **kwargs)  # type: ignore[arg-type]
+
+
+def stretched(v: NDArray[np.complex128], p: int, q: int, dv: float) -> NDArray[np.complex128]:
+    """``v`` with the pair ``(p, q)``'s voltage ``dv`` volts longer, its angle kept."""
+    out = v.copy()
+    u = v[p] - v[q]
+    out[p] = v[q] + u * (1 + dv / abs(u))
+    return out
+
+
+def single(ref: ReferenceSample, est: EstimateRecord) -> DSSEEvaluationReport:
+    return evaluate_dsse([ref], [est])
+
+
+# ---------------------------------------------------------------- reference frame
+
+
+def test_the_truth_scores_zero_even_turned_when_unsynchronized() -> None:
+    model, v = feeder()
+    report = single(reference(model, v, key()), ok(key(), v * SHIFT))
+    (score,) = report.per_scenario
+    assert score.status == "ok"
+    for subset in score.subsets.values():
+        assert subset.mag_pu.max <= 1e-13
+        assert subset.complex_pu.max <= 1e-13
+    assert score.subsets["all_pairs"].mag_pu.count == 6
+    for summary in (score.neutral_mag_v, score.neutral_complex_v, score.vuf):
+        assert summary is not None
+        assert summary.count == 2
+        assert summary.max <= 1e-13
+    for counts in score.violations.values():  # the rated cable makes every category apply
+        assert counts.fp == counts.fn == 0
+        assert counts.tp + counts.tn == 1
+    assert report.counts.n_ok == 1
+
+
+def test_a_synchronized_study_keeps_a_common_rotation_as_an_error() -> None:
+    model, v = feeder()
+    report = single(reference(model, v, key(), sync="synchronized"), ok(key(), v * SHIFT))
+    pairs = report.pooled.subsets["all_pairs"]
+    assert pairs.mag_pu.max <= 1e-13
+    assert pairs.complex_pu.mae > 0.5  # |1 - e^0.7j| = 0.69 of a pair near nominal
+    # unsynchronized, the same estimate is exact
+    report = single(reference(model, v, key()), ok(key(), v * SHIFT))
+    assert report.pooled.subsets["all_pairs"].complex_pu.max <= 1e-13
+
+
+def test_alignment_puts_the_reference_source_on_the_positive_real_axis() -> None:
+    model, v = feeder()
+    for phase, k in (("a", 0), ("b", 1), ("c", 2)):
+        out = align_reference_frame(model, v * SHIFT, f"source_phase_{phase}")
+        assert out[k].imag == 0.0
+        assert out[k].real > 0.0
+        assert np.allclose(np.abs(out), np.abs(v), rtol=0, atol=1e-12)
+    same = align_reference_frame(model, v * SHIFT, "synchronized")
+    assert np.array_equal(same, v * SHIFT)
+
+
+@pytest.mark.parametrize(
+    ("ref_v", "match"),
+    [(0.0, "undefined"), (1e-3, "undefined"), (np.nan, "undefined"), (np.inf, "undefined")],
+)
+def test_an_undefined_reference_angle_raises(ref_v: complex, match: str) -> None:
+    model, v = feeder()
+    v = v.copy()
+    v[0] = ref_v
+    with pytest.raises(ValueError, match=match):
+        align_reference_frame(model, v, "source_phase_a")
+
+
+def test_a_reference_phase_without_one_source_node_raises() -> None:
+    model = two_wire()
+    v = np.array([230.0, 225.0, 5.0], dtype=np.complex128)
+    with pytest.raises(ValueError, match="0 source nodes on phase b"):
+        align_reference_frame(model, v, "source_phase_b")
+    with pytest.raises(ValueError, match="unknown reference"):
+        align_reference_frame(model, v, "unsynchronized")
+
+
+# ---------------------------------------------------------------- customer subsets
+
+
+def test_the_subsets_partition_the_customer_pairs() -> None:
+    model, v = feeder()
+    (score,) = single(reference(model, v, key()), ok(key(), v)).per_scenario
+    counts = {name: s.mag_pu.count for name, s in score.subsets.items()}
+    assert counts == {
+        "unmetered_customer": 2,  # b (outage) and c (power only)
+        "instrumented_customer": 1,  # a
+        "outage_only_customer": 1,  # b
+        "never_metered_customer": 1,  # c: a P/Q meter reads no voltage
+        "all_customer": 3,
+        "all_pairs": 6,
+    }
+
+
+@pytest.mark.parametrize(
+    ("phase", "nonzero", "zero"),
+    [
+        ("c", {"unmetered_customer", "never_metered_customer"},
+         {"instrumented_customer", "outage_only_customer"}),
+        ("b", {"unmetered_customer", "outage_only_customer"},
+         {"instrumented_customer", "never_metered_customer"}),
+        ("a", {"instrumented_customer"},
+         {"unmetered_customer", "outage_only_customer", "never_metered_customer"}),
+    ],
+)  # fmt: skip
+def test_an_error_on_one_pair_lands_in_its_subsets_only(
+    phase: str, nonzero: set[str], zero: set[str]
+) -> None:
+    model, v = feeder()
+    est = stretched(v, *PAIR[phase], 5.0)
+    (score,) = single(reference(model, v, key()), ok(key(), est * SHIFT)).per_scenario
+    for name in nonzero | {"all_customer", "all_pairs"}:
+        summary = score.subsets[name].mag_pu
+        assert summary.max == pytest.approx(5.0 / 230.0, rel=1e-9)
+        assert summary.mae == pytest.approx(5.0 / 230.0 / summary.count, rel=1e-9)
+        assert score.subsets[name].complex_pu.max == pytest.approx(5.0 / 230.0, rel=1e-9)
+    for name in zero:
+        assert score.subsets[name].mag_pu.max <= 1e-13
+        assert score.subsets[name].complex_pu.max <= 1e-13
+    assert score.neutral_mag_v is not None
+    assert score.neutral_mag_v.max <= 1e-13
+
+
+def test_with_every_customer_read_the_primary_endpoint_is_empty_not_zero() -> None:
+    model, v = feeder()
+    channels = [*CHANNELS[:3], *(channel(f"m{p}/v", "v_mag", node_p=a, node_q=b)
+                                 for p, (a, b) in PAIR.items())]  # fmt: skip
+    ref = reference(model, v, key(), channels, np.ones(len(channels), dtype=bool))
+    report = single(ref, ok(key(), stretched(v, 4, 7, 2.0)))
+    unmetered = report.pooled.subsets["unmetered_customer"].mag_pu
+    assert unmetered.count == 0
+    assert math.isnan(unmetered.mae)
+    assert math.isnan(report.macro_unmetered_mag_mae_pu)
+    assert report.pooled.subsets["instrumented_customer"].mag_pu.count == 3
+    out = report.to_dict()
+    assert out["pooled"]["subsets"]["unmetered_customer"]["mag_pu"]["mae"] is None
+    assert out["macro_unmetered_mag_mae_pu"] is None
+    json.dumps(out, allow_nan=False)
+
+
+def test_a_conventional_zone_scores_phase_to_phase_differences_only() -> None:
+    """Behind an ungrounded delta secondary (bus x, nodes 3..5) the voltage to ground is a
+    numerical convention: a common-mode offset there is no error, a differential one is."""
+    model = delta_secondary()
+    v = nominal_flat_voltage(model)
+    v[3:] = v[:3] * 0.97 + 40.0  # the secondary, with some common mode
+    channels = [channel("head/va", "v_mag", node_p=0, node_q=GROUND)]
+    ref = reference(model, v, key(network=model.network_id), channels, np.array([True]))
+    est = v.copy()
+    est[3:] += 55.0 - 20.0j
+    (score,) = single(ref, ok(ref.key, est)).per_scenario
+    assert score.subsets["all_pairs"].mag_pu.count == 6  # 3 to ground at s, 3 phase to phase
+    assert score.subsets["all_customer"].mag_pu.count == 3  # the delta load's
+    assert score.subsets["all_pairs"].complex_pu.max <= 1e-13
+    assert score.vuf is not None
+    assert score.vuf.max <= 1e-13
+    est[3] += 10.0
+    (score,) = single(ref, ok(ref.key, est)).per_scenario
+    assert score.subsets["all_customer"].complex_pu.max == pytest.approx(
+        10.0 / (230.0 * math.sqrt(3)), rel=1e-9
+    )
+    assert score.subsets["all_customer"].complex_pu.count == 3
+
+
+def test_a_neutral_in_a_conventional_zone_has_no_error_to_ground() -> None:
+    """A wye secondary whose neutral (node 6) nothing grounds: the neutral's voltage to ground
+    is a convention, never scored; the phase-to-neutral pairs are."""
+    nodes = [node(k, "s", c, source=True) for k, c in enumerate("abc")]
+    nodes += [node(3 + k, "x", c) for k, c in enumerate("abcn")]
+    xfmr = series("Transformer.t", ([0, 1, 2, GROUND], [3, 4, 5, 6]), (2.0 - 6.0j) * np.eye(4),
+                  "transformer")  # fmt: skip
+    model = circuit(nodes, xfmr, load("Load.y", [3, 6], 1))
+    assert conventional_zones(model) == [[3, 4, 5, 6]]
+    v = nominal_flat_voltage(model)
+    v[3:6] *= 0.98
+    v[6] = 3.0 - 1.0j
+    channels = [channel("head/va", "v_mag", node_p=0, node_q=GROUND)]
+    ref = reference(model, v, key(network=model.network_id), channels, np.array([True]))
+    est = v.copy()
+    est[3:] += 70.0 + 15.0j
+    (score,) = single(ref, ok(ref.key, est)).per_scenario
+    assert score.neutral_mag_v is not None
+    assert score.neutral_mag_v.count == 0
+    assert score.subsets["all_pairs"].mag_pu.count == 6  # 3 to ground at s, 3 to x's neutral
+    assert score.subsets["all_pairs"].complex_pu.max <= 1e-13
+    est[6] += 4.0  # a differential error moves every phase-to-neutral pair of x
+    (score,) = single(ref, ok(ref.key, est)).per_scenario
+    assert score.subsets["all_customer"].complex_pu.max == pytest.approx(4.0 / 230.0, rel=1e-9)
+
+
+# ---------------------------------------------------------------- statuses and validation
+
+
+def test_failed_and_invalid_estimates_are_counted_never_scored() -> None:
+    model, v = feeder()
+    statuses: list[EstimateStatus] = ["rank_deficient", "unsupported", "not_converged"]
+    bad_v = v.copy()
+    bad_v[5] = np.nan
+    zero_ref = v.copy()
+    zero_ref[0] = 0.0
+    estimates = [EstimateRecord(key(s), status) for s, status in enumerate(statuses)]
+    estimates += [
+        ok(key(3), bad_v),  # not finite
+        ok(key(4), None),  # no voltages
+        ok(key(5), v[:-1]),  # wrong shape
+        ok(key(6), zero_ref),  # the reference node at 0 V
+        ok(key(7), v, flagged_bad_data=np.ones(3, dtype=bool)),  # flags of the wrong shape
+        ok(key(8), v),
+    ]
+    refs = [reference(model, v, key(s)) for s in range(10)]
+    refs.append(reference(model, v * np.nan, key(10), pf_status="not_converged"))
+    report = evaluate_dsse(refs, estimates)
+    status = {s.key.s: s.status for s in report.per_scenario}
+    assert status == {
+        0: "rank_deficient", 1: "unsupported", 2: "not_converged", 3: "invalid_result",
+        4: "invalid_result", 5: "invalid_result", 6: "ambiguous_reference",
+        7: "invalid_result", 8: "ok", 9: "missing",
+    }  # fmt: skip
+    c = report.counts
+    assert (c.n_eligible, c.n_attempted, c.n_ok, c.n_missing, c.n_ineligible) == (10, 9, 1, 1, 1)
+    assert (c.n_unobservable, c.n_unsupported, c.n_failed) == (1, 1, 6)
+    assert c.n_ok + c.n_unobservable + c.n_unsupported + c.n_failed + c.n_missing == c.n_eligible
+    assert c.by_status["invalid_result"] == 4
+    assert report.pooled.n_scenarios == 1
+    assert report.pooled.subsets["all_pairs"].mag_pu.count == 6  # the ok sample's alone
+    assert report.per_scenario[9].subsets == {}
+    with pytest.raises(ValueError, match="no estimate for eligible sample"):
+        evaluate_dsse(refs, estimates, strict_keys=True)
+
+
+def test_keys_are_validated() -> None:
+    model, v = feeder()
+    ref = reference(model, v, key())
+    with pytest.raises(ValueError, match="repeated reference keys"):
+        evaluate_dsse([ref, ref], [])
+    with pytest.raises(ValueError, match="repeated estimate keys"):
+        evaluate_dsse([ref], [ok(key(), v), ok(key(), v)])
+    with pytest.raises(ValueError, match="expected 'other'"):
+        evaluate_dsse([ref], [ok(key(), v)], expected_study_id="other")
+    with pytest.raises(ValueError, match="study ids"):
+        evaluate_dsse([ref], [ok(key(study="other"), v)])
+    with pytest.raises(ValueError, match="study ids"):
+        evaluate_dsse([ref, reference(model, v, key(1, study="other"))], [])
+    with pytest.raises(ValueError, match="estimates without reference"):
+        evaluate_dsse([ref], [ok(key(1), v)])
+    with pytest.raises(ValueError, match="no reference samples"):
+        evaluate_dsse([], [])
+    assert evaluate_dsse([ref], [ok(key(), v)], expected_study_id=STUDY).study_id == STUDY
+
+
+def test_reference_samples_are_validated() -> None:
+    model, v = feeder()
+    with pytest.raises(ValueError, match="present must be a boolean array"):
+        reference(model, v, key(), present=PRESENT[:-1])
+    with pytest.raises(ValueError, match="v_true must have shape"):
+        reference(model, v[:-1], key())
+    with pytest.raises(ValueError, match="non-finite"):
+        reference(model, v * np.nan, key())
+    with pytest.raises(ValueError, match="unknown reference"):
+        reference(model, v, key(), sync="unsynchronized")
+    with pytest.raises(ValueError, match="model of network"):
+        reference(model, v, key(network="elsewhere"))
+    with pytest.raises(ValueError, match="unknown status"):
+        EstimateRecord(key(), "fine")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="wall_time_s"):
+        EstimateRecord(key(), "ok", v, wall_time_s=-1.0)
+
+
+# ---------------------------------------------------------------- baseline and aggregation
+
+
+def test_the_flat_voltage_baseline_is_finite_referenced_and_wrong() -> None:
+    model, v = feeder()
+    for phase, k in (("a", 0), ("b", 1)):
+        flat = nominal_flat_voltage(model, f"source_phase_{phase}")
+        assert np.isfinite(flat).all()
+        assert flat[k].imag == 0.0
+        assert flat[k].real > 0.0
+    flat = nominal_flat_voltage(model)
+    assert np.array_equal(flat[[3, 7]], [0, 0])
+    assert np.allclose(np.abs(flat[:3]), 230.0)
+    report = single(reference(model, v, key()), ok(key(), flat))
+    unmetered = report.pooled.subsets["unmetered_customer"].mag_pu
+    assert 1e-4 < unmetered.mae < 0.1
+    assert report.pooled.neutral_mag_v.mae == pytest.approx(np.abs(v[[3, 7]]).mean())
+
+
+def test_networks_are_macro_averaged_and_reports_compared_on_common_successes() -> None:
+    (m1, v1), (m2, v2) = feeder("f1"), feeder("f2")
+    keys = [key(0, "f1"), key(1, "f1"), key(0, "f2")]
+    refs = [reference(m1, v1, keys[0]), reference(m1, v1, keys[1]), reference(m2, v2, keys[2])]
+    e1, e2 = 4.0, 8.0  # V on the never-metered pair c of each f1 sample
+    report_a = evaluate_dsse(
+        refs,
+        [
+            ok(keys[0], stretched(v1, 6, 7, e1), wall_time_s=1.0),
+            ok(keys[1], stretched(v1, 6, 7, e2), wall_time_s=3.0),
+            ok(keys[2], v2, wall_time_s=2.0),
+        ],
+    )
+    pu = 1 / 230.0
+    f1 = report_a.by_network["f1"].metrics.subsets["unmetered_customer"].mag_pu
+    f2 = report_a.by_network["f2"].metrics.subsets["unmetered_customer"].mag_pu
+    assert (f1.count, f2.count) == (4, 2)
+    assert f1.mae == pytest.approx((e1 + e2) * pu / 4)
+    assert f2.mae <= 1e-13
+    pooled = report_a.pooled.subsets["unmetered_customer"].mag_pu
+    assert pooled.mae == pytest.approx((e1 + e2) * pu / 6)
+    assert report_a.macro_unmetered_mag_mae_pu == pytest.approx((e1 + e2) * pu / 8)
+    assert report_a.macro_all_customer_mag_mae_pu == pytest.approx((e1 + e2) * pu / 12)
+    assert report_a.by_network["f1"].counts.n_ok == 2
+    assert (report_a.wall_time_mean_s, report_a.wall_time_total_s) == (2.0, 6.0)
+    assert report_a.wall_time_p99_s == 3.0
+
+    report_b = evaluate_dsse(
+        refs,
+        [
+            ok(keys[0], stretched(v1, 6, 7, 1.0)),
+            EstimateRecord(keys[1], "not_converged", wall_time_s=9.0),
+            ok(keys[2], stretched(v2, 6, 7, 2.0)),
+        ],
+    )
+    cmp = compare_dsse_reports(report_a, report_b)
+    assert (cmp.success_rate_a, cmp.success_rate_b) == (1.0, pytest.approx(2 / 3))
+    assert (cmp.counts_a.n_eligible, cmp.counts_b.n_ok, cmp.n_common_ok) == (3, 2, 2)
+    paired = cmp.mag_pu["unmetered_customer"]
+    assert paired.n_scenarios == 2
+    assert paired.mae_a == pytest.approx(e1 * pu / 4)
+    assert paired.mae_b == pytest.approx(3.0 * pu / 4)
+    assert (paired.n_a_better, paired.n_b_better) == (1, 1)
+    json.dumps(cmp.to_dict(), allow_nan=False)
+    other = evaluate_dsse([reference(m1, v1, key(0, "f1", "s2"))], [])
+    with pytest.raises(ValueError, match="reports of studies"):
+        compare_dsse_reports(report_a, other)
+
+
+def test_bad_data_detection_is_scored_on_present_channels() -> None:
+    model, v = feeder()
+    truth = np.array([False, True, False, False, False, True, False])
+    flags = np.array([False, True, True, False, True, False, False])  # channel 4 is absent
+    ref = reference(model, v, key(), bad_data_mask=truth)
+    report = single(ref, ok(key(), v, flagged_bad_data=flags))
+    counts = report.pooled.bad_data
+    assert counts is not None
+    assert (counts.tp, counts.fp, counts.fn, counts.tn) == (1, 1, 1, 3)
+    assert (counts.precision, counts.recall, counts.f1) == (0.5, 0.5, 0.5)
+    assert report.to_dict()["pooled"]["bad_data"]["precision"] == 0.5
+    assert single(ref, ok(key(), v)).pooled.bad_data is None
