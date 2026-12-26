@@ -626,14 +626,19 @@ def run_trajectory(units: Sequence[Unit]) -> list[UnitResult]:
             for unit in units:  # a partial path of an earlier attempt: rerun from its start
                 _remove_unit_files(worker.out, unit, variant_tables=False)
             _remove_plan_files(worker.out, worker.config, units[0])
-            timings = write_trajectory(
-                slot.qsts,
-                slot.variant,
-                units,
-                worker.out,
-                slot.qsts_opf,
-                planner=slot.qsts_planner,
-            )
+            if slot.qsts_planner is not None:
+                timings = write_trajectory(
+                    slot.qsts,
+                    slot.variant,
+                    units,
+                    worker.out,
+                    slot.qsts_opf,
+                    planner=slot.qsts_planner,
+                )
+            else:
+                timings = write_trajectory(
+                    slot.qsts, slot.variant, units, worker.out, slot.qsts_opf
+                )
     except Exception as exc:  # recorded, never dropped; no partial trajectory stays
         with suppress(OSError):
             for unit in units:
