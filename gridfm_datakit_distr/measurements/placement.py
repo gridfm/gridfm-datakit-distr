@@ -12,6 +12,8 @@ import math
 from collections.abc import Sequence
 from typing import Literal, cast
 
+import numpy as np
+
 from gridfm_datakit_distr.measurements.types import (
     CHANNEL_UNITS,
     CURRENT_KINDS,
@@ -315,6 +317,14 @@ def _channel(
     )
 
 
+def _carries_current(element: Element, terminal: int, position: int) -> bool:
+    """Whether a conductor position's current can be nonzero: a Yprim row of zeros (the ground
+    pad of a delta winding) always reads 0 A, a magnitude without derivative there."""
+    if element.yprim is None:
+        return True
+    return bool(np.any(element.yprim[terminal * element.n_conductors + position]))
+
+
 def _head_sensor(
     model: ElectricalModel,
     head: FeederHead,
@@ -338,6 +348,7 @@ def _head_sensor(
                     sensor_id, k, f"c{c}", reference, element_idx=e, terminal=t, conductor_pos=c
                 )
                 for c in range(model.elements[e].n_conductors)
+                if _carries_current(model.elements[e], t, c)
             ]
         else:
             channels.append(_channel(sensor_id, k, "", reference, element_idx=e, terminal=t))

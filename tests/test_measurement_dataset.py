@@ -211,6 +211,31 @@ def every_terminal_current(model: ElectricalModel) -> MeasurementLayout:
     )
 
 
+def test_a_delta_winding_ground_pad_gets_no_head_current_channel(tmp_path: Path) -> None:
+    """The head is a Delta-Wye transformer: its delta terminal's fourth conductor position is a
+    pad tied to ground with a Yprim row of zeros, 0 A at every state (a magnitude without
+    derivative there). No channel reads it; the three phase currents are read and nonzero."""
+    from gridfm_datakit_distr.measurements.placement import (
+        build_measurement_layout,
+        select_feeder_heads,
+    )
+    from gridfm_datakit_distr.model.electrical import GROUND
+    from gridfm_datakit_distr.networks.prepare import prepare_network
+
+    write_circuit(tmp_path / "src", LV_REGULATED)
+    prepared = prepare_network(
+        Network(id=NETWORK, source="src", master="master.dss"), root=tmp_path
+    )
+    model, ctx = prepared.model, prepared.ctx
+    heads, _ = select_feeder_heads(model)
+    (head,) = heads
+    assert model.elements[head.element_idx].terminals[head.terminal][-1] == GROUND
+    layout = build_measurement_layout(model, heads=heads, head_channels=("i_mag",))
+    assert [c.conductor_pos for c in layout.channels] == [0, 1, 2]
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    assert (compile_operators(model, layout).evaluate(v) > 0.0).all()
+
+
 def test_terminal_currents_match_opendss(tmp_path: Path) -> None:
     """Line and transformer terminal currents of the compiled operators against
     ``CktElement.Currents()`` of the solved circuit, at the base state and after the tap
