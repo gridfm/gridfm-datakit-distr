@@ -12,8 +12,10 @@ from gridfm_datakit_distr import __version__
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.config.schema import GenerationConfig
+    from gridfm_datakit_distr.evaluation.state_estimation import ReferenceSample
     from gridfm_datakit_distr.networks.catalog import Catalog, LocalSource, Network, Source
     from gridfm_datakit_distr.solve.executor import Job
+    from gridfm_datakit_distr.views.state_estimation import StateEstimationDataset
 
 app = typer.Typer(
     name="gridfm_datakit_distr",
@@ -717,3 +719,163 @@ def _metric_lines(name: str, value: Any) -> list[str]:
     if isinstance(value, dict):
         return [f"  {name}: " + ", ".join(f"{k} {v:.6g}" for k, v in value.items())]
     return [f"  {name}: {value:.6g}"]
+
+
+StudyArg = Annotated[Path, typer.Argument(help="Measurement study config (YAML).")]
+StudySplitsOpt = Annotated[
+    Path | None,
+    typer.Option("--splits", help="Split table (splits --out): its power-flow scenarios."),
+]
+StudySplitOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--split",
+        help="Only this split (train, val or test) of --splits, else of the in_distribution "
+        "splits.",
+    ),
+]
+
+
+def _study_dataset(
+    dataset: Path, config: Path, splits: Path | None, split: str | None
+) -> StateEstimationDataset:
+    """The measurement study ``config`` over ``dataset``; exit 2 if either cannot be read."""
+    import yaml
+
+    from gridfm_datakit_distr.measurements.config import load_measurement_config
+    from gridfm_datakit_distr.views.state_estimation import StateEstimationDataset
+
+    _require_dataset(dataset)
+    try:
+        return StateEstimationDataset(dataset, load_measurement_config(config), splits, split=split)
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # pydantic's ValidationError: a ValueError
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+
+
+@app.command("dsse-export")
+def dsse_export(
+    dataset: DatasetArg,
+    config: StudyArg,
+    out: Annotated[Path, typer.Argument(help="Directory of the bundle: new or empty.")],
+    splits: StudySplitsOpt = None,
+    split: StudySplitOpt = None,
+) -> None:
+    """Export what a state estimator may see of a measurement study over a dataset (observations,
+    network states, layouts; no truth) as a bundle; the dataset is only read."""
+    import math
+
+    from gridfm_datakit_distr.views.state_estimation import export_dsse_bundle
+
+    data = _study_dataset(dataset, config, splits, split)
+    try:
+        path = export_dsse_bundle(data, out)
+    except (FileExistsError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    r = data.study_report()
+    skipped = ", ".join(f"{reason} {n}" for reason, n in r.skip_reasons.items())
+    typer.echo(f"{r.study}: {r.n_eligible} samples of {r.n_total} scenarios"
+               + (f" ({r.n_skipped} skipped: {skipped})" if r.n_skipped else ""))  # fmt: skip
+    installed = sum(r.installed_services_by_network.values())
+    eligible = sum(r.eligible_services_by_network.values())
+    online = "n/a" if math.isnan(r.online_rate) else f"{r.online_rate:.1%}"
+    typer.echo(f"service meters: {installed} of {eligible} service points; sensors online {online}")
+    excluded = ", ".join(f"{reason} {n}" for reason, n in r.exclusions_by_reason.items())
+    typer.echo(f"exclusions: {excluded or 'none'}")
+    typer.echo(f"bundle: {path}")
+
+
+def _dsse_references(data: StateEstimationDataset) -> list[ReferenceSample]:
+    """The truth of each eligible sample of ``data``, at the dataset's voltage limits."""
+    from gridfm_datakit_distr.evaluation.state_estimation import ReferenceSample
+
+    limits = data.reader.manifest.config["networks"]["voltage_limits"]
+    vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
+    references = []
+    for r in data.reference_records():
+        if not r.eligible or r.bundle is None or r.observation is None or r.v_true is None:
+            continue  # an estimator sees no sample of it
+        model = data.reader.model_at(r.variant_id, r.state_id)
+        layout, present = r.bundle.layout, r.observation.present
+        references.append(
+            ReferenceSample(r.key, model, r.v_true, layout, present, vmin_pu=vmin, vmax_pu=vmax)
+        )
+    return references
+
+
+@app.command("dsse-evaluate")
+def dsse_evaluate(
+    dataset: DatasetArg,
+    config: StudyArg,
+    estimates: Annotated[
+        Path | None,
+        typer.Argument(help="Estimates (Parquet, written by write_estimates_parquet)."),
+    ] = None,
+    splits: StudySplitsOpt = None,
+    split: StudySplitOpt = None,
+    flat_baseline: Annotated[
+        bool,
+        typer.Option("--flat-baseline", help="Score the nominal flat-voltage baseline instead."),
+    ] = False,
+    strict_keys: Annotated[
+        bool,
+        typer.Option("--strict-keys", help="Refuse estimates that leave out an eligible sample."),
+    ] = False,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Also write the report to this JSON file.")
+    ] = None,
+) -> None:
+    """Score state estimates, or the nominal flat-voltage baseline, against the power-flow
+    voltages of a measurement study's samples and print the main metrics."""
+    import json
+    from typing import cast
+
+    from gridfm_datakit_distr.evaluation.state_estimation import (
+        EstimateRecord,
+        EstimateStatus,
+        evaluate_dsse,
+        nominal_flat_voltage,
+    )
+    from gridfm_datakit_distr.io.manifest import atomic_write_text
+    from gridfm_datakit_distr.views.state_estimation import read_estimates_parquet
+
+    if flat_baseline == (estimates is not None):
+        typer.echo("error: give an estimates file or --flat-baseline, one of them", err=True)
+        raise typer.Exit(2)
+    data = _study_dataset(dataset, config, splits, split)
+    try:
+        references = _dsse_references(data)
+        if estimates is None:
+            records = [
+                EstimateRecord(ref.key, "ok", nominal_flat_voltage(ref.model, ref.layout.reference))
+                for ref in references
+            ]
+        else:
+            rows = read_estimates_parquet(
+                estimates,
+                expected_study_digest=data.config.study_digest(),
+                expected_dataset_digest=data.dataset_digest,
+            )
+            records = [EstimateRecord(k, cast(EstimateStatus, st), v, t) for k, st, v, t in rows]
+        report = evaluate_dsse(
+            references, records, expected_study_id=data.config.study, strict_keys=strict_keys
+        )
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    c, pooled = report.counts, report.pooled
+    where = f" ({split})" if split else ""
+    typer.echo(f"{report.study_id}{where}: {c.n_ok} ok of {c.n_eligible} eligible samples, "
+               f"success rate {c.success_rate:.6g} ({c.n_missing} missing, {c.n_failed} failed, "
+               f"{c.n_unobservable} unobservable, {c.n_unsupported} unsupported)")  # fmt: skip
+    u = pooled.subsets["unmetered_customer"].mag_pu
+    typer.echo(f"  unmetered customers, |V| error (pu): mae {u.mae:.6g}, rmse {u.rmse:.6g}, "
+               f"p99 {u.p99:.6g}, max {u.max:.6g}")  # fmt: skip
+    instrumented = pooled.subsets["instrumented_customer"].mag_pu.mae
+    typer.echo(f"  instrumented customers, |V| error (pu): mae {instrumented:.6g}")
+    typer.echo(f"  neutrals, |V| error (V): mae {pooled.neutral_mag_v.mae:.6g}")
+    if out is not None:
+        payload = {**report.to_dict(), "study_report": data.study_report().public_dict()}
+        atomic_write_text(out, json.dumps(payload, indent=1) + "\n")
+        typer.echo(f"report: {out}")
