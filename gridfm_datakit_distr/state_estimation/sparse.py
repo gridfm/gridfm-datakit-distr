@@ -23,8 +23,12 @@ plain form compounds into pivot ratios near 1e-16 on states a dense SVD finds we
 matrix is equilibrated (symmetric Ruiz) and factorized by SuperLU. ``C`` being linear, a full
 step lands on ``C x = 0`` from any start. A backtracking line search takes the Armijo condition on
 the exact penalty ``rho + gamma ||C x||_1``, ``gamma = 2 ||lam||_inf``, which the step descends.
-``mu`` (Levenberg-Marquardt, on ``H`` only: ``C`` is never relaxed) is 0 unless the pure step is
-singular or rejected.
+``mu`` (Levenberg-Marquardt, on ``H`` only: ``C`` is never relaxed) starts at ``damping_init``,
+falls tenfold per accepted step (to 0 below ``10 * FIRST_DAMPING``), and rises when a step is
+singular or rejected. The first step off the infeasible flat start is damped: a pure one can
+jump into the basin of a spurious stationary point, which then passes every gate. That ended
+``ok`` far from the optimum the dense estimator found on 7 of 60 four-wire LV states (in one,
+phases scrambled at 860 times the dense objective).
 
 Verdict. Convergence takes a feasible point (``||C x||_inf <= 1e-9``) of converged optimality
 and an undamped step from it below ``step_tol`` or predicting a decrease at round-off. The
@@ -79,7 +83,8 @@ RankStatus = Literal["full", "deficient", "unknown"]
 FEASIBILITY_TOL = 1e-9
 """``||C x||_inf`` (rows of unit norm) at which a point counts as feasible."""
 FIRST_DAMPING = 1e-6
-"""The damping (relative to the mean of ``diag(H)``) tried first when a pure step fails."""
+"""The default first damping (relative to the mean of ``diag(H)``), and the one tried first
+when a pure step fails."""
 ARMIJO = 1e-4
 ROUNDOFF_SLACK = 1e-12
 """Relative change of the objective that is round-off: the increase a line-search step may
@@ -187,8 +192,8 @@ class SparseWLSConfig:
     ill_cond_tol: float = 1e-10
     loss: Literal["linear", "huber"] = "linear"
     huber_delta: float = 1.345
-    damping_init: float = 0.0
-    """Damping of the first step, relative to the mean of ``diag(H)``."""
+    damping_init: float = FIRST_DAMPING
+    """Damping of the first step, relative to the mean of ``diag(H)`` (module doc)."""
     max_damping: float = 1e6
     """Relative damping beyond which a failing step ends the iteration."""
 
