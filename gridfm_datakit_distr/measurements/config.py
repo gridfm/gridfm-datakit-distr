@@ -141,7 +141,8 @@ class NoiseConfig(_Config):
     outlier_rate: Fraction = 0.0
     """Probability that a reading is a gross error."""
     outlier_scale: Sigma = 10.0
-    """Gross-error standard deviation, as a multiple of the channel sigma."""
+    """Gross-error magnitude, as a multiple of the channel sigma: an outlier is offset by
+    exactly ``± outlier_scale * sigma``."""
     pq_correlation: Annotated[float, Field(gt=-1.0, lt=1.0)] = 0.0
     """Correlation coefficient of the P and Q errors of one meter."""
     phasor_loss_policy: Literal["fail", "fallback_unsynchronized"] = "fail"
