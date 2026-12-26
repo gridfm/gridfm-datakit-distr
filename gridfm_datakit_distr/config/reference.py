@@ -270,6 +270,15 @@ def _describe(annotation: Any, metadata: list[Any]) -> str:
         each = _bounds(inner).strip()
         outer = _bounds(metadata, length=True).strip()
         return text + (f" (each {each})" if each else "") + (f", {outer}" if outer else "")
+    if origin is tuple:
+        t_args = get_args(annotation)
+        if len(t_args) == 2 and t_args[1] is Ellipsis:
+            base, _ = _unwrap(t_args[0])
+            return "list of " + _plural(_describe(base, []))
+        if t_args and len(set(t_args)) == 1:
+            base, _ = _unwrap(t_args[0])
+            return f"list of {len(t_args)} " + _plural(_describe(base, []))
+        return "(" + ", ".join(_describe(_unwrap(a)[0], []) for a in t_args) + ")"
     names = {bool: "boolean", int: "integer", float: "number", str: "string"}
     return names[annotation] + _bounds(metadata)  # another type needs a DocType
 

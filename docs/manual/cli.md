@@ -216,7 +216,10 @@ how many labels (`Solve_Succeeded` or `fixed_feasible`, and verified) have a low
 voltage or rating bound active, the PV and wind curtailment of the labels (total, largest, and how many curtail
 more than 1 W: `curtailment_w` has a round-off of about 1e-3 W) and the median and 95th percentile
 of Ipopt's solve time; `stats/stats.json` holds them in a top-level `opf` map (network id to summary), for
-every network with OPF rows. It reads `opf/opf_meta` only, so it works without the `opf` extra.
+every network with OPF rows. On QSTS datasets (`trajectories/paths` present) and datasets with
+planned windows (`plans/windows` present), it also prints trajectory completion and planned-window
+verification/replay counts and stores them under top-level `trajectories` and `plans` maps in
+`stats/stats.json`. It reads the summary tables only, so it works without the `opf` extra.
 
 ## `croissant`
 
@@ -277,22 +280,26 @@ split table). It writes nothing unless given `--out FILE`, which also writes the
 
 | Option | Effect |
 |---|---|
-| `--regime NAME` | `in_distribution` (default), `held_out_variants`, `held_out_feeders`, `held_out_source`, `wiring` or `der_bin` |
+| `--regime NAME` | Snapshot: `in_distribution` (default), `held_out_variants`, `held_out_feeders`, `held_out_source`, `wiring` or `der_bin`. QSTS: `temporal` or `temporal_held_out_feeders` |
 | `--out FILE` | write the split table to `FILE` |
 | `--task TASK` | keep the scenarios with a converged power flow (`pf`, the default) or with an OPF label (`opf`) |
 | `--all-scenarios` | keep every scenario, labelled or not |
-| `--fractions TRAIN VAL TEST` | shares of `in_distribution`, `held_out_variants` and `held_out_feeders` (default `0.70 0.15 0.15`) |
+| `--fractions TRAIN VAL TEST` | shares of `in_distribution`, `held_out_variants`, `held_out_feeders` and `temporal` (default `0.70 0.15 0.15`) |
 | `--test-source SOURCE` | `held_out_source`: the catalog source of the test set (required) |
 | `--test-wiring WIRING` | `wiring`: the networks whose neutral representation is `explicit` (default) or `kron` are the test set |
 | `--test-der-min X`, `--test-der-max X` | `der_bin`: the PV-share bin of the test set (default 0.5 and 1.0) |
 | `--val-fraction X` | `held_out_source`, `wiring`, `der_bin`: the share of val outside the test set (default 0.15/0.85) |
 | `--val-by GROUP` | `held_out_source`, `wiring`: train and val keep each `network` (default) or each `variant` together |
 | `--grouped` | `held_out_feeders`, `held_out_source`, `wiring`: keep network groups together instead of networks (the feeders of a CSIRO network, `ieee_eulv` with ENWL's `csiro_enwl/n01_f1`; [Network groups](evaluation.md#network-groups)) |
+| `--cutoffs T1 T2` | `temporal`, `temporal_held_out_feeders`: chronological cutoffs in seconds of the source series (default: derived from `--fractions`) |
+| `--test-network ID` | `temporal_held_out_feeders`: network id held out for test (repeatable) |
 
 ```bash
 gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants  # counts only
 gridfm_datakit_distr splits data/ieee13_small --regime held_out_variants \
     --out data/ieee13_small/splits/held_out_variants.parquet
+gridfm_datakit_distr splits data/qsts_sample --regime temporal \
+    --out data/qsts_sample/splits/temporal.parquet
 ```
 
 It prints `<regime> (<task>): train N, val N, test N of N scenarios`, then `splits: FILE` when it

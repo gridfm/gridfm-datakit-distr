@@ -62,6 +62,12 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
   penetration), with an option to keep the catalog's network groups together (the feeders of a
   CSIRO network, `ieee_eulv` with ENWL's `n01_f1`), and power-flow and OPF metrics
   ([Evaluation](https://github.com/gridfm/gridfm-datakit-distr/blob/main/docs/manual/evaluation.md)).
+* **Chronological trajectories (QSTS) and multi-period planned windows**: optional
+  `scenarios.mode: qsts` generates time-ordered trajectories with live control delays, correlated
+  AR(1) drivers, time-dependent PV inverter trips/curves and energy-conserving battery storage,
+  with overlap-grouped temporal splits (`splits --regime temporal`), sequence views
+  (`SequenceGraphDataset`) and optional coupled multi-period AC OPF windows (`scenarios.plans`,
+  `plans/*`, `WindowGraphDataset`).
 * **Factor-graph view for ML**: `gridfm_datakit_distr.views.factor_graph` reads a split as
   per-unit conductor, element and device arrays with PF and OPF targets, checks Kirchhoff's law
   in NumPy and maps predictions back to the evaluation; an optional PyTorch Geometric wrapper
@@ -85,9 +91,9 @@ counterpart of [gridfm-datakit](https://github.com/gridfm/gridfm-datakit).
     pip install gridfm-datakit-distr
     ```
 
-    To install this 2.6.0 checkout instead, run `pip install .` from the checkout root and
-    verify with `gridfm_datakit_distr version`. It writes data schema 2.4.0 and reads valid
-    2.0.0 to 2.4.0 datasets.
+    To install this checkout instead, run `pip install .` from the checkout root and
+    verify with `gridfm_datakit_distr version`. It writes data schema 2.5.0 and reads valid
+    2.0.0 to 2.5.0 datasets.
 
 3. Optional: OPF labels (CasADi with its bundled Ipopt)
 

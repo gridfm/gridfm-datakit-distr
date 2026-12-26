@@ -248,6 +248,43 @@ loader = DataLoader(TorchFactorGraphDataset(train), batch_size=32, shuffle=True)
 PyTorch's `DataLoader` and PyG's call it in place of `__getitem__` per item, so a batch costs one
 read of each table, not one per scenario.
 
+## 8. QSTS sequences and multi-period planned windows
+
+On a QSTS dataset (`scenarios.mode: qsts`, schema 2.5.0+), each `FactorGraph` carries four
+optional temporal fields from `scenarios/scenario_meta` (`trajectory_id`, `step_idx`, `elapsed_s`
+and `duration_s`; all `None` for snapshot datasets and earlier schemas). `to_hetero_data` attaches
+the same fields as 1-element `torch.long` tensors when `trajectory_id` is present.
+
+Calling `FactorGraphDataset(qsts_root, split="train")` without an explicit split table is refused
+(`ValueError`), because the default `in_distribution` hash splits correlated timesteps of one
+trajectory across train and test. Pass a temporal split table from
+`gridfm_datakit_distr.evaluation.make_temporal_splits` (or `splits --regime temporal --out ...`):
+
+```python
+from gridfm_datakit_distr.evaluation import make_temporal_splits
+from gridfm_datakit_distr.views.window_graph import SequenceGraphDataset, WindowGraphDataset
+
+splits, report = make_temporal_splits(root, "temporal")
+
+# Fixed-length consecutive labelled windows within one trajectory and one split
+train_seq = SequenceGraphDataset(root, length=4, stride=1, task="pf", splits=splits, split="train")
+window_graphs = train_seq[0]  # tuple of 4 FactorGraph instances in step order
+
+# Multi-period planned windows from plans/* aligned with their H FactorGraphs
+train_plans = WindowGraphDataset(root, splits=splits, split="train")  # verified plans
+w = train_plans[0]  # w.graphs (H), w.p_pu (H, U), w.q_pu (H, U), w.e_planned_j (H+1, B)
+```
+
+- `SequenceGraphDataset` wraps `io.sequences.dataset_windows` and `FactorGraphDataset`: every
+  window stays inside one trajectory, never crosses a missing/unlabelled step, and stays inside
+  the requested split.
+- `WindowGraphDataset` reads `plans/*` (`io.windows.read_windows`), keeps complete verified plans
+  by default (`only_verified=True`), checks that every period's `state_id` matches the stored
+  scenario, and keeps only windows whose `H` periods all belong to the selected split.
+  `views.window_graph.to_hetero_window(w)` converts a `PlannedWindowGraph` into `H` PyTorch
+  Geometric `HeteroData` objects with `device.plan_mask`, `p_plan_pu`, `q_plan_pu`,
+  `storage_plan_mask`, `e_before_j` and `e_after_j`.
+
 `HeteroData` carries the labels of §4:
 
 - `conductor`: `y` (`v_pf_pu`, NaN when it is None), `v_label_mask`, `base_v`, and `y_opf` with

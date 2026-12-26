@@ -569,6 +569,34 @@ advances once per accepted control tick. Optional: off when null (the default).
 | `scenarios.storage.schedule` | list of numbers or null | null | With `scripted`: the requested active power of every unit as a fraction of its power rating (positive discharging), one per input row from the first warm-up row (`warmup_steps + steps * M` values), held over the row. |
 | `scenarios.storage.strict` | boolean | `false` | With `scripted`: refuse a schedule that any unit cannot follow exactly on any path, before the first solve; false: clip it and record the limit. |
 
+### `scenarios.plans`
+
+Multi-period storage planning windows on every QSTS trajectory (``plans/*`` tables). Optional: off when null (the default).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.plans.run_id` | string matching `^[A-Za-z0-9_]+$` | `plan` | Identifier of this planning run in `plans/*` (`[A-Za-z0-9_]+`). |
+| `scenarios.plans.horizon` | integer ≥ 2 | required | Consecutive trajectory outputs per planned window (H >= 2). |
+| `scenarios.plans.stride` | integer ≥ 1 or null | null | Step between consecutive window starts (`0, stride, 2*stride, ...` while `j0 + horizon <= steps`); null: non-overlapping (`stride = horizon`). Mutually exclusive with `start_steps`. |
+| `scenarios.plans.start_steps` | list of integers or null | null | Explicit zero-based output step `j0` where each window starts; mutually exclusive with `stride`. |
+| `scenarios.plans.storage_mode` | one of `relaxed`, `prescribed` | `relaxed` | `relaxed`: continuous charge and discharge variables (simultaneous use is flagged as unverified); `prescribed`: fixed per-period direction from `charging`. |
+| `scenarios.plans.charging` | list of boolean or null | null | With `storage_mode: prescribed`: length-`horizon` flags (`true` admits charging, `false` admits discharging; zero power admitted in both), applied to every storage unit. |
+| `scenarios.plans.terminal_rule` | one of `cyclic`, `cyclic_min`, `free`, `band`, `value` | `cyclic` | Terminal energy rule at boundary `H`: `cyclic` (`E[H] = E[0]`), `cyclic_min` (`E[H] >= E[0]`), `free` (within usable limits), `band` (`terminal_soc_band`) or `value` (`terminal_value_eur_per_mwh`). |
+| `scenarios.plans.terminal_soc_band` | list of 2 numbers or null | null | With `terminal_rule: band`: `(soc_lo, soc_hi)` fraction of capacity at boundary `H`, within `[storage.soc_min, storage.soc_max]`. |
+| `scenarios.plans.terminal_value_eur_per_mwh` | number or null | null | With `terminal_rule: value`: value of remaining stored energy at boundary `H` (EUR/MWh, subtracted from the objective). |
+| `scenarios.plans.replay` | boolean | `true` | Replay each solved window live on the trajectory with free controls and record `plans/executions` (windows with `start_step > 0` require `scenarios.storage.policy: idle`). |
+
+#### `scenarios.plans.tariff`
+
+EUR/MWh tariff of a planned window: import, export and AC storage throughput. Each price
+is either one constant or a list of ``horizon`` values.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `scenarios.plans.tariff.buy_eur_per_mwh` | number or list of numbers | required | Net import price at the source (EUR/MWh); scalar or list of length `horizon`. |
+| `scenarios.plans.tariff.sell_eur_per_mwh` | number or list of numbers | `0.0` | Net export price at the source (EUR/MWh, `<= buy_eur_per_mwh` at every period); scalar or list of length `horizon`. |
+| `scenarios.plans.tariff.use_eur_per_mwh` | number or list of numbers | `0.0` | Storage AC throughput price (`>= 0`, EUR/MWh); scalar or list of length `horizon`. |
+
 ## `opf`
 
 OPF labels: the minimum-cost OPF of every scenario, verified in OpenDSS, next to the

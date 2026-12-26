@@ -134,11 +134,16 @@ change.
 ### Temporal splits (QSTS datasets)
 
 The outputs of one trajectory, and of trajectories that read overlapping rows of the same source
-series, are correlated: a key-local hash would put neighbours of a test output into training. The
-temporal splits of a QSTS dataset are separate regimes, available from Python
-(`gridfm_datakit_distr.evaluation.splits.make_temporal_splits`); the six regimes above are
-unchanged. They return the split table (the same schema, read by `select_scenarios` and the views)
-and a report:
+series, are correlated: a key-local hash would put neighbours of a test output into training.
+Calling `make_splits(qsts_root, "in_distribution")` therefore issues a `UserWarning`, and passing
+`split=...` without an explicit `splits=` table to `FactorGraphDataset`, `evaluate_predictions` or
+`io.sequences.dataset_windows` is refused (`ValueError`) on QSTS datasets.
+
+The temporal splits of a QSTS dataset are separate regimes, available from both Python
+(`gridfm_datakit_distr.evaluation.make_temporal_splits`) and the CLI
+(`gridfm_datakit_distr splits DATASET --regime temporal` or `temporal_held_out_feeders`); the six
+snapshot regimes above are unchanged. They return the split table (the same schema, read by
+`select_scenarios` and the views) and a report:
 
 - **Series.** A trajectory starting at source row `a` covers rows `[a, a + W + M·T)` (`M` input
   rows per output), warm-up included, of its network's series; every variant of a network reads the same series, and so do
