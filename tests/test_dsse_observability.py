@@ -1,8 +1,18 @@
-"""Analytic measurement Jacobians against finite differences of the exact operators."""
+"""Analytic measurement Jacobians against finite differences of the exact operators, and local
+observability diagnostics on a two-wire circuit whose rank is known in closed form.
+
+Two-wire closed form. With ``V_0 = r`` (real, the reference), ``V_1 = a + j b`` and the cluster
+balance ``V_0 = V_1 + V_2``, the free variables are ``(r, a, b)``. Along ``b = 0``:
+``|V_src| -> [1, 0, 0]``, ``P_service -> [3a - 2r, 3r - 4a, 0]``, ``Q_service -> [0, 0, r]``,
+``|U| -> ±[-1, 2, 0]``. So ``{|V_src|, P, Q}`` has rank 3 except at the nose ``a = 3r / 4``,
+and every set without ``Q`` has rank at most 2.
+"""
 
 from __future__ import annotations
 
 import dataclasses
+import math
+from collections.abc import Sequence
 from typing import get_args
 
 import numpy as np
@@ -15,9 +25,24 @@ from gridfm_datakit_distr.measurements.jacobian import (
     sparse_jacobian,
 )
 from gridfm_datakit_distr.measurements.operators import CompiledOperators, compile_operators
-from gridfm_datakit_distr.measurements.types import ChannelKind, ChannelSpec
+from gridfm_datakit_distr.measurements.types import (
+    ChannelKind,
+    ChannelSpec,
+    MeasurementLayout,
+    ObservationSet,
+)
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
-from gridfm_datakit_distr.state_estimation.constraints import StateCoordinates
+from gridfm_datakit_distr.state_estimation.constraints import (
+    LinearConstraints,
+    Reference,
+    StateCoordinates,
+    linear_constraints,
+)
+from gridfm_datakit_distr.state_estimation.observability import (
+    ObservabilityReport,
+    diagnose_observability,
+    reduced_weighted_jacobian,
+)
 from tests.test_dsse_constraints import Z_LINE
 from tests.test_measurement_operators import (
     TWO_WIRE_CHANNELS,
@@ -270,3 +295,255 @@ def test_directional_derivative_checks_the_change() -> None:
     compiled = compile_operators(model, layout_of(model, TWO_WIRE_CHANNELS[:3]))
     with pytest.raises(ValueError, match="voltage change"):
         directional_derivative(compiled, TWO_WIRE_POINT, np.ones(2, dtype=np.complex128))
+
+
+# ---------------------------------------------------------------- observability
+
+
+HEAD_V = channel("head/v", "v_mag", node_p=0, node_q=GROUND)
+METER_P = channel("meter/p", "p_service", node_p=1, node_q=2)
+METER_Q = channel("meter/q", "q_service", node_p=1, node_q=2)
+METER_U = channel("meter/u", "v_mag", node_p=1, node_q=2)
+DUP_P = channel("dup/p", "p_service", node_p=1, node_q=2)
+DUP_Q = channel("dup/q", "q_service", node_p=1, node_q=2)
+PSEUDO_P = dataclasses.replace(channel("pseudo/p", "p_pseudo", node_p=1, node_q=2), is_prior=True)
+PSEUDO_Q = dataclasses.replace(channel("pseudo/q", "q_pseudo", node_p=1, node_q=2), is_prior=True)
+NEUTRAL_V = channel("meter/vn", "v_mag", node_p=2, node_q=GROUND)
+HEAD_I = channel("head/i", "i_mag", element_idx=0, terminal=0, conductor_pos=0)
+OBS_CHANNELS = [
+    HEAD_V, METER_P, METER_Q, METER_U, DUP_P, DUP_Q, PSEUDO_P, PSEUDO_Q, NEUTRAL_V, HEAD_I,
+]  # fmt: skip
+
+V_220 = [230.0, 225.0, 5.0]
+"""The high-voltage root: 220 V and 5 A at the customer, 1100 W."""
+V_10 = [230.0, 120.0, 110.0]
+"""The low-voltage root of the same 1100 W: 10 V and 110 A at the customer."""
+V_NOSE = [230.0, 172.5, 57.5]
+"""The nose, ``a = 3 r / 4``: maximum power transfer, where ``P`` loses its ``a`` derivative."""
+V_IDLE = [230.0, 230.0, 0.0]
+"""No current: the head current and the neutral voltage are 0."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Setup:
+    compiled: CompiledOperators
+    constraints: LinearConstraints
+    obs: ObservationSet
+    layout: MeasurementLayout
+
+    def diagnose(
+        self, v: Sequence[float], *, rcond: float | None = None, cond_threshold: float = 1e10
+    ) -> ObservabilityReport:
+        point = np.asarray(v, dtype=np.complex128)
+        return diagnose_observability(
+            self.compiled,
+            self.constraints,
+            self.obs,
+            point,
+            layout=self.layout,
+            evaluation_point="audit_truth",
+            rcond=rcond,
+            cond_threshold=cond_threshold,
+        )
+
+    def jacobian(
+        self, v: Sequence[float], *, include_priors: bool = True
+    ) -> tuple[NDArray[np.float64], tuple[int, ...]]:
+        point = np.asarray(v, dtype=np.complex128)
+        return reduced_weighted_jacobian(
+            self.compiled,
+            self.constraints,
+            self.obs,
+            point,
+            layout=self.layout,
+            include_priors=include_priors,
+        )
+
+
+def setup(
+    present: Sequence[ChannelSpec],
+    *,
+    reference: Reference = "source_phase_a",
+    sigma: dict[str, float] | None = None,
+) -> Setup:
+    model = two_wire()
+    layout = layout_of(model, OBS_CHANNELS)
+    ids = layout.channel_ids
+    mask = np.array([cid in {c.channel_id for c in present} for cid in ids])
+    sigmas = np.array([(sigma or {}).get(cid, 1.0) for cid in ids])
+    obs = ObservationSet(layout.digest(), ids, np.zeros(len(ids)), sigmas, mask, mask)
+    return Setup(
+        compile_operators(model, layout),
+        linear_constraints(model, reference),
+        obs,
+        layout,
+    )
+
+
+@pytest.mark.parametrize("v", [V_220, V_10], ids=["220V", "10V"])
+@pytest.mark.parametrize(
+    ("present", "rank"),
+    [
+        ([HEAD_V, METER_P], 2),
+        ([HEAD_V, METER_P, METER_Q], 3),
+        ([HEAD_V, METER_P, METER_Q, METER_U], 3),
+        ([HEAD_V, METER_P, METER_U], 2),  # Q lost: nothing moves along b
+        ([HEAD_V, METER_P, METER_Q, DUP_P, DUP_Q], 3),
+    ],
+    ids=["V-P", "V-P-Q", "V-P-Q-U", "Q_lost", "duplicates"],
+)
+def test_two_wire_rank_by_hand(v: list[float], present: list[ChannelSpec], rank: int) -> None:
+    report = setup(present).diagnose(v)
+    assert report.n_free_vars == 3
+    assert report.rank == report.rank_physical == report.rank_with_priors == rank
+    assert report.n_present_total == report.n_present_physical == len(present)
+    assert report.n_present_priors == 0
+    assert report.is_locally_observable is report.is_physically_observable is (rank == 3)
+    assert report.undefined_channels == ()
+    assert report.evaluation_point == "audit_truth"
+    assert math.isfinite(report.condition_number) is (rank == 3)
+    assert not report.near_singular
+    assert not report.cutoff_sensitive
+
+
+def test_rank_drops_at_the_nose() -> None:
+    report = setup([HEAD_V, METER_P, METER_Q]).diagnose(V_NOSE)
+    assert report.rank == 2
+    assert not report.is_locally_observable
+    assert report.condition_number == np.inf
+
+
+def test_without_reference_the_angle_is_unobservable() -> None:
+    present = [HEAD_V, METER_P, METER_Q, METER_U]
+    report = setup(present, reference="synchronized").diagnose(V_220)
+    assert report.n_free_vars == 4
+    assert report.rank == 3
+    assert not report.is_locally_observable
+
+
+def test_priors_restore_rank_the_meters_lack() -> None:
+    meters = [HEAD_V, METER_U]
+    report = setup(meters).diagnose(V_220)
+    assert report.rank_physical == report.rank == 2
+    assert not report.is_physically_observable
+    s = setup([*meters, PSEUDO_P, PSEUDO_Q])
+    report = s.diagnose(V_220)
+    assert (report.n_present_physical, report.n_present_priors, report.n_present_total) == (2, 2, 4)
+    assert report.rank_physical == 2
+    assert report.rank_with_priors == report.rank == report.n_free_vars == 3
+    assert report.is_locally_observable
+    assert not report.is_physically_observable
+    full, _ = s.jacobian(V_220)
+    metered, _ = s.jacobian(V_220, include_priors=False)
+    assert full.shape == (4, 3)
+    np.testing.assert_array_equal(metered, full[:2])
+
+
+def test_reduced_jacobian_is_whitened_and_projected() -> None:
+    sigma = {"head/v": 0.5, "meter/p": 20.0, "meter/q": 40.0}
+    s = setup([HEAD_V, METER_P, METER_Q], sigma=sigma)
+    jac, undefined = s.jacobian(V_220)
+    v = np.asarray(V_220, dtype=np.complex128)
+    keep = s.obs.present
+    raw, _ = dense_jacobian(s.compiled, v, v_scale=s.constraints.coordinates.v_scale, mask=keep)
+    expected = (raw @ s.constraints.null_basis) / s.obs.sigma[keep][:, None]
+    np.testing.assert_allclose(jac, expected, rtol=1e-14)
+    assert undefined == ()
+
+
+def test_undefined_derivative_blocks_observability() -> None:
+    present = [HEAD_V, METER_P, METER_Q, NEUTRAL_V, HEAD_I]
+    s = setup(present)
+    report = s.diagnose(V_IDLE)
+    ids = s.obs.channel_ids
+    assert report.undefined_channels == (ids.index("meter/vn"), ids.index("head/i"))
+    assert report.rank == 3  # the other three channels still span the free variables
+    assert not report.is_locally_observable
+    assert not report.is_physically_observable
+    jac, _ = s.jacobian(V_IDLE)
+    assert np.isfinite(jac).all()
+    assert not jac[3:].any()
+
+
+@pytest.mark.parametrize(
+    ("sigma_v", "near_singular", "cutoff_sensitive"),
+    [(1.0, False, False), (1e-9, True, False), (1e-13, True, True)],
+)
+def test_ill_conditioned_weighting(
+    sigma_v: float, near_singular: bool, cutoff_sensitive: bool
+) -> None:
+    """Weights ``1 / sigma`` of 1e9 or 1e13 on ``|V_src|`` against 1e-4 on the powers: the
+    condition number passes 1e10, then the smallest singular value comes within a factor of 10
+    of the default cutoff."""
+    sigma = {"head/v": sigma_v, "meter/p": 1e4, "meter/q": 1e4}
+    report = setup([HEAD_V, METER_P, METER_Q], sigma=sigma).diagnose(V_220)
+    assert report.rank == 3
+    assert report.is_locally_observable
+    assert report.near_singular is near_singular
+    assert report.cutoff_sensitive is cutoff_sensitive
+    s = report.singular_values
+    assert report.condition_number == pytest.approx(s[0] / s[-1])
+    assert report.tolerance == pytest.approx(3 * np.finfo(np.float64).eps * s[0])
+
+
+def test_explicit_rcond_sets_the_cutoff() -> None:
+    s = setup([HEAD_V, METER_P, METER_Q])
+    sv = s.diagnose(V_220).singular_values
+    just_below = 0.5 * sv[-1] / sv[0]
+    report = s.diagnose(V_220, rcond=just_below, cond_threshold=1e30)
+    assert report.tolerance == pytest.approx(0.5 * sv[-1])
+    assert report.rank == 3
+    assert report.cutoff_sensitive
+    assert report.near_singular
+    assert s.diagnose(V_220, rcond=2.0 * sv[-1] / sv[0]).rank == 2
+
+
+def test_no_present_channel() -> None:
+    report = setup([]).diagnose(V_220)
+    assert (report.rank, report.rank_physical, report.n_present_total) == (0, 0, 0)
+    assert report.singular_values.shape == (0,)
+    assert report.condition_number == np.inf
+    assert report.tolerance == 0.0
+    assert not report.is_locally_observable
+    assert not report.is_physically_observable
+    assert not report.near_singular
+    assert not report.cutoff_sensitive
+
+
+def test_zero_jacobian() -> None:
+    report = setup([NEUTRAL_V, HEAD_I]).diagnose(V_IDLE)
+    assert report.rank == 0
+    assert not report.singular_values.any()
+    assert report.tolerance == 0.0
+    assert not report.cutoff_sensitive
+    assert not report.is_locally_observable
+
+
+def test_no_free_variable() -> None:
+    s = setup([HEAD_V])
+    pinned = dataclasses.replace(s.constraints, null_basis=np.zeros((6, 0)), n_free_vars=0)
+    report = dataclasses.replace(s, constraints=pinned).diagnose(V_220)
+    assert (report.n_free_vars, report.rank) == (0, 0)
+    assert report.is_locally_observable
+    assert report.condition_number == np.inf
+    assert not report.near_singular
+
+
+def test_singular_values_are_read_only() -> None:
+    report = setup([HEAD_V, METER_P, METER_Q]).diagnose(V_220)
+    with pytest.raises(ValueError, match="read-only"):
+        report.singular_values[0] = 0.0
+
+
+def test_inputs_must_describe_the_same_channels() -> None:
+    s = setup([HEAD_V])
+    other = layout_of(two_wire(), OBS_CHANNELS[:3])
+    with pytest.raises(ValueError, match="different channels"):
+        dataclasses.replace(s, layout=other).diagnose(V_220)
+    relabelled = dataclasses.replace(s.obs, layout_digest="0" * 64)
+    with pytest.raises(ValueError, match="digest"):
+        dataclasses.replace(s, obs=relabelled).diagnose(V_220)
+    with pytest.raises(ValueError, match="rcond"):
+        s.diagnose(V_220, rcond=-1.0)
+    with pytest.raises(ValueError, match="cond_threshold"):
+        s.diagnose(V_220, cond_threshold=0.0)
