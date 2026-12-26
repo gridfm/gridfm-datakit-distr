@@ -157,8 +157,8 @@ class StateEstimationSample:
             raise ValueError(f"{owner}: empty reference")
 
 
-def _sample(record: ScenarioMeasurementRecord) -> StateEstimationSample:
-    """The allow-listed part of an eligible record."""
+def estimator_sample(record: ScenarioMeasurementRecord) -> StateEstimationSample:
+    """The allow-listed part of an eligible record (module doc): what an estimator sees."""
     bundle, observation, simulation = record.bundle, record.observation, record.simulation
     if bundle is None or observation is None or simulation is None:
         raise ValueError(f"scenario {record.scenario_id}: no observations")
@@ -257,7 +257,7 @@ class StateEstimationDataset:
         order drawn from ``shuffle_seed`` alone (the samples themselves do not change)."""
         for record in self._records(shuffle, shuffle_seed):
             if record.eligible:
-                yield _sample(record)
+                yield estimator_sample(record)
 
     def iter_batches(
         self, *, batch_size: int | None = None, shuffle: bool = False, shuffle_seed: int = 0

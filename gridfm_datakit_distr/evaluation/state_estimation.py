@@ -310,6 +310,17 @@ def align_reference_frame(
     return out
 
 
+def alignment_reference(reference: str, source_conductors: Sequence[str]) -> str | None:
+    """The reference a sample is aligned on: ``reference``, or for ``unsynchronized`` the first
+    of ``source_phase_a``, ``_b``, ``_c`` whose phase holds exactly one of the source nodes'
+    conductors ``source_conductors`` (None without one). An estimator of such a sample pins
+    the same phase, so both sides read one frame."""
+    if reference != UNSYNCHRONIZED:
+        return reference
+    found = list(source_conductors)
+    return next((f"source_phase_{c}" for c in "abc" if found.count(c) == 1), None)
+
+
 def nominal_flat_voltage(model: ElectricalModel, reference: str = "source_phase_a") -> ComplexArray:
     """Balanced nominal voltages (V): each phase node at its nominal line-to-neutral voltage and
     angle (:data:`NOMINAL_ANGLE_DEG`), turned so that the reference phase sits at 0 (as is when
@@ -459,7 +470,8 @@ def _score(
         )
     ):
         return failed("invalid_result")
-    frame = _frame(ref.model, ref.effective_reference or ref.layout.reference)
+    sources = [node.conductor for node in ref.model.nodes if node.is_source]
+    frame = alignment_reference(ref.effective_reference or ref.layout.reference, sources)
     if frame is None:
         return failed("ambiguous_reference")
     try:
@@ -480,15 +492,6 @@ def _score(
         bad_data=_bad_data(ref, flagged),
     )
     return score, raw
-
-
-def _frame(model: ElectricalModel, reference: str) -> str | None:
-    """The reference to align on: ``reference``, or for ``unsynchronized`` the first source
-    phase with exactly one source node (None without one)."""
-    if reference != UNSYNCHRONIZED:
-        return reference
-    phases = [node.conductor for node in model.nodes if node.is_source]
-    return next((f"source_phase_{c}" for c in "abc" if phases.count(c) == 1), None)
 
 
 def _errors(
