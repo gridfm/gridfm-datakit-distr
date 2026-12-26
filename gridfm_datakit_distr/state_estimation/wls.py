@@ -22,9 +22,9 @@ homogeneous, so without a phasor channel ``-V`` fits exactly as well: a solution
 ``Re V_ref < 0`` is turned round. A phasor channel (``v_re``, ``v_im``, ``i_re``, ``i_im``) reads
 ``-V`` differently; a solution with a negative reference is then ``ambiguous_reference``.
 
-Estimator-safe input. :func:`model_from_measurement_data` rebuilds, from
-:class:`~gridfm_datakit_distr.measurements.types.NetworkMeasurementData` alone, a model with the
-same nodes and PD elements and one anonymous unit per allowed device branch: the same
+Estimator-safe input. A :class:`~gridfm_datakit_distr.measurements.types.NetworkMeasurementData`
+is read through
+:func:`~gridfm_datakit_distr.state_estimation.constraints.model_from_measurement_data`: the same
 constraints and operators as the network's own model, without unit names or setpoints.
 """
 
@@ -46,13 +46,14 @@ from gridfm_datakit_distr.measurements.types import (
     NetworkMeasurementData,
     ObservationSet,
 )
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.state_estimation.constraints import (
     ConstraintError,
     LinearConstraints,
     Reference,
     constraint_residual,
     linear_constraints,
+    model_from_measurement_data,
 )
 from gridfm_datakit_distr.state_estimation.observability import (
     ObservabilityReport,
@@ -168,44 +169,6 @@ class WLSResult:
                 array = np.array(array, copy=True)
                 array.flags.writeable = False
                 object.__setattr__(self, name, array)
-
-
-def model_from_measurement_data(
-    data: NetworkMeasurementData, *, layout: MeasurementLayout | None = None
-) -> ElectricalModel:
-    """The model an estimator may build from ``data``: its nodes, its PD elements (Yprims at
-    their element indices), a disabled placeholder at every other index up to the largest one
-    ``data`` or ``layout`` names, and after them one anonymous single-branch unit per allowed
-    device branch. :func:`linear_constraints` and :func:`compile_operators` read the same
-    model as from the network's own (module doc)."""
-    grounded = set(data.grounded_nodes.tolist())
-    sources = set(data.source_nodes.tolist())
-    nodes = [
-        Node(k, bus, conductor, f"{bus}.{conductor}", base / 1e3, is_grounded=k in grounded,
-             is_source=k in sources, kv_nominal_ln=None if nominal == base else nominal / 1e3)
-        for k, (bus, conductor, base, nominal) in enumerate(
-            zip(data.node_buses, data.node_conductors, data.base_v.tolist(),
-                data.nominal_v.tolist(), strict=True)
-        )
-    ]  # fmt: skip
-    pd = {
-        int(idx): Element(int(idx), name, cls, True, [list(t) for t in terminals], yprim)
-        for idx, name, cls, terminals, yprim in zip(
-            data.pd_element_indices.tolist(), data.pd_element_names, data.pd_element_classes,
-            data.pd_terminals, data.pd_yprims, strict=True,
-        )
-    }  # fmt: skip
-    named = [] if layout is None else _element_indices(layout)
-    n = 1 + max([*pd, *named], default=-1)
-    elements = [
-        pd[i] if i in pd else Element(i, f"hidden:{i}", "load", False, [[GROUND]], enabled=False)
-        for i in range(n)
-    ]
-    elements += [
-        Element(n + j, f"unit_branch:{j}", "load", False, [[p, q]], n_phases=1, is_delta=False)
-        for j, (p, q) in enumerate(data.allowed_device_branches)
-    ]
-    return ElectricalModel(data.network_id, data.variant_id, nodes, elements)
 
 
 def solve_wls_dense(
@@ -411,12 +374,6 @@ def _projected(
     if not np.isfinite(v).all():
         raise ValueError("initial_v must be finite")
     return constraints.project(v)
-
-
-def _element_indices(layout: MeasurementLayout) -> list[int]:
-    """Every element index ``layout`` names, by a sensor or a channel."""
-    named = [idx for sensor in layout.sensors for idx in sensor.element_indices]
-    return named + [c.element_idx for c in layout.channels if c.element_idx is not None]
 
 
 def _result(start: float, status: WLSStatus, **fields: Any) -> WLSResult:

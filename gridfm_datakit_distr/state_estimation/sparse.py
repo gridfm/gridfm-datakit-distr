@@ -56,7 +56,7 @@ from gridfm_datakit_distr.measurements.types import (
     _read_only,
     resolve_y_state,
 )
-from gridfm_datakit_distr.model.electrical import ElectricalModel, Element, Node
+from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.state_estimation.constraints import (
     ConstraintError,
     ConstraintResidual,
@@ -65,6 +65,7 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     _flat_start,
     _injection_clusters,
     check_supported,
+    model_from_measurement_data,
     reference_node,
 )
 
@@ -450,33 +451,6 @@ def _gauss_newton(p: _Problem, x0: NDArray[np.float64]) -> _Run:
     return _Run(point, cfg.max_iter, False, f"not converged in {cfg.max_iter} iterations")
 
 
-def _model_of(data: NetworkMeasurementData, layout: MeasurementLayout) -> ElectricalModel:
-    """The estimator-visible network as a model: its nodes; each PD element at its own index,
-    disabled placeholders in the other slots up to the last element the layout names; then one
-    single-phase unit per allowed device branch (all the clusters and checks read of units)."""
-    sources, grounded = set(data.source_nodes.tolist()), set(data.grounded_nodes.tolist())
-    nodes = [
-        Node(k, bus, cond, f"{bus}.{cond}", float(data.base_v[k]) / 1e3,
-             is_grounded=k in grounded, is_source=k in sources,
-             kv_nominal_ln=float(data.nominal_v[k]) / 1e3)
-        for k, (bus, cond) in enumerate(zip(data.node_buses, data.node_conductors, strict=True))
-    ]  # fmt: skip
-    named = [i for s in layout.sensors for i in s.element_indices]
-    named += [c.element_idx for c in layout.channels if c.element_idx is not None]
-    size = max([*data.pd_element_indices.tolist(), *named], default=-1) + 1
-    elements = [Element(i, f"unused#{i}", "load", False, [[0]], enabled=False) for i in range(size)]
-    for i, name, cls, terminals, yprim in zip(
-        data.pd_element_indices.tolist(), data.pd_element_names, data.pd_element_classes,
-        data.pd_terminals, data.pd_yprims, strict=True,
-    ):  # fmt: skip
-        elements[i] = Element(i, name, cls, True, [list(t) for t in terminals], yprim)
-    for p, q in data.allowed_device_branches:
-        k = len(elements)
-        elements.append(Element(k, f"unit#{k}", "load", False, [[p, q]], n_phases=1,
-                                is_delta=False))  # fmt: skip
-    return ElectricalModel(data.network_id, data.variant_id, nodes, elements)
-
-
 def _sign_invariant(layout: MeasurementLayout, present: NDArray[np.bool_]) -> bool:
     """Whether every present channel reads the same at ``-V``: magnitudes and powers, not the
     real or imaginary part of a voltage or current."""
@@ -573,7 +547,7 @@ def solve_wls_sparse(
     ):
         raise ValueError("the observation set does not belong to the layout")
     if isinstance(network, NetworkMeasurementData):
-        model = _model_of(network, layout)
+        model = model_from_measurement_data(network, layout=layout)
         y_state = network.y_state if y_state is None else y_state
     else:
         model = network

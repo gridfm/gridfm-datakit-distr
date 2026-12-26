@@ -32,7 +32,10 @@ from gridfm_datakit_distr.measurements.types import (
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
-from gridfm_datakit_distr.state_estimation.constraints import linear_constraints
+from gridfm_datakit_distr.state_estimation.constraints import (
+    linear_constraints,
+    model_from_measurement_data,
+)
 from gridfm_datakit_distr.state_estimation.observability import reduced_weighted_jacobian
 from gridfm_datakit_distr.state_estimation.priors import (
     augment_with_priors,
@@ -41,7 +44,6 @@ from gridfm_datakit_distr.state_estimation.priors import (
 from gridfm_datakit_distr.state_estimation.wls import (
     WLSConfig,
     WLSResult,
-    model_from_measurement_data,
     solve_wls_dense,
 )
 from tests.test_dsse_constraints import delta_secondary, unfed_island

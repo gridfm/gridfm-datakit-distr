@@ -44,8 +44,9 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.measurements.types import MeasurementLayout, NetworkMeasurementData
 from gridfm_datakit_distr.model.classes import UNIT_CLASSES
-from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import floating_zones, is_conventional, is_fed
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.model.topology import UnionFind
@@ -309,6 +310,45 @@ def reference_node(model: ElectricalModel, reference: Reference) -> int | None:
     return found[0]
 
 
+def model_from_measurement_data(
+    data: NetworkMeasurementData, *, layout: MeasurementLayout | None = None
+) -> ElectricalModel:
+    """The model an estimator may build from ``data``: its nodes, its PD elements (Yprims at
+    their element indices), a disabled placeholder at every other index up to the largest one
+    ``data`` or ``layout`` names, and after them one anonymous single-branch unit per allowed
+    device branch. :func:`linear_constraints` and
+    :func:`~gridfm_datakit_distr.measurements.operators.compile_operators` read the same model
+    as from the network's own: no unit name, setpoint or power."""
+    grounded = set(data.grounded_nodes.tolist())
+    sources = set(data.source_nodes.tolist())
+    nodes = [
+        Node(k, bus, conductor, f"{bus}.{conductor}", base / 1e3, is_grounded=k in grounded,
+             is_source=k in sources, kv_nominal_ln=None if nominal == base else nominal / 1e3)
+        for k, (bus, conductor, base, nominal) in enumerate(
+            zip(data.node_buses, data.node_conductors, data.base_v.tolist(),
+                data.nominal_v.tolist(), strict=True)
+        )
+    ]  # fmt: skip
+    pd = {
+        int(idx): Element(int(idx), name, cls, True, [list(t) for t in terminals], yprim)
+        for idx, name, cls, terminals, yprim in zip(
+            data.pd_element_indices.tolist(), data.pd_element_names, data.pd_element_classes,
+            data.pd_terminals, data.pd_yprims, strict=True,
+        )
+    }  # fmt: skip
+    named = [] if layout is None else _element_indices(layout)
+    n = 1 + max([*pd, *named], default=-1)
+    elements = [
+        pd[i] if i in pd else Element(i, f"hidden:{i}", "load", False, [[GROUND]], enabled=False)
+        for i in range(n)
+    ]
+    elements += [
+        Element(n + j, f"unit_branch:{j}", "load", False, [[p, q]], n_phases=1, is_delta=False)
+        for j, (p, q) in enumerate(data.allowed_device_branches)
+    ]
+    return ElectricalModel(data.network_id, data.variant_id, nodes, elements)
+
+
 def _injection_clusters(model: ElectricalModel) -> tuple[list[list[int]], int]:
     """The clusters the units' branches join that hold neither a source node nor a branch to
     ground (module doc), and the number of nodes neither a unit nor the source touches."""
@@ -381,3 +421,9 @@ def _flat_start(model: ElectricalModel, ref: int | None) -> NDArray[np.complex12
         ],
         dtype=np.complex128,
     )
+
+
+def _element_indices(layout: MeasurementLayout) -> list[int]:
+    """Every element index ``layout`` names, by a sensor or a channel."""
+    named = [idx for sensor in layout.sensors for idx in sensor.element_indices]
+    return named + [c.element_idx for c in layout.channels if c.element_idx is not None]
