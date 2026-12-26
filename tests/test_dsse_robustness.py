@@ -1,5 +1,13 @@
-"""Stress-test corruptions of the measurements: parity with the plain simulator, correlated
-errors and their whitening, synchronized phasor clocks, fixed biases and gross errors."""
+"""Stress-test corruptions and robust state estimation: parity with the plain simulator, correlated
+errors and their whitening, synchronized phasor clocks, fixed biases and gross errors, Huber against
+least squares, and bad-data detection calibrated on validation samples only.
+
+Closed form behind the correlated test. Two meters read the same ``(P, Q)`` with errors of
+covariance ``C± = s² [[1, ±r], [±r, 1]]``. Least squares weighs them equally:
+``cov = (C+ + C-) / 4 = s² I / 2``. Generalized least squares (whitened) reaches
+``(C+⁻¹ + C-⁻¹)⁻¹ = s² (1 - r²) I / 2``, so the mean squared error of any locally linear function of
+the state, node voltages included, shrinks by ``1 - r²`` (0.19 at ``r = 0.9``).
+"""
 
 from __future__ import annotations
 
@@ -21,19 +29,31 @@ from gridfm_datakit_distr.measurements.corruptions import (
     validate_phasor_clocks,
 )
 from gridfm_datakit_distr.measurements.noise import simulate_observations
-from gridfm_datakit_distr.measurements.operators import compile_operators
+from gridfm_datakit_distr.measurements.operators import CompiledOperators, compile_operators
 from gridfm_datakit_distr.measurements.types import (
+    ChannelSpec,
     MeasurementLayout,
     ObservationSet,
     SampleKey,
     SensorSpec,
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
+from gridfm_datakit_distr.state_estimation.robust import (
+    RobustWLSConfig,
+    calibrate_bad_data_threshold,
+    flag_bad_data,
+    precision_recall_f1,
+    score_bad_data_detection,
+    solve_robust_wls,
+)
+from tests.test_dsse_constraints import feeder, feeder_currents
+from tests.test_dsse_constraints import solve as power_flow
+from tests.test_dsse_observability import DUP_P, DUP_Q, HEAD_V, METER_P, METER_Q
 from tests.test_measurement_noise import clean as service_clean
 from tests.test_measurement_noise import config as service_config
 from tests.test_measurement_noise import key as service_key
 from tests.test_measurement_noise import layout as service_layout
-from tests.test_measurement_operators import channel, two_wire
+from tests.test_measurement_operators import channel, layout_of, two_wire
 
 SYNC = "synchronized"
 TWO_WIRE_TRUTH = np.array([230.0, 225.0 - 3.0j, 5.0 + 3.0j], dtype=np.complex128)
@@ -42,6 +62,10 @@ TWO_WIRE_TRUTH = np.array([230.0, 225.0 - 3.0j, 5.0 + 3.0j], dtype=np.complex128
 
 def pq_cov(sp_: float, sq: float, rho: float) -> NDArray[np.float64]:
     return np.array([[sp_ * sp_, rho * sp_ * sq], [rho * sp_ * sq, sq * sq]], dtype=np.float64)
+
+
+def rms(error: NDArray[np.complex128]) -> float:
+    return float(np.sqrt(np.mean(np.abs(error) ** 2)))
 
 
 def study(**changes: Any) -> MeasurementConfig:
@@ -248,7 +272,7 @@ def pmu_config(dropout: float, policy: str = "fail") -> MeasurementConfig:
     return study(reference="synchronized", head={"synchronized_phasor": True}, noise=noise)
 
 
-def test_synchronized_voltage_and_current_phasors_pass_the_clock_check() -> None:
+def test_synchronized_voltage_and_current_phasors_estimate_absolute_angles() -> None:
     lay = pmu_layout()
     validate_phasor_clocks(lay)
     model = two_wire()
@@ -258,8 +282,10 @@ def test_synchronized_voltage_and_current_phasors_pass_the_clock_check() -> None
         lay, clean, pmu_config(0.0), key=sample(model, 0), sigmas=PMU_SIGMA
     )
     assert (meta.phasor_reference_lost, meta.effective_reference) == (False, "synchronized")
-    assert obs.present.all()
-    assert w.present_indices.size == len(lay.channels)
+    fit = solve_robust_wls(model, lay, obs, whitening=w)
+    assert fit.status == "ok", fit.failure_reason
+    assert fit.v_est is not None
+    assert rms(fit.v_est - truth) < 2.0
 
 
 @pytest.mark.parametrize(
@@ -296,6 +322,9 @@ def test_a_lost_phasor_reference_follows_the_policy(policy: str, effective: str)
     assert (meta.phasor_reference_lost, meta.effective_reference) == (True, effective)
     assert w.present_indices.size == 0
     assert w.whitening_matrix.shape == (0, 0)
+    fit = solve_robust_wls(model, lay, obs, reference=meta.effective_reference)
+    assert fit.status == "ambiguous_reference"
+    assert fit.v_est is None
 
 
 # ---------------------------------------------------------------- bias and gross errors
@@ -364,3 +393,274 @@ def test_gross_errors_live_in_the_metadata_and_keep_every_other_draw() -> None:
     fewer = run(0.1)[1].outlier_offsets != 0.0
     assert 0 < fewer.sum() < hit.sum()
     assert not (fewer & ~hit).any()  # an outlier at 0.1 is one at 0.2
+
+
+# ---------------------------------------------------------------- robust estimation
+
+FEEDER_SIGMA = {"v": 1.0, "i": 0.5, "p": 50.0, "q": 50.0}
+
+
+def feeder_layout(model: ElectricalModel) -> MeasurementLayout:
+    """29 channels on the 11 free variables of the four-wire feeder: the head reads its phase
+    voltages to ground and between phases, every conductor's current and the power sent; bus b1
+    its phase-to-neutral voltages and the power on to b2; b2 its line-to-line voltages; each
+    phase-to-neutral load is a service meter (voltage, P, Q). Line-to-line voltages pin the
+    angles between phases, which the phase-to-neutral readings leave loose."""
+    by_sensor: dict[str, list[ChannelSpec]] = {}
+
+    def add(sensor: str, kind: Any, label: str, **location: int) -> None:
+        by_sensor.setdefault(sensor, []).append(
+            channel(f"{sensor}/{kind}{label}", kind, **location)
+        )
+
+    head, mid = "head_scada@s", "head_scada@b1"
+    for p, q in ((0, GROUND), (1, GROUND), (2, GROUND), (0, 1), (1, 2), (2, 0)):
+        add(head, "v_mag", f"/{p}{q}", node_p=p, node_q=q)
+    for c in range(4):
+        add(head, "i_mag", f"/c{c}", element_idx=0, terminal=0, conductor_pos=c)
+    add(head, "p_terminal", "", element_idx=0, terminal=0)
+    add(head, "q_terminal", "", element_idx=0, terminal=0)
+    for p, q in ((3, 6), (4, 6), (5, 6), (7, 8), (8, 9), (9, 7)):
+        add(mid, "v_mag", f"/{p}{q}", node_p=p, node_q=q)
+    add(mid, "p_terminal", "", element_idx=1, terminal=0)
+    add(mid, "q_terminal", "", element_idx=1, terminal=0)
+    for name, p in (("a", 7), ("b", 8), ("c", 9)):
+        for kind in ("v_mag", "p_service", "q_service"):
+            add(f"service_meter@{name}", kind, "", node_p=p, node_q=10)
+    sensors = tuple(
+        SensorSpec(s, "service_meter" if s.startswith("service") else "head_scada", s,
+                   tuple(c.channel_id for c in chs))
+        for s, chs in by_sensor.items()
+    )  # fmt: skip
+    channels = tuple(c for chs in by_sensor.values() for c in chs)
+    return MeasurementLayout(
+        model.network_id, model.variant_id, None, "source_phase_a", sensors, channels
+    )
+
+
+class Feeder:
+    """The four-wire feeder, its layout and operators, and a truth state per snapshot."""
+
+    def __init__(self) -> None:
+        self.model = feeder()
+        self.layout = feeder_layout(self.model)
+        self.sigma = np.array([FEEDER_SIGMA[c.kind[0]] for c in self.layout.channels])
+        self.compiled: CompiledOperators = compile_operators(self.model, self.layout)
+
+    def truth(self, s: int) -> NDArray[np.complex128]:
+        """The unbalanced load currents, each scaled by a factor in [0.6, 1.4]."""
+        rng = np.random.default_rng(100 + s)
+        return power_flow(self.model, [i * rng.uniform(0.6, 1.4) for i in feeder_currents(False)])
+
+    def observe(
+        self, s: int, cfg: MeasurementConfig
+    ) -> tuple[NDArray[np.complex128], ObservationSet, Any, WhiteningTransform]:
+        truth = self.truth(s)
+        clean = self.compiled.evaluate(truth)
+        obs, meta, w = simulate_corrupted_observations(
+            self.layout, clean, cfg, key=sample(self.model, s), sigmas=self.sigma
+        )
+        return truth, obs, meta, w
+
+    def estimate(self, obs: ObservationSet, w: WhiteningTransform, loss: Any = "huber") -> Any:
+        fit = solve_robust_wls(
+            self.model, self.layout, obs, whitening=w, config=RobustWLSConfig(loss=loss)
+        )
+        assert fit.status == "ok", fit.failure_reason
+        return fit
+
+
+def test_huber_resists_a_gross_error_that_drags_least_squares() -> None:
+    """A 15-sigma error on one service voltage, eight snapshots, both losses on the very same
+    observations and whitening."""
+    net = Feeder()
+    target = "service_meter@a/v_mag"
+    cfg = study(noise={"bias_by_sensor": {target: 15.0 * FEEDER_SIGMA["v"]}})
+    errors = []
+    for s in range(8):
+        truth, obs, meta, w = net.observe(s, cfg)
+        assert np.flatnonzero(meta.bad_data_mask).tolist() == [net.layout.channel_ids.index(target)]
+        z = obs.z.copy()
+        fits = [net.estimate(obs, w, loss) for loss in ("linear", "huber")]
+        np.testing.assert_array_equal(obs.z, z)
+        errors.append([rms(f.v_est - truth) for f in fits])
+    wls, huber = np.array(errors).T
+    assert (huber < wls).all()
+    assert huber.mean() < 0.5 * wls.mean()
+
+
+def test_a_threshold_calibrated_on_validation_flags_test_outliers() -> None:
+    """5 % of the readings carry a 15-sigma gross error; the threshold is chosen on 25
+    validation snapshots and applied to 25 test snapshots of other states and draws."""
+    net = Feeder()
+    cfg = study(noise={"outlier_rate": 0.05, "outlier_scale": 15.0})
+
+    def huber_fits(snapshots: range) -> list[tuple[ObservationSet, Any, Any]]:
+        out = []
+        for s in snapshots:
+            _, obs, meta, w = net.observe(s, cfg)
+            out.append((obs, net.estimate(obs, w).channel_residuals, meta.bad_data_mask))
+        return out
+
+    val, test = huber_fits(range(25)), huber_fits(range(1000, 1025))
+    val_args = (
+        [np.abs(r) for _, r, _ in val], [o.present for o, _, _ in val], [b for _, _, b in val]
+    )  # fmt: skip
+    calibrated = calibrate_bad_data_threshold(*val_args)
+    assert calibrated.n_val_bad > 10
+    totals = np.zeros(4, dtype=np.int64)
+    for obs, residuals, bad in test:
+        z, present = obs.z.copy(), obs.present.copy()
+        flagged = flag_bad_data(residuals, obs.present, threshold=calibrated.threshold)
+        assert flagged.shape == present.shape
+        assert not (flagged & ~present).any()
+        np.testing.assert_array_equal(obs.z, z)  # flags only: nothing changed or deleted
+        np.testing.assert_array_equal(obs.present, present)
+        assert len(obs.channel_ids) == len(net.layout.channels)
+        totals += score_bad_data_detection(flagged, bad, obs.present)
+    precision, recall, _ = precision_recall_f1(*map(int, totals[:3]))
+    assert totals[0] > 10  # true positives: not vacuous
+    assert precision > 0.8
+    assert recall > 0.8
+    strict = calibrate_bad_data_threshold(*val_args, criterion="fpr", target_fpr=0.01)
+    assert strict.val_fpr <= 0.01
+    assert strict.criterion == "fpr"
+
+
+def test_whitened_least_squares_reaches_the_closed_form_gain() -> None:
+    """Module doc: two P/Q meters with correlations +0.9 and -0.9; 100 samples."""
+    model, rho = two_wire(), 0.9
+    lay = layout_of(model, [HEAD_V, METER_P, METER_Q, DUP_P, DUP_Q])
+    clean = compile_operators(model, lay).evaluate(TWO_WIRE_TRUTH)
+    sigma = np.array([0.01, 50.0, 50.0, 50.0, 50.0])
+    blocks = (
+        CovarianceBlock((1, 2), pq_cov(50.0, 50.0, rho)),
+        CovarianceBlock((3, 4), pq_cov(50.0, 50.0, -rho)),
+    )
+    plain, whitened = [], []
+    for s in range(100):
+        obs, _, w = simulate_corrupted_observations(
+            lay, clean, study(), key=sample(model, s), sigmas=sigma, extra_blocks=blocks
+        )
+        linear = RobustWLSConfig(loss="linear")
+        for out, whitening in ((plain, None), (whitened, w)):
+            fit = solve_robust_wls(model, lay, obs, whitening=whitening, config=linear)
+            assert fit.status == "ok", fit.failure_reason
+            assert fit.v_est is not None
+            out.append(np.sum(np.abs(fit.v_est - TWO_WIRE_TRUTH) ** 2))
+    ratio = np.mean(whitened) / np.mean(plain)
+    assert 0.10 < ratio < 0.30, ratio  # 1 - rho² = 0.19
+
+
+# ---------------------------------------------------------------- solver statuses
+
+
+def two_wire_observation(
+    channels: list[ChannelSpec], present: list[bool] | None = None
+) -> tuple[ElectricalModel, MeasurementLayout, ObservationSet]:
+    model = two_wire()
+    lay = layout_of(model, channels)
+    mask = np.ones(len(channels), dtype=np.bool_) if present is None else np.array(present)
+    z = np.where(mask, compile_operators(model, lay).evaluate(TWO_WIRE_TRUTH), 0.0)
+    sigma = np.ones(len(channels))
+    return model, lay, ObservationSet(lay.digest(), lay.channel_ids, z, sigma, mask, mask)
+
+
+@pytest.mark.parametrize("loss", ["linear", "huber", "soft_l1"])
+def test_exact_readings_give_back_the_truth(loss: str) -> None:
+    model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q, DUP_P])
+    fit = solve_robust_wls(model, lay, obs, config=RobustWLSConfig(loss=loss))  # type: ignore[arg-type]
+    assert fit.status == "ok", fit.failure_reason
+    assert fit.v_est is not None
+    assert fit.channel_residuals is not None
+    np.testing.assert_allclose(fit.v_est, TWO_WIRE_TRUTH, atol=1e-6)
+    assert np.abs(fit.channel_residuals).max() < 1e-6
+    assert fit.max_constraint_residual_a < 1e-9
+    assert fit.observability_solution is not None
+    assert fit.observability_solution.evaluation_point == "solution"
+    assert not fit.v_est.flags.writeable
+
+
+def test_failures_are_statuses_not_exceptions() -> None:
+    model, lay, obs = two_wire_observation([HEAD_V, METER_P])  # rank 2 < 3: Q lost
+    fit = solve_robust_wls(model, lay, obs)
+    assert fit.status == "rank_deficient"
+    assert fit.observability_solution is not None
+    assert fit.observability_solution.rank == 2
+    model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q], [False, False, False])
+    fit = solve_robust_wls(model, lay, obs)
+    assert (fit.status, fit.v_est, fit.channel_residuals) == ("no_measurements", None, None)
+    assert math.isnan(fit.objective)
+    model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q])
+    assert solve_robust_wls(model, lay, obs, reference="").status == "ambiguous_reference"
+    tiny = RobustWLSConfig(max_dense_nodes=2)
+    assert solve_robust_wls(model, lay, obs, config=tiny).status == "size_limit"
+
+
+def test_mismatched_inputs_are_refused() -> None:
+    model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q])
+    _, other, _ = two_wire_observation([HEAD_V, METER_P, DUP_Q])
+    with pytest.raises(ValueError, match="another layout"):
+        solve_robust_wls(model, other, obs)
+    partial = WhiteningTransform.from_observations(obs.sigma, np.array([True, True, False]))
+    with pytest.raises(ValueError, match="other channels"):
+        solve_robust_wls(model, lay, obs, whitening=partial)
+    for changes in ({"loss": "l2"}, {"f_scale": 0.0}, {"ftol": math.nan}, {"max_nfev": 0}):
+        with pytest.raises(ValueError, match=next(iter(changes))):
+            RobustWLSConfig(**changes)
+
+
+# ---------------------------------------------------------------- detection and calibration
+
+
+def test_calibration_picks_the_threshold_by_hand() -> None:
+    residuals = [np.array([1.0, 2.0, 3.0, 4.0, 5.0])]
+    present = [np.ones(5, dtype=np.bool_)]
+    bad = [np.array([False, True, False, False, True])]
+    # flag above 1: tp 2, fp 2 -> F1 2/3; above 4: tp 1, fp 0 -> F1 2/3; the larger wins
+    f1 = calibrate_bad_data_threshold(residuals, present, bad)
+    assert (f1.threshold, f1.val_f1, f1.val_precision, f1.val_recall) == (4.0, 2 / 3, 1.0, 0.5)
+    assert (f1.n_val_channels, f1.n_val_bad, f1.val_fpr) == (5, 2, 0.0)
+    # fpr: at most 1 of the 3 clean channels flagged; above 2 flags 3 and 4, above 3 only 4
+    fpr = calibrate_bad_data_threshold(residuals, present, bad, criterion="fpr", target_fpr=0.34)
+    assert (fpr.threshold, fpr.val_fpr) == (3.0, 1 / 3)
+    zero = calibrate_bad_data_threshold(residuals, present, bad, criterion="fpr", target_fpr=0.0)
+    assert (zero.threshold, zero.val_fpr) == (4.0, 0.0)
+    # an absent channel is never counted
+    masked = calibrate_bad_data_threshold(
+        [np.array([1.0, 2.0, 99.0])],
+        [np.array([True, True, False])],
+        [np.array([False, True, True])],
+    )
+    assert (masked.n_val_channels, masked.n_val_bad, masked.threshold) == (2, 1, 1.0)
+
+
+def test_calibration_refuses_what_it_cannot_score() -> None:
+    clean_only = ([np.ones(3)], [np.ones(3, dtype=np.bool_)], [np.zeros(3, dtype=np.bool_)])
+    with pytest.raises(ValueError, match="nothing to calibrate"):
+        calibrate_bad_data_threshold(*clean_only)
+    with pytest.raises(ValueError, match="one residual array"):
+        calibrate_bad_data_threshold([], [], [])
+    with pytest.raises(ValueError, match="aligned"):
+        calibrate_bad_data_threshold(
+            [np.ones(3)], [np.ones(3, dtype=np.bool_)], [np.ones(2, dtype=np.bool_)]
+        )
+    with pytest.raises(ValueError, match="criterion"):
+        calibrate_bad_data_threshold(*clean_only, criterion="auc")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="target_fpr"):
+        calibrate_bad_data_threshold(*clean_only, criterion="fpr", target_fpr=1.5)
+
+
+def test_flagging_and_scoring_over_present_channels() -> None:
+    residuals = np.array([0.5, -4.0, 9.0, 3.1, 7.0])
+    present = np.array([True, True, True, True, False])
+    flagged = flag_bad_data(residuals, present, threshold=3.0)
+    np.testing.assert_array_equal(flagged, [False, True, True, True, False])
+    truth = np.array([False, True, False, True, True])
+    assert score_bad_data_detection(flagged, truth, present) == (2, 1, 0, 1)
+    assert precision_recall_f1(2, 1, 0) == (2 / 3, 1.0, 0.8)
+    assert precision_recall_f1(0, 0, 0) == (0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="threshold"):
+        flag_bad_data(residuals, present, threshold=-1.0)
+    with pytest.raises(ValueError, match="boolean"):
+        score_bad_data_detection(flagged, truth.astype(np.int64), present)  # type: ignore[arg-type]
