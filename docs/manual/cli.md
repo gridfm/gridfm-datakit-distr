@@ -17,6 +17,8 @@ extra is installed, or uv removes it).
 | [`export-posseq`](#export-posseq) | write the positive-sequence equivalent in gridfm-datakit's layout |
 | [`splits`](#splits) | split a dataset's scenarios into train, val and test |
 | [`evaluate`](#evaluate) | score PF or OPF predictions against a dataset's labels |
+| [`dsse-export`](#dsse-export) | write what a state estimator may see of a measurement study as a bundle |
+| [`dsse-evaluate`](#dsse-evaluate) | score state estimates, or the flat-voltage baseline, against a dataset's voltages |
 
 **Exit codes.** 0: done. 2: invalid input (config, unknown id, not a dataset, missing extra).
 1: the work failed (a download, a check, a unit). An unexpected exception prints a traceback.
@@ -350,3 +352,69 @@ the folder on standard error, writes no report and leaves an existing `--out` fi
 `TMPDIR` to an existing folder on a disk with enough space and run it again. Avoid a tmpfs, which
 holds its files in RAM. [Evaluation](evaluation.md#scoring-a-prediction-file) says how much space to
 expect.
+
+## `dsse-export`
+
+`dsse-export DATASET CONFIG OUT [--splits FILE] [--split NAME]` simulates the measurement study of
+`CONFIG` (a YAML file, [State estimation §5](state_estimation.md#5-the-study-config)) over the
+power-flow scenarios of `DATASET` and writes what a state estimator may see of them to the bundle
+`OUT`: observations, network states and layouts, no truth and no seed
+([State estimation §6](state_estimation.md#6-walkthrough)). The dataset is only read; `OUT` must be
+new or an empty directory, and a bundle is never overwritten.
+
+| Option | Effect |
+|---|---|
+| `--splits FILE` | the scenarios of this split table (`splits --out`) |
+| `--split NAME` | only those of `train`, `val` or `test`: of `--splits`, else of the `in_distribution` splits |
+
+Without either, every scenario of the dataset is read; a scenario without a converged power flow is
+counted as skipped, never exported.
+
+```bash
+gridfm_datakit_distr dsse-export data/lv_feeders scripts/config/dsse_example.yaml \
+    bundles/lv_sparse_test --splits data/lv_feeders/splits/in_distribution.parquet --split test
+```
+
+It prints `<study>: N samples of N scenarios` (with the skipped scenarios by reason, if any),
+`service meters: N of N service points; sensors online P%` (`n/a` without observations), the
+exclusions by reason (`none` without) and `bundle: OUT`. Exit 2 on a missing dataset or one whose
+schema is before 2.4.0, a study config that does not parse or validate, an invalid split table or
+option, a non-empty `OUT`, a noise setting the dataset stream does not simulate (`bias_by_sensor`,
+`outlier_rate`, `pq_correlation`) and an `explicit` feeder head that names no element.
+
+## `dsse-evaluate`
+
+`dsse-evaluate DATASET CONFIG [ESTIMATES] [options]` scores state estimates, or with
+`--flat-baseline` the nominal flat voltages, against the stored power-flow voltages of the eligible
+samples of the study `CONFIG` over `DATASET`, at the dataset's `networks.voltage_limits`, and prints
+the main metrics ([State estimation §8](state_estimation.md#8-evaluation)). `ESTIMATES` is the
+Parquet file of `write_estimates_parquet`; exactly one of `ESTIMATES` and `--flat-baseline` is
+given.
+
+| Option | Effect |
+|---|---|
+| `--splits FILE` | the scenarios of this split table (`splits --out`) |
+| `--split NAME` | only those of `train`, `val` or `test`: of `--splits`, else of the `in_distribution` splits |
+| `--flat-baseline` | score the nominal flat voltages (`nominal_flat_voltage`) instead of estimates |
+| `--strict-keys` | refuse estimates that leave out an eligible sample (else it counts as `missing`) |
+| `--out FILE` | also write the JSON report to `FILE` (parent directories created, an existing file replaced) |
+
+```bash
+gridfm_datakit_distr dsse-evaluate data/lv_feeders scripts/config/dsse_example.yaml \
+    --flat-baseline --splits data/lv_feeders/splits/in_distribution.parquet --split test
+gridfm_datakit_distr dsse-evaluate data/lv_feeders scripts/config/dsse_example.yaml \
+    estimates.parquet --splits data/lv_feeders/splits/in_distribution.parquet --split test \
+    --out report.json
+```
+
+The estimates file must have been written for this study and dataset when its schema metadata
+names them (`write_estimates_parquet(..., bundle_manifest=...)`), and its keys must be of this study
+and among the selected samples. It prints `<study> (<split>): N ok of N eligible samples, success
+rate R (N missing, N failed, N unobservable, N unsupported)`, then the magnitude error of the
+unmetered customers' pairs (pu: MAE, RMSE, p99, max), the MAE of the instrumented customers' pairs
+(pu) and of the neutrals (V), and `report: FILE` when it wrote one. The JSON report is
+`DSSEEvaluationReport.to_dict()` (NaN as null) with `study_report`, the study report without its
+seed. Exit 2 on a missing dataset, a study config that does not parse or validate, an invalid split
+table or option, both or neither of `ESTIMATES` and `--flat-baseline`, an estimates file of another
+study or dataset, with missing columns, a repeated key or an estimate of no selected sample, and,
+with `--strict-keys`, an eligible sample without estimate.
