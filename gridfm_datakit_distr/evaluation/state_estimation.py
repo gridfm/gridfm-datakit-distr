@@ -12,7 +12,9 @@ outside such zones; ``|VUF_est - VUF_true|``; violation detection (``voltage``, 
 Reference frame. Without synchronized phasors the angles are known up to one common rotation:
 the truth and the estimate are each turned, independently, so that the source node of the
 reference phase sits at angle 0 (:func:`align_reference_frame`). A synchronized study is scored
-as is, so a common rotation of the estimate is an error.
+as is, so a common rotation of the estimate is an error; a sample of it that lost every phasor
+and fell back (``effective_reference`` ``unsynchronized``) is aligned on the first source phase
+of ``a``, ``b``, ``c`` with one source node, and is ``ambiguous_reference`` without one.
 
 Customer subsets. A customer pair's phase node is a node of an enabled load. A pair has a direct
 voltage measurement when a ``v_mag``, ``v_re`` or ``v_im`` channel of the layout reads that pair
@@ -72,6 +74,8 @@ ESTIMATE_STATUSES: tuple[str, ...] = get_args(EstimateStatus)
 UNOBSERVABLE = ("rank_deficient", "ill_conditioned")
 FAILED = ("not_converged", "invalid_result", "ambiguous_reference", "no_measurements", "size_limit")
 REFERENCES = ("synchronized", "source_phase_a", "source_phase_b", "source_phase_c")
+UNSYNCHRONIZED = "unsynchronized"
+"""The effective reference of a synchronized sample whose phasors were all lost."""
 SUBSETS = (
     "unmetered_customer", "instrumented_customer", "outage_only_customer",
     "never_metered_customer", "all_customer", "all_pairs",
@@ -105,7 +109,8 @@ class EstimateRecord:
 class ReferenceSample:
     """The truth of one sample: the model at the scenario's network state, its power-flow node
     voltages (V), the measurement layout and the channels delivered (``present``), optionally
-    the channels corrupted as bad data, and the voltage bounds (pu of nominal)."""
+    the channels corrupted as bad data, the voltage bounds (pu of nominal) and the reference
+    the observations carry when it is not the layout's (module doc)."""
 
     key: SampleKey
     model: ElectricalModel
@@ -116,9 +121,12 @@ class ReferenceSample:
     bad_data_mask: BoolArray | None = None
     vmin_pu: float = 0.90
     vmax_pu: float = 1.10
+    effective_reference: str | None = None
 
     def __post_init__(self) -> None:
         owner = f"reference {self.key}"
+        if self.effective_reference not in (None, UNSYNCHRONIZED, *REFERENCES):
+            raise ValueError(f"{owner}: unknown effective reference {self.effective_reference!r}")
         if self.key.network_id != self.model.network_id:
             raise ValueError(f"{owner}: model of network {self.model.network_id!r}")
         self.layout.validate_against_model(self.model)
@@ -451,11 +459,14 @@ def _score(
         )
     ):
         return failed("invalid_result")
+    frame = _frame(ref.model, ref.effective_reference or ref.layout.reference)
+    if frame is None:
+        return failed("ambiguous_reference")
     try:
-        v_est = align_reference_frame(ref.model, v_est, ref.layout.reference)
+        v_est = align_reference_frame(ref.model, v_est, frame)
     except ValueError:
         return failed("ambiguous_reference")
-    v_true = align_reference_frame(ref.model, ref.v_true, ref.layout.reference)
+    v_true = align_reference_frame(ref.model, ref.v_true, frame)
     raw = _errors(ref, v_est, v_true, neutrals)
     layout = _cached_layout(ref.model)
     predicted = _violations(layout, v_est, ref.vmin_pu, ref.vmax_pu, "current")
@@ -469,6 +480,15 @@ def _score(
         bad_data=_bad_data(ref, flagged),
     )
     return score, raw
+
+
+def _frame(model: ElectricalModel, reference: str) -> str | None:
+    """The reference to align on: ``reference``, or for ``unsynchronized`` the first source
+    phase with exactly one source node (None without one)."""
+    if reference != UNSYNCHRONIZED:
+        return reference
+    phases = [node.conductor for node in model.nodes if node.is_source]
+    return next((f"source_phase_{c}" for c in "abc" if phases.count(c) == 1), None)
 
 
 def _errors(

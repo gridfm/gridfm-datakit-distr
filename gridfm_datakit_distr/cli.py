@@ -798,9 +798,13 @@ def _dsse_references(data: StateEstimationDataset) -> list[ReferenceSample]:
             continue  # an estimator sees no sample of it
         model = data.reader.model_at(r.variant_id, r.state_id)
         layout, present = r.bundle.layout, r.observation.present
+        effective = None if r.simulation is None else r.simulation.effective_reference
         references.append(
-            ReferenceSample(r.key, model, r.v_true, layout, present, vmin_pu=vmin, vmax_pu=vmax)
-        )
+            ReferenceSample(
+                r.key, model, r.v_true, layout, present, vmin_pu=vmin, vmax_pu=vmax,
+                effective_reference=effective,
+            )
+        )  # fmt: skip
     return references
 
 

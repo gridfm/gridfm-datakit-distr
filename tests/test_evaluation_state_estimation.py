@@ -119,6 +119,21 @@ def test_a_synchronized_study_keeps_a_common_rotation_as_an_error() -> None:
     assert report.pooled.subsets["all_pairs"].complex_pu.max <= 1e-13
 
 
+def test_a_synchronized_sample_that_lost_its_phasors_is_aligned_on_a_source_phase() -> None:
+    model, v = feeder()
+    lost = reference(model, v, key(), sync="synchronized", effective_reference="unsynchronized")
+    report = single(lost, ok(key(), v * SHIFT))
+    assert report.counts.n_ok == 1  # a common rotation is no error once the phasors are gone
+    assert report.pooled.subsets["all_pairs"].complex_pu.max <= 1e-13
+    nodes = [dataclasses.replace(n, is_source=False) for n in model.nodes]
+    blind = ElectricalModel(model.network_id, model.variant_id, nodes, model.elements)
+    ref = reference(blind, v, key(), sync="synchronized", effective_reference="unsynchronized")
+    (score,) = single(ref, ok(key(), v)).per_scenario  # no source phase: no frame to score in
+    assert score.status == "ambiguous_reference"
+    with pytest.raises(ValueError, match="unknown effective reference"):
+        reference(model, v, key(), effective_reference="")
+
+
 def test_alignment_puts_the_reference_source_on_the_positive_real_axis() -> None:
     model, v = feeder()
     for phase, k in (("a", 0), ("b", 1), ("c", 2)):
