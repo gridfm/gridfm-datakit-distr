@@ -1,0 +1,401 @@
+"""Tests for the measurements of a dataset's stored states: streaming, caching, ineligible
+scenarios, refused datasets, and the operators against OpenDSS."""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+import pytest
+
+from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.io.splits import SPLITS, make_splits
+from gridfm_datakit_distr.measurements.config import MeasurementConfig
+from gridfm_datakit_distr.measurements.dataset import (
+    MeasurementStreamer,
+    ScenarioMeasurementRecord,
+    check_measurement_schema,
+)
+from gridfm_datakit_distr.measurements.operators import compile_operators, reconcile_service_power
+from gridfm_datakit_distr.measurements.types import (
+    ChannelSpec,
+    MeasurementLayout,
+    SampleKey,
+    SensorSpec,
+)
+from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.ids import split_scenario_id
+from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
+from gridfm_datakit_distr.solve.executor import generate
+from tests.circuits import VARIANT_FEEDER, write_circuit
+
+NETWORK = "t/lvreg"
+LV_REGULATED = {
+    "master.dss": VARIANT_FEEDER["master.dss"].replace(
+        "Rneut=1 Xneut=0\n",
+        "Rneut=1 Xneut=0\n"
+        # ganged taps on the 0.4 kV winding: 120 V on the relay is 230.9 V phase to neutral
+        "New RegControl.ct transformer=t winding=2 vreg=122 band=2 ptratio=1.9245\n",
+    )
+}
+"""The four-wire LV feeder of the variant tests behind an on-load tap changer."""
+STUDY = MeasurementConfig.model_validate(
+    {"study": "stream", "services": {"share": 1.0}, "noise": {"sensor_dropout": 0.2}}
+)
+SERVICE_REL = 1e-6
+"""Nodal power operator against the units' own powers: the stored power flow's residual."""
+
+
+def generation_config(network_id: str, **scenarios: Any) -> GenerationConfig:
+    return GenerationConfig.model_validate(
+        {
+            "dataset_name": "d",
+            "networks": {"include": [network_id]},
+            "variants": {"n_variants": 2},
+            "pv": {"penetration": 0.5},
+            "scenarios": {"n_scenarios_per_variant": 6, **scenarios},
+            "settings": {"seed": 11, "chunk_size": 3, "num_processes": 1},
+        }
+    )
+
+
+@pytest.fixture(scope="module")
+def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("measurements")
+    write_circuit(root / "src" / "lvreg", LV_REGULATED)
+    source = ArchivesSource(
+        kind="archives", id="src", title="test", homepage="-", license="CC0-1.0",
+        citation="-", archives={},
+    )  # fmt: skip
+    network = Network(id=NETWORK, source="src", master="lvreg/master.dss")
+    catalog = Catalog(sources={"src": source}, networks={NETWORK: network})
+    config = generation_config("t/*", controls={"tap_jitter_steps": 1})
+    generate(config, root / "out", catalog=catalog, root=root)
+    return root / "out"
+
+
+def copy_of(dataset: Path, tmp_path: Path) -> Path:
+    copy = tmp_path / "d"
+    shutil.copytree(dataset, copy)
+    return copy
+
+
+def check_services(reader: DatasetReader, record: ScenarioMeasurementRecord) -> int:
+    """Each service meter's clean power against its units' (:func:`reconcile_service_power`);
+    returns how many services have DER."""
+    assert record.bundle is not None
+    assert record.simulation is not None
+    assert record.v_true is not None
+    assert record.s_drawn is not None
+    model = reader.model_at(record.variant_id, record.state_id)
+    clean = dict(zip(record.bundle.layout.channel_ids, record.simulation.clean_values, strict=True))
+    for service in record.bundle.services:
+        meter = f"service_meter@{service.service_id}"
+        expected = reconcile_service_power(model, service, record.s_drawn, record.v_true)
+        got = complex(clean[f"{meter}/p_service"], clean[f"{meter}/q_service"])
+        assert abs(got - expected) <= SERVICE_REL * abs(expected), (meter, got, expected)
+    return sum(service.has_der for service in record.bundle.services)
+
+
+def test_every_stored_state_is_measured(dataset: Path) -> None:
+    """Every scenario, by id, batch after batch: its key, its observations of the clean readings
+    at the stored voltages, the service powers of its units, and the stream's counts."""
+    reader = DatasetReader(dataset)
+    streamer = MeasurementStreamer(reader, STUDY)
+    records = list(streamer.stream(batch_size=4))
+    assert [r.scenario_id for r in records] == sorted(reader.meta["scenario_id"].to_pylist())
+    assert all(r.eligible and r.skip_reason is None for r in records)
+    with_der = 0
+    for r in records:
+        assert r.bundle is not None
+        assert r.observation is not None
+        assert r.simulation is not None
+        assert r.v_true is not None
+        _, k, s = split_scenario_id(r.scenario_id)
+        assert r.key == SampleKey(NETWORK, k, s, "stream", 0, 0)
+        layout = r.bundle.layout
+        assert (layout.variant_id, layout.state_id) == (r.variant_id, r.state_id)
+        assert r.observation.layout_digest == layout.digest()
+        assert r.observation.channel_ids == layout.channel_ids
+        assert [h.element_name for h in r.bundle.heads] == ["Transformer.t"]
+        assert len(r.bundle.services) == r.bundle.eligible_services > 0
+        clean, present = r.simulation.clean_values, r.observation.present
+        np.testing.assert_allclose(
+            r.observation.z[present], (clean + r.simulation.noise_values)[present], rtol=1e-15
+        )
+        np.testing.assert_allclose(clean, r.bundle.operators.evaluate(r.v_true), rtol=0, atol=0)
+        with_der += check_services(reader, r)
+        assert not r.v_true.flags.writeable
+        with pytest.raises(TypeError):
+            r.s_drawn[0] = 0j  # type: ignore[index]
+    assert with_der  # PV export is read too
+    summary = streamer.summary
+    assert summary.scenarios == summary.eligible == len(records)
+    assert not summary.skipped
+    outages = [out for r in records if r.simulation for _, out in r.simulation.sensor_dropped]
+    assert summary.sensors_installed == len(outages)
+    assert summary.sensors_online == outages.count(False)
+    assert 0 < summary.sensors_online < summary.sensors_installed
+    assert summary.channels_present == sum(
+        int(r.observation.present.sum()) for r in records if r.observation
+    )
+
+
+def test_each_tap_state_compiles_apart(dataset: Path) -> None:
+    """One cache entry per network state; the scenarios of a state share it; two tap positions
+    of a variant give one placement but other head currents and powers at the same voltages."""
+    reader = DatasetReader(dataset)
+    streamer = MeasurementStreamer(reader, STUDY)
+    records = list(streamer.stream())
+    digest = STUDY.placement_digest()
+    states = {(r.variant_id, r.state_id) for r in records}
+    assert {key for key, _ in streamer.cache.items()} == {(v, s, digest) for v, s in states}
+    by_state: dict[tuple[str, str | None], Any] = {}
+    for r in records:
+        assert r.bundle is by_state.setdefault((r.variant_id, r.state_id), r.bundle)
+    variant = records[0].variant_id
+    (state_a, a), (state_b, b), *_ = [(s, x) for (v, s), x in by_state.items() if v == variant]
+    assert state_a != state_b
+    assert a.layout.channels == b.layout.channels
+    v = records[0].v_true
+    assert v is not None
+    h_a, h_b = a.operators.evaluate(v), b.operators.evaluate(v)
+    head = [i for i, c in enumerate(a.layout.channels) if c.sensor_id.startswith("head_scada@")]
+    kinds = {a.layout.channels[i].kind for i in head}
+    assert kinds == {"v_mag", "i_mag", "p_terminal", "q_terminal"}
+    for i in head:
+        channel = a.layout.channels[i]
+        if channel.kind != "v_mag" and abs(h_a[i]) > 1.0:
+            assert abs(h_a[i] - h_b[i]) > 1e-3 * abs(h_a[i]), channel.channel_id
+    model = reader.model_at(variant, state_a)
+    with pytest.raises(ValueError, match="variant index 1 is not that of"):
+        streamer.compile_state(model, variant_idx=1, state_id=state_a)
+
+
+def every_terminal_current(model: ElectricalModel) -> MeasurementLayout:
+    """A line sensor on each enabled line and transformer reading the current phasor of every
+    conductor of every terminal."""
+    sensors, channels = [], []
+    for e in model.pd_elements():
+        if e.element_class not in ("line", "transformer"):
+            continue
+        sensor = f"line_sensor@{e.name}"
+        mine = [
+            ChannelSpec(
+                f"{sensor}/{kind}/t{t}c{k}",
+                sensor,
+                kind,
+                "A",
+                reference="source_phase_a",
+                element_idx=e.idx,
+                terminal=t,
+                conductor_pos=k,
+            )
+            for t in range(e.n_terminals)
+            for k in range(e.n_conductors)
+            for kind in ("i_re", "i_im")
+        ]
+        sensors.append(SensorSpec(sensor, "line_sensor", e.name, tuple(c.channel_id for c in mine)))
+        channels += mine
+    return MeasurementLayout(
+        model.network_id, model.variant_id, None, "source_phase_a", tuple(sensors), tuple(channels)
+    )
+
+
+def test_terminal_currents_match_opendss(tmp_path: Path) -> None:
+    """Line and transformer terminal currents of the compiled operators against
+    ``CktElement.Currents()`` of the solved circuit, at the base state and after the tap
+    moved: to 1e-9 of the largest current of each element."""
+    from gridfm_datakit_distr.engine.context import complex_from_interleaved
+    from gridfm_datakit_distr.networks.prepare import prepare_network
+    from gridfm_datakit_distr.scenarios.controls import model_at_state
+
+    write_circuit(tmp_path / "src", LV_REGULATED)
+    prepared = prepare_network(
+        Network(id=NETWORK, source="src", master="master.dss"), root=tmp_path
+    )
+    ctx = prepared.ctx
+
+    def errors(model: ElectricalModel) -> dict[str, float]:
+        """Per element: the largest current error over its largest current."""
+        layout = every_terminal_current(model)
+        v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+        h = compile_operators(model, layout).evaluate(v)
+        current = h[0::2] + 1j * h[1::2]
+        out, start = {}, 0
+        for sensor in layout.sensors:
+            ctx.activate_element(sensor.location_id)
+            engine = complex_from_interleaved(ctx.api.CktElement.Currents())
+            ours = current[start : start + engine.size]
+            start += engine.size
+            out[sensor.location_id] = float(np.abs(ours - engine).max() / np.abs(engine).max())
+        assert start == current.size
+        return out
+
+    base = errors(prepared.model)
+    assert sorted(base) == ["Line.a", "Line.b", "Line.lat", "Transformer.t"]
+    assert max(base.values()) < 1e-9, base
+    ctx.command("Set ControlMode=OFF")
+    ctx.command("Edit Transformer.t wdg=2 tap=1.025")
+    assert ctx.solve().converged
+    moved = model_at_state(prepared.model, ctx)
+    at_tap = errors(moved)
+    assert max(at_tap.values()) < 1e-9, at_tap
+    # negative control: the tap moved, and the base state's transformer admittance misreads it
+    assert errors(prepared.model)["Transformer.t"] > 1e-4
+
+
+def unlabel(root: Path, statuses: dict[int, str]) -> None:
+    """Give scenarios ``statuses`` without a state or stored voltages, as a power flow without
+    a label stores them (an OPF class C scenario's state is its OPF's alone)."""
+    ids = pa.array(list(statuses), type=pa.int64())
+    for part in sorted((root / "scenarios" / "scenario_meta").glob("part-*.parquet")):
+        meta = pq.read_table(part)
+        hit = pc.is_in(meta["scenario_id"], ids)
+        if not pc.any(hit).as_py():
+            continue
+        stored = zip(meta["scenario_id"].to_pylist(), meta["pf_status"].to_pylist(), strict=True)
+        status = [statuses.get(sid, st) for sid, st in stored]
+        for name, column in (
+            ("pf_status", pa.array(status, pa.string())),
+            ("state_id", pc.if_else(hit, pa.scalar(None, pa.string()), meta["state_id"])),
+        ):
+            at = meta.schema.get_field_index(name)
+            meta = meta.set_column(at, meta.schema.field(at), column)
+        pq.write_table(meta, part)
+    for part in sorted((root / "scenarios" / "node_results").glob("part-*.parquet")):
+        nodes = pq.read_table(part)
+        pq.write_table(nodes.filter(pc.invert(pc.is_in(nodes["scenario_id"], ids))), part)
+
+
+def test_scenarios_without_a_label_are_reported_not_dropped(dataset: Path, tmp_path: Path) -> None:
+    copy = copy_of(dataset, tmp_path)
+    ids = DatasetReader(copy).meta["scenario_id"].to_pylist()
+    failed = {ids[1]: "not_converged", ids[-1]: "error"}
+    unlabel(copy, failed)
+    streamer = MeasurementStreamer(DatasetReader(copy), STUDY)
+    records = {r.scenario_id: r for r in streamer.stream()}
+    assert sorted(records) == sorted(ids)
+    for sid, status in failed.items():
+        r = records[sid]
+        assert (r.eligible, r.skip_reason, r.pf_status, r.state_id) == (
+            False,
+            "pf_not_converged",
+            status,
+            None,
+        )
+        assert r.bundle is r.observation is r.simulation is r.v_true is r.s_drawn is None
+    assert dict(streamer.summary.skipped) == {"pf_not_converged": 2}
+    kept = [r.scenario_id for r in streamer.stream(include_ineligible=False)]
+    assert kept == sorted(set(ids) - set(failed))
+    assert (streamer.summary.scenarios, streamer.summary.eligible) == (len(ids), len(ids) - 2)
+
+
+def test_a_lost_unit_row_is_refused(dataset: Path, tmp_path: Path) -> None:
+    """A missing ``scenarios/loads`` part would read as loads drawing nothing: the reader's
+    error stops the stream."""
+    copy = copy_of(dataset, tmp_path)
+    sorted((copy / "scenarios" / "loads").glob("*.parquet"))[0].unlink()
+    streamer = MeasurementStreamer(DatasetReader(copy), STUDY)
+    with pytest.raises(ValueError, match=r"has no scenarios/loads row for \d+ load unit"):
+        list(streamer.stream())
+
+
+def test_an_earlier_schema_is_refused(dataset: Path, tmp_path: Path) -> None:
+    """A 2.3.0 dataset reads, but stores no output of a network's own PV systems and storage
+    units: no measurements of it."""
+    copy = copy_of(dataset, tmp_path)
+    path = copy / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = "2.3.0"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    reader = DatasetReader(copy)
+    with pytest.raises(ValueError, match=r"schema 2\.x at least 2\.4\.0, not '2\.3\.0'"):
+        MeasurementStreamer(reader, STUDY)
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "2.3.9", "3.0.0", "2.4", "2.x.0", ""])
+def test_unsupported_schema_versions(version: str) -> None:
+    with pytest.raises(ValueError, match=r"measurements need a dataset of schema 2\.x"):
+        check_measurement_schema(version)
+
+
+@pytest.mark.parametrize("version", ["2.4.0", "2.5.0", "2.10.1"])
+def test_supported_schema_versions(version: str) -> None:
+    check_measurement_schema(version)
+
+
+def test_scenarios_are_selected_by_split_or_id(dataset: Path) -> None:
+    reader = DatasetReader(dataset)
+    streamer = MeasurementStreamer(reader, STUDY)
+    table = make_splits(dataset, allow_empty=True)
+    for split in SPLITS:
+        mine = table.filter(pc.equal(table["split"], split))["scenario_id"].to_pylist()
+        got = [r.scenario_id for r in streamer.stream(splits=table, split=split)]
+        assert got == sorted(mine)
+    ids = reader.meta["scenario_id"].to_pylist()
+    picked = [ids[3], ids[0], ids[7]]
+    assert [r.scenario_id for r in streamer.stream(scenario_ids=picked)] == picked
+    with pytest.raises(ValueError, match="not both"):
+        list(streamer.stream(splits=table, scenario_ids=picked))
+    with pytest.raises(ValueError, match="batch_size"):
+        list(streamer.stream(batch_size=0))
+
+
+@pytest.mark.parametrize("policy", ["fail", "fallback_unsynchronized"])
+def test_a_lost_phasor_reference(dataset: Path, policy: str) -> None:
+    """Every synchronized voltage phasor out: ``fail`` makes the scenario ineligible (its
+    observations kept for audit), ``fallback_unsynchronized`` keeps it on no time reference."""
+    study = STUDY.with_updates(
+        reference="synchronized",
+        head={"synchronized_phasor": True},
+        noise={"sensor_dropout": 1.0, "phasor_loss_policy": policy},
+    )
+    streamer = MeasurementStreamer(DatasetReader(dataset), study)
+    records = list(streamer.stream())
+    assert records
+    for r in records:
+        assert r.observation is not None
+        assert r.simulation is not None
+        assert r.simulation.phasor_reference_lost
+        assert r.bundle is not None
+        assert {c.kind for c in r.bundle.layout.channels} >= {"v_re", "v_im", "i_re", "i_im"}
+        if policy == "fail":
+            assert (r.eligible, r.skip_reason) == (False, "phasor_reference_lost")
+        else:
+            assert (r.eligible, r.simulation.effective_reference) == (True, "unsynchronized")
+    if policy == "fail":
+        assert streamer.summary.skipped == {"phasor_reference_lost": len(records)}
+
+
+@pytest.mark.network_data
+@pytest.mark.parametrize(
+    ("network_id", "head"),
+    [("ieee13", "Transformer.sub"), ("csiro_enwl/n02_f5", "Line.line0")],
+)
+def test_catalog_networks_stream(
+    network_master: Callable[[str], Path], tmp_path: Path, network_id: str, head: str
+) -> None:
+    """Small datasets of IEEE 13 and a CSIRO feeder: every scenario measured at the default
+    study, its head found, ~30 % of its services metered, their powers reconciled."""
+    network_master(network_id)  # skips without the cache
+    generate(generation_config(network_id, n_scenarios_per_variant=3), tmp_path / "out")
+    reader = DatasetReader(tmp_path / "out")
+    streamer = MeasurementStreamer(reader, MeasurementConfig(study="default"))
+    records = list(streamer.stream())
+    assert records
+    assert all(r.eligible for r in records)
+    for r in records:
+        assert r.bundle is not None
+        assert [h.element_name for h in r.bundle.heads] == [head]
+        assert len(r.bundle.services) == math.floor(0.3 * r.bundle.eligible_services + 0.5) > 0
+        check_services(reader, r)
