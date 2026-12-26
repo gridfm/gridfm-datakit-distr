@@ -135,7 +135,7 @@ class NoiseConfig(_Config):
 
     kind: Literal["gaussian"] = "gaussian"
     sensor_dropout: Fraction = 0.0
-    """Probability that a channel reading is missing."""
+    """Probability that a sensor is out: every reading of its channels is then missing."""
     bias_by_sensor: dict[Name, float] = Field(default_factory=dict)
     """Constant bias added to a sensor or channel, by its id (in that channel's unit)."""
     outlier_rate: Fraction = 0.0
