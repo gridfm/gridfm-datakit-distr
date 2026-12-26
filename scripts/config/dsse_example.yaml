@@ -1,0 +1,23 @@
+# A sparse low-voltage measurement study for distribution state estimation.
+# Read by gridfm_datakit_distr.measurements.config.load_measurement_config; unknown keys are
+# rejected and unlisted keys take their defaults. A null sigma disables that channel.
+# The error scales (sigma) are synthetic benchmark settings, not field-calibrated instrument specs.
+study: lv_sparse
+seed: 42
+placement_id: 0 # which meter placement to draw
+replicate: 0 # which noise draw on that placement
+reference: source_phase_a # angle reference
+head:
+  selector: unique # the single head terminal of the network
+  voltage_sigma_v: 1.0
+  current_sigma_a: 0.5
+  p_sigma_w: 200.0
+  q_sigma_var: 200.0
+services:
+  share: 0.30 # fraction of service connections with a meter
+  voltage_sigma_v: 1.0
+  p_sigma_w: 50.0
+  q_sigma_var: 50.0
+noise:
+  kind: gaussian
+  sensor_dropout: 0.05 # probability that a reading is missing
