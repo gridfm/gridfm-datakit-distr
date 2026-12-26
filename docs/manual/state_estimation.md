@@ -51,17 +51,18 @@ regenerates every noise draw, so a bundle and `public_dict()` leave it out.
   unfed island), or with a zone whose voltage to ground is only a numerical convention (IEEE 123's
   bus 610, IEEE 37's bus 775) is `unsupported` for the solvers of §7. The scorer still evaluates
   estimates of it: phase to phase in such a zone, no neutral error there (§8).
-- **Zero magnitudes.** A magnitude read at exactly 0 has no derivative. A head meter reads the
-  current of every conductor position of its terminal, also a position on ground whose current is
-  identically 0 (the ground position of an ungrounded winding, such as the MV side of a
-  distribution transformer at the head of an LV feeder); while such a channel is present the
-  solvers return `rank_deficient` at the solution. Withhold it (`present` False in a new
-  `ObservationSet`). Readings are not clipped: a magnitude near 0 can read negative.
-- **Service priors from a bundle.** Service ids are built from node names. `fit_service_priors`
-  reads the network's own model, whose nodes have OpenDSS names (`b1.1`); a model rebuilt from
-  `NetworkMeasurementData` names them `bus.conductor` (`b1.a`). Its service ids therefore miss
-  the fitted priors and every prior it gets is the population fallback: check
-  `n_fallback_services` (§7.3).
+- **Zero magnitudes.** A magnitude read at exactly 0 has no derivative; head current channels
+  automatically skip terminal positions whose `Yprim` row is identically zero (such as an
+  ungrounded transformer winding's ground pad). If another magnitude channel happens to read 0 at
+  the evaluation point, the solvers flag an undefined derivative and return `rank_deficient`.
+  Readings are not clipped: a noisy magnitude near 0 can read negative.
+- **Measured solver limits on catalog feeders.** On MV feeders with hundreds of amperes (IEEE 13),
+  the dense reference's default absolute `max_constraint_residual_a = 1e-6` A gate can reject
+  its own optimum (around `7e-5` A residual; raising the gate or using the scale-aware sparse
+  solver accepts it). On large noisy four-wire LV feeders (`csiro_enwl/n02_f5`, 1,236 nodes)
+  without synchronized phasors, sparse Gauss-Newton can wander along weakly observable inter-phase
+  angle directions and hit `max_iter` (`not_converged`), whereas adding a synchronized head phasor
+  converges reliably.
 
 ## 3. Channels, units and signs
 
@@ -98,8 +99,9 @@ analytic Jacobian in `[Re V; Im V]`.
   sample keeps its reference while the `v_re` and `v_im` of at least one voltage pair are present;
   otherwise `noise.phasor_loss_policy` decides: `fail` makes the sample ineligible
   (`phasor_reference_lost`), `fallback_unsynchronized` keeps it with `reference` `unsynchronized`.
-  The estimator must then choose a source-phase reference itself, and the sample is still scored
-  in the layout's `synchronized` frame.
+  When `ReferenceSample.effective_reference` is set to `"unsynchronized"`, the scorer aligns the
+  estimate and truth on the first available source phase (in canonical `a, b, c` order) instead of
+  keeping the synchronized frame.
 
 ## 4. Placement
 
@@ -210,9 +212,11 @@ The sigmas are synthetic benchmark settings, not field-calibrated instrument spe
 | `noise.phasor_loss_policy` | `fail` | `fail` or `fallback_unsynchronized` (§3) |
 
 A head meter other than `none` and a service share above 0 each need at least one sigma.
-`study_digest()` hashes the whole resolved config; `placement_digest()` only what decides where
-meters go and what they read (study, seed, `placement_id`, reference, head selection, share,
-channel kinds), so the noise, the sigma values and `replicate` leave it unchanged.
+`study_digest()` hashes the whole resolved config (for private provenance in `StudyReport`);
+`public_study_digest()` omits `seed` (used in estimator-facing bundles and estimate metadata);
+`placement_digest()` hashes only what decides where meters go and what they read (study, seed,
+`placement_id`, reference, head selection, share, channel kinds), so the noise, the sigma values
+and `replicate` leave it unchanged.
 
 The dataset stream (`StateEstimationDataset`, `dsse-export`, `dsse-evaluate`) draws Gaussian
 errors and outages only. A study with a bias, an outlier rate or a P/Q correlation is refused when
@@ -252,20 +256,25 @@ eligible samples by scenario id (`shuffle=True, shuffle_seed=...` permutes the o
 `iter_batches()` lists of them, and `to_pyg_data(sample)` a PyTorch Geometric `Data`. Placement
 and operators are built once per network state and cached.
 
-A bundle holds `bundle_manifest.json` (format version, digests, split, sample keys, state files,
-the public study report; written last), `states/<hash>.npz` and `states/<hash>.layout.json` per
-network state, and `observations.parquet`, one row per sample. Every file is written under a
-temporary name and renamed into place, and the same inputs give the same bytes. A non-empty
-directory is refused (`FileExistsError`).
+A bundle (format version `1.1.0`) holds `bundle_manifest.json` (format version, seedless
+`public_study_digest`, dataset and split digests, sample keys, state files, the public study
+report; written last), `states/<hash>.npz` (including preserved OpenDSS node names so per-service
+priors match) and `states/<hash>.layout.json` per network state, and `observations.parquet`, one
+row per sample. Every file is written under a temporary name and renamed into place, and the same
+inputs give the same bytes. A non-empty directory is refused (`FileExistsError`).
 
 The estimator side needs the bundle alone. The priors are fitted on the training split by the
 evaluator or a training pipeline (§7.3):
 
 ```python
 from gridfm_datakit_distr.measurements.placement import enumerate_service_points
-from gridfm_datakit_distr.state_estimation.priors import augment_with_priors, fit_service_priors
-from gridfm_datakit_distr.state_estimation.sparse import solve_wls_sparse
-from gridfm_datakit_distr.state_estimation.wls import model_from_measurement_data, solve_wls_dense
+from gridfm_datakit_distr.state_estimation import (
+    augment_with_priors,
+    fit_service_priors,
+    model_from_measurement_data,
+    solve_wls_dense,
+    solve_wls_sparse,
+)
 from gridfm_datakit_distr.views.state_estimation import load_dsse_bundle, write_estimates_parquet
 
 priors = fit_service_priors(test.reader, splits)  # the train split's scenarios alone
@@ -312,7 +321,7 @@ references = [
 ]
 rows = read_estimates_parquet(
     "estimates.parquet",
-    expected_study_digest=config.study_digest(),
+    expected_study_digest=config.public_study_digest(),
     expected_dataset_digest=test.dataset_digest,
 )
 report = evaluate_dsse(references, [EstimateRecord(*row) for row in rows])
@@ -376,13 +385,15 @@ one present it is refused: `ambiguous_reference` (dense) or `invalid_result` (sp
   `max_constraint_residual_a` 1e-6, `loss` `linear`, `huber` or `soft_l1`, `f_scale` 1.345.
 - `solve_wls_sparse(...)`, same arguments, `SparseWLSConfig`: Gauss-Newton KKT steps with the
   sparse constraint rows, in augmented-Lagrangian form, Ruiz-equilibrated and factorized by
-  SuperLU, an Armijo line search on an exact penalty, damping only when a pure step fails;
-  `loss` `linear` or `huber` (`huber_delta` 1.345, by reweighting). No dense `(n, n)` array is
-  formed. Rank is read from the undamped KKT pivot ratio at the final point: below `pivot_tol`
-  (1e-12) `rank_deficient`, below `ill_cond_tol` (1e-10) `ill_conditioned`. On a synthetic
-  1,203-node four-wire feeder it converged in 6 iterations, about 1 s, with a traced Python peak
-  of 15.6 MiB; on CSIRO's `csiro_enwl/n02_f5` (1,236 nodes, four-wire), from clean readings, in 7
-  iterations, 0.86 s and 14.3 MiB, within 1e-6 pu of the stored voltages, neutrals included.
+  SuperLU, an Armijo line search on an exact penalty, starting with a small initial damping
+  (`damping_init = 1e-6`, dropping to `0` after the first accepted step to avoid jumping into
+  spurious stationary basins off the flat start); `loss` `linear` or `huber` (`huber_delta`
+  1.345, by reweighting). No dense `(n, n)` array is formed. Rank is read from the undamped KKT
+  pivot ratio at the final point: below `pivot_tol` (1e-12) `rank_deficient`, below
+  `ill_cond_tol` (1e-10) `ill_conditioned`. On a synthetic 1,203-node four-wire feeder it
+  converged in 6 iterations, about 1 s, with a traced Python peak of 15.6 MiB; on CSIRO's
+  `csiro_enwl/n02_f5` (1,236 nodes, four-wire), from clean readings, in 7 iterations, 0.86 s and
+  14.3 MiB, within 1e-6 pu of the stored voltages, neutrals included.
 
 An estimate (`v_est`, read-only) is returned only when the status is `ok`, after every check:
 finite point, reference on the positive real axis, constraints held, full rank and no undefined
@@ -422,7 +433,8 @@ unmetered_only=True)` appends a `pseudo` sensor `pseudo:{service_id}` per servic
 after every existing channel. With `unmetered_only`, a component is added only when no present
 `p_service` / `q_service` channel reads that pair, so a dropped-out meter gets a prior and a live
 one none. `n_added_services`, `n_fallback_services` and `unavailable_service_ids` count the
-result. See §2 for the service ids of a model rebuilt from a bundle.
+result. Because bundle format `1.1.0` preserves OpenDSS node names in `NetworkMeasurementData`,
+per-service priors fitted on the dataset match services rebuilt from an exported bundle.
 
 ### 7.4 Corruptions and robust estimation
 
@@ -521,3 +533,9 @@ the unweighted means over networks `macro_unmetered_mag_mae_pu` and
 subset the magnitude MAE of both on the samples `ok` in both, with how many samples each wins.
 `nominal_flat_voltage(model, reference)` is the zero-measurement baseline: every phase at its
 nominal voltage and angle, neutrals at 0 V, transformer phase shifts ignored.
+
+For repeatable multi-coverage and robustness sweeps across splits, see
+`gridfm_datakit_distr.evaluation.run_coverage_study` (`CoverageStudyConfig`, collapsing identical
+placements at 0 % and 100 % and reporting `rank_restored_fraction` with and without priors) and
+`gridfm_datakit_distr.evaluation.run_robustness_study` (paired one-factor-at-a-time dropout,
+bias, outlier WLS vs. Huber with validation-calibrated detection, and synchronized phasor arms).
