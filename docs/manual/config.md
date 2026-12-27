@@ -594,7 +594,7 @@ is either one constant or a list of ``horizon`` values.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `scenarios.plans.tariff.buy_eur_per_mwh` | number or list of numbers | required | Net import price at the source (EUR/MWh); scalar or list of length `horizon`. |
-| `scenarios.plans.tariff.sell_eur_per_mwh` | number or list of numbers | `0.0` | Net export price at the source (EUR/MWh, `<= buy_eur_per_mwh` at every period); scalar or list of length `horizon`. |
+| `scenarios.plans.tariff.sell_eur_per_mwh` | number or list of numbers | `0.0` | Net export price at the source (`>= 0`, EUR/MWh): below `buy_eur_per_mwh` in every period or equal to it in every period, never a mix; scalar or list of length `horizon`. |
 | `scenarios.plans.tariff.use_eur_per_mwh` | number or list of numbers | `0.0` | Storage AC throughput price (`>= 0`, EUR/MWh); scalar or list of length `horizon`. |
 
 ## `opf`

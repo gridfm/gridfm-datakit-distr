@@ -45,8 +45,9 @@ class QstsTariff(_Config):
     )
     sell_eur_per_mwh: float | list[float] = Field(
         default=0.0,
-        description="Net export price at the source (EUR/MWh, `<= buy_eur_per_mwh` at every "
-        "period); scalar or list of length `horizon`.",
+        description="Net export price at the source (`>= 0`, EUR/MWh): below `buy_eur_per_mwh` "
+        "in every period or equal to it in every period, never a mix; scalar or list of length "
+        "`horizon`.",
     )
     use_eur_per_mwh: float | list[float] = Field(
         default=0.0,
