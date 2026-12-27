@@ -79,6 +79,9 @@ from gridfm_datakit_distr.measurements.types import (
 )
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.state_estimation.constraints import (
+    CONSTRAINT_ROUNDOFF as CONSTRAINT_ROUNDOFF,
+)
+from gridfm_datakit_distr.state_estimation.constraints import (
     ConstraintError,
     ConstraintResidual,
     Reference,
@@ -86,6 +89,7 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     _flat_start,
     _injection_clusters,
     check_supported,
+    constraint_excess,
     reference_node,
 )
 from gridfm_datakit_distr.state_estimation.wls import WLSStatus, estimator_inputs, reads_sign
@@ -115,8 +119,6 @@ GEODESIC_RATIO = 0.75
 ROUNDOFF_SLACK = 1e-12
 """Relative change of the objective that is round-off: the increase a line-search step may
 make."""
-CONSTRAINT_ROUNDOFF = 64 * float(np.finfo(np.float64).eps)
-"""Relative round-off of a cluster's current balance an estimate may keep."""
 RUIZ_SWEEPS = 8
 
 
@@ -622,23 +624,13 @@ def _verdict(p: _Problem, run: _Run, sign_invariant: bool) -> _Verdict:
                 return _Verdict("invalid_result", "full", point, check, reason)
             point = _Point(-point.x, point.r, point.rho, point.w, -point.cx)
     v = p.constraints.coordinates.to_complex(point.x)
-    excess = _constraint_excess(p.constraints, v, cfg.max_constraint_residual_a)
+    excess = constraint_excess(
+        p.constraints.left, p.constraints.y_state, v, cfg.max_constraint_residual_a
+    )
     if not (np.isfinite(v).all() and excess <= 1.0):
         reason = f"constraint residual {excess:.3g} times its tolerance"
         return _Verdict("invalid_result", "full", point, check, reason)
     return _Verdict("ok", "full", point, check)
-
-
-def _constraint_excess(
-    constraints: SparseLinearConstraints, v: NDArray[np.complex128], tol_a: float
-) -> float:
-    """The largest cluster current residual ``|Lᵀ Y V|_k`` (A) over its tolerance: ``tol_a``,
-    or the round-off of the terms it sums, ``CONSTRAINT_ROUNDOFF (|L| |Y| |V|)_k``, if larger
-    (IEEE 13's 1e7 S switch sums terms of 5e10 A: no solution, the power flow's included, holds
-    1e-6 A there)."""
-    current = np.abs(constraints.left @ (constraints.y_state @ v))
-    terms = abs(constraints.left) @ (abs(constraints.y_state) @ np.abs(v))
-    return float((current / np.maximum(tol_a, CONSTRAINT_ROUNDOFF * terms)).max(initial=0.0))
 
 
 def solve_wls_sparse(
