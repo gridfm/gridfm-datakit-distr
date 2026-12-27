@@ -2,8 +2,13 @@ ieee13
 ieee34
 ieee37
 ieee123
+ieee_342_lvn
 ieee_eulv
 ieee8500
+epri_ckt5
+epri_ckt7
+epri_ckt24
+epri_m1
 csiro_enwl/n01_f1
 csiro_enwl/n02_f3
 csiro_enwl/n02_f5

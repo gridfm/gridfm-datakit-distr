@@ -15,12 +15,34 @@ sources:
     repo: dss-extensions/electricdss-tst  # DSS-Extensions mirror of the EPRI OpenDSS distribution
     revision: 3b208397160213cae4a9e2d0a7d1aa3528ce26e1  # 2024-06-24, latest commit
     subdir: Version8/Distrib/IEEETestCases
-    include: [IEEELineCodes.DSS, 13Bus/, 34Bus/, 37Bus/, 123Bus/, LVTestCase/, 8500-Node/]
+    include:
+      - IEEELineCodes.DSS
+      - 13Bus/
+      - 34Bus/
+      - 37Bus/
+      - 123Bus/
+      - LVTestCase/
+      - LVTestCaseNorthAmerican/
+      - 8500-Node/
     license: >-
       Feeder data: IEEE PES test feeders, no formal licence. OpenDSS scripts: BSD-3-Clause
       (Copyright EPRI and DSS-Extensions contributors; License.txt of the repository).
     citation: >-
       IEEE PES Distribution Test Feeders, https://cmte.ieee.org/pes-testfeeders/resources;
+      OpenDSS models from the EPRI OpenDSS distribution.
+
+  epri_circuits:
+    kind: github
+    title: EPRI OpenDSS distribution test circuits (Ckt5, Ckt7, Ckt24 and DPV feeder M1)
+    homepage: https://github.com/dss-extensions/electricdss-tst
+    repo: dss-extensions/electricdss-tst  # DSS-Extensions mirror of the EPRI OpenDSS distribution
+    revision: 3b208397160213cae4a9e2d0a7d1aa3528ce26e1  # 2024-06-24, latest commit
+    subdir: Version8/Distrib/EPRITestCircuits
+    include: [ckt5/, ckt7/, ckt24/, epri_dpv/M1/]
+    license: >-
+      BSD-3-Clause (Copyright EPRI and DSS-Extensions contributors; License.txt of the repository).
+    citation: >-
+      EPRI Distribution Test Circuits (Ckt5, Ckt7, Ckt24) and EPRI Distributed PV (DPV) Feeder M1;
       OpenDSS models from the EPRI OpenDSS distribution.
 
   csiro_enwl:
@@ -88,6 +110,29 @@ networks:
     neutral: kron
     load_level: false
   - {id: ieee123, source: epri_ieee, master: 123Bus/IEEE123Master.dss, neutral: kron, load_level: false}
+  # IEEE 342-node Low Voltage Networked Test System (heavily meshed urban secondary network).
+  - {id: ieee_342_lvn, source: epri_ieee, master: LVTestCaseNorthAmerican/Master.dss, neutral: kron, load_level: false}
+  # EPRI MV/LV test circuits with discrete controls and loadshapes.
+  - {id: epri_ckt5, source: epri_circuits, master: ckt5/Master_ckt5.dss, neutral: kron, load_level: false}
+  - {id: epri_ckt7, source: epri_circuits, master: ckt7/Master_ckt7.dss, neutral: kron, load_level: false}
+  - id: epri_ckt24
+    source: epri_circuits
+    master: ckt24/master_ckt24.dss
+    neutral: kron
+    load_level: false
+    # substation_ckt24.dss sets debugtrace=yes on SubXFMR_Regulator; disable it before batch solves.
+    extra_commands:
+      - Edit Regcontrol.SubXFMR_Regulator debugtrace=no
+  - id: epri_m1
+    source: epri_circuits
+    master: epri_dpv/M1/Master_NoPV.dss
+    neutral: kron
+    load_level: false
+    # Master_NoPV.dss declares Vsource basekV=67 while Sub_Xfmr.dss sets voltagebases=[66, ...],
+    # leaving sourcebus 1.5% off its rated base. Re-base with the source's 67 kV rating.
+    extra_commands:
+      - Set voltagebases=[67, 12.47, 0.48, 0.416, 0.208]
+      - CalcVoltageBases
   # A UK feeder: its loads are rated 0.23 kV on the 0.416 kV level, so 230 V is its nominal
   # phase-to-neutral voltage (voltage limits are per unit of it), not the 240.2 V base.
   # It is ENWL's feeder csiro_enwl/n01_f1 (905 of its 905 lines are lines of n01_f1, by directed

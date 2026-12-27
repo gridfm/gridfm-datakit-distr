@@ -8,7 +8,8 @@ the conformance suite. Sources and checksums: `gridfm_datakit_distr/networks/cat
 
 | Source | Networks | Origin | Licence |
 |---|---|---|---|
-| `epri_ieee` | `ieee13`, `ieee34`, `ieee37`, `ieee123`, `ieee8500`, `ieee_eulv` | OpenDSS models of the IEEE PES test feeders and of the IEEE European LV feeder (DSS-Extensions mirror of the EPRI distribution) | feeder data without formal licence; scripts BSD-3-Clause |
+| `epri_ieee` | `ieee13`, `ieee34`, `ieee37`, `ieee123`, `ieee_342_lvn`, `ieee8500`, `ieee_eulv` | OpenDSS models of the IEEE PES test feeders, the IEEE 342-node LV networked test system, and the IEEE European LV feeder (DSS-Extensions mirror of the EPRI distribution) | feeder data without formal licence; scripts BSD-3-Clause |
+| `epri_circuits` | `epri_ckt5`, `epri_ckt7`, `epri_ckt24`, `epri_m1` | EPRI distribution test circuits (Ckt5, Ckt7, Ckt24) and EPRI DPV feeder M1 (DSS-Extensions mirror of the EPRI distribution) | BSD-3-Clause |
 | `csiro_enwl` | `csiro_enwl/nNN_fM`: 128 four-wire LV feeders of the ENWL networks, each also three-wire Kron-reduced (`@kron`) | CSIRO data collection, DOI 10.25919/jaae-vc35 | CC BY 4.0; cable impedance data CC BY-NC 3.0 |
 | `edp` | `edp/industrial`, `edp/rural`, `edp/urban` | Mendeley Data, DOI 10.17632/gspyzvvrhm.2 (RAR5 archives) | CC BY 4.0 |
 
@@ -214,8 +215,13 @@ networks of `integrationtests/golden/networks.txt`; a network without a golden f
 | `ieee34` | `epri_ieee` | 37 / 95 | 68 | kron | 69, 24.9, 4.16 | six 832–858 delta loads connected phase to phase | C1–C7 pass |
 | `ieee37` | `epri_ieee` | 39 / 117 | 30 | kron | 230, 4.8, 0.48 | — | C1–C7 pass |
 | `ieee123` | `epri_ieee` | 132 / 278 | 91 | kron | 4.16, 0.48 | — | C1–C7 pass |
+| `ieee_342_lvn` | `epri_ieee` | 390 / 1170 | 624 | kron | 230, 13.8, 0.48, 0.208 | — (heavily meshed LV network, 71 loops) | C1–C7 pass |
 | `ieee_eulv` | `epri_ieee` | 907 / 2721 | 55 | kron | 11, 0.416 | — | C1–C7 pass |
 | `ieee8500` | `epri_ieee` | 4876 / 8531 | 1177 (split phase) | kron | 115, 12.47, 0.208 | — | C1–C7 pass |
+| `epri_ckt5` | `epri_circuits` | 2998 / 3437 | 1379 | kron | 115, 12.47, 0.415 | — | C1–C7 pass |
+| `epri_ckt7` | `epri_circuits` | 1255 / 2452 | 906 | kron | 115, 12.47, 0.416, 0.208 | — | C1–C7 pass |
+| `epri_ckt24` | `epri_circuits` | 6058 / 7522 | 3891 | kron | 230, 34.5, 13.2, 0.48, 0.415 | — | C1–C7 pass |
+| `epri_m1` | `epri_circuits` | 2596 / 3153 | 1470 | kron | 67, 12.47, 0.48, 0.416, 0.208 | re-based `sourcebus` to the 67 kV Vsource rating | C1–C7 pass |
 | `csiro_enwl/nNN_fM` (128 four-wire feeders) | `csiro_enwl` | 236 (n23_f3) – 28 092 (n08_f2) nodes | 2–302 | explicit | 0.416 | bases re-based from the 0.48 kV defaults | 127 of 128 pass C1–C6 (`n13_f4` fails C1, below); C7 on the 26 feeders of `integrationtests/golden/networks.txt` |
 | `csiro_enwl/nNN_fM@kron` (128 three-wire feeders) | `csiro_enwl` | 177 (n23_f3) – 21 069 (n08_f2) nodes | 2–302 | kron | 0.416 | bases re-based from the 0.48 kV defaults | 127 of 128 pass C1–C6 (`n13_f4` fails C1, below); all 128 the Kron reduction of the four-wire feeder (above) |
 | `edp/industrial` | `edp` | 777 / 2888 | 191 | mixed (MV Kron, LV four-wire) | 22, 0.4 | master cut before the monitors, base loads at the coincident peak, LV neutrals grounded through 5 + j0.01 Ω | C1–C7 pass |
@@ -244,9 +250,10 @@ With synthetic loads each variant draws a load level `L` that multiplies every n
 nothing drawn, for two reasons:
 
 - measured nominal loads: the EDP networks, whose nominal is the measured coincident peak (above);
-- MV feeders: `ieee13`, `ieee34`, `ieee37`, `ieee123`, `ieee8500`. Their loads are spot or
-  aggregate loads over many substation areas, while the spread of `L` is measured on LV feeders
-  of one substation area each, whose customers share a level.
+- MV feeders: `ieee13`, `ieee34`, `ieee37`, `ieee123`, `ieee_342_lvn`, `ieee8500`, `epri_ckt5`,
+  `epri_ckt7`, `epri_ckt24`, `epri_m1`. Their loads are spot or aggregate loads over many
+  substation areas, while the spread of `L` is measured on LV feeders of one substation area each,
+  whose customers share a level.
 
 ## Known differences and exclusions
 
