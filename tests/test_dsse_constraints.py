@@ -4,12 +4,23 @@ built by hand and solved exactly (linear: every unit branch draws a known curren
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.measurements.operators import compile_operators
+from gridfm_datakit_distr.measurements.placement import (
+    build_measurement_layout,
+    enumerate_service_points,
+)
+from gridfm_datakit_distr.measurements.types import (
+    NetworkMeasurementData,
+    ObservationSet,
+    ServicePoint,
+)
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.state_estimation.constraints import (
@@ -20,8 +31,14 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     complex_to_scaled,
     constraint_residual,
     linear_constraints,
+    model_from_measurement_data,
     scaled_to_complex,
 )
+from gridfm_datakit_distr.state_estimation.priors import (
+    augment_with_priors,
+    fit_service_priors_from_samples,
+)
+from tests.test_measurement_placement import exclusion_model
 
 KV_LN = 0.23
 ANGLE = {"a": 0.0, "b": -120.0, "c": 120.0}
@@ -353,3 +370,113 @@ def test_the_scaled_coordinates_round_trip() -> None:
         coords.to_complex(np.zeros(7))
     with pytest.raises(ValueError, match="finite positive"):
         StateCoordinates(np.array([230.0, 0.0]))
+
+
+# ---------------------------------------------------------------- the estimator's own model
+
+
+def wiring(elements: Iterable[Element]) -> list[tuple[object, ...]]:
+    """Each element as an estimator may know it: everything but its name and setpoints."""
+    return [(e.idx, e.element_class, e.enabled, e.terminals, e.n_phases, e.is_delta)
+            for e in elements]  # fmt: skip
+
+
+def placement(model: ElectricalModel) -> tuple[list[ServicePoint], list[tuple[str, str]]]:
+    """The service points and the (location, reason) of every exclusion."""
+    services, exclusions = enumerate_service_points(model)
+    return services, sorted((e.location_id, e.reason) for e in exclusions)
+
+
+def without_odd_load(model: ElectricalModel) -> ElectricalModel:
+    """:func:`exclusion_model` without its unit of a connection unit_branches does not cover."""
+    elements = list(model.elements)
+    elements[11] = dataclasses.replace(elements[11], enabled=False)
+    return dataclasses.replace(model, elements=elements)
+
+
+@pytest.mark.parametrize("odd", [True, False], ids=["uncovered_unit", "uncovered_unit_off"])
+def test_the_rebuilt_model_keeps_each_unit_and_the_service_points(odd: bool) -> None:
+    """A three-phase load sharing a phase with a house, a PV system alone, two returns on one
+    phase and a connection not covered keep their element and wiring in the model rebuilt from
+    the measurement data: its service points (field by field) and exclusions are the network's
+    own, and no unit name reaches it."""
+    model = exclusion_model() if odd else without_odd_load(exclusion_model())
+    rebuilt = model_from_measurement_data(NetworkMeasurementData.from_model(model))
+    assert placement(rebuilt) == placement(model)
+    services, reasons = placement(model)
+    assert [s.service_id for s in services] == ["svc:y.3->y.4"]
+    assert ("node:y.2", "no_load") in reasons
+    assert (("node:z.3", "unsupported_connection") in reasons) == odd
+    units = [e for e in model.elements if e.enabled and not e.is_pd]
+    assert wiring(rebuilt.elements[e.idx] for e in units) == wiring(units)
+    assert {e.name for e in rebuilt.elements}.isdisjoint(e.name for e in units)
+
+
+def test_a_unit_of_unknown_branches_never_becomes_a_zero_injection() -> None:
+    """The network's own model and the rebuilt one refuse alike; without that unit both give
+    the same constraints, bit for bit."""
+    for model in (exclusion_model(), without_odd_load(exclusion_model())):
+        rebuilt = model_from_measurement_data(NetworkMeasurementData.from_model(model))
+        if model.elements[11].enabled:
+            for m in (model, rebuilt):
+                with pytest.raises(UnsupportedNetworkError, match="not covered"):
+                    linear_constraints(m, "source_phase_a")
+            continue
+        own, safe = (linear_constraints(m, "source_phase_a") for m in (model, rebuilt))
+        for name in ("a_eq", "left_null_b", "null_basis", "x0"):
+            np.testing.assert_array_equal(getattr(own, name), getattr(safe, name))
+        assert own.n_zero_injection_nodes == safe.n_zero_injection_nodes
+
+
+def test_inconsistent_measurement_data_is_refused() -> None:
+    data = NetworkMeasurementData.from_model(exclusion_model())
+    first = data.unit_connections[0]
+    with pytest.raises(ValueError, match="not the allowed ones"):
+        model_from_measurement_data(dataclasses.replace(data, allowed_device_branches=()))
+    twice = dataclasses.replace(data, unit_connections=(*data.unit_connections, first))
+    with pytest.raises(ValueError, match="given twice"):
+        model_from_measurement_data(twice)
+    on_a_line = dataclasses.replace(first, element_idx=int(data.pd_element_indices[0]))
+    with pytest.raises(ValueError, match="given twice"):
+        model_from_measurement_data(dataclasses.replace(data, unit_connections=(on_a_line,)))
+
+
+def test_the_rebuilt_model_ignores_the_layout_priors_included() -> None:
+    """Pseudo sensors name the units the priors were fitted on: the model rebuilt with the
+    augmented layout is the one rebuilt without a layout, and both estimate alike."""
+    model = without_odd_load(exclusion_model())
+    data = NetworkMeasurementData.from_model(model)
+    rebuilt = model_from_measurement_data(data)
+    services, _ = enumerate_service_points(rebuilt)
+    v = np.array([0.0 if n.conductor == "n" else 230.0 * np.exp(1j * np.deg2rad(
+        {"a": 0.0, "b": -120.0, "c": 120.0}[n.conductor])) for n in model.nodes])  # fmt: skip
+    v[[4, 8, 9, 10, 12, 13, 14]] *= 0.97  # some draw
+    priors = fit_service_priors_from_samples([(model.network_id, model, v)])
+    layout = build_measurement_layout(rebuilt, services=services, service_channels=("v_mag",))
+    z = compile_operators(rebuilt, layout).evaluate(v)
+    on = np.ones(z.size, dtype=np.bool_)
+    obs = ObservationSet(layout.digest(), layout.channel_ids, z, np.full(z.size, 1.0), on, on)
+    augmented = augment_with_priors(layout, obs, services, priors, network_id=model.network_id)
+    assert augmented.n_added_services == len(services) == 1
+    assert augmented.n_fallback_services == 0
+    again = model_from_measurement_data(data, layout=augmented.layout)
+    assert wiring(again.elements) == wiring(rebuilt.elements)
+    assert [s.all_element_indices for s in services] == [
+        s.all_element_indices for s in enumerate_service_points(model)[0]
+    ]
+
+
+@pytest.mark.network_data
+def test_ieee34_service_points_survive_the_rebuild(network_master: Callable[[str], Path]) -> None:
+    """IEEE 34: a three-phase wye load at bus 844 is no single-phase service in the rebuilt
+    model either."""
+    from gridfm_datakit_distr.networks.catalog import load_catalog
+    from gridfm_datakit_distr.networks.prepare import load_network
+
+    network_master("ieee34")  # skips without the cache
+    model = load_network(load_catalog().network("ieee34")).model
+    rebuilt = model_from_measurement_data(NetworkMeasurementData.from_model(model))
+    services, reasons = placement(model)
+    assert placement(rebuilt) == (services, reasons)
+    assert len(services) == 20
+    assert ("node:844.1", "multiphase_device") in reasons

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import numpy as np
@@ -18,6 +19,9 @@ from gridfm_datakit_distr.measurements.types import (
     ObservationSet,
     SampleKey,
     SensorSpec,
+    UnitConnection,
+    decode_unit_connections,
+    encode_unit_connections,
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 
@@ -439,7 +443,45 @@ def test_network_measurement_data_holds_topology_and_admittances_only() -> None:
     assert data.pd_element_names == ("Line.service",)
     assert data.pd_terminals == (((0, GROUND), (1, 2)),)
     assert data.allowed_device_branches == ((1, 2),)
+    assert data.unit_connections == (UnitConnection(1, "load", ((1, 2),), 1, False),)
     with pytest.raises(ValueError, match="read-only"):
         data.pd_yprims[0][0, 0] = 0
     with pytest.raises(ValueError, match="read-only"):
         data.base_v[0] = 0
+
+
+def test_unit_connections_round_trip_through_json() -> None:
+    connections = (
+        UnitConnection(4, "load", ((4, 5, 6, 7),), 3, False),
+        UnitConnection(8, "pvsystem", ((9, 11),), 1, False),
+        UnitConnection(11, "load", ((14,),), None, None),
+        UnitConnection(13, "storage", ((1, GROUND),), 1, False),
+    )
+    raw = encode_unit_connections(connections)
+    assert json.loads(json.dumps(raw)) == raw  # plain lists, dicts, ints, strings, bools, None
+    assert decode_unit_connections(json.loads(json.dumps(raw))) == connections
+    assert decode_unit_connections([]) == ()
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"element_idx": True}, "wrong type"),
+        ({"element_idx": 1.0}, "wrong type"),
+        ({"terminals": [[1, "2"]]}, "wrong type"),
+        ({"terminals": [(1, 2)]}, "wrong type"),
+        ({"n_phases": "1"}, "wrong type"),
+        ({"is_delta": 0}, "wrong type"),
+        ({"element_class": "line"}, "not one of"),
+        ({"element_idx": -1}, ">= 0"),
+        ({"terminals": [[]]}, "terminal and conductor"),
+        ({"terminals": [[1, -2]]}, "node indices"),
+        ({"name": "Load.house"}, "exactly"),
+    ],
+)
+def test_malformed_unit_connections_are_refused(change: dict[str, object], match: str) -> None:
+    (item,) = encode_unit_connections([UnitConnection(1, "load", ((1, 2),), 1, False)])
+    with pytest.raises(ValueError, match=match):
+        decode_unit_connections([{**item, **change}])
+    with pytest.raises(ValueError, match="must be a list"):
+        decode_unit_connections((item,))

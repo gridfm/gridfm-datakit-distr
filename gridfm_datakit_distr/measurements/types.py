@@ -433,11 +433,104 @@ def _read_only(array: NDArray[_Scalar]) -> NDArray[_Scalar]:
     return array
 
 
+@dataclass(frozen=True, slots=True)
+class UnitConnection:
+    """How one enabled unit (:data:`~gridfm_datakit_distr.model.classes.UNIT_CLASSES`) is wired:
+    its element index, class, terminal nodes (:data:`GROUND` allowed) and OpenDSS ``Phases`` and
+    ``Conn`` (None where the dataset does not store them). Wiring only: no name, setpoint or
+    power. Its branches are those of :func:`~gridfm_datakit_distr.model.pairs.unit_branches`."""
+
+    element_idx: int
+    element_class: str
+    terminals: tuple[tuple[int, ...], ...]
+    n_phases: int | None
+    is_delta: bool | None
+
+    def __post_init__(self) -> None:
+        owner = f"unit connection {self.element_idx}"
+        _require_index(owner, "element_idx", self.element_idx)
+        if self.element_class not in UNIT_CLASSES:
+            raise ValueError(f"{owner}: {self.element_class!r} is not one of {UNIT_CLASSES}")
+        if not self.terminals or not all(self.terminals):
+            raise ValueError(f"{owner}: a unit needs at least one terminal and conductor")
+        if any(node < GROUND for terminal in self.terminals for node in terminal):
+            raise ValueError(f"{owner}: node indices must be >= {GROUND}")
+
+
+_UNIT_FIELDS = ("element_idx", "element_class", "terminals", "n_phases", "is_delta")
+
+
+def encode_unit_connections(connections: Iterable[UnitConnection]) -> list[dict[str, object]]:
+    """``connections`` as JSON-compatible plain dicts (lists for tuples), in order."""
+    return [
+        {
+            "element_idx": c.element_idx,
+            "element_class": c.element_class,
+            "terminals": [list(t) for t in c.terminals],
+            "n_phases": c.n_phases,
+            "is_delta": c.is_delta,
+        }
+        for c in connections
+    ]
+
+
+def decode_unit_connections(raw: object) -> tuple[UnitConnection, ...]:
+    """The connections of :func:`encode_unit_connections` (or of its JSON). ``ValueError`` on
+    anything else: a non-list, other keys, or values of the wrong type (a bool is no int)."""
+
+    def is_int(value: object) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    if not isinstance(raw, list):
+        raise ValueError(f"unit connections must be a list, not {type(raw).__name__}")
+    out = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict) or set(item) != set(_UNIT_FIELDS):
+            raise ValueError(f"unit connection {i}: a mapping of exactly {_UNIT_FIELDS} expected")
+        terminals = item["terminals"]
+        ok = (
+            is_int(item["element_idx"])
+            and isinstance(item["element_class"], str)
+            and isinstance(terminals, list)
+            and all(isinstance(t, list) and all(map(is_int, t)) for t in terminals)
+            and (item["n_phases"] is None or is_int(item["n_phases"]))
+            and (item["is_delta"] is None or isinstance(item["is_delta"], bool))
+        )
+        if not ok:
+            raise ValueError(f"unit connection {i}: a value of the wrong type in {item!r}")
+        out.append(
+            UnitConnection(
+                element_idx=item["element_idx"],
+                element_class=item["element_class"],
+                terminals=tuple(tuple(t) for t in terminals),
+                n_phases=item["n_phases"],
+                is_delta=item["is_delta"],
+            )
+        )
+    return tuple(out)
+
+
+def device_branches(model: ElectricalModel) -> tuple[tuple[int, int], ...]:
+    """Sorted distinct branches ``(p, q)`` the enabled units of ``model`` draw through (``q``
+    may be ground); a unit whose connection :func:`unit_branches` does not cover adds none."""
+    return tuple(
+        sorted(
+            {
+                pair
+                for e in model.elements
+                if e.enabled and e.element_class in UNIT_CLASSES
+                for pair in unit_branches(model, e) or ()
+            }
+        )
+    )
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class NetworkMeasurementData:
     """What an estimator may know of the network: its nodes, the state's admittance, every PD
-    element's terminals and Yprim, and the node pairs units draw through. Topology and
-    admittances only: no unit powers, voltage targets or ideal source voltages."""
+    element's terminals and Yprim, how each enabled unit is wired and the node pairs units draw
+    through. Topology and admittances only: no unit names, powers, voltage targets or ideal
+    source voltages."""
 
     network_id: str
     variant_id: str
@@ -458,19 +551,16 @@ class NetworkMeasurementData:
     pd_terminals: tuple[tuple[tuple[int, ...], ...], ...]
     pd_yprims: tuple[NDArray[np.complex128], ...]
     allowed_device_branches: tuple[tuple[int, int], ...]
-    """Sorted distinct branches ``(p, q)`` of the enabled units (``q`` may be ground)."""
+    """:func:`device_branches`: sorted distinct branches ``(p, q)`` of the enabled units."""
+    unit_connections: tuple[UnitConnection, ...]
+    """One record per enabled unit, by element index: which units share a node, and how."""
 
     @classmethod
     def from_model(
         cls, model: ElectricalModel, y_state: sp.csr_matrix | None = None
     ) -> NetworkMeasurementData:
         pd = model.pd_elements()
-        branches = {
-            pair
-            for e in model.elements
-            if e.enabled and e.element_class in UNIT_CLASSES
-            for pair in unit_branches(model, e) or ()
-        }
+        units = [e for e in model.elements if e.enabled and e.element_class in UNIT_CLASSES]
         grounded = [node.idx for node in model.nodes if node.is_grounded]
         return cls(
             network_id=model.network_id,
@@ -489,5 +579,15 @@ class NetworkMeasurementData:
             pd_element_classes=tuple(e.element_class for e in pd),
             pd_terminals=tuple(tuple(tuple(t) for t in e.terminals) for e in pd),
             pd_yprims=tuple(_read_only(e.yprim) for e in pd if e.yprim is not None),
-            allowed_device_branches=tuple(sorted(branches)),
+            allowed_device_branches=device_branches(model),
+            unit_connections=tuple(
+                UnitConnection(
+                    element_idx=e.idx,
+                    element_class=e.element_class,
+                    terminals=tuple(tuple(t) for t in e.terminals),
+                    n_phases=e.n_phases,
+                    is_delta=e.is_delta,
+                )
+                for e in units
+            ),
         )

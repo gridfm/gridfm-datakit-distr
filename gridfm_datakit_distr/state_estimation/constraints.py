@@ -44,7 +44,11 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.measurements.types import MeasurementLayout, NetworkMeasurementData
+from gridfm_datakit_distr.measurements.types import (
+    MeasurementLayout,
+    NetworkMeasurementData,
+    device_branches,
+)
 from gridfm_datakit_distr.model.classes import UNIT_CLASSES
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel, Element, Node
 from gridfm_datakit_distr.model.ground import floating_zones, is_conventional, is_fed
@@ -314,12 +318,13 @@ def model_from_measurement_data(
     data: NetworkMeasurementData, *, layout: MeasurementLayout | None = None
 ) -> ElectricalModel:
     """The model an estimator may build from ``data``: its nodes (OpenDSS names included, so
-    service point ids match the network's own), its PD elements (Yprims at their element
-    indices), a disabled placeholder at every other index up to the largest one ``data`` or
-    ``layout`` names, and after them one anonymous single-branch unit per allowed device
-    branch. :func:`linear_constraints` and
-    :func:`~gridfm_datakit_distr.measurements.operators.compile_operators` read the same model
-    as from the network's own: no unit name, setpoint or power."""
+    service point ids match the network's own), its PD elements (Yprims) and its units (an
+    anonymous name, their wiring) at their element indices, and a disabled placeholder at every
+    other index up to the largest one ``data`` or ``layout`` names. Its service points, the
+    units' branches, :func:`linear_constraints` and
+    :func:`~gridfm_datakit_distr.measurements.operators.compile_operators` are the network's
+    own; no unit name, setpoint or power reaches it. ``ValueError`` on an element index given
+    twice, or on units whose branches are not ``data.allowed_device_branches``."""
     grounded = set(data.grounded_nodes.tolist())
     sources = set(data.source_nodes.tolist())
     nodes = [
@@ -330,24 +335,34 @@ def model_from_measurement_data(
                 data.base_v.tolist(), data.nominal_v.tolist(), strict=True)
         )
     ]  # fmt: skip
-    pd = {
+    known = {
         int(idx): Element(int(idx), name, cls, True, [list(t) for t in terminals], yprim)
         for idx, name, cls, terminals, yprim in zip(
             data.pd_element_indices.tolist(), data.pd_element_names, data.pd_element_classes,
             data.pd_terminals, data.pd_yprims, strict=True,
         )
     }  # fmt: skip
+    for c in data.unit_connections:
+        if c.element_idx in known:
+            raise ValueError(f"element index {c.element_idx} given twice")
+        terminals = [list(t) for t in c.terminals]
+        name = f"unit:{c.element_idx}"
+        known[c.element_idx] = Element(
+            c.element_idx, name, c.element_class, False, terminals,
+            n_phases=c.n_phases, is_delta=c.is_delta,
+        )  # fmt: skip
     named = [] if layout is None else _element_indices(layout)
-    n = 1 + max([*pd, *named], default=-1)
+    n = 1 + max([*known, *named], default=-1)
     elements = [
-        pd[i] if i in pd else Element(i, f"hidden:{i}", "load", False, [[GROUND]], enabled=False)
+        known[i]
+        if i in known
+        else Element(i, f"hidden:{i}", "load", False, [[GROUND]], enabled=False)
         for i in range(n)
     ]
-    elements += [
-        Element(n + j, f"unit_branch:{j}", "load", False, [[p, q]], n_phases=1, is_delta=False)
-        for j, (p, q) in enumerate(data.allowed_device_branches)
-    ]
-    return ElectricalModel(data.network_id, data.variant_id, nodes, elements)
+    model = ElectricalModel(data.network_id, data.variant_id, nodes, elements)
+    if device_branches(model) != data.allowed_device_branches:
+        raise ValueError(f"{data.variant_id}: the units' branches are not the allowed ones")
+    return model
 
 
 def _injection_clusters(model: ElectricalModel) -> tuple[list[list[int]], int]:
