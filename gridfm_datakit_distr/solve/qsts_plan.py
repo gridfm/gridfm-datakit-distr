@@ -6,11 +6,11 @@ replay.
 output ``j0 + k``: its frozen inputs (loads, source, PV and wind availability, the network's own
 units) and the network state the path reached at its end (the recorded end-state approximation),
 held over the output step. The window starts at the end of the previous output (the warm-up's for
-``j0 = 0``) with the units' energy the path had there (``trajectories/storage``; an energy past a
-unit's usable range by no more than the float64 ledger's round-off,
-:func:`~gridfm_datakit_distr.scenarios.storage.float64_tolerance_j`, starts the plan at that
-bound, the ledger itself untouched). An output without a reached state or a PF label leaves the
-window incomplete: no plan, its reason kept (:func:`window_periods`).
+``j0 = 0``) with the units' energy the path had there (``trajectories/storage``, indexed once per
+path by :func:`energy_index`; an energy past a unit's usable range by no more than the float64
+ledger's round-off, :func:`~gridfm_datakit_distr.scenarios.storage.float64_tolerance_j`, starts the
+plan at that bound, the ledger itself untouched). An output without a reached state or a PF label
+leaves the window incomplete: no plan, its reason kept (:func:`window_periods`).
 
 **Plan** (:class:`WindowPlanner`). One coupled horizon over the periods' problems (the label
 side's, :meth:`~gridfm_datakit_distr.solve.opf_labeller.OPFLabeller.problem`), kept in a bounded
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import islice
 from typing import TYPE_CHECKING, Literal
@@ -77,6 +77,10 @@ if TYPE_CHECKING:
     from gridfm_datakit_distr.solve.qsts import QstsRunner
     from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
     from gridfm_datakit_distr.solve.qsts_outputs import QstsOutput, QstsPath
+
+EnergyIndex = Mapping[tuple[int, int], float]
+"""Each storage unit's energy (J) at the start of each output: ``e_before_j`` by ``(step_idx,
+element_idx)`` (:func:`energy_index`)."""
 
 ReplayStatus = Literal["ok", "overridden", "violated", "failed"]
 REPLAY_STATUSES: tuple[ReplayStatus, ...] = ("ok", "overridden", "violated", "failed")
@@ -133,6 +137,12 @@ class WindowPeriods:
         return len(self.inputs)
 
 
+def energy_index(path: QstsPath) -> EnergyIndex:
+    """The :data:`EnergyIndex` of ``path``'s ``trajectories/storage`` rows: build it once per path
+    and pass it to every :func:`window_periods` call on that path."""
+    return {(row["step_idx"], row["element_idx"]): row["e_before_j"] for row in path.storage}
+
+
 def ledger_energy(limits: StorageLimits, e_j: FloatArray, n_ticks: int) -> FloatArray:
     """``e_j`` (J), read from a float64 ledger of ``n_ticks`` ticks, on each unit's usable range
     where it lies past it by no more than the ledger's round-off (:func:`~gridfm_datakit_distr.
@@ -146,9 +156,15 @@ def ledger_energy(limits: StorageLimits, e_j: FloatArray, n_ticks: int) -> Float
 
 
 def window_periods(
-    runner: QstsRunner, opf: QstsOPF, path: QstsPath, j0: int, h: int
+    runner: QstsRunner,
+    opf: QstsOPF,
+    path: QstsPath,
+    j0: int,
+    h: int,
+    energy: EnergyIndex | None = None,
 ) -> WindowPeriods | str:
-    """The ``h`` periods from output ``j0`` of ``path``, or why the window is incomplete."""
+    """The ``h`` periods from output ``j0`` of ``path``, or why the window is incomplete;
+    ``energy``: ``path``'s :func:`energy_index` (None: built here, once per call)."""
     plan, storage = runner.plan, runner.storage
     if storage is None:
         return "no storage units to plan"
@@ -178,7 +194,7 @@ def window_periods(
         ))  # fmt: skip
         states.append(out.state)
         outcomes.append(o)
-    first = {(row["step_idx"], row["element_idx"]): row["e_before_j"] for row in path.storage}
+    first = energy_index(path) if energy is None else energy
     e0 = np.array([first[(j0, int(e))] for e in storage.element_idx], dtype=np.float64)
     n_ticks = (plan.warmup_steps + j0 * plan.rows_per_output) * plan.ticks_per_input_row
     e0 = ledger_energy(storage.limits, e0, n_ticks)

@@ -26,7 +26,12 @@ from gridfm_datakit_distr.solve.plan_tables import incomplete_window, window_tab
 from gridfm_datakit_distr.solve.qsts import PathLog, QstsOutput, QstsRunner
 from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
 from gridfm_datakit_distr.solve.qsts_outputs import QstsPath
-from gridfm_datakit_distr.solve.qsts_plan import WindowPlanner, replay_window, window_periods
+from gridfm_datakit_distr.solve.qsts_plan import (
+    WindowPlanner,
+    energy_index,
+    replay_window,
+    window_periods,
+)
 
 __all__ = ["stage_trajectory_plans", "tariff_of"]
 
@@ -88,6 +93,7 @@ def stage_trajectory_plans(
     active_planner = WindowPlanner(runner, opf) if planner is None else planner
     tariff = tariff_of(plans_cfg.tariff, plans_cfg.horizon)
     options = None if storage is None else plan_options(plans_cfg, storage.limits)
+    energy = energy_index(path)  # once per path: every window reads its start from it
     coupling = Coupling(
         storage=plans_cfg.storage_mode,
         terminal=plans_cfg.terminal_rule,
@@ -96,7 +102,7 @@ def stage_trajectory_plans(
     per_table: dict[str, list[pa.Table]] = {name: [] for name in schema.WINDOW_TABLES}
     for window_id, j0 in enumerate(plans_cfg.window_starts(runner.plan.steps)):
         # without storage units: "no storage units to plan", an incomplete window
-        periods = window_periods(runner, opf, path, j0, plans_cfg.horizon)
+        periods = window_periods(runner, opf, path, j0, plans_cfg.horizon, energy)
         if isinstance(periods, str):
             chunk = incomplete_window(
                 runner,

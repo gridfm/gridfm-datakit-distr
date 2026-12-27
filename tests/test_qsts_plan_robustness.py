@@ -6,6 +6,7 @@ trajectory its baseline, and what bounds a window's replay.
 - A path without a warm-up replays its window from the declared initial energy.
 - A unit its warm-up emptied is planned from empty, the ledger's round-off aside.
 - A replay stops at its window's last output: a live failure after it changes nothing.
+- The storage ledger is indexed once per path.
 """
 
 from __future__ import annotations
@@ -25,9 +26,11 @@ from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.io.windows import read_windows
 from gridfm_datakit_distr.opf.temporal import Tariff, TemporalInputs, resolve
 from gridfm_datakit_distr.scenarios.storage import StorageLimits
+from gridfm_datakit_distr.solve import qsts_plan, qsts_plan_run
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.solve.qsts_plan import (
     WindowPlanner,
+    energy_index,
     ledger_energy,
     replay_window,
     window_periods,
@@ -36,6 +39,9 @@ from tests.test_qsts_dataset import TIMINGS, parquet_files
 from tests.test_qsts_feedback import fail_at
 from tests.test_qsts_plan import setup
 from tests.test_qsts_plans_generate import DEFAULT_PLANS, catalog, plan_config
+
+TWO = {"horizon": 2, "charging": [True, False], "tariff": {"buy_eur_per_mwh": [20.0, 120.0]}}
+"""A two-period window: charge at 20, discharge at 120 EUR/MWh, no export remuneration."""
 
 
 def generated(root: Path, *raws: dict[str, Any]) -> list[Path]:
@@ -152,6 +158,30 @@ def test_a_unit_emptied_by_its_warm_up_is_planned_from_empty_and_keeps_its_basel
     assert w["complete"], w["failure_reason"]
     energy = tables["plans/window_energy"].to_pylist()
     assert [row["e_planned_j"] for row in energy if row["boundary"] == 0] == [0.0]
+
+
+def test_the_storage_ledger_is_indexed_once_per_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    def once(path: Any) -> Any:
+        calls.append(path.r)
+        return energy_index(path)
+
+    def never(path: Any) -> Any:
+        raise AssertionError("window_periods rebuilt the ledger index")
+
+    monkeypatch.setattr(qsts_plan_run, "energy_index", once)
+    monkeypatch.setattr(qsts_plan, "energy_index", never)
+    raw = plan_config(start_indices=[40, 44], plans={**DEFAULT_PLANS, **TWO, "stride": 1})
+    (out,) = generated(tmp_path, raw)
+    assert sorted(calls) == [0, 1]
+    rows = read_windows(out)["plans/windows"].to_pylist()
+    assert [(w["trajectory_id"], w["start_step"]) for w in rows] == [
+        (r, j0) for r in (0, 1) for j0 in (0, 1, 2)
+    ]
+    assert all(w["plan_verified"] for w in rows)
 
 
 # ----------------------------------------------------------------------------- in memory
