@@ -67,6 +67,9 @@ DENSE_FACTOR = 4
 constraint rows, the SVD's right factor, the null-space basis and the dense admittance."""
 MIN_REF_PU = 1e-6
 """Smallest ``|Re V_ref|`` (per unit) of the projected flat start whose sign can be trusted."""
+CONSTRAINT_ROUNDOFF = 64.0 * float(np.finfo(np.float64).eps)
+"""Relative round-off of a cluster's current balance an estimate may keep
+(:func:`constraint_excess`)."""
 
 
 class ConstraintError(ValueError):
@@ -284,6 +287,25 @@ def constraint_residual(
         reference_im_v=None if ref is None else float(v[ref].imag),
         max_eq_residual=float(np.abs(constraints.a_eq @ x).max(initial=0.0)),
     )
+
+
+def constraint_excess(
+    left: NDArray[np.float64] | sp.csr_matrix,
+    y_state: sp.csr_matrix,
+    v: NDArray[np.complex128],
+    tol_a: float,
+) -> float:
+    """The largest cluster current residual ``|Lᵀ Y V|_k`` (A) of the node voltages ``v`` (V)
+    over its tolerance: ``tol_a``, or the round-off of the terms the balance sums,
+    ``CONSTRAINT_ROUNDOFF (|Lᵀ| |Y| |V|)_k``, if larger; above 1 the constraints are missed.
+    ``left`` is ``Lᵀ``, dense or sparse. Float64 voltages are rounded to ``eps |V|``, so no
+    solution, the exact one included, holds a balance closer than that round-off: IEEE 13's
+    1e7 S switch at 2.4 kV sums terms of ~5e10 A, and misses by ~1e-5 A."""
+    if not 0.0 < tol_a < np.inf:
+        raise ValueError(f"tol_a must be finite and > 0, got {tol_a}")
+    current = np.abs(left @ (y_state @ v))
+    terms = abs(left) @ (abs(y_state) @ np.abs(v))
+    return float((current / np.maximum(tol_a, CONSTRAINT_ROUNDOFF * terms)).max(initial=0.0))
 
 
 def check_supported(model: ElectricalModel) -> None:

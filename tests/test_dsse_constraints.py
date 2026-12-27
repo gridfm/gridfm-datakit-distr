@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from gridfm_datakit_distr.measurements.operators import compile_operators
@@ -29,6 +30,7 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     StateCoordinates,
     UnsupportedNetworkError,
     complex_to_scaled,
+    constraint_excess,
     constraint_residual,
     linear_constraints,
     model_from_measurement_data,
@@ -167,6 +169,33 @@ def feeder_currents(balanced: bool) -> list[complex]:
     return [complex(i) for i in out]
 
 
+SWITCH_S = 1e7
+"""Admittance (S) per phase of IEEE 13's closed switch."""
+STIFF_NODE = 6
+"""b2's phase a in :func:`stiff_switch`, a node on the switch."""
+
+
+def stiff_switch() -> tuple[ElectricalModel, NDArray[np.complex128]]:
+    """IEEE 13's stiffness: a three-wire feeder at 2.4 kV line to neutral, source a, b, c -> b1
+    -> a closed switch of ``SWITCH_S`` per phase -> b2 -> b3, a 30 A load from each phase to
+    ground; the model and its exact solution (V). b1 and b2 inject nothing, so their current
+    balances sum terms of ~5e10 A, which the exact solution misses by round-off (~1e-5 A)."""
+    buses = ("s", "b1", "b2", "b3")
+    nodes = [Node(3 * b + k, bus, c, f"{bus}.{c}", 2.4, is_source=b == 0)
+             for b, bus in enumerate(buses) for k, c in enumerate("abc")]  # fmt: skip
+    at = [[3 * b, 3 * b + 1, 3 * b + 2] for b in range(len(buses))]
+    switch = SWITCH_S * np.eye(3, dtype=np.complex128)
+    model = circuit(
+        nodes,
+        line("Line.l1", at[0], at[1], Z_LINE[:3, :3]),
+        series("Line.switch", (at[1], at[2]), switch, "line"),
+        line("Line.l2", at[2], at[3], 2.0 * Z_LINE[:3, :3]),
+        *(load(f"Load.{c}", [k, GROUND], 1) for k, c in zip(at[3], "abc", strict=True)),
+    )
+    currents = [30.0 * np.exp(1j * np.deg2rad(a - 25.0)) for a in (0.0, -120.0, 120.0)]
+    return model, solve(model, currents)
+
+
 def test_the_two_wire_circuit_reduces_to_three_free_variables() -> None:
     model = two_wire()
     c = linear_constraints(model, "source_phase_a")
@@ -296,6 +325,68 @@ def test_synchronized_measurements_pin_no_angle() -> None:
     res = constraint_residual(free, solve(model, feeder_currents(balanced=True)))
     assert res.reference_re_v is None
     assert res.reference_im_v is None
+
+
+LEFT_FORMS = pytest.mark.parametrize("form", [np.asarray, sp.csr_matrix], ids=["dense", "sparse"])
+
+
+@LEFT_FORMS
+def test_a_low_admittance_residual_is_held_to_the_absolute_tolerance(
+    form: Callable[[NDArray[np.float64]], NDArray[np.float64] | sp.csr_matrix],
+) -> None:
+    """Through 1 S lines a balance rounds off by ~1e-11 A: ``tol_a`` sets the scale."""
+    c = linear_constraints(two_wire(), "source_phase_a")
+    left = form(c.left_null_b)
+    feasible = np.array([230.0, 225.0, 5.0], dtype=np.complex128)
+    assert constraint_excess(left, c.y_state, feasible, 1e-6) == 0.0
+    off = feasible + np.array([0.0, 0.0, 2e-6 * np.sqrt(2.0)])  # (Y V)_1 + (Y V)_2 = 2√2 µA
+    assert constraint_residual(c, off).max_current_residual_a == pytest.approx(2e-6, rel=1e-6)
+    assert constraint_excess(left, c.y_state, off, 1e-6) == pytest.approx(2.0, rel=1e-6)
+
+
+@LEFT_FORMS
+def test_a_stiff_switch_tolerates_its_round_off_not_a_leak(
+    form: Callable[[NDArray[np.float64]], NDArray[np.float64] | sp.csr_matrix],
+) -> None:
+    """The exact solution misses the balances at the switch by several times 1e-6 A, all of it
+    round-off: well within ``CONSTRAINT_ROUNDOFF`` of the terms (~7e-4 A there). A current of
+    10 mA or 1 A leaking at the switch is a violation all the same."""
+    model, v = stiff_switch()
+    c = linear_constraints(model, "source_phase_a")
+    left = form(c.left_null_b)
+    assert constraint_residual(c, v).max_current_residual_a > 1e-6
+    assert constraint_excess(left, c.y_state, v, 1e-6) < 0.1
+    for leak_a, least in ((1e-2, 10.0), (1.0, 1e3)):
+        off = v.copy()
+        off[STIFF_NODE] += leak_a / SWITCH_S
+        residual = constraint_residual(c, off).max_current_residual_a
+        assert residual == pytest.approx(leak_a, rel=1e-2)
+        assert constraint_excess(left, c.y_state, off, 1e-6) > least
+
+
+def test_a_dense_or_sparse_left_gives_the_same_excess() -> None:
+    """On the switch's one-node clusters, whose residual is all round-off, and on states far
+    off the constraints (a residual of many terms is compared only well above its round-off,
+    which the order of the sums sets)."""
+    rng = np.random.default_rng(2)
+
+    def noise(n: int) -> NDArray[np.complex128]:
+        return np.asarray(rng.normal(size=n) + 1j * rng.normal(size=n))
+
+    stiff, v = stiff_switch()
+    for model, x in ((stiff, v), (stiff, v + noise(12)), (feeder(), 230.0 * noise(11))):
+        c = linear_constraints(model, "source_phase_a")
+        dense = constraint_excess(c.left_null_b, c.y_state, x, 1e-6)
+        sparse = constraint_excess(sp.csr_matrix(c.left_null_b), c.y_state, x, 1e-6)
+        assert sparse == pytest.approx(dense, rel=1e-12)
+        assert dense > 0.0
+
+
+@pytest.mark.parametrize("tol_a", [0.0, -1e-6, np.nan, np.inf])
+def test_the_excess_needs_a_positive_finite_tolerance(tol_a: float) -> None:
+    c = linear_constraints(two_wire(), "source_phase_a")
+    with pytest.raises(ValueError, match="tol_a"):
+        constraint_excess(c.left_null_b, c.y_state, np.zeros(3, dtype=np.complex128), tol_a)
 
 
 def unfed_island() -> ElectricalModel:
