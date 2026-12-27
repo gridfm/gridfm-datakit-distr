@@ -33,15 +33,16 @@ from gridfm_datakit_distr.solve.feedback import (
     DecisionContext,
     FeedbackLoop,
 )
-from gridfm_datakit_distr.solve.feedback_policies import PeakShaving, ReplayController
-from gridfm_datakit_distr.solve.feedback_records import (
-    ExecutionRecord,
+from gridfm_datakit_distr.solve.feedback_records import ExecutionRecord
+from gridfm_datakit_distr.solve.qsts import QstsPath, QstsRunner
+from gridfm_datakit_distr.solve.qsts_storage import DELIVERY_REL_TOL
+from tests.feedback_experiments import (
+    PeakShaving,
+    ReplayController,
     RunRecord,
     paired_summary,
     run_record,
 )
-from gridfm_datakit_distr.solve.qsts import QstsPath, QstsRunner
-from gridfm_datakit_distr.solve.qsts_storage import DELIVERY_REL_TOL
 from tests.test_qsts_inverter import NOON, PLAIN, REGULATED
 from tests.test_qsts_runner import build
 from tests.test_qsts_storage import ENERGY, config
