@@ -143,9 +143,11 @@ def make_temporal_splits(
     t1, t2 = _cutoffs(intervals, cutoffs_s, fractions)
     split, found = _assign(intervals, group, (t1, t2), tested, meta)
     rows = _rows(meta, split)
-    keep = set(labelled_ids(dataset, rows, task, only_labelled=only_labelled).tolist())
-    unlabelled = rows.num_rows - len(keep)
-    rows = rows.filter(pc.is_in(rows["scenario_id"], pa.array(sorted(keep), pa.int64())))
+    retained = rows.num_rows
+    # opf: the labelled ids of the whole dataset, so count what the filter drops from rows
+    labelled = labelled_ids(dataset, rows, task, only_labelled=only_labelled)
+    rows = rows.filter(pc.is_in(rows["scenario_id"], pa.array(labelled, pa.int64())))
+    unlabelled = retained - rows.num_rows
     table = _table(rows, split)
     report = TemporalSplitReport(**found, unlabelled_outputs=unlabelled)
     counts = split_counts(table)

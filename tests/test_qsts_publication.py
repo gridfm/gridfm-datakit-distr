@@ -6,6 +6,8 @@ the reader refuses: a unit pending, a ``plans/*`` part missing.
 ``merge`` compares two inputs' copies of one plan on everything but the wall-clock timings of
 ``plans/windows``.
 
+A temporal split counts the unlabelled outputs of the trajectories it keeps, and only those.
+
 Datasets of :mod:`tests.test_qsts_plans_generate`: trajectories of ``W = 2``, ``T = 4`` rows of
 ``d = 900 s``, starting at rows 40 (``[40 d, 46 d)``) and 50 (``[50 d, 56 d)``).
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
@@ -23,7 +26,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import merge as merge_module
 from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.merge import WALL_CLOCK, merge
-from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.io.temporal_splits import make_temporal_splits
 from gridfm_datakit_distr.io.windows import read_windows
 from gridfm_datakit_distr.solve.executor import generate
@@ -128,3 +131,23 @@ def test_temporal_split_refuses_a_pending_unit(long: Path, tmp_path: Path) -> No
         DatasetReader(root)
     with pytest.raises(ValueError, match="incomplete publication"):
         make_temporal_splits(root, cutoffs_s=CUTOFFS)
+
+
+def test_temporal_opf_split_counts_unlabelled_kept_outputs_alone(
+    long: Path, tmp_path: Path
+) -> None:
+    rows, report = make_temporal_splits(long, cutoffs_s=CUTOFFS, task="opf", allow_empty=True)
+    assert (report.crossing_outputs, rows.num_rows, report.unlabelled_outputs) == (4, 4, 0)
+    root = copy(long, tmp_path)  # the first output of each path loses its label
+    meta = read_table(root / "scenarios" / "scenario_meta")
+    path = meta["trajectory_id"]
+    firsts = [pc.min(meta.filter(pc.equal(path, r))["scenario_id"]) for r in (0, 1)]
+    for part in (root / "opf" / "opf_meta").glob("part-*.parquet"):
+        opf = pq.read_table(part)
+        i = opf.schema.get_field_index("verified")
+        hit = pc.is_in(opf["scenario_id"], pa.array([s.as_py() for s in firsts], pa.int64()))
+        unverified = pc.if_else(hit, pa.scalar(False), opf["verified"])
+        pq.write_table(opf.set_column(i, opf.schema.field(i), unverified), part)
+    rows, report = make_temporal_splits(root, cutoffs_s=CUTOFFS, task="opf", allow_empty=True)
+    assert (report.crossing_outputs, rows.num_rows, report.unlabelled_outputs) == (4, 3, 1)
+    assert firsts[1].as_py() not in rows["scenario_id"].to_pylist()
