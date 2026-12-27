@@ -22,16 +22,26 @@ the metered nodes and short lines make ``C`` ill-conditioned (1e6 on a CSIRO fee
 plain form compounds into pivot ratios near 1e-16 on states a dense SVD finds well observed. The
 matrix is equilibrated (symmetric Ruiz) and factorized by SuperLU. ``C`` being linear, a full
 step lands on ``C x = 0`` from any start. A backtracking line search takes the Armijo condition on
-the exact penalty ``rho + gamma ||C x||_1``, ``gamma = 2 ||lam||_inf``, which the step descends.
-``mu`` (Levenberg-Marquardt, on ``H`` only: ``C`` is never relaxed) starts at ``damping_init``,
-falls tenfold per accepted step (to 0 below ``10 * FIRST_DAMPING``), and rises when a step is
-singular or rejected. The first step off the infeasible flat start is damped: a pure one can
-jump into the basin of a spurious stationary point, which then passes every gate. That ended
-``ok`` far from the optimum the dense estimator found on 7 of 60 four-wire LV states (in one,
-phases scrambled at 860 times the dense objective).
+the exact penalty ``rho + gamma ||C x||_1``, ``gamma = 2 ||lam||_inf``, which the step descends;
+once feasible, on ``rho`` alone. ``mu`` (Levenberg-Marquardt, on ``H`` only: ``C`` is never
+relaxed) starts at ``damping_init`` and follows the gain, the actual over the predicted decrease
+of the step (Nielsen's rule: down by up to 3 when the model held, up by a growing factor when it
+failed). After the first step, the undamped step is taken instead, halved up to
+``UNDAMPED_CUTS`` times, at the first length whose gain reaches ``GAIN_LOW``. On a noiseless
+state, Gauss-Newton converges quadratically; far from the optimum of a tightly metered feeder,
+its step overshoots a few times along a good direction, while damped steps sink into a curved
+valley and crawl along it (four times the iterations on a four-wire LV feeder). With noise, a
+phase's angle, read without phasors only through the coupling of the conductors, is a nearly
+flat direction the model misses: the undamped step overshoots it by up to hundreds of times,
+and the damped step holds. The first step off the infeasible flat start is damped: a pure one
+can jump into the basin of a spurious stationary point, which then passes every gate. That
+ended ``ok`` far from the optimum the dense estimator found on 7 of 60 four-wire LV states (in
+one, phases scrambled at 860 times the dense objective).
 
 Verdict. Convergence takes a feasible point (``||C x||_inf <= 1e-9``) of converged optimality
-and an undamped step from it below ``step_tol`` or predicting a decrease at round-off. The
+and either an undamped step below ``step_tol``, or a decrease below ``ftol`` (relative to
+``max(1, rho)``): predicted for the undamped step after an undamped step held, or both
+predicted and made by the last step. The final undamped step is taken unless it ascends. The
 undamped KKT matrix at the final point is nonsingular iff ``C`` has full row rank and ``J`` full
 column rank on its null space: local observability. SuperLU's pivot ratio
 ``min |U_ii| / max |U_ii|`` reads it, a heuristic, not a bound: below ``pivot_tol`` the rank is
@@ -87,9 +97,15 @@ FIRST_DAMPING = 1e-6
 """The default first damping (relative to the mean of ``diag(H)``), and the one tried first
 when a pure step fails."""
 ARMIJO = 1e-4
+GAIN_LOW = 0.25
+"""Gain (actual over predicted decrease) below which a step's model failed: an undamped step is
+not taken, and the damping rises."""
+UNDAMPED_CUTS = 3
+"""Halvings of the undamped step tried before a damped one: its direction is kept while an
+eighth of it still holds the model."""
 ROUNDOFF_SLACK = 1e-12
 """Relative change of the objective that is round-off: the increase a line-search step may
-make, and the decrease a converged step may still predict."""
+make."""
 CONSTRAINT_ROUNDOFF = 64 * float(np.finfo(np.float64).eps)
 """Relative round-off of a cluster's current balance an estimate may keep."""
 RUIZ_SWEEPS = 8
@@ -175,13 +191,16 @@ def sparse_constraint_residual(
 class SparseWLSConfig:
     """Tolerances and limits of :func:`solve_wls_sparse` (module doc)."""
 
-    max_iter: int = 50
+    max_iter: int = 100
     """Cap on Gauss-Newton iterations, rejected steps included."""
     step_tol: float = 1e-9
     """``||dx||_inf`` (per unit) of a converged undamped step."""
     grad_tol: float = 1e-8
     """:attr:`SparseWLSResult.optimality` over the largest curvature ``max(1, max diag H)``
     at a converged point."""
+    ftol: float = 1e-8
+    """Decrease of ``rho``, over ``max(1, rho)``, that a converged point may still predict for
+    its undamped step, or that the last step both predicted and made."""
     min_alpha: float = 1e-12
     max_line_search: int = 20
     max_constraint_residual_a: float = 1e-6
@@ -202,7 +221,7 @@ class SparseWLSConfig:
         if self.max_iter < 1 or self.max_line_search < 1:
             raise ValueError("max_iter and max_line_search must be >= 1")
         positive = (
-            "step_tol", "grad_tol", "min_alpha", "max_constraint_residual_a", "min_ref_pu",
+            "step_tol", "grad_tol", "ftol", "min_alpha", "max_constraint_residual_a", "min_ref_pu",
             "pivot_tol", "ill_cond_tol", "huber_delta", "max_damping",
         )  # fmt: skip
         for name in positive:
@@ -285,6 +304,16 @@ class _Check:
     j: sp.csr_matrix
     g: NDArray[np.float64]
     undefined: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Progress:
+    """The last accepted step: its actual and predicted decrease of ``rho``, and whether it was
+    the full undamped step with its model holding (a gain of at least ``GAIN_LOW``)."""
+
+    actual: float
+    predicted: float
+    undamped: bool
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -377,47 +406,97 @@ def _optimality(p: _Problem, point: _Point, check: _Check) -> tuple[float, float
     return opt, opt / max(1.0, float(curvature.max(initial=0.0)))
 
 
-def _converged(p: _Problem, point: _Point, check: _Check) -> str | None:
-    """Why the undamped step from a feasible ``point`` of converged optimality ends the
-    iteration: below ``step_tol``, or predicting a decrease ``-g . dx = dx' H dx`` at round-off
-    (``dx`` then sits within ~1e-6 standard deviations of the optimum, while a weakly observed
-    direction may keep it above ``step_tol``); else None."""
+def _feasible(point: _Point) -> bool:
+    return float(np.abs(point.cx).max(initial=0.0)) <= FEASIBILITY_TOL
+
+
+def _predicted(point: _Point, check: _Check, dx: NDArray[np.float64]) -> float:
+    """The decrease of ``rho`` the Gauss-Newton model at ``point`` predicts for the step ``dx``,
+    ``-g . dx - dx' H dx / 2``."""
+    jdx = check.j @ dx
+    return -float(check.g @ dx) - 0.5 * float(jdx @ (point.w * jdx))
+
+
+def _converged(p: _Problem, point: _Point, check: _Check, last: _Progress | None) -> str | None:
+    """Why a feasible ``point`` of converged optimality ends the iteration, else None: its
+    undamped step is below ``step_tol``; or it predicts a decrease below ``ftol`` and the
+    ``last`` step was undamped, its model holding; or the ``last`` step both predicted and made
+    less (MINPACK's test). The prediction is trusted only so: along a weakly observed direction
+    (a phase's angle, without phasors) the model misses most of the curvature, and a point
+    0.2 pu from the optimum can have its undamped step predict 1e-8 of ``rho``."""
     step = check.step
-    if step is None or check.ratio < p.cfg.pivot_tol:
-        return None
-    if float(np.abs(point.cx).max(initial=0.0)) > FEASIBILITY_TOL:
+    if step is None or check.ratio < p.cfg.pivot_tol or not _feasible(point):
         return None
     if _optimality(p, point, check)[1] > p.cfg.grad_tol:
         return None
+    tol = p.cfg.ftol * max(1.0, point.rho)
     if float(np.abs(step.dx).max(initial=0.0)) <= p.cfg.step_tol:
         return "converged: step below step_tol"
-    if -float(check.g @ step.dx) <= ROUNDOFF_SLACK * max(1.0, point.rho):
-        return "converged: predicted decrease at round-off"
+    if last is None:
+        return None
+    if last.undamped and _predicted(point, check, step.dx) <= tol:
+        return "converged: predicted decrease below ftol"
+    if max(abs(last.actual), last.predicted) <= tol:
+        return "converged: last decrease below ftol"
     return None
 
 
 def _line_search(
-    p: _Problem, point: _Point, dx: NDArray[np.float64], g: NDArray[np.float64], gamma: float
-) -> _Point | None:
-    """Backtracking to the Armijo condition on ``rho + gamma ||C x||_1``; None if no finite
-    step down to ``min_alpha`` passes. Every step solves ``C dx = -C x``, so the penalty at
-    ``x + alpha dx`` is ``(1 - alpha)`` times the current one, exactly: recomputed, its
-    round-off times ``gamma`` would drown a converging decrease."""
+    p: _Problem, point: _Point, dx: NDArray[np.float64], check: _Check, gamma: float
+) -> tuple[_Point, float] | None:
+    """Backtracking to the Armijo condition on ``rho + gamma ||C x||_1``, and the gain of the
+    full step (actual over predicted decrease of that merit; 0.0 if backtracked); None if no
+    finite step down to ``min_alpha`` passes. Every step solves ``C dx = -C x``, so the penalty
+    at ``x + alpha dx`` is ``(1 - alpha)`` times the current one, exactly: recomputed, its
+    round-off times ``gamma`` would drown a converging decrease. From a feasible point the
+    penalty is dropped and a trial must stay feasible: ``gamma`` times the round-off of
+    ``||C x||_1`` would admit uphill steps."""
+    feasible = _feasible(point)
+    gamma = 0.0 if feasible else gamma
     infeasibility = float(np.abs(point.cx).sum())
     merit = point.rho + gamma * infeasibility
-    slope = min(float(g @ dx) - gamma * infeasibility, 0.0)
+    slope = min(float(check.g @ dx) - gamma * infeasibility, 0.0)
     slack = ROUNDOFF_SLACK * max(1.0, abs(merit))
     alpha = 1.0
     for _ in range(p.cfg.max_line_search):
         if alpha < p.cfg.min_alpha:
             break
         trial = _point(p, point.x + alpha * dx)
-        if trial is not None:
+        if trial is not None and (not feasible or _feasible(trial)):
             trial_merit = trial.rho + gamma * (1.0 - alpha) * infeasibility
             if trial_merit <= merit + ARMIJO * alpha * slope + slack:
-                return trial
+                pred = _predicted(point, check, dx) + gamma * infeasibility
+                gain = (merit - trial_merit) / pred if alpha == 1.0 and pred > 0 else 0.0
+                return trial, gain
         alpha *= 0.5
     return None
+
+
+def _undamped(p: _Problem, point: _Point, check: _Check) -> tuple[_Point, float, bool] | None:
+    """The undamped step from a feasible ``point``, halved at most ``UNDAMPED_CUTS`` times,
+    whose gain reaches ``GAIN_LOW``: the trial, its predicted decrease, and whether it is the
+    full step; None if no length holds."""
+    assert check.step is not None
+    if not _feasible(point):
+        return None
+    for cuts in range(UNDAMPED_CUTS + 1):
+        dx = check.step.dx / 2**cuts
+        trial = _point(p, point.x + dx)
+        pred = _predicted(point, check, dx)
+        if trial is None or pred <= 0 or not _feasible(trial):
+            continue
+        if point.rho - trial.rho >= GAIN_LOW * pred:
+            return trial, pred, cuts == 0
+    return None
+
+
+def _adapt(damping: float, growth: float, gain: float) -> tuple[float, float]:
+    """Nielsen's update of the damping (and of its growth factor) after a step of ``gain``: a
+    held model lowers it, by up to 3; a failed one raises it, by a factor doubling while the
+    steps keep failing."""
+    if gain < GAIN_LOW:
+        return (growth * damping if damping > 0 else FIRST_DAMPING), 2.0 * growth
+    return damping * max(1.0 / 3.0, 1.0 - (2.0 * gain - 1.0) ** 3), 2.0
 
 
 def _gauss_newton(p: _Problem, x0: NDArray[np.float64]) -> _Run:
@@ -426,34 +505,44 @@ def _gauss_newton(p: _Problem, x0: NDArray[np.float64]) -> _Run:
     point = _point(p, x0)
     if point is None:
         return _Run(None, 0, False, "the start has non-finite residuals")
-    damping = cfg.damping_init
+    damping, growth = cfg.damping_init, 2.0
+    last: _Progress | None = None
     for it in range(1, cfg.max_iter + 1):
         check = _check(p, point)
-        done = _converged(p, point, check)
+        done = _converged(p, point, check, last)
         if done is not None:
-            assert check.step is not None  # the last, negligible step is taken, then checked
+            assert check.step is not None  # the last, negligible step is taken unless uphill
             final = _point(p, point.x + check.step.dx)
-            point, check = (point, check) if final is None else (final, _check(p, final))
+            if final is not None and final.rho <= point.rho:
+                point, check = final, _check(p, final)
             return _Run(point, it, True, done, check)
         usable = check.step is not None and check.ratio >= cfg.pivot_tol
+        pure = None if last is None or not usable or damping == 0 else _undamped(p, point, check)
+        if pure is not None:  # the Gauss-Newton model holds: the damping waits
+            last = _Progress(point.rho - pure[0].rho, pure[1], pure[2])
+            point = pure[0]
+            continue
         step = check.step if usable and damping == 0 else None
+        undamped = step is not None
         if step is None:
-            damping = max(damping, FIRST_DAMPING)
+            damping = damping if damping > 0 else FIRST_DAMPING
             step = _kkt(p, point, check.j, check.g, damping)[1]
-        trial = None
+        found = None
         if step is not None:
             gamma = 2.0 * float(np.abs(step.lam).max(initial=0.0))
-            trial = _line_search(p, point, step.dx, check.g, gamma)
-        if trial is None:
+            found = _line_search(p, point, step.dx, check, gamma)
+        if found is None:
             damping = max(10.0 * damping, FIRST_DAMPING)
-            if damping > cfg.max_damping:
-                return _Run(point, it, False, "no acceptable step up to the maximum damping")
-            continue
-        assert step is not None
-        point = trial
-        if not usable and float(np.abs(step.dx).max(initial=0.0)) <= cfg.step_tol:
-            return _Run(point, it, False, "stalled: undamped KKT singular, damped steps vanish")
-        damping = damping / 10.0 if damping >= 10.0 * FIRST_DAMPING else 0.0
+        else:
+            assert step is not None
+            pred, gain = _predicted(point, check, step.dx), found[1]
+            last = _Progress(point.rho - found[0].rho, pred, undamped and gain >= GAIN_LOW)
+            point = found[0]
+            if not usable and float(np.abs(step.dx).max(initial=0.0)) <= cfg.step_tol:
+                return _Run(point, it, False, "stalled: undamped KKT singular, damped steps vanish")
+            damping, growth = _adapt(damping, growth, gain)
+        if damping > cfg.max_damping:
+            return _Run(point, it, False, "no acceptable step up to the maximum damping")
     return _Run(point, cfg.max_iter, False, f"not converged in {cfg.max_iter} iterations")
 
 
