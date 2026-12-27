@@ -33,10 +33,12 @@ its step overshoots a few times along a good direction, while damped steps sink 
 valley and crawl along it (four times the iterations on a four-wire LV feeder). With noise, a
 phase's angle, read without phasors only through the coupling of the conductors, is a nearly
 flat direction the model misses: the undamped step overshoots it by up to hundreds of times,
-and the damped step holds. The first step off the infeasible flat start is damped: a pure one
-can jump into the basin of a spurious stationary point, which then passes every gate. That
-ended ``ok`` far from the optimum the dense estimator found on 7 of 60 four-wire LV states (in
-one, phases scrambled at 860 times the dense objective).
+and the damped step holds. A damped step after the first is bent along the valley by its
+geodesic acceleration (Transtrum and Sethna: the second-order correction of the residuals along
+it, solved with the same factorization). The first step off the infeasible flat start is
+damped: a pure one can jump into the basin of a spurious stationary point, which then passes
+every gate. That ended ``ok`` far from the optimum the dense estimator found on 7 of 60
+four-wire LV states (in one, phases scrambled at 860 times the dense objective).
 
 Verdict. Convergence takes a feasible point (``||C x||_inf <= 1e-9``) of converged optimality
 and either an undamped step below ``step_tol``, or a decrease below ``ftol`` (relative to
@@ -57,6 +59,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, get_args
 
@@ -103,6 +106,12 @@ not taken, and the damping rises."""
 UNDAMPED_CUTS = 3
 """Halvings of the undamped step tried before a damped one: its direction is kept while an
 eighth of it still holds the model."""
+GEODESIC_H = 0.1
+"""Fraction of a damped step over which the second derivative of the residuals along it is
+taken by finite difference."""
+GEODESIC_RATIO = 0.75
+"""Largest ``2 ||a|| / ||v||`` at which the geodesic acceleration ``a`` corrects a step ``v``
+(Transtrum and Sethna's bound)."""
 ROUNDOFF_SLACK = 1e-12
 """Relative change of the objective that is round-off: the increase a line-search step may
 make."""
@@ -349,6 +358,9 @@ def _point(p: _Problem, x: NDArray[np.float64]) -> _Point | None:
     return _Point(x, r, rho, w, cx) if math.isfinite(rho) and np.isfinite(cx).all() else None
 
 
+_Solve = Callable[[NDArray[np.float64]], NDArray[np.float64]]
+
+
 def _equilibrate(k: sp.csr_matrix) -> NDArray[np.float64]:
     """``d`` such that every row of ``diag(d) |k| diag(d)`` has its largest entry near 1."""
     a = sp.csr_matrix(abs(k))
@@ -361,9 +373,10 @@ def _equilibrate(k: sp.csr_matrix) -> NDArray[np.float64]:
 
 def _kkt(
     p: _Problem, point: _Point, j: sp.csr_matrix, g: NDArray[np.float64], damping: float
-) -> tuple[float, _Step | None]:
+) -> tuple[float, _Step | None, _Solve | None]:
     """The augmented KKT step at ``point`` (module doc), ``mu`` ``damping`` times the mean of
-    ``diag(H)``, and the pivot ratio of its LU (0.0, no step, when singular or not finite)."""
+    ``diag(H)``, the pivot ratio of its LU (0.0, no step, when singular or not finite), and the
+    ``dx`` of the same matrix for another gradient, along ``C dx = 0``."""
     c = p.constraints.c_eq
     h = sp.csr_matrix(j.T @ sp.diags(point.w) @ j)
     s = float(h.diagonal().mean()) if h.shape[0] else 0.0
@@ -375,13 +388,18 @@ def _kkt(
     try:
         lu = splu(sp.csc_matrix(sp.diags(d) @ k @ sp.diags(d)))
     except RuntimeError:  # an exactly zero pivot
-        return 0.0, None
+        return 0.0, None, None
     u = np.abs(lu.U.diagonal())
     ratio = float(u.min() / u.max()) if u.size and u.max() > 0 else 0.0
     sol = d * lu.solve(d * np.concatenate((-g - s * (c.T @ point.cx), -point.cx)))
     if not (np.isfinite(sol).all() and math.isfinite(ratio)):
-        return 0.0, None
-    return ratio, _Step(sol[: h.shape[0]], sol[h.shape[0] :])
+        return 0.0, None, None
+
+    def solve(other: NDArray[np.float64]) -> NDArray[np.float64]:
+        rhs = np.concatenate((-other, np.zeros(c.shape[0])))
+        return np.asarray(d * lu.solve(d * rhs), dtype=np.float64)[: h.shape[0]]
+
+    return ratio, _Step(sol[: h.shape[0]], sol[h.shape[0] :]), solve
 
 
 def _check(p: _Problem, point: _Point) -> _Check:
@@ -392,7 +410,7 @@ def _check(p: _Problem, point: _Point) -> _Check:
     )
     j = sp.csr_matrix(sp.diags(1.0 / p.sigma) @ jac.matrix)
     g = np.asarray(j.T @ (point.w * point.r), dtype=np.float64)
-    ratio, step = _kkt(p, point, j, g, 0.0)
+    ratio, step, _ = _kkt(p, point, j, g, 0.0)
     return _Check(ratio, step, j, g, jac.undefined_channels)
 
 
@@ -490,6 +508,23 @@ def _undamped(p: _Problem, point: _Point, check: _Check) -> tuple[_Point, float,
     return None
 
 
+def _accelerated(
+    p: _Problem, point: _Point, check: _Check, v: NDArray[np.float64], solve: _Solve
+) -> NDArray[np.float64]:
+    """``v + a / 2``, ``a`` the geodesic acceleration of the damped step ``v``: the same KKT
+    matrix solved for the gradient ``Jᵀ W r_vv`` of the residuals' second derivative along ``v``
+    (finite difference over ``GEODESIC_H v``); ``v`` alone where ``a`` is not finite or exceeds
+    ``GEODESIC_RATIO``."""
+    trial = _point(p, point.x + GEODESIC_H * v)
+    if trial is None:
+        return v
+    r_vv = (2.0 / GEODESIC_H) * ((trial.r - point.r) / GEODESIC_H - check.j @ v)
+    a = solve(np.asarray(check.j.T @ (point.w * r_vv), dtype=np.float64))
+    if not np.isfinite(a).all() or 2.0 * np.linalg.norm(a) > GEODESIC_RATIO * np.linalg.norm(v):
+        return v
+    return v + 0.5 * a
+
+
 def _adapt(damping: float, growth: float, gain: float) -> tuple[float, float]:
     """Nielsen's update of the damping (and of its growth factor) after a step of ``gain``: a
     held model lowers it, by up to 3; a failed one raises it, by a factor doubling while the
@@ -526,7 +561,10 @@ def _gauss_newton(p: _Problem, x0: NDArray[np.float64]) -> _Run:
         undamped = step is not None
         if step is None:
             damping = damping if damping > 0 else FIRST_DAMPING
-            step = _kkt(p, point, check.j, check.g, damping)[1]
+            _, step, solve = _kkt(p, point, check.j, check.g, damping)
+            if step is not None and solve is not None and last is not None and _feasible(point):
+                step = _Step(_accelerated(p, point, check, step.dx, solve), step.lam)
+            del solve  # its LU, before the next one is built
         found = None
         if step is not None:
             gamma = 2.0 * float(np.abs(step.lam).max(initial=0.0))
