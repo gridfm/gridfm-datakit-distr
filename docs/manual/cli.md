@@ -397,6 +397,7 @@ given.
 | `--split NAME` | only those of `train`, `val` or `test`: of `--splits`, else of the `in_distribution` splits |
 | `--flat-baseline` | score the nominal flat voltages (`nominal_flat_voltage`) instead of estimates |
 | `--strict-keys` | refuse estimates that leave out an eligible sample (else it counts as `missing`) |
+| `--allow-unverified` | accept an external estimates file with no provenance metadata (partial metadata is still refused) |
 | `--out FILE` | also write the JSON report to `FILE` (parent directories created, an existing file replaced) |
 
 ```bash
@@ -407,14 +408,18 @@ gridfm_datakit_distr dsse-evaluate data/lv_feeders scripts/config/dsse_example.y
     --out report.json
 ```
 
-The estimates file must have been written for this study and dataset when its schema metadata
-names them (`write_estimates_parquet(..., bundle_manifest=...)`), and its keys must be of this study
-and among the selected samples. It prints `<study> (<split>): N ok of N eligible samples, success
-rate R (N missing, N failed, N unobservable, N unsupported)`, then the magnitude error of the
-unmetered customers' pairs (pu: MAE, RMSE, p99, max), the MAE of the instrumented customers' pairs
-(pu) and of the neutrals (V), and `report: FILE` when it wrote one. The JSON report is
-`DSSEEvaluationReport.to_dict()` (NaN as null) with `study_report`, the study report without its
-seed. Exit 2 on a missing dataset, a study config that does not parse or validate, an invalid split
-table or option, both or neither of `ESTIMATES` and `--flat-baseline`, an estimates file of another
-study or dataset, with missing columns, a repeated key or an estimate of no selected sample, and,
-with `--strict-keys`, an eligible sample without estimate.
+The estimates file must carry matching `public_study_digest`, `dataset_manifest_digest` and
+`realization_digest` metadata (written by `write_estimates_parquet(..., bundle_manifest=...)`),
+unless `--allow-unverified` is passed for an external file with no digest metadata at all (a file
+with partial or mismatched metadata is always refused), and its keys must be of this study and
+among the selected samples. Both references and estimates are streamed with bounded memory. It
+prints `<study> (<split>): N ok of N eligible samples, success rate R (N missing, N failed, N
+unobservable, N unsupported)`, then the magnitude error of the unmetered customers' pairs (pu:
+MAE, RMSE, p99, max), the MAE of the instrumented customers' pairs (pu) and of the neutrals (V),
+and `report: FILE` when it wrote one. The JSON report is `DSSEEvaluationReport.to_dict()` (NaN as
+null) with `study_report` (the study report without its seed) and `estimates_provenance`. Exit 2
+on a missing dataset, a study config that does not parse or validate, an invalid split table or
+option, both or neither of `ESTIMATES` and `--flat-baseline`, an estimates file of another study,
+dataset or realization (or without metadata unless `--allow-unverified`), with missing columns, a
+repeated key or an estimate of no selected sample, and, with `--strict-keys`, an eligible sample
+without estimate.

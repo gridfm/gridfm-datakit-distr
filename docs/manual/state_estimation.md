@@ -22,7 +22,7 @@ Three parties see three different things:
 
 | Party | Receives | From |
 |---|---|---|
-| Estimator | `StateEstimationSample`: the sample's `key` (an identifier, no feature), `network` (`NetworkMeasurementData`: nodes, buses, conductors, base and nominal voltages, source and grounded nodes, the network state's `y_state`, each PD element's terminals and Yprim, the node pairs units draw through), `layout`, `observation` (`z`, `sigma`, `present`, `sensor_online`), `prior_flags`, `reference`, `assumptions` | `StateEstimationDataset.observations()`, `load_dsse_bundle` |
+| Estimator | `StateEstimationSample`: the sample's `key` (an identifier, no feature), `network` (`NetworkMeasurementData`: nodes, buses, conductors, base and nominal voltages, source and grounded nodes, the network state's `y_state`, each PD element's terminals and Yprim, the unit connections and node pairs units draw through), `layout`, `observation` (`z`, `sigma`, `present`, `sensor_online`), `prior_flags`, `reference`, `assumptions` | `StateEstimationDataset.observations()`, `iter_dsse_bundle`, `load_dsse_bundle` |
 | Evaluator | `ScenarioMeasurementRecord`: the same plus `v_true` (stored node voltages, V), `s_drawn` (unit powers) and `simulation` (clean readings, noise, outages); `ReferenceSample` built from it | `StateEstimationDataset.reference_records()` |
 | Study report | `StudyReport`: digests, versions, split, placement, replicate, reference, assumptions, counts of samples, skips, services, outages and exclusions | `StateEstimationDataset.study_report()`; `public_dict()` drops the seed |
 
@@ -95,7 +95,8 @@ analytic Jacobian in `[Re V; Im V]`.
   on the positive real axis.
 - `synchronized`: the phasor channels (`v_re`, `v_im`, `i_re`, `i_im`) share one absolute time
   reference, nothing is pinned, and the scorer rotates nothing, so a common rotation of the
-  estimate is an error. The config needs an enabled synchronized voltage or current channel. A
+  estimate is an error. The config needs an enabled synchronized voltage channel, and any meter
+  reporting synchronized current phasors must also report synchronized voltage phasors. A
   sample keeps its reference while the `v_re` and `v_im` of at least one voltage pair are present;
   otherwise `noise.phasor_loss_policy` decides: `fail` makes the sample ineligible
   (`phasor_reference_lost`), `fallback_unsynchronized` keeps it with `reference` `unsynchronized`.
@@ -249,19 +250,26 @@ print(test.study_report().public_dict())
 `StateEstimationDataset(root, config, splits=None, *, split=None, batch_size=64,
 cache_size=64)` selects the power-flow scenarios of `split` of `splits` (as
 [Evaluation](evaluation.md#splits): `make_splits(root)` when only `split` is given), else every
-scenario. A scenario without a converged power flow, or with a lost synchronized reference under
-`fail`, is ineligible and counted by reason (`pf_not_converged`, `missing_state`,
-`missing_voltages`, `phasor_reference_lost`), never dropped silently. `observations()` yields the
-eligible samples by scenario id (`shuffle=True, shuffle_seed=...` permutes the order alone),
-`iter_batches()` lists of them, and `to_pyg_data(sample)` a PyTorch Geometric `Data`. Placement
-and operators are built once per network state and cached.
+scenario. A scenario without a converged power flow, with a missing or ambiguous angle reference,
+or with a lost synchronized reference under `fail`, is ineligible and counted by reason
+(`pf_not_converged`, `missing_state`, `missing_voltages`, `ambiguous_reference`,
+`phasor_reference_lost`), never dropped silently. `observations()` yields the eligible samples by
+scenario id (`shuffle=True, shuffle_seed=...` permutes the order alone), `iter_batches()` lists of
+them, and `to_pyg_data(sample)` a PyTorch Geometric `HeteroData` with node types `conductor`
+(`x`, `angle_reference`), `pd_element` (`x`, `element_idx`) and `channel` (`kind`, `sign`, `z`,
+`sigma`, `present`, `sensor_online`, `is_prior`), edge types `y_state`, `pd_terminal`,
+`channel_p`, `channel_q` (`is_ground`) and `channel_element`, plus graph-level `reference` and
+`sample_key`. Placement and operators are built once per network state and cached.
 
-A bundle (format version `1.1.0`) holds `bundle_manifest.json` (format version, seedless
-`public_study_digest`, dataset and split digests, sample keys, state files, the public study
-report; written last), `states/<hash>.npz` (including preserved OpenDSS node names so per-service
-priors match) and `states/<hash>.layout.json` per network state, and `observations.parquet`, one
-row per sample. Every file is written under a temporary name and renamed into place, and the same
-inputs give the same bytes. A non-empty directory is refused (`FileExistsError`).
+A bundle (format version `1.2.0`) holds `bundle_manifest.json` (format version, seedless
+`public_study_digest`, `realization_digest`, dataset and split digests, state file digests, the
+public study report; written last), `states/<hash>.npz` (including preserved OpenDSS node names
+and `unit_connections` so per-service priors and service-point enumeration match the original
+model) and `states/<hash>.layout.json` per network state, and `observations.parquet`, streamed in
+fixed row groups. Every file is written under a temporary name and renamed into place, and the
+same inputs give the same bytes. A non-empty directory is refused (`FileExistsError`).
+`iter_dsse_bundle(bundle)` streams samples with bounded memory; `load_dsse_bundle(bundle)` loads
+them into a list.
 
 The estimator side needs the bundle alone. The priors are fitted on the training split by the
 evaluator or a training pipeline (§7.3):
@@ -273,14 +281,18 @@ from gridfm_datakit_distr.state_estimation import (
     fit_service_priors,
     model_from_measurement_data,
     solve_wls_dense,
-    solve_wls_sparse,
 )
-from gridfm_datakit_distr.views.state_estimation import load_dsse_bundle, write_estimates_parquet
+from gridfm_datakit_distr.state_estimation.sparse import solve_wls_sparse
+from gridfm_datakit_distr.views.state_estimation import (
+    iter_dsse_bundle,
+    read_dsse_manifest,
+    write_estimates_parquet,
+)
 
 priors = fit_service_priors(test.reader, splits)  # the train split's scenarios alone
-manifest, samples = load_dsse_bundle(bundle)  # reads no dataset
+manifest = read_dsse_manifest(bundle)  # reads no dataset
 estimates = []
-for sample in samples:
+for sample in iter_dsse_bundle(bundle):
     model = model_from_measurement_data(sample.network, layout=sample.layout)
     services, _ = enumerate_service_points(model)
     aug = augment_with_priors(
@@ -295,48 +307,32 @@ write_estimates_parquet(estimates, Path("estimates.parquet"), bundle_manifest=ma
 
 An estimates file has one row per sample: the key columns, `status`, `wall_time_s` and the node
 voltages as lists `node_idx`, `v_re`, `v_im` (V, null unless solved). With `bundle_manifest` its
-schema metadata names the study and dataset digests; `read_estimates_parquet` refuses a file made
-for another study or dataset (a file without them is not checked) and requires each node once.
+schema metadata names `public_study_digest`, `dataset_manifest_digest` and `realization_digest`;
+`read_estimates_parquet` and `iter_estimates_parquet` check them when passed
+`expected_public_study_digest`, `expected_dataset_digest` and `expected_realization_digest`
+(refusing missing or mismatched `realization_digest` when expected) and require each node once.
 
 The evaluator scores them, and the nominal flat-voltage baseline:
 
 ```python
-from gridfm_datakit_distr.evaluation.state_estimation import (
-    EstimateRecord,
-    ReferenceSample,
+from gridfm_datakit_distr.evaluation import (
     compare_dsse_reports,
     evaluate_dsse,
-    nominal_flat_voltage,
+    evaluate_flat_baseline,
+    iter_reference_samples,
 )
-from gridfm_datakit_distr.views.state_estimation import read_estimates_parquet
+from gridfm_datakit_distr.evaluation.state_estimation import EstimateRecord
+from gridfm_datakit_distr.views.state_estimation import iter_estimates_parquet
 
-limits = test.reader.manifest.config["networks"]["voltage_limits"]
-references = [
-    ReferenceSample(
-        r.key,
-        test.reader.model_at(r.variant_id, r.state_id),
-        r.v_true,
-        r.bundle.layout,
-        r.observation.present,
-        vmin_pu=limits["vmin_pu"],
-        vmax_pu=limits["vmax_pu"],
-    )
-    for r in test.reference_records()
-    if r.eligible
-]
-rows = read_estimates_parquet(
+references = list(iter_reference_samples(test))
+rows = iter_estimates_parquet(
     "estimates.parquet",
-    expected_study_digest=config.public_study_digest(),
+    expected_public_study_digest=config.public_study_digest(),
     expected_dataset_digest=test.dataset_digest,
+    expected_realization_digest=test.realization_digest,
 )
-report = evaluate_dsse(references, [EstimateRecord(*row) for row in rows])
-flat = evaluate_dsse(
-    references,
-    [
-        EstimateRecord(r.key, "ok", nominal_flat_voltage(r.model, r.layout.reference))
-        for r in references
-    ],
-)
+report = evaluate_dsse(references, (EstimateRecord(*row) for row in rows))
+flat = evaluate_flat_baseline(test)
 print(report.counts.success_rate, report.pooled.subsets["unmetered_customer"].mag_pu)
 print(compare_dsse_reports(report, flat).mag_pu["unmetered_customer"])
 ```
@@ -386,22 +382,24 @@ one anonymous unit per allowed branch (`model_from_measurement_data` returns it)
 Without a phasor channel `-V` reads as `V`: a solution with `Re V_ref < 0` is turned round. With
 one present it is refused: `ambiguous_reference` (dense) or `invalid_result` (sparse).
 
-- `solve_wls_dense(network, layout, observation, *, reference=None, config=None, y_state=None,
-  initial_v=None)`: the reference. An SVD basis `N` of the constraints' null space, `x = x0 + N dy`,
-  SciPy's trust-region `least_squares` on `dy`. `WLSConfig`: `max_dense_nodes` 250 and
-  `max_memory_mb` 128 (guarded before any dense allocation: `size_limit`), `cond_threshold` 1e10,
-  `max_constraint_residual_a` 1e-6, `loss` `linear`, `huber` or `soft_l1`, `f_scale` 1.345.
-- `solve_wls_sparse(...)`, same arguments, `SparseWLSConfig`: Gauss-Newton KKT steps with the
-  sparse constraint rows, in augmented-Lagrangian form, Ruiz-equilibrated and factorized by
-  SuperLU, an Armijo line search on an exact penalty, starting with a small initial damping
-  (`damping_init = 1e-6`, dropping to `0` after the first accepted step to avoid jumping into
-  spurious stationary basins off the flat start); `loss` `linear` or `huber` (`huber_delta`
-  1.345, by reweighting). No dense `(n, n)` array is formed. Rank is read from the undamped KKT
-  pivot ratio at the final point: below `pivot_tol` (1e-12) `rank_deficient`, below
-  `ill_cond_tol` (1e-10) `ill_conditioned`. On a synthetic 1,203-node four-wire feeder it
-  converged in 6 iterations, about 1 s, with a traced Python peak of 15.6 MiB; on CSIRO's
-  `csiro_enwl/n02_f5` (1,236 nodes, four-wire), from clean readings, in 7 iterations, 0.86 s and
-  14.3 MiB, within 1e-6 pu of the stored voltages, neutrals included.
+- `solve_wls_dense(network, layout, observation, *, reference=None, whitening=None, config=None,
+  y_state=None, initial_v=None)`: the reference. An SVD basis `N` of the constraints' null space,
+  `x = x0 + N dy`, SciPy's trust-region `least_squares` on `dy`. `WLSConfig`: `max_dense_nodes`
+  250 and `max_memory_mb` 128 (guarded before any dense allocation: `size_limit`),
+  `cond_threshold` 1e10, `max_constraint_residual_a` 1e-6, `loss` `linear`, `huber` or `soft_l1`,
+  `f_scale` 1.345. Passing a `WhiteningTransform` minimizes `sum rho(W (h - z))` under the same
+  rank, conditioning and constraint gates.
+- `state_estimation.sparse.solve_wls_sparse(...)` (experimental submodule, same arguments except
+  no `whitening`), `SparseWLSConfig`: Gauss-Newton KKT steps with the sparse constraint rows, in
+  augmented-Lagrangian form, Ruiz-equilibrated and factorized by SuperLU, an Armijo line search on
+  an exact penalty, starting with a small initial damping (`damping_init = 1e-6`, dropping to `0`
+  after the first accepted step to avoid jumping into spurious stationary basins off the flat
+  start); `loss` `linear` or `huber` (`huber_delta` 1.345, by reweighting). No dense `(n, n)` array
+  is formed. Rank is read from the undamped KKT pivot ratio at the final point: below `pivot_tol`
+  (1e-12) `rank_deficient`, below `ill_cond_tol` (1e-10) `ill_conditioned`. On a synthetic
+  1,203-node four-wire feeder it converged in 6 iterations, about 1 s, with a traced Python peak
+  of 15.6 MiB; on CSIRO's `csiro_enwl/n02_f5` (1,236 nodes, four-wire), from clean readings, in 7
+  iterations, 0.86 s and 14.3 MiB, within 1e-6 pu of the stored voltages, neutrals included.
 
 An estimate (`v_est`, read-only) is returned only when the status is `ok`, after every check:
 finite point, reference on the positive real axis, constraints held, full rank and no undefined
@@ -413,12 +411,12 @@ iterations, objective, weighted residuals, constraint residual, wall time and `f
 | `ok` | an accepted estimate |
 | `no_measurements` | no channel present |
 | `rank_deficient` | fewer present channels than free variables, rank lost at the solution, or an undefined magnitude derivative |
-| `ill_conditioned` | condition number above the threshold (dense), or a pivot ratio too small to decide (sparse) |
-| `ambiguous_reference` | no unique source node on the reference phase, the reference voltage near 0, a negative one read by a phasor channel (dense), or no usable reference (robust) |
+| `ill_conditioned` | condition number above the threshold or cutoff-sensitive rank (dense), or a pivot ratio too small to decide (sparse) |
+| `ambiguous_reference` | no unique source node on the reference phase, lost/unsynchronized reference (`""` or `"unsynchronized"`), reference voltage near 0, or a negative one read by a phasor channel (dense) |
 | `unsupported` | topology outside the constraints (§2) |
-| `size_limit` | the dense build's node or memory guard (dense and robust only) |
+| `size_limit` | the dense build's node or memory guard (dense only) |
 | `not_converged` | iteration or evaluation budget spent |
-| `invalid_result` | non-finite point, reference off the real axis or negative (sparse with a phasor channel, robust), constraints missed |
+| `invalid_result` | non-finite point, reference off the real axis or negative (sparse with a phasor channel), constraints missed |
 | `missing` | no estimate for the sample (evaluation only) |
 
 ### 7.3 Pseudo-measurement priors
@@ -440,14 +438,15 @@ unmetered_only=True)` appends a `pseudo` sensor `pseudo:{service_id}` per servic
 `p_pseudo` and `q_pseudo` channels reading the prior's mean with its standard deviation as sigma,
 after every existing channel. With `unmetered_only`, a component is added only when no present
 `p_service` / `q_service` channel reads that pair, so a dropped-out meter gets a prior and a live
-one none. `n_added_services`, `n_fallback_services` and `unavailable_service_ids` count the
-result. Because bundle format `1.1.0` preserves OpenDSS node names in `NetworkMeasurementData`,
-per-service priors fitted on the dataset match services rebuilt from an exported bundle.
+one none. `n_added_services`, `n_fallback_services` and `unavailable_service_ids` count the result. Because
+bundle format `1.2.0` preserves OpenDSS node names and `unit_connections` in
+`NetworkMeasurementData`, per-service priors fitted on the dataset and service-point enumeration
+match the original model.
 
 ### 7.4 Corruptions and robust estimation
 
-`simulate_corrupted_observations(layout, clean_values, config, *, key, sigmas=None,
-extra_blocks=())` layers deterministic stress tests on the same seed tree:
+`measurements.corruptions.simulate_corrupted_observations(layout, clean_values, config, *, key,
+sigmas=None, extra_blocks=())` layers deterministic stress tests on the same seed tree:
 
 1. correlated errors: on a `CovarianceBlock` with `C = L Lᵀ` the error is `L @ eps`;
    `noise.pq_correlation` builds a 2 x 2 block per meter location reading both P and Q
@@ -463,18 +462,18 @@ bias); no reading is deleted. The returned `WhiteningTransform` holds `W` with
 `W C_present Wᵀ = I`: per block, the inverse Cholesky factor of the covariance of its present
 channels, so a reading whose partner dropped out keeps exactly `1 / sigma`.
 
-`solve_robust_wls(model, layout, observation, *, reference=None, whitening=None, config=None,
-y_state=None)` takes an `ElectricalModel` (`model_from_measurement_data` for a sample) and fits
-`sum rho(W (h - z))` on the dense constrained set: `RobustWLSConfig.loss` `huber` (default;
-quadratic up to `f_scale` 1.345, linear beyond, so a gross error pulls with a bounded force),
-`soft_l1` or `linear` (weighted least squares). Every reading stays in the fit. It returns the
-estimate and the whitened residuals (`channel_residuals`, one per channel, 0 when absent) whenever
-the solver reaches a finite point; only `ok` estimates are trustworthy.
+Robust and correlated dense estimation use `solve_wls_dense(network, layout, observation, *,
+reference=None, whitening=whitening, config=WLSConfig(loss="huber"))` (or `loss="soft_l1"` /
+`"linear"`), fitting `sum rho(W (h - z))` on the dense constrained set with `f_scale = 1.345` so
+a gross error pulls with a bounded force. Every reading stays in the fit; `result.weighted_residuals`
+gives the whitened residuals over `observation.present` (spread into a full-length channel array
+for detection), and only `ok` estimates are returned.
 
-Bad data is detected, never removed: `flag_bad_data(channel_residuals, present, threshold=...)`
-flags the present channels above a threshold, which `calibrate_bad_data_threshold` chooses on
-validation samples alone against their `bad_data_mask`: the largest F1 (`criterion="f1"`) or the
-smallest threshold within `target_fpr` false positives (`criterion="fpr"`). Pass the flags as
+Bad data is detected, never removed: `state_estimation.robust.flag_bad_data(channel_residuals,
+present, threshold=...)` flags the present channels above a threshold, which
+`state_estimation.robust.calibrate_bad_data_threshold` chooses on validation samples alone against
+their `bad_data_mask`: the largest F1 (`criterion="f1"`) or the smallest threshold within
+`target_fpr` false positives (`criterion="fpr"`). Pass the flags as
 `EstimateRecord.flagged_bad_data` and the mask as `ReferenceSample.bad_data_mask` to score them
 (§8).
 
@@ -538,12 +537,15 @@ the unweighted means over networks `macro_unmetered_mag_mae_pu` and
 `macro_all_customer_mag_mae_pu`, the estimator's wall time (`wall_time_mean_s`, `wall_time_p99_s`,
 `wall_time_total_s`) and every sample's own metrics; `to_dict()` gives JSON with NaN as null.
 `compare_dsse_reports(a, b)` pairs two reports of one study: each one's success rate, and per
-subset the magnitude MAE of both on the samples `ok` in both, with how many samples each wins.
+subset the magnitude MAE of both on the samples `ok` in both where the subset holds the identical
+customer-pair population (`n_population_mismatch` counts common `ok` samples skipped because
+different voltage meters were present), with how many samples each wins.
 `nominal_flat_voltage(model, reference)` is the zero-measurement baseline: every phase at its
 nominal voltage and angle, neutrals at 0 V, transformer phase shifts ignored.
 
-For repeatable multi-coverage and robustness sweeps across splits, see
-`gridfm_datakit_distr.evaluation.run_coverage_study` (`CoverageStudyConfig`, collapsing identical
-placements at 0 % and 100 % and reporting `rank_restored_fraction` with and without priors) and
-`gridfm_datakit_distr.evaluation.run_robustness_study` (paired one-factor-at-a-time dropout,
-bias, outlier WLS vs. Huber with validation-calibrated detection, and synchronized phasor arms).
+For repeatable multi-coverage and robustness sweeps across splits, see the research scripts
+`scripts/benchmarks/dsse_study.py` (`run_coverage_study`, `CoverageStudyConfig`, collapsing
+identical placements at 0 % and 100 % and reporting `success_restored_fraction` and
+`success_lost_fraction` with and without priors) and `scripts/benchmarks/dsse_robustness.py`
+(`run_robustness_study`, paired one-factor-at-a-time dropout, bias, outlier WLS vs. Huber with
+validation-calibrated detection, and synchronized phasor arms).
