@@ -44,6 +44,7 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.measurements.operators import reference_source_node
 from gridfm_datakit_distr.measurements.types import (
     MeasurementLayout,
     NetworkMeasurementData,
@@ -303,15 +304,10 @@ def check_supported(model: ElectricalModel) -> None:
 def reference_node(model: ElectricalModel, reference: Reference) -> int | None:
     """The source node of the reference phase; None when synchronized.
     :class:`AmbiguousReferenceError` unless exactly one source node is on that phase."""
-    if reference == "synchronized":
-        return None
-    phase = reference.removeprefix("source_phase_")
-    found = [node.idx for node in model.nodes if node.is_source and node.conductor == phase]
-    if len(found) != 1:
-        raise AmbiguousReferenceError(
-            f"{model.variant_id}: {len(found)} source nodes on phase {phase}, one expected"
-        )
-    return found[0]
+    try:
+        return reference_source_node(model, reference)
+    except ValueError as err:
+        raise AmbiguousReferenceError(str(err)) from None
 
 
 def model_from_measurement_data(

@@ -7,6 +7,7 @@ import json
 import math
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,11 @@ from gridfm_datakit_distr.measurements.dataset import (
     ScenarioMeasurementRecord,
     check_measurement_schema,
 )
-from gridfm_datakit_distr.measurements.operators import compile_operators, reconcile_service_power
+from gridfm_datakit_distr.measurements.operators import (
+    align_reference_frame,
+    compile_operators,
+    reconcile_service_power,
+)
 from gridfm_datakit_distr.measurements.types import (
     ChannelSpec,
     MeasurementLayout,
@@ -36,6 +41,7 @@ from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ids import split_scenario_id
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
 from gridfm_datakit_distr.solve.executor import generate
+from gridfm_datakit_distr.state_estimation.wls import solve_wls_dense
 from tests.circuits import VARIANT_FEEDER, write_circuit
 
 NETWORK = "t/lvreg"
@@ -108,7 +114,8 @@ def check_services(reader: DatasetReader, record: ScenarioMeasurementRecord) -> 
 
 def test_every_stored_state_is_measured(dataset: Path) -> None:
     """Every scenario, by id, batch after batch: its key, its observations of the clean readings
-    at the stored voltages, the service powers of its units, and the stream's counts."""
+    at the stored voltages in the study's frame, the service powers of its units, and the
+    stream's counts."""
     reader = DatasetReader(dataset)
     streamer = MeasurementStreamer(reader, STUDY)
     records = list(streamer.stream(batch_size=4))
@@ -132,7 +139,12 @@ def test_every_stored_state_is_measured(dataset: Path) -> None:
         np.testing.assert_allclose(
             r.observation.z[present], (clean + r.simulation.noise_values)[present], rtol=1e-15
         )
-        np.testing.assert_allclose(clean, r.bundle.operators.evaluate(r.v_true), rtol=0, atol=0)
+        model = reader.model_at(r.variant_id, r.state_id)
+        in_frame = align_reference_frame(model, r.v_true, STUDY.reference)
+        np.testing.assert_allclose(clean, r.bundle.operators.evaluate(in_frame), rtol=0, atol=0)
+        # magnitudes and powers alone: the turn changes them by round-off, which a nodal
+        # current (a small difference of large terms) amplifies
+        np.testing.assert_allclose(clean, r.bundle.operators.evaluate(r.v_true), rtol=1e-10)
         with_der += check_services(reader, r)
         assert not r.v_true.flags.writeable
         with pytest.raises(TypeError):
@@ -400,6 +412,130 @@ def test_a_lost_phasor_reference(dataset: Path, policy: str) -> None:
             assert (r.eligible, r.simulation.effective_reference) == (True, "unsynchronized")
     if policy == "fail":
         assert streamer.summary.skipped == {"phasor_reference_lost": len(records)}
+
+
+# ------------------------------------------------------------- angle reference
+
+PHASORS = STUDY.with_updates(
+    head={"synchronized_phasor": True},
+    services={"share": 1.0, "synchronized_phasor": True},
+    noise={"sensor_dropout": 0.0},
+)
+"""Voltage and current phasors at the head, voltage phasors at every service."""
+PHASOR_KINDS = frozenset({"v_re", "v_im", "i_re", "i_im"})
+FIT_V = 1e-6
+"""Largest error (V) of an estimate from clean readings: the solver's round-off."""
+
+
+def clean_estimate_error(
+    reader: DatasetReader, record: ScenarioMeasurementRecord, reference: str
+) -> float | None:
+    """Max ``|V_est - V_true|`` (V) of the dense WLS fed the clean readings of the present
+    channels, the stored voltages turned into ``reference``; None without an estimate (a sample
+    the estimator cannot observe)."""
+    obs, simulation, bundle = record.observation, record.simulation, record.bundle
+    assert obs is not None
+    assert simulation is not None
+    assert bundle is not None
+    assert record.v_true is not None
+    clean = replace(obs, z=np.where(obs.present, simulation.clean_values, 0.0))
+    result = solve_wls_dense(bundle.network_data, bundle.layout, clean, reference=reference)
+    if result.v_est is None:
+        return None
+    model = reader.model_at(record.variant_id, record.state_id)
+    truth = align_reference_frame(model, record.v_true, reference)
+    return float(np.abs(result.v_est - truth).max())
+
+
+@pytest.mark.parametrize(
+    "reference", ["synchronized", "source_phase_a", "source_phase_b", "source_phase_c"]
+)
+def test_phasors_are_read_in_the_declared_frame(dataset: Path, reference: str) -> None:
+    """Clean phasors of each frame: the constrained WLS recovers the stored voltages, turned so
+    that the reference source phase is real and positive (synchronized: as stored), to
+    round-off. The stored source phase a is not at angle 0: every source frame needs the turn."""
+    reader = DatasetReader(dataset)
+    records = list(MeasurementStreamer(reader, PHASORS.with_updates(reference=reference)).stream())
+    assert records
+    assert all(r.eligible for r in records)
+    errors = [clean_estimate_error(reader, r, reference) for r in records]
+    assert all(e is not None and e <= FIT_V for e in errors), errors
+
+
+def test_phasors_after_dropouts_stay_in_the_declared_frame(dataset: Path) -> None:
+    """Sensors out: every sample the estimator can still observe is fitted to round-off."""
+    reader = DatasetReader(dataset)
+    study = PHASORS.with_updates(reference="source_phase_b", noise={"sensor_dropout": 0.4})
+    with_dropouts = 0
+    for r in MeasurementStreamer(reader, study).stream():
+        assert r.observation is not None
+        error = clean_estimate_error(reader, r, "source_phase_b")
+        assert error is None or error <= FIT_V
+        with_dropouts += error is not None and not r.observation.present.all()
+    assert with_dropouts > 0
+
+
+def test_a_fallback_keeps_no_reading_of_the_lost_frame(dataset: Path) -> None:
+    """The head's synchronized phasors out, services on: the sample falls back to no time
+    reference with magnitudes and powers alone, which read the same in the frame its estimator
+    pins (source phase a) as in the absolute one."""
+    reader = DatasetReader(dataset)
+    study = STUDY.with_updates(
+        reference="synchronized",
+        head={"synchronized_phasor": True},
+        noise={"sensor_dropout": 0.5, "phasor_loss_policy": "fallback_unsynchronized"},
+    )
+    fallen = 0
+    for r in MeasurementStreamer(reader, study).stream():
+        obs, simulation, bundle = r.observation, r.simulation, r.bundle
+        assert obs is not None
+        assert simulation is not None
+        assert bundle is not None
+        assert r.v_true is not None
+        if simulation.effective_reference != "unsynchronized":
+            continue
+        fallen += 1
+        assert r.eligible
+        on = obs.present
+        kinds = {c.kind for c, present in zip(bundle.layout.channels, on, strict=True) if present}
+        assert kinds
+        assert not kinds & PHASOR_KINDS
+        model = reader.model_at(r.variant_id, r.state_id)
+        pinned = bundle.operators.evaluate(align_reference_frame(model, r.v_true, "source_phase_a"))
+        np.testing.assert_allclose(pinned[on], simulation.clean_values[on], rtol=1e-10)
+    assert fallen > 0
+
+
+def test_an_undefined_reference_angle_is_reported_not_measured(
+    dataset: Path, tmp_path: Path
+) -> None:
+    """A scenario whose reference source phase reads 0 V has no angle reference: ineligible
+    (``ambiguous_reference``), nothing measured. A synchronized study measures it."""
+    copy = copy_of(dataset, tmp_path)
+    reader = DatasetReader(copy)
+    sid = int(reader.meta["scenario_id"].to_pylist()[2])
+    model = reader.state_model(next(iter(reader.scenarios([sid]))))
+    (k,) = [n.idx for n in model.nodes if n.is_source and n.conductor == "b"]
+    for part in sorted((copy / "scenarios" / "node_results").glob("part-*.parquet")):
+        nodes = pq.read_table(part)
+        at_sid = pc.equal(nodes["scenario_id"], pa.scalar(sid))
+        hit = pc.and_(at_sid, pc.equal(nodes["node_idx"], pa.scalar(k)))
+        for name in ("v_re", "v_im"):
+            at = nodes.schema.get_field_index(name)
+            column = pc.if_else(hit, pa.scalar(0.0), nodes[name])
+            nodes = nodes.set_column(at, nodes.schema.field(at), column)
+        pq.write_table(nodes, part)
+    study = PHASORS.with_updates(reference="source_phase_b")
+    streamer = MeasurementStreamer(DatasetReader(copy), study)
+    records = {r.scenario_id: r for r in streamer.stream()}
+    r = records.pop(sid)
+    assert (r.eligible, r.skip_reason) == (False, "ambiguous_reference")
+    assert r.bundle is r.observation is r.simulation is None
+    assert all(other.eligible for other in records.values())
+    assert dict(streamer.summary.skipped) == {"ambiguous_reference": 1}
+    synchronized = PHASORS.with_updates(reference="synchronized")
+    (again,) = MeasurementStreamer(DatasetReader(copy), synchronized).stream(scenario_ids=[sid])
+    assert again.eligible
 
 
 @pytest.mark.network_data

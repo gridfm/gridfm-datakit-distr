@@ -1,5 +1,6 @@
 """Measurements of a power-flow dataset's stored states: the meters of a study placed on each
-network state, read at the stored node voltages and noised (:mod:`.noise`).
+network state, read at the stored node voltages in the study's angle reference
+(:func:`~.operators.align_reference_frame`) and noised (:mod:`.noise`).
 
 One :class:`ScenarioMeasurementRecord` per scenario asked for. A scenario without a power-flow
 label (not converged, an OPF class C scenario, which has a state of its OPF alone) is reported
@@ -25,7 +26,11 @@ from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS, DatasetReader, Scena
 from gridfm_datakit_distr.io.splits import select_scenarios
 from gridfm_datakit_distr.measurements.config import MeasurementConfig
 from gridfm_datakit_distr.measurements.noise import SimulationMetadata, simulate_observations
-from gridfm_datakit_distr.measurements.operators import CompiledOperators, compile_operators
+from gridfm_datakit_distr.measurements.operators import (
+    CompiledOperators,
+    align_reference_frame,
+    compile_operators,
+)
 from gridfm_datakit_distr.measurements.placement import (
     build_measurement_layout,
     enumerate_service_points,
@@ -102,7 +107,8 @@ class ScenarioMeasurementRecord:
     eligible: bool
     skip_reason: str | None
     """Why the scenario is ineligible: ``pf_not_converged``, ``missing_state``,
-    ``missing_voltages``, ``phasor_reference_lost``; None if eligible."""
+    ``missing_voltages``, ``ambiguous_reference`` (no single source node on the reference
+    phase, or its voltage near 0), ``phasor_reference_lost``; None if eligible."""
     bundle: CompiledStateBundle | None = None
     observation: ObservationSet | None = None
     simulation: SimulationMetadata | None = None
@@ -282,8 +288,12 @@ class MeasurementStreamer:
         if scenario.v is None:
             return record(False, "missing_voltages")
         model = self.reader.state_model(scenario)
+        try:  # phasors read the study's frame; magnitudes and powers ignore the turn
+            v_frame = align_reference_frame(model, scenario.v, config.reference)
+        except ValueError:
+            return record(False, "ambiguous_reference")
         bundle = self.compile_state(model, variant_idx=k, state_id=scenario.state_id)
-        clean = bundle.operators.evaluate(scenario.v)
+        clean = bundle.operators.evaluate(v_frame)
         observation, simulation = simulate_observations(bundle.layout, clean, config, key=key)
         lost = simulation.phasor_reference_lost and config.noise.phasor_loss_policy == "fail"
         return record(

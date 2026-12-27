@@ -16,6 +16,10 @@ Voltages and currents are linear in ``V``: ``x = L @ V``. Powers are sums of pro
 linear forms: ``x = G @ ((A @ V) * conj(B @ V))``. :func:`compile_operators` assembles the sparse
 ``L``, ``A``, ``B`` and ``G`` once from the layout and the state's Yprims; evaluating them is
 three sparse products.
+
+Phasor components (``*_re``, ``*_im``) read ``V`` in the layout's angle reference: as is for
+``synchronized``, else turned by :func:`align_reference_frame` so that the reference source
+phase is real and positive, as the estimator pins it. Magnitudes and powers ignore the turn.
 """
 
 from __future__ import annotations
@@ -41,6 +45,44 @@ from gridfm_datakit_distr.model.pairs import unit_power
 
 _MAG, _RE, _IM = 0, 1, 2
 _COMPONENT = {"mag": _MAG, "re": _RE, "im": _IM, "p": _RE, "q": _IM}
+REFERENCES = ("synchronized", "source_phase_a", "source_phase_b", "source_phase_c")
+"""Angle references: absolute (synchronized) angles, or a source phase at angle 0."""
+
+
+def reference_source_node(model: ElectricalModel, reference: str) -> int | None:
+    """The source node of phase ``x`` of ``reference = "source_phase_x"``; None when
+    ``synchronized``. ``ValueError`` for an unknown reference, or unless exactly one source node
+    is on that phase."""
+    if reference == "synchronized":
+        return None
+    if reference not in REFERENCES:
+        raise ValueError(f"unknown reference {reference!r}; one of {REFERENCES}")
+    phase = reference.removeprefix("source_phase_")
+    found = [node.idx for node in model.nodes if node.is_source and node.conductor == phase]
+    if len(found) != 1:
+        raise ValueError(
+            f"{model.variant_id}: {len(found)} source nodes on phase {phase}, one expected"
+        )
+    return found[0]
+
+
+def align_reference_frame(
+    model: ElectricalModel, v: NDArray[np.complex128], reference: str, *, min_ref_pu: float = 1e-4
+) -> NDArray[np.complex128]:
+    """Node voltages ``v`` (V) turned so that :func:`reference_source_node` is real and positive;
+    ``synchronized``: ``v`` as is. ``ValueError`` as :func:`reference_source_node`, and when the
+    reference voltage is not finite or below ``min_ref_pu`` of its base voltage: its angle is
+    then undefined, and nothing is borrowed from elsewhere to fix it."""
+    v = np.asarray(v, dtype=np.complex128)
+    k = reference_source_node(model, reference)
+    if k is None:
+        return v
+    ref = complex(v[k])
+    if not (np.isfinite(ref) and abs(ref) >= min_ref_pu * model.nodes[k].base_v_ln):
+        raise ValueError(f"{model.variant_id}: reference voltage {ref} V, its angle is undefined")
+    out = v * (ref.conjugate() / abs(ref))
+    out[k] = abs(ref)  # exactly real, not to round-off
+    return out
 
 
 def _component_of(kind: str) -> int:

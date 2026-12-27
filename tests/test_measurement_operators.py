@@ -9,7 +9,12 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.measurements.operators import compile_operators, evaluate_channels
+from gridfm_datakit_distr.measurements.operators import (
+    align_reference_frame,
+    compile_operators,
+    evaluate_channels,
+    reference_source_node,
+)
 from gridfm_datakit_distr.measurements.types import (
     CHANNEL_UNITS,
     ChannelKind,
@@ -448,6 +453,23 @@ def test_network_measurement_data_holds_topology_and_admittances_only() -> None:
         data.pd_yprims[0][0, 0] = 0
     with pytest.raises(ValueError, match="read-only"):
         data.base_v[0] = 0
+
+
+def test_the_reference_frame_turns_the_reference_phase_real_and_positive() -> None:
+    model = two_wire()  # one source node, phase a
+    v = np.array([230.0 * np.exp(0.3j), 220.0 * np.exp(0.25j), 3.0 + 1.0j])
+    turned = align_reference_frame(model, v, "source_phase_a")
+    assert turned[0] == 230.0  # exactly real
+    np.testing.assert_allclose(turned, v * np.exp(-0.3j), rtol=1e-15)
+    np.testing.assert_array_equal(align_reference_frame(model, v, "synchronized"), v)
+    assert reference_source_node(model, "source_phase_a") == 0
+    assert reference_source_node(model, "synchronized") is None
+    for reference, match in (("source_phase_b", "0 source nodes"), ("phase_a", "unknown")):
+        with pytest.raises(ValueError, match=match):
+            align_reference_frame(model, v, reference)
+    for bad in (0.0, 1e-3, np.nan):  # 1 mV of 230 V: below the 1e-4 pu floor
+        with pytest.raises(ValueError, match="angle is undefined"):
+            align_reference_frame(model, np.array([bad, 220.0, 0.0]), "source_phase_a")
 
 
 def test_unit_connections_round_trip_through_json() -> None:
