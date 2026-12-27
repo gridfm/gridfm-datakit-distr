@@ -9,7 +9,8 @@ Two datasets built on :class:`~gridfm_datakit_distr.views.factor_graph.FactorGra
 - :class:`WindowGraphDataset`: planned multi-period windows from ``plans/*``
   (:data:`~gridfm_datakit_distr.io.schema.WINDOW_TABLES`), each item a
   :class:`PlannedWindowGraph` aligning the ``H`` per-unit graphs of the window's periods with the
-  planned active/reactive dispatches (per unit of ``S_b``) and the storage energy trajectory (J).
+  planned active/reactive dispatches (per unit of ``S_b``) and the storage energy trajectory (J),
+  next to the ex-ante inputs that determine them (tariff, efficiencies, prescribed directions).
 
 A split table of several splits needs ``split``: neither view pools the splits of a table, so no
 item mixes the outputs of two splits.
@@ -20,7 +21,7 @@ Imports none of OpenDSS, CasADi, PyTorch or ``evaluation/``. :func:`to_hetero_wi
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.reader import read_table
 from gridfm_datakit_distr.io.schema import WINDOW_TABLES
@@ -103,7 +105,24 @@ class SequenceGraphDataset:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PlannedWindowGraph:
-    """One multi-period planned window aligned with its ``H`` per-unit factor graphs."""
+    """One multi-period planned window aligned with its ``H`` per-unit factor graphs.
+
+    Its fields fall in three groups, to keep a model's inputs apart from its targets:
+
+    - ex-ante inputs, declared before the window is solved: the graphs (each period's realised
+      inputs: perfect foresight), ``dt_s``, the bounds ``p_min_pu`` to ``s_rated_pu``, the
+      initial energy ``e_planned_j[0]`` with the limits ``e_lo_j`` and ``e_hi_j``, the tariff
+      (``buy_eur_per_mwh``, ``sell_eur_per_mwh``, ``use_eur_per_mwh``), the efficiencies
+      ``eta_ch`` and ``eta_dis``, ``terminal_rule`` with ``terminal_value_eur_per_mwh``, and
+      ``storage_mode`` with ``charging``;
+    - planned labels, the solution: ``p_pu``, ``q_pu``, ``source_p_pu``, ``period_eur``,
+      ``e_planned_j[1:]``, ``objective_eur`` and ``cost_eur``;
+    - diagnostics, never inputs: ``plan_verified`` and ``replay_status``.
+
+    The tariff, the efficiencies and the terminal value are those the manifest declares
+    (``scenarios.plans``, ``scenarios.storage``) for the run ``generate`` wrote
+    (``scenarios.plans.run_id``); a run written otherwise declares none, and has None there.
+    """
 
     run_id: str
     network_id: str
@@ -143,11 +162,67 @@ class PlannedWindowGraph:
     storage_device: IntArray
     """``(B,)``: device index into ``graphs[0].static.devices`` of each storage unit."""
     e_planned_j: FloatArray
-    """``(H + 1, B)``: planned stored energy at boundaries ``0 .. H`` (J)."""
+    """``(H + 1, B)``: planned stored energy at boundaries ``0 .. H`` (J); row 0 is the initial
+    energy, an input."""
     e_lo_j: FloatArray
     """``(H + 1, B)``: lower energy bound at boundaries ``0 .. H`` (J)."""
     e_hi_j: FloatArray
     """``(H + 1, B)``: upper energy bound at boundaries ``0 .. H`` (J)."""
+    buy_eur_per_mwh: FloatArray | None = None
+    """``(H,)``: import price per period (EUR/MWh); None when the dataset declares none."""
+    sell_eur_per_mwh: FloatArray | None = None
+    """``(H,)``: export price per period (EUR/MWh); None when the dataset declares none."""
+    use_eur_per_mwh: FloatArray | None = None
+    """``(H,)``: storage AC throughput price per period (EUR/MWh); None when not declared."""
+    eta_ch: FloatArray | None = None
+    """``(B,)``: charging efficiency of each storage unit; None when not declared."""
+    eta_dis: FloatArray | None = None
+    """``(B,)``: discharging efficiency of each storage unit; None when not declared."""
+    terminal_value_eur_per_mwh: float | None = None
+    """Value of the energy left at boundary ``H`` (EUR/MWh) under ``terminal_rule`` ``value``;
+    None under another rule or when not declared."""
+    charging: NDArray[np.bool_] | None = None
+    """``(H, B)``: the prescribed direction of each storage unit, true to charge (zero power
+    allowed either way); None unless ``storage_mode`` is ``prescribed``."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Declared:
+    """The ex-ante inputs the manifest declares for the run ``generate`` wrote."""
+
+    run_id: str
+    horizon: int
+    storage_mode: str
+    terminal_rule: str
+    buy: FloatArray
+    sell: FloatArray
+    use: FloatArray
+    eta_ch: float
+    eta_dis: float
+    terminal_value: float | None
+
+
+def _declared(config: Mapping[str, Any]) -> _Declared | None:
+    """The run of the manifest ``config``'s ``scenarios.plans`` with the efficiencies of its
+    ``scenarios.storage``; None without them."""
+    scenarios = config.get("scenarios") or {}
+    plans, storage = scenarios.get("plans"), scenarios.get("storage")
+    if not plans or not storage:
+        return None
+    h, tariff = int(plans["horizon"]), plans["tariff"]
+
+    def series(value: float | list[float]) -> FloatArray:  # a constant or one per period
+        return np.broadcast_to(np.asarray(value, dtype=np.float64), (h,)).copy()
+
+    value = plans.get("terminal_value_eur_per_mwh")
+    return _Declared(
+        run_id=str(plans["run_id"]), horizon=h, storage_mode=str(plans["storage_mode"]),
+        terminal_rule=str(plans["terminal_rule"]), buy=series(tariff["buy_eur_per_mwh"]),
+        sell=series(tariff.get("sell_eur_per_mwh", 0.0)),
+        use=series(tariff.get("use_eur_per_mwh", 0.0)), eta_ch=float(storage["eta_charge"]),
+        eta_dis=float(storage["eta_discharge"]),
+        terminal_value=None if value is None else float(value),
+    )  # fmt: skip
 
 
 def _read_plans(root: Path, name: str, run_id: str | None) -> pa.Table:
@@ -223,6 +298,7 @@ class WindowGraphDataset:
         allowed = None
         if splits is not None or split is not None:
             allowed = select_scenarios(reader, "pf", splits, split, one_split=True)
+        self._declared = _declared(reader.manifest.config)
         wins = _read_plans(root, "plans/windows", run_id)
         keep = wins["complete"]
         if only_verified:
@@ -325,6 +401,9 @@ class WindowGraphDataset:
         def devices(element_idx: IntArray) -> IntArray:
             return _devices_of(graphs[0].static.devices, element_idx, sids[0])
 
+        charging = None
+        if row["storage_mode"] == "prescribed":
+            charging = _charging(acts, h, units, bess, f"{self.root}: window {self._keys[j]}")
         return PlannedWindowGraph(
             run_id=str(row["run_id"]), network_id=str(row["network_id"]),
             variant_id=str(row["variant_id"]), trajectory_id=int(row["trajectory_id"]),
@@ -342,8 +421,29 @@ class WindowGraphDataset:
             p_max_pu=grid(acts, "p_max_w", h, s_base), q_max_pu=grid(acts, "q_max_var", h, s_base),
             s_rated_pu=grid(acts, "s_rated_va", h, s_base), storage_device=devices(bess),
             e_planned_j=grid(energy, "e_planned_j", h + 1), e_lo_j=grid(energy, "e_lo_j", h + 1),
-            e_hi_j=grid(energy, "e_hi_j", h + 1),
+            e_hi_j=grid(energy, "e_hi_j", h + 1), charging=charging,
+            **self._ex_ante(row, bess.size),
         )  # fmt: skip
+
+    def _ex_ante(self, row: Mapping[str, Any], b: int) -> dict[str, Any]:
+        """The tariff, efficiencies (``b`` storage units) and terminal value the manifest declares
+        for ``row``'s run; none for another run. ``ValueError`` when the window's horizon, storage
+        mode or terminal rule is not the declared one."""
+        d = self._declared
+        if d is None or d.run_id != row["run_id"]:
+            return {}
+        stored = (row["horizon"], row["storage_mode"], row["terminal_rule"])
+        if stored != (d.horizon, d.storage_mode, d.terminal_rule):
+            raise ValueError(
+                f"{self.root}: window {tuple(row[c] for c in _KEY)}: horizon, storage mode and "
+                f"terminal rule {stored} are not those of the manifest's scenarios.plans "
+                f"{(d.horizon, d.storage_mode, d.terminal_rule)}"
+            )
+        return {
+            "buy_eur_per_mwh": d.buy.copy(), "sell_eur_per_mwh": d.sell.copy(),
+            "use_eur_per_mwh": d.use.copy(), "eta_ch": np.full(b, d.eta_ch),
+            "eta_dis": np.full(b, d.eta_dis), "terminal_value_eur_per_mwh": d.terminal_value,
+        }  # fmt: skip
 
     def __iter__(self) -> Iterator[PlannedWindowGraph]:
         for i in range(len(self)):
@@ -352,6 +452,18 @@ class WindowGraphDataset:
 
 def _ints(table: pa.Table, col: str) -> IntArray:
     return np.asarray(table[col].to_numpy(), dtype=np.int64)
+
+
+def _charging(
+    acts: pa.Table, h: int, units: IntArray, bess: IntArray, what: str
+) -> NDArray[np.bool_]:
+    """``(H, B)``: the prescribed direction of the storage units ``bess`` from the ``mode`` of
+    their actions (``acts``: a window's rows by ``k`` then unit, the ``units``)."""
+    modes = np.array(acts["mode"].fill_null(pa.scalar("", pa.string())).to_pylist(), dtype=np.str_)
+    modes = modes.reshape(h, units.size)[:, np.searchsorted(units, bess)]
+    if not np.isin(modes, ["charge", "discharge"]).all():
+        raise ValueError(f"{what}: prescribed storage with modes {sorted(set(modes.ravel()))}")
+    return np.asarray(modes == "charge", dtype=np.bool_)
 
 
 def to_hetero_window(window: PlannedWindowGraph, *, dtype: str = "float32") -> list[Any]:

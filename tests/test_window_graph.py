@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -22,18 +23,18 @@ from tests.test_qsts_plans_generate import DEFAULT_PLANS, plan_config
 from tests.test_qsts_storage_dataset import catalog
 
 
+def generated(root: Path, plans: dict[str, Any]) -> Path:
+    """Non-overlapping trajectories [40, 46) and [50, 56) (W=2, T=4, d=900 s), one window each."""
+    pytest.importorskip("casadi")
+    cfg = GenerationConfig.model_validate(plan_config(start_indices=[40, 50], steps=4, plans=plans))
+    out = root / "out"
+    generate(cfg, out, catalog=catalog(root), root=root)
+    return out
+
+
 @pytest.fixture(scope="module")
 def planned_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    pytest.importorskip("casadi")
-    root = tmp_path_factory.mktemp("window_graph")
-    cat = catalog(root)
-    # Non-overlapping trajectories: [40, 46) and [50, 56) (W=2, T=4, d=900 s)
-    cfg = GenerationConfig.model_validate(
-        plan_config(start_indices=[40, 50], steps=4, plans=DEFAULT_PLANS)
-    )
-    out = root / "out"
-    generate(cfg, out, catalog=cat, root=root)
-    return out
+    return generated(tmp_path_factory.mktemp("window_graph"), DEFAULT_PLANS)
 
 
 def copied(dataset: Path, tmp_path: Path) -> Path:
@@ -45,6 +46,11 @@ def copied(dataset: Path, tmp_path: Path) -> Path:
 def first_part(root: Path, table: str) -> Path:
     """The ``plans/<table>`` part of trajectory 0."""
     return next((root / "plans" / table).glob("*-r00000-*.parquet"))
+
+
+def with_column(table: pa.Table, name: str, value: str) -> pa.Table:
+    i = table.schema.get_field_index(name)
+    return table.set_column(i, table.schema.field(i), pa.array([value] * table.num_rows))
 
 
 def test_sequence_graph_dataset_respects_temporal_splits(planned_dataset: Path) -> None:
@@ -158,3 +164,72 @@ def test_a_verified_window_without_its_energy_rows_is_refused(
     pq.write_table(pq.read_table(part).slice(0, 0), part)
     with pytest.raises(ValueError, match="coupled storage elements"):
         WindowGraphDataset(root)
+
+
+def test_a_generated_run_exposes_its_ex_ante_inputs(planned_dataset: Path) -> None:
+    """The tariff and terminal rule of ``scenarios.plans``, the efficiencies of
+    ``scenarios.storage`` and the prescribed directions of the window's actions."""
+    w = WindowGraphDataset(planned_dataset)[0]
+    b = w.storage_device.size
+    assert b > 0
+    np.testing.assert_array_equal(w.buy_eur_per_mwh, [20.0, 20.0, 120.0, 120.0])
+    np.testing.assert_array_equal(w.sell_eur_per_mwh, np.zeros(4))
+    np.testing.assert_array_equal(w.use_eur_per_mwh, np.zeros(4))
+    np.testing.assert_array_equal(w.eta_ch, np.full(b, 0.9))
+    np.testing.assert_array_equal(w.eta_dis, np.full(b, 0.9))
+    assert (w.terminal_rule, w.terminal_value_eur_per_mwh) == ("cyclic", None)
+    assert w.storage_mode == "prescribed"
+    np.testing.assert_array_equal(w.charging, np.repeat([[True], [True], [False], [False]], b, 1))
+
+
+def test_reversed_tariffs_differ_in_the_tariff_inputs_alone(
+    planned_dataset: Path, tmp_path: Path
+) -> None:
+    """Reversing the import prices leaves every observation, bound, efficiency and direction
+    unchanged and moves the battery's planned dispatch: the exposed tariff tells them apart."""
+    plans = {**DEFAULT_PLANS, "tariff": {"buy_eur_per_mwh": [120.0, 120.0, 20.0, 20.0]}}
+    a, b = WindowGraphDataset(planned_dataset)[0], WindowGraphDataset(generated(tmp_path, plans))[0]
+    assert a.plan_verified
+    assert b.plan_verified
+    for g, h in zip(a.graphs, b.graphs, strict=True):
+        assert g.static.state_id == h.static.state_id
+        for field in ("p0_pu", "q0_pu", "v_pf_pu"):
+            np.testing.assert_array_equal(getattr(g, field), getattr(h, field))
+    same = ("dt_s", "p_min_pu", "p_max_pu", "q_max_pu", "s_rated_pu", "e_lo_j", "e_hi_j")
+    for field in (*same, "sell_eur_per_mwh", "use_eur_per_mwh", "eta_ch", "eta_dis", "charging"):
+        np.testing.assert_array_equal(getattr(a, field), getattr(b, field))
+    np.testing.assert_array_equal(a.e_planned_j[0], b.e_planned_j[0])
+    assert b.buy_eur_per_mwh is not None
+    assert a.buy_eur_per_mwh is not None
+    np.testing.assert_array_equal(b.buy_eur_per_mwh, a.buy_eur_per_mwh[::-1])
+    i = a.unit_device.tolist().index(a.storage_device[0])
+    assert np.max(np.abs(a.p_pu[:, i] - b.p_pu[:, i])) * a.graphs[0].static.s_base_va > 1000.0
+
+
+def test_a_run_the_manifest_does_not_declare_has_no_tariff_inputs(
+    planned_dataset: Path, tmp_path: Path
+) -> None:
+    """A run written outside ``generate`` (another run id): its tariff, efficiencies and terminal
+    value are unknown (None); its prescribed directions are its actions' own."""
+    root = copied(planned_dataset, tmp_path)
+    for table in ("windows", "window_steps", "window_actions", "window_energy", "executions"):
+        for part in (root / "plans" / table).glob("*.parquet"):
+            pq.write_table(with_column(pq.read_table(part), "run_id", "ext"), part)
+    windows = WindowGraphDataset(root, run_id="ext")
+    assert len(windows) == len(WindowGraphDataset(planned_dataset)) == 2
+    assert len(WindowGraphDataset(root, run_id="arb")) == 0
+    w = windows[0]
+    assert (w.run_id, w.plan_verified) == ("ext", True)
+    for field in ("buy_eur_per_mwh", "sell_eur_per_mwh", "use_eur_per_mwh", "eta_ch", "eta_dis"):
+        assert getattr(w, field) is None
+    assert w.terminal_value_eur_per_mwh is None
+    assert w.charging is not None
+    assert w.charging.shape == (4, w.storage_device.size)
+
+
+def test_a_window_unlike_its_declared_run_is_refused(planned_dataset: Path, tmp_path: Path) -> None:
+    root = copied(planned_dataset, tmp_path)
+    part = first_part(root, "windows")
+    pq.write_table(with_column(pq.read_table(part), "terminal_rule", "free"), part)
+    with pytest.raises(ValueError, match=r"scenarios\.plans"):
+        WindowGraphDataset(root)[0]
