@@ -7,14 +7,17 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.evaluation import dsse_spool
 from gridfm_datakit_distr.evaluation.dsse_dataset import iter_reference_samples
-from gridfm_datakit_distr.evaluation.metrics import evaluate_pf_scenario
+from gridfm_datakit_distr.evaluation.metrics import ErrorSummary, evaluate_pf_scenario
 from gridfm_datakit_distr.evaluation.state_estimation import (
     DSSEEvaluationReport,
     EstimateRecord,
@@ -23,6 +26,7 @@ from gridfm_datakit_distr.evaluation.state_estimation import (
     align_reference_frame,
     compare_dsse_reports,
     evaluate_dsse,
+    evaluate_flat_baseline,
     nominal_flat_voltage,
 )
 from gridfm_datakit_distr.measurements.config import MeasurementConfig
@@ -326,24 +330,28 @@ def test_failed_and_invalid_estimates_are_counted_never_scored() -> None:
         evaluate_dsse(refs, estimates, strict_keys=True)
 
 
-def test_keys_are_validated() -> None:
+@pytest.mark.parametrize("given", [list, iter], ids=["lists", "iterators"])
+def test_keys_are_validated(given: Callable[[Iterable[Any]], Iterable[Any]]) -> None:
     model, v = feeder()
     ref = reference(model, v, key())
     with pytest.raises(ValueError, match="repeated reference keys"):
-        evaluate_dsse([ref, ref], [])
+        evaluate_dsse(given([ref, ref]), given([]))
     with pytest.raises(ValueError, match="repeated estimate keys"):
-        evaluate_dsse([ref], [ok(key(), v), ok(key(), v)])
+        evaluate_dsse(given([ref]), given([ok(key(), v), ok(key(), v)]))
     with pytest.raises(ValueError, match="expected 'other'"):
-        evaluate_dsse([ref], [ok(key(), v)], expected_study_id="other")
+        evaluate_dsse(given([ref]), given([ok(key(), v)]), expected_study_id="other")
     with pytest.raises(ValueError, match="study ids"):
-        evaluate_dsse([ref], [ok(key(study="other"), v)])
+        evaluate_dsse(given([ref]), given([ok(key(study="other"), v)]))
     with pytest.raises(ValueError, match="study ids"):
-        evaluate_dsse([ref, reference(model, v, key(1, study="other"))], [])
+        evaluate_dsse(given([ref, reference(model, v, key(1, study="other"))]), given([]))
     with pytest.raises(ValueError, match="estimates without reference"):
-        evaluate_dsse([ref], [ok(key(1), v)])
+        evaluate_dsse(given([ref]), given([ok(key(1), v)]))
     with pytest.raises(ValueError, match="no reference samples"):
-        evaluate_dsse([], [])
-    assert evaluate_dsse([ref], [ok(key(), v)], expected_study_id=STUDY).study_id == STUDY
+        evaluate_dsse(given([]), given([]))
+    with pytest.raises(ValueError, match="no estimate for eligible sample"):
+        evaluate_dsse(given([ref]), given([]), strict_keys=True)
+    report = evaluate_dsse(given([ref]), given([ok(key(), v)]), expected_study_id=STUDY)
+    assert report.study_id == STUDY
 
 
 def test_reference_samples_are_validated() -> None:
@@ -383,6 +391,8 @@ def test_the_flat_voltage_baseline_is_finite_referenced_and_wrong() -> None:
     unmetered = report.pooled.subsets["unmetered_customer"].mag_pu
     assert 1e-4 < unmetered.mae < 0.1
     assert report.pooled.neutral_mag_v.mae == pytest.approx(np.abs(v[[3, 7]]).mean())
+    baseline = evaluate_flat_baseline(iter([reference(model, v, key())]), expected_study_id=STUDY)
+    assert baseline.to_dict() == report.to_dict()
 
 
 def test_networks_are_macro_averaged_and_reports_compared_on_common_successes() -> None:
@@ -469,6 +479,45 @@ def test_identical_estimates_never_beat_themselves_across_customer_masks() -> No
         assert cmp.mag_pu[name].n_scenarios == 1, name
     for name in ("unmetered_customer", "instrumented_customer", "outage_only_customer"):
         assert cmp.mag_pu[name].n_population_mismatch == 1, name
+
+
+def same_summary(a: ErrorSummary, b: ErrorSummary) -> bool:
+    """Order statistics exact, sums to round-off."""
+    exact = (a.count, a.p99, a.max, a.n_nonfinite) == (b.count, b.p99, b.max, b.n_nonfinite)
+    return (
+        exact
+        and math.isclose(a.mae, b.mae, rel_tol=1e-12)
+        and math.isclose(a.rmse, b.rmse, rel_tol=1e-12)
+    )
+
+
+def test_streamed_unsorted_estimates_spilled_to_disk_score_as_in_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """References as a one-pass stream with the networks interleaved, estimates in reverse
+    order, every error and voltage spilled to temporary files a few values at a time: the
+    report of in-memory lists, per network and pooled."""
+    (m1, v1), (m2, v2) = feeder("f1"), feeder("f2")
+    refs = [
+        reference(m, v, key(s, m.network_id)) for s in range(3) for m, v in ((m1, v1), (m2, v2))
+    ]
+    ests = [ok(r.key, stretched(r.v_true, 6, 7, 1.0 + r.key.s), wall_time_s=0.1) for r in refs]
+    ests[2] = EstimateRecord(refs[2].key, "not_converged")
+    expected = evaluate_dsse(refs, ests)
+    monkeypatch.setattr(dsse_spool, "BLOCK", 2)
+    streamed = evaluate_dsse(iter(refs), iter(ests[::-1]))
+    assert [s.key for s in streamed.per_scenario] == [r.key for r in refs]
+    assert streamed.counts == expected.counts
+    for got, want in [(streamed.pooled, expected.pooled)] + [
+        (streamed.by_network[n].metrics, expected.by_network[n].metrics) for n in ("f1", "f2")
+    ]:
+        assert got.n_scenarios == want.n_scenarios
+        for name, subset in want.subsets.items():
+            assert same_summary(got.subsets[name].mag_pu, subset.mag_pu), name
+            assert same_summary(got.subsets[name].complex_pu, subset.complex_pu), name
+        for name in ("neutral_mag_v", "neutral_complex_v", "vuf"):
+            assert same_summary(getattr(got, name), getattr(want, name)), name
+    assert streamed.by_network["f1"].metrics.subsets["all_pairs"].mag_pu.count == 2 * 6
 
 
 # ---------------------------------------------------------------- references from a dataset

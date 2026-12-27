@@ -71,6 +71,7 @@ from gridfm_datakit_distr.evaluation.state_estimation import (
     alignment_reference,
     compare_dsse_reports,
     evaluate_dsse,
+    evaluate_flat_baseline,
     nominal_flat_voltage,
 )
 
@@ -112,6 +113,7 @@ __all__ = [
     "denormalize_opf_dispatch",
     "dispatch_error",
     "evaluate_dsse",
+    "evaluate_flat_baseline",
     "evaluate_opf",
     "evaluate_opf_dispatch",
     "evaluate_opf_scenario",

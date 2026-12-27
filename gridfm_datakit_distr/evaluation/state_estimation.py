@@ -33,6 +33,11 @@ Statuses. Each eligible sample (a converged power flow) gets one :data:`Estimate
 whose reference node sits at about 0 V is ``ambiguous_reference``; a sample without estimate is
 ``missing``. Only ``ok`` samples are scored; none counts as a zero error.
 
+Memory. References are read once, in their order, and estimates once, in any order; the
+estimates' voltages and the errors pooled wait in temporary files
+(:mod:`~gridfm_datakit_distr.evaluation.dsse_spool`), so that what stays in memory per sample is
+its key, its summaries and any bad-data flags of its estimate.
+
 Paired comparisons (:func:`compare_dsse_reports`) compare a subset of a sample only where it holds
 the same pairs in both reports: a customer whose meter one study loses and the other keeps sits
 in different subsets, and such a sample is counted apart, never compared.
@@ -44,14 +49,17 @@ from __future__ import annotations
 
 import hashlib
 import math
+import weakref
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Literal, get_args
 
 import numpy as np
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.evaluation.dsse_spool import ErrorSpool, EstimateStash
 from gridfm_datakit_distr.evaluation.metrics import (
     VIOLATIONS,
     ConfusionCounts,
@@ -62,7 +70,9 @@ from gridfm_datakit_distr.evaluation.metrics import (
 )
 from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS
 from gridfm_datakit_distr.measurements.types import VOLTAGE_KINDS, MeasurementLayout, SampleKey
+from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
+from gridfm_datakit_distr.model.extraction import MAX_CACHED_STATES
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.pairs import pair_voltages
 from gridfm_datakit_distr.opf.support import TrafoThermalMode
@@ -87,6 +97,11 @@ SUBSETS = (
     "never_metered_customer", "all_customer", "all_pairs",
 )  # fmt: skip
 """The pair subsets scored, the primary endpoint first (see the module doc)."""
+_RAW = (
+    *(f"{s}.{kind}" for s in SUBSETS for kind in ("mag", "complex")),
+    "neutral_mag_v", "neutral_complex_v", "vuf",
+)  # fmt: skip
+"""The raw error arrays of a scored sample (:func:`_errors`)."""
 NOMINAL_ANGLE_DEG = {"a": 0.0, "b": -120.0, "c": 120.0, "s1": 0.0, "s2": 180.0}
 """Angle of each phase conductor in balanced nominal operation (degrees); a neutral sits at 0 V."""
 
@@ -363,56 +378,44 @@ def nominal_flat_voltage(model: ElectricalModel, reference: str = "source_phase_
 
 
 def evaluate_dsse(
-    references: Sequence[ReferenceSample],
-    estimates: Sequence[EstimateRecord],
+    references: Iterable[ReferenceSample],
+    estimates: Iterable[EstimateRecord],
     *,
     expected_study_id: str | None = None,
     strict_keys: bool = False,
 ) -> DSSEEvaluationReport:
-    """Score ``estimates`` against ``references`` (one study). ``ValueError`` on a repeated key,
-    a study id other than the references' one (or ``expected_study_id``), an estimate without
-    reference, or, with ``strict_keys``, an eligible sample without estimate (else ``missing``).
-    Samples without a converged power flow are not eligible: counted, never scored."""
-    study_id = _check_keys(references, estimates, expected_study_id)
-    by_key = {e.key: e for e in estimates}
-    neutrals: dict[int, NDArray[np.intp]] = {}
-    scores: list[ScenarioDSSEMetrics] = []
-    raws: dict[SampleKey, dict[str, FloatArray]] = {}
-    ineligible: Counter[str] = Counter()
-    for ref in references:
-        if ref.pf_status != PF_LABEL_STATUS:
-            ineligible[ref.key.network_id] += 1
-            continue
-        est = by_key.get(ref.key)
-        if est is None and strict_keys:
-            raise ValueError(f"no estimate for eligible sample {ref.key}")
-        if est is None:
-            scores.append(ScenarioDSSEMetrics(ref.key, "missing", None))
-            continue
-        score, raw = _score(ref, est, neutrals)
-        scores.append(score)
-        if raw is not None:
-            raws[ref.key] = raw
-    by_network: dict[str, FeederSummary] = {}
-    for net in sorted({s.key.network_id for s in scores} | set(ineligible)):
-        mine = [s for s in scores if s.key.network_id == net]
-        counts = StatusCounts.of([s.status for s in mine], ineligible[net])
-        metrics = _aggregate(mine, [raws[s.key] for s in mine if s.key in raws])
-        by_network[net] = FeederSummary(net, counts, metrics)
-    times = [s.wall_time_s for s in scores if s.wall_time_s is not None]
-    timing = ErrorSummary.of(times)
-    return DSSEEvaluationReport(
-        study_id=study_id,
-        counts=StatusCounts.of([s.status for s in scores], sum(ineligible.values())),
-        pooled=_aggregate(scores, list(raws.values())),
-        by_network=by_network,
-        macro_unmetered_mag_mae_pu=_macro(by_network, "unmetered_customer"),
-        macro_all_customer_mag_mae_pu=_macro(by_network, "all_customer"),
-        wall_time_mean_s=timing.mae,
-        wall_time_p99_s=timing.p99,
-        wall_time_total_s=math.fsum(times),
-        per_scenario=tuple(scores),
+    """Score ``estimates`` (in any order) against ``references`` (one study), each read once
+    (module doc). ``ValueError`` on a repeated key, a study id other than the references' one
+    (or ``expected_study_id``), an estimate without reference, or, with ``strict_keys``, an
+    eligible sample without estimate (else ``missing``). Samples without a converged power
+    flow are not eligible: counted, never scored."""
+    with ExitStack() as stack:
+        stash = EstimateStash(stack)
+        studies = stash.fill(estimates)
+        if expected_study_id is not None:
+            studies.add(expected_study_id)
+        if len(studies) > 1:
+            raise ValueError(_studies(studies, expected_study_id))
+        study = next(iter(studies), None)
+        pairs = ((ref, stash.take(ref.key)) for ref in references)
+        report = _evaluate(stack, pairs, study, expected_study_id, strict_keys)
+        unknown = stash.left()
+        if unknown:
+            raise ValueError(f"{len(unknown)} estimates without reference, e.g. {unknown[0]}")
+    return report
+
+
+def evaluate_flat_baseline(
+    references: Iterable[ReferenceSample], *, expected_study_id: str | None = None
+) -> DSSEEvaluationReport:
+    """:func:`evaluate_dsse` of the nominal flat voltages (:func:`nominal_flat_voltage`, in each
+    layout's reference) of every reference, read once."""
+    pairs = (
+        (ref, EstimateRecord(ref.key, "ok", nominal_flat_voltage(ref.model, ref.layout.reference)))
+        for ref in references
     )
+    with ExitStack() as stack:
+        return _evaluate(stack, pairs, expected_study_id, expected_study_id, False)
 
 
 def compare_dsse_reports(
@@ -437,31 +440,75 @@ def compare_dsse_reports(
     )
 
 
-def _check_keys(
-    references: Sequence[ReferenceSample],
-    estimates: Sequence[EstimateRecord],
+def _studies(found: Iterable[str], expected: str | None) -> str:
+    wanted = "one" if expected is None else repr(expected)
+    return f"study ids {sorted(set(found))}, expected {wanted}"
+
+
+_Neutrals = BoundedCache[int, tuple[weakref.ref[ElectricalModel], NDArray[np.intp]]]
+"""The neutral nodes scored of the models met most recently, by ``id`` (the weak reference tells
+the model from a later one at the same address)."""
+
+
+def _evaluate(
+    stack: ExitStack,
+    pairs: Iterable[tuple[ReferenceSample, EstimateRecord | None]],
+    study: str | None,
     expected_study_id: str | None,
-) -> str:
-    """The one study id of every key; ``ValueError`` as :func:`evaluate_dsse` states."""
-    if not references:
+    strict_keys: bool,
+) -> DSSEEvaluationReport:
+    """Score each reference against its estimate (None: missing), one pair at a time; ``study``
+    the study id they must share, the first reference's if None."""
+    neutrals: _Neutrals = BoundedCache(MAX_CACHED_STATES)
+    spool = ErrorSpool(stack, _RAW)
+    scores: list[ScenarioDSSEMetrics] = []
+    seen: set[SampleKey] = set()
+    ineligible: Counter[str] = Counter()
+    for ref, est in pairs:
+        if ref.key in seen:
+            raise ValueError(f"repeated reference keys, e.g. {ref.key}")
+        seen.add(ref.key)
+        study = ref.key.study_id if study is None else study
+        if ref.key.study_id != study:
+            raise ValueError(_studies((study, ref.key.study_id), expected_study_id))
+        if ref.pf_status != PF_LABEL_STATUS:
+            ineligible[ref.key.network_id] += 1
+            continue
+        if est is None and strict_keys:
+            raise ValueError(f"no estimate for eligible sample {ref.key}")
+        if est is None:
+            scores.append(ScenarioDSSEMetrics(ref.key, "missing", None))
+            continue
+        score, raw = _score(ref, est, neutrals)
+        scores.append(score)
+        if raw is not None:
+            spool.add(ref.key.network_id, raw)
+    if not seen:
         raise ValueError("no reference samples")
-    ref_keys, est_keys = [r.key for r in references], [e.key for e in estimates]
-    for what, keys in (("reference", ref_keys), ("estimate", est_keys)):
-        repeated = [k for k, n in Counter(keys).items() if n > 1]
-        if repeated:
-            raise ValueError(f"{len(repeated)} repeated {what} keys, e.g. {repeated[0]}")
-    studies = {k.study_id for k in ref_keys + est_keys}
-    if len(studies) != 1 or (expected_study_id is not None and studies != {expected_study_id}):
-        wanted = "one" if expected_study_id is None else repr(expected_study_id)
-        raise ValueError(f"study ids {sorted(studies)}, expected {wanted}")
-    unknown = set(est_keys) - set(ref_keys)
-    if unknown:
-        raise ValueError(f"{len(unknown)} estimates without reference, e.g. {next(iter(unknown))}")
-    return studies.pop()
+    assert study is not None
+    by_network: dict[str, FeederSummary] = {}
+    for net in sorted({s.key.network_id for s in scores} | set(ineligible)):
+        mine = [s for s in scores if s.key.network_id == net]
+        counts = StatusCounts.of([s.status for s in mine], ineligible[net])
+        by_network[net] = FeederSummary(net, counts, _aggregate(mine, spool.summaries(net)))
+    times = [s.wall_time_s for s in scores if s.wall_time_s is not None]
+    timing = ErrorSummary.of(times)
+    return DSSEEvaluationReport(
+        study_id=study,
+        counts=StatusCounts.of([s.status for s in scores], sum(ineligible.values())),
+        pooled=_aggregate(scores, spool.summaries()),
+        by_network=by_network,
+        macro_unmetered_mag_mae_pu=_macro(by_network, "unmetered_customer"),
+        macro_all_customer_mag_mae_pu=_macro(by_network, "all_customer"),
+        wall_time_mean_s=timing.mae,
+        wall_time_p99_s=timing.p99,
+        wall_time_total_s=math.fsum(times),
+        per_scenario=tuple(scores),
+    )
 
 
 def _score(
-    ref: ReferenceSample, est: EstimateRecord, neutrals: dict[int, NDArray[np.intp]]
+    ref: ReferenceSample, est: EstimateRecord, neutrals: _Neutrals
 ) -> tuple[ScenarioDSSEMetrics, dict[str, FloatArray] | None]:
     """One sample's metrics and raw errors (None unless scored)."""
 
@@ -500,7 +547,7 @@ def _score(
         ref.key,
         "ok",
         est.wall_time_s,
-        **_summaries([raw]),
+        **_summaries(raw),
         violations={c: _confusion(predicted[c], actual[c]) for c in VIOLATIONS},
         bad_data=_bad_data(ref, flagged),
         subset_digests=digests,
@@ -509,10 +556,7 @@ def _score(
 
 
 def _errors(
-    ref: ReferenceSample,
-    v_est: ComplexArray,
-    v_true: ComplexArray,
-    neutrals: dict[int, NDArray[np.intp]],
+    ref: ReferenceSample, v_est: ComplexArray, v_true: ComplexArray, neutrals: _Neutrals
 ) -> tuple[dict[str, FloatArray], dict[str, str]]:
     """Raw errors of aligned voltages: ``<subset>.mag`` and ``<subset>.complex`` per
     :data:`SUBSETS` (pu), ``neutral_mag_v``, ``neutral_complex_v`` (V) and ``vuf``; per subset,
@@ -531,10 +575,12 @@ def _errors(
     vp, vt = pair_voltages(v_est, layout.pairs), pair_voltages(v_true, layout.pairs)
     mag: FloatArray = np.abs(np.abs(vp) - np.abs(vt)) / layout.nominal
     cplx: FloatArray = np.abs(vp - vt) / layout.nominal
-    if id(ref.model) not in neutrals:  # a zone's voltage to ground by convention is no label
-        conventional = [i for zone in conventional_zones(ref.model) for i in zone]
-        neutrals[id(ref.model)] = layout.neutral[~np.isin(layout.neutral, conventional)]
-    n = neutrals[id(ref.model)]
+    hit = neutrals.get(id(ref.model))
+    if hit is None or hit[0]() is not ref.model:  # a zone's voltage to ground by convention
+        conventional = [i for zone in conventional_zones(ref.model) for i in zone]  # is no label
+        hit = (weakref.ref(ref.model), layout.neutral[~np.isin(layout.neutral, conventional)])
+        neutrals.set(id(ref.model), hit)
+    n = hit[1]
     vuf_true = vuf(v_true[layout.abc])
     alive = np.isfinite(vuf_true)  # a bus at 0 V has no VUF
     raw = {f"{s}.mag": mag[m] for s, m in masks.items()}
@@ -582,12 +628,13 @@ def _bad_data(ref: ReferenceSample, flagged: BoolArray | None) -> ConfusionCount
     )
 
 
-def _summaries(raws: Sequence[Mapping[str, FloatArray]]) -> dict[str, Any]:
+def _summaries(raw: Mapping[str, FloatArray | ErrorSummary]) -> dict[str, Any]:
     """The error fields shared by :class:`ScenarioDSSEMetrics` and
-    :class:`AggregatedDSSEMetrics`, pooled over ``raws``."""
+    :class:`AggregatedDSSEMetrics`: per name of :data:`_RAW`, its errors or their summary."""
 
     def of(name: str) -> ErrorSummary:
-        return ErrorSummary.of(np.concatenate([r[name] for r in raws]) if raws else [])
+        x = raw[name]
+        return x if isinstance(x, ErrorSummary) else ErrorSummary.of(x)
 
     return {
         "subsets": {s: SubsetMetrics(of(f"{s}.mag"), of(f"{s}.complex")) for s in SUBSETS},
@@ -598,14 +645,14 @@ def _summaries(raws: Sequence[Mapping[str, FloatArray]]) -> dict[str, Any]:
 
 
 def _aggregate(
-    scores: Sequence[ScenarioDSSEMetrics], raws: Sequence[Mapping[str, FloatArray]]
+    scores: Sequence[ScenarioDSSEMetrics], pooled: Mapping[str, ErrorSummary]
 ) -> AggregatedDSSEMetrics:
-    """The ``ok`` samples of ``scores`` pooled; ``raws`` their raw errors."""
+    """The ``ok`` samples of ``scores`` pooled; ``pooled`` the summaries of their raw errors."""
     ok = [s for s in scores if s.status == "ok"]
     flagged = [s.bad_data for s in ok if s.bad_data is not None]
     return AggregatedDSSEMetrics(
         n_scenarios=len(ok),
-        **_summaries(raws),
+        **_summaries(pooled),
         violations={c: sum((s.violations[c] for s in ok), ConfusionCounts()) for c in VIOLATIONS},
         bad_data=sum(flagged, ConfusionCounts()) if flagged else None,
     )

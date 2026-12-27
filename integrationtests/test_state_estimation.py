@@ -27,7 +27,8 @@ from gridfm_datakit_distr.evaluation import (
     CoverageStudyConfig,
     EstimateRecord,
     evaluate_dsse,
-    nominal_flat_voltage,
+    evaluate_flat_baseline,
+    iter_reference_samples,
     run_coverage_study,
     run_robustness_study,
 )
@@ -134,9 +135,8 @@ def test_the_workflow_from_a_dataset_to_a_report(
         expected_public_study_digest=TIGHT.public_study_digest(),
         expected_dataset_digest=data.dataset_digest,
     )
-    truths = [truth for _, truth in _samples(data, data.config)]
     records = [EstimateRecord(key, "ok", v, t) for key, _, v, t in read]
-    report = evaluate_dsse(truths, records, expected_study_id=TIGHT.study)
+    report = evaluate_dsse(iter_reference_samples(data), records, expected_study_id=TIGHT.study)
     assert report.counts.n_eligible == report.counts.n_ok == len(samples) == 7
     subsets = report.pooled.subsets
     customers = subsets["all_customer"].mag_pu
@@ -307,10 +307,7 @@ def test_a_catalog_feeder_from_its_readings_to_the_studies(
     for record in records:
         check_services(reader, record)
     assert data.study_report().exclusions_by_reason == exclusions_of(data)
-    truths = [truth for _, truth in _samples(data, FULL)]
-    flat = [EstimateRecord(t.key, "ok", nominal_flat_voltage(t.model, t.layout.reference))
-            for t in truths]  # fmt: skip
-    report = evaluate_dsse(truths, flat)
+    report = evaluate_flat_baseline(iter_reference_samples(data))
     assert report.pooled.subsets["all_pairs"].mag_pu.mae > 0
     assert (report.pooled.neutral_mag_v.count > 0) == (network != "ieee13")
 
