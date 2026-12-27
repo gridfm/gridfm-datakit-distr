@@ -292,9 +292,6 @@ def _stream(key: SampleKey, name: str) -> tuple[int, ...]:
 def _bias(layout: MeasurementLayout, bias_by_id: Mapping[str, float]) -> NDArray[np.float64]:
     """Each channel's bias: its own entry plus its sensor's; ids not in the layout are left
     alone (a study config spans networks)."""
-    bad = [name for name, value in bias_by_id.items() if not math.isfinite(value)]
-    if bad:
-        raise ValueError(f"bias_by_sensor: non-finite bias for {bad}")
     return np.array(
         [
             bias_by_id.get(c.channel_id, 0.0) + bias_by_id.get(c.sensor_id, 0.0)
@@ -339,15 +336,15 @@ def simulate_corrupted_observations(
     ``outlier_rate`` and ``outlier_scale`` on top of the outages and errors of
     :func:`~gridfm_datakit_distr.measurements.noise.simulate_observations` (same arguments).
     ``extra_blocks`` correlate further channels; no channel may sit in two blocks. ``ValueError``
-    for an inconsistent phasor clock (:func:`validate_phasor_clocks`) or a non-finite bias."""
+    for an inconsistent phasor clock (:func:`validate_phasor_clocks`) or an invalid ``config``
+    (validated again here: ``model_construct`` and ``model_copy`` skip pydantic's checks)."""
     validate_phasor_clocks(layout)
+    config = config.with_updates()
     noise = config.noise
     bias = _bias(layout, noise.bias_by_sensor)
-    plain = noise.model_copy(
-        update={"bias_by_sensor": {}, "outlier_rate": 0.0, "pq_correlation": 0.0}
-    )
+    plain = noise.with_updates(bias_by_sensor={}, outlier_rate=0.0, pq_correlation=0.0)
     base, meta = simulate_observations(
-        layout, clean_values, config.model_copy(update={"noise": plain}), key=key, sigmas=sigmas
+        layout, clean_values, config.with_updates(noise=plain), key=key, sigmas=sigmas
     )
     sigma, present = base.sigma, base.present
     blocks = tuple(extra_blocks)

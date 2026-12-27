@@ -357,10 +357,20 @@ def test_a_fixed_bias_shifts_only_its_channels() -> None:
     np.testing.assert_allclose((obs.z - plain.z)[shifted], expected[shifted], rtol=0, atol=1e-9)
     np.testing.assert_array_equal(obs.z[~shifted], plain.z[~shifted])
     np.testing.assert_array_equal(obs.present, plain.present)
-    bad = cfg.model_copy(
-        update={"noise": NoiseConfig.model_construct(bias_by_sensor={"x": math.inf})}
-    )
-    with pytest.raises(ValueError, match="non-finite bias"):
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [{"bias_by_sensor": {"x": math.inf}}, {"sensor_dropout": 1.5}, {"outlier_rate": 2.0},
+     {"outlier_scale": -1.0}, {"pq_correlation": 1.0}],
+)  # fmt: skip
+def test_a_config_that_skipped_validation_is_refused(noise: dict[str, Any]) -> None:
+    """``model_construct`` and ``model_copy(update=...)`` skip pydantic's checks: the
+    simulator validates the whole config again before drawing anything."""
+    cfg = service_config(0.6)
+    lay = service_layout(cfg)
+    bad = cfg.model_copy(update={"noise": NoiseConfig.model_construct(**noise)})
+    with pytest.raises(ValueError, match="noise"):
         simulate_corrupted_observations(lay, service_clean(lay), bad, key=service_key())
 
 
