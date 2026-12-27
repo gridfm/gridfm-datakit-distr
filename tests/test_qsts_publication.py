@@ -3,6 +3,9 @@
 ``DatasetReader``, ``merge`` (its inputs and its output) and ``make_temporal_splits`` refuse what
 the reader refuses: a unit pending, a ``plans/*`` part missing.
 
+``merge`` compares two inputs' copies of one plan on everything but the wall-clock timings of
+``plans/windows``.
+
 Datasets of :mod:`tests.test_qsts_plans_generate`: trajectories of ``W = 2``, ``T = 4`` rows of
 ``d = 900 s``, starting at rows 40 (``[40 d, 46 d)``) and 50 (``[50 d, 56 d)``).
 """
@@ -12,14 +15,17 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io import merge as merge_module
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.merge import merge
+from gridfm_datakit_distr.io.merge import WALL_CLOCK, merge
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.io.temporal_splits import make_temporal_splits
+from gridfm_datakit_distr.io.windows import read_windows
 from gridfm_datakit_distr.solve.executor import generate
 from tests.test_qsts_plans_generate import DEFAULT_PLANS, catalog, plan_config
 
@@ -50,6 +56,41 @@ def short(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def copy(dataset: Path, tmp_path: Path) -> Path:
     shutil.copytree(dataset, tmp_path / "copy")
     return tmp_path / "copy"
+
+
+def test_merge_of_an_extension_ignores_wall_clock_alone(
+    short: Path, long: Path, tmp_path: Path
+) -> None:
+    a, b = (read_windows(root)["plans/windows"].slice(0, 1) for root in (short, long))
+    differ = {c for c in a.column_names if not a[c].equals(b[c])}
+    assert differ  # the two runs of path 0 timed differently
+    assert differ <= set(WALL_CLOCK)
+    merge([short, long], tmp_path / "merged")
+    assert read_windows(tmp_path / "merged")["plans/windows"].num_rows == 2
+    assert DatasetReader(tmp_path / "merged").meta.num_rows == 8
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("plans/windows", "cost_eur"),
+        ("plans/windows", "plan_verified"),
+        ("plans/window_actions", "p_w"),
+    ],
+)
+def test_merge_refuses_another_plan_of_one_run_and_path(
+    short: Path, long: Path, tmp_path: Path, table: str, column: str
+) -> None:
+    other = copy(short, tmp_path)
+    part = next((other / table).glob("part-*-r00000-*.parquet"))
+    rows = pq.read_table(part)
+    i = rows.schema.get_field_index(column)
+    changed = pc.invert(rows[column]) if column == "plan_verified" else pc.add(rows[column], 1.0)
+    assert not changed.equals(rows[column])
+    pq.write_table(rows.set_column(i, rows.schema.field(i), changed), part)
+    with pytest.raises(ValueError, match="different plans"):
+        merge([other, long], tmp_path / "merged")
+    assert not (tmp_path / "merged").exists()
 
 
 def test_reader_and_merge_refuse_a_missing_plans_part(
