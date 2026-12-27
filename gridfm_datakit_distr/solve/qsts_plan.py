@@ -6,9 +6,11 @@ replay.
 output ``j0 + k``: its frozen inputs (loads, source, PV and wind availability, the network's own
 units) and the network state the path reached at its end (the recorded end-state approximation),
 held over the output step. The window starts at the end of the previous output (the warm-up's for
-``j0 = 0``) with the units' energy the path had there (``trajectories/storage``). An output
-without a reached state or a PF label leaves the window incomplete: no plan, its reason kept
-(:func:`window_periods`).
+``j0 = 0``) with the units' energy the path had there (``trajectories/storage``; an energy past a
+unit's usable range by no more than the float64 ledger's round-off,
+:func:`~gridfm_datakit_distr.scenarios.storage.float64_tolerance_j`, starts the plan at that
+bound, the ledger itself untouched). An output without a reached state or a PF label leaves the
+window incomplete: no plan, its reason kept (:func:`window_periods`).
 
 **Plan** (:class:`WindowPlanner`). One coupled horizon over the periods' problems (the label
 side's, :meth:`~gridfm_datakit_distr.solve.opf_labeller.OPFLabeller.problem`), kept in a bounded
@@ -62,6 +64,7 @@ from gridfm_datakit_distr.opf.support import TOLERANCE_PU, FloatArray
 from gridfm_datakit_distr.opf.temporal import S_PER_H, Tariff, TemporalInputs, TerminalRule, resolve
 from gridfm_datakit_distr.scenarios.controls import apply_state
 from gridfm_datakit_distr.scenarios.der import PVDraw
+from gridfm_datakit_distr.scenarios.storage import StorageLimits, float64_tolerance_j
 from gridfm_datakit_distr.solve.feedback import Command, DecisionContext, FeedbackLoop
 from gridfm_datakit_distr.solve.feedback_records import ExecutionRecord
 from gridfm_datakit_distr.solve.frames import InputFrame
@@ -127,6 +130,18 @@ class WindowPeriods:
         return len(self.inputs)
 
 
+def ledger_energy(limits: StorageLimits, e_j: FloatArray, n_ticks: int) -> FloatArray:
+    """``e_j`` (J), read from a float64 ledger of ``n_ticks`` ticks, on each unit's usable range
+    where it lies past it by no more than the ledger's round-off (:func:`~gridfm_datakit_distr.
+    scenarios.storage.float64_tolerance_j`); farther past it, unchanged (the planner refuses it).
+    A new array: the ledger is never modified."""
+    tol = np.array([float64_tolerance_j(n_ticks, float(cap), float(c), float(d))
+                    for cap, c, d in zip(limits.e_capacity_j, limits.eta_c, limits.eta_d,
+                                         strict=True)])  # fmt: skip
+    inside = np.clip(e_j, limits.e_min_j, limits.e_max_j)
+    return np.where(np.abs(inside - e_j) <= tol, inside, e_j)
+
+
 def window_periods(
     runner: QstsRunner, opf: QstsOPF, path: QstsPath, j0: int, h: int
 ) -> WindowPeriods | str:
@@ -162,6 +177,8 @@ def window_periods(
         outcomes.append(o)
     first = {(row["step_idx"], row["element_idx"]): row["e_before_j"] for row in path.storage}
     e0 = np.array([first[(j0, int(e))] for e in storage.element_idx], dtype=np.float64)
+    n_ticks = (plan.warmup_steps + j0 * plan.rows_per_output) * plan.ticks_per_input_row
+    e0 = ledger_energy(storage.limits, e0, n_ticks)
     warmup_end, step = plan.warmup_steps * plan.input_step_s, plan.output_step_s
     start = warmup_end + j0 * step
     target = start + step * np.arange(1, h + 1, dtype=np.int64)

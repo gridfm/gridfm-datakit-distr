@@ -4,6 +4,7 @@ trajectory its baseline, and what bounds a window's replay.
 - A tariff the coupled solver refuses is refused by the config, before anything runs.
 - A variant without storage units publishes its baseline with an incomplete window.
 - A path without a warm-up replays its window from the declared initial energy.
+- A unit its warm-up emptied is planned from empty, the ledger's round-off aside.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.io.windows import read_windows
 from gridfm_datakit_distr.opf.temporal import Tariff, TemporalInputs, resolve
+from gridfm_datakit_distr.scenarios.storage import StorageLimits
 from gridfm_datakit_distr.solve.executor import generate
+from gridfm_datakit_distr.solve.qsts_plan import ledger_energy
 from tests.test_qsts_dataset import TIMINGS, parquet_files
 from tests.test_qsts_plans_generate import DEFAULT_PLANS, catalog, plan_config
 
@@ -124,3 +127,38 @@ def test_a_path_without_warm_up_replays_its_window_from_the_declared_energy(
     assert [(w["plan_verified"], w["replay_status"]) for w in rows] == [(True, "ok")]
     starts = tables["plans/executions"]["start_s"].to_numpy()
     assert starts.min() == 0  # the first period is commanded from the path's start
+
+
+def test_a_unit_emptied_by_its_warm_up_is_planned_from_empty_and_keeps_its_baseline(
+    tmp_path: Path,
+) -> None:
+    edit = {"policy": "scripted", "schedule": [1.0] * 6, "initial_soc": 0.05}
+    base, planned = generated(tmp_path, *with_and_without_plans(scenario_storage=edit))
+    assert_same_baseline(base, planned)
+    ledger = pq.read_table(planned / "trajectories/storage").to_pylist()
+    (e0,) = [row["e_before_j"] for row in ledger if row["step_idx"] == 0]
+    assert -1e-8 < e0 < 0.0  # the premise: round-off below empty, recorded as it is
+    tables = read_windows(planned)
+    (w,) = tables["plans/windows"].to_pylist()
+    assert w["complete"], w["failure_reason"]
+    energy = tables["plans/window_energy"].to_pylist()
+    assert [row["e_planned_j"] for row in energy if row["boundary"] == 0] == [0.0]
+
+
+# ----------------------------------------------------------------------------- in memory
+
+
+def test_ledger_round_off_moves_onto_the_usable_range_and_nothing_else() -> None:
+    cap = np.full(2, 3.6e7)
+    limits = StorageLimits(
+        e_capacity_j=cap, e_min_j=np.array([0.0, 3.6e6]), e_max_j=np.array([3.6e7, 3.24e7]),
+        p_ch_max_w=np.full(2, 2e3), p_dis_max_w=np.full(2, 2e3), eta_c=np.full(2, 0.9),
+        eta_d=np.full(2, 0.9), s_rated_va=np.full(2, 2.2e3), q_max_var=np.zeros(2),
+    )  # fmt: skip
+    rounded = np.array([-5.82e-11, 3.24e7 + 1e-7])  # within 8 eps per tick of 6 ticks
+    assert ledger_energy(limits, rounded, 6).tolist() == [0.0, 3.24e7]
+    assert rounded.tolist() == [-5.82e-11, 3.24e7 + 1e-7]  # the ledger untouched
+    beyond = np.array([-1e-3, 3.6e6 - 1.0])
+    assert ledger_energy(limits, beyond, 6).tolist() == beyond.tolist()
+    inside = np.array([1.0, 2e7])
+    assert ledger_energy(limits, inside, 6).tolist() == inside.tolist()
