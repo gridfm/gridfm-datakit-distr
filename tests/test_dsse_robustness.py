@@ -48,6 +48,7 @@ from gridfm_datakit_distr.state_estimation.wls import WLSConfig, WLSResult, solv
 from tests.test_dsse_constraints import feeder, feeder_currents
 from tests.test_dsse_constraints import solve as power_flow
 from tests.test_dsse_observability import DUP_P, DUP_Q, HEAD_V, METER_P, METER_Q
+from tests.test_dsse_wls import leak_at_switch, stiff_switch_case
 from tests.test_measurement_noise import clean as service_clean
 from tests.test_measurement_noise import config as service_config
 from tests.test_measurement_noise import key as service_key
@@ -595,6 +596,21 @@ def test_exact_readings_give_back_the_truth(loss: str) -> None:
     assert fit.observability_solution is not None
     assert fit.observability_solution.evaluation_point == "solution"
     assert not fit.v_est.flags.writeable
+
+
+def test_huber_keeps_a_stiff_switchs_round_off_and_refuses_a_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The robust loss shares the scale-aware constraint check: IEEE 13's 1e7 S switch rounds
+    its balances off above 1e-6 A, an estimate is still accepted; 1 A leaking there is not."""
+    model, lay, obs, truth = stiff_switch_case()
+    fit = solve_wls_dense(model, lay, obs, config=HUBER)
+    assert fit.status == "ok", fit.failure_reason
+    assert fit.v_est is not None
+    assert (np.abs(fit.v_est - truth) / model.base_v()).max() < 1e-6
+    leak_at_switch(monkeypatch, 1.0)
+    fit = solve_wls_dense(model, lay, obs, config=HUBER)
+    assert (fit.status, fit.v_est) == ("invalid_result", None)
 
 
 def test_failures_are_statuses_not_exceptions() -> None:

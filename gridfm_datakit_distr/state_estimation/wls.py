@@ -18,10 +18,13 @@ trust-region reflective ``least_squares`` iterates. The start is the projected f
 point ``x0`` (``dy = 0``), or the projection of explicit ``initial_v``; never the truth.
 
 Acceptance. A solve is ``ok`` only once every check passes, in this order: the voltages and
-residuals are finite; the reference node sits on the positive real axis; the solution meets the
-constraints to ``max_constraint_residual_a``; the reduced Jacobian at the solution is locally
-observable (full rank, no undefined derivative) and not near singular (a condition number within
-``cond_threshold`` and a rank that holds with the cutoff moved tenfold,
+residuals are finite; the reference node sits on the positive real axis; the solution meets each
+cluster's current balance to ``max_constraint_residual_a``, or to the round-off of the terms it
+sums if larger
+(:func:`~gridfm_datakit_distr.state_estimation.constraints.constraint_excess`); the reduced
+Jacobian at the solution is locally observable (full rank, no undefined derivative) and not near
+singular (a condition number within ``cond_threshold`` and a rank that holds with the cutoff
+moved tenfold,
 :class:`~gridfm_datakit_distr.state_estimation.observability.ObservabilityReport`); SciPy reports
 convergence. The first failed check names the :data:`WLSStatus` and no voltage is returned. The
 rank and conditioning are read on the ``1 / sigma`` weighting: a whitening changes the
@@ -67,6 +70,7 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     ConstraintError,
     LinearConstraints,
     Reference,
+    constraint_excess,
     constraint_residual,
     linear_constraints,
     model_from_measurement_data,
@@ -115,7 +119,9 @@ class WLSConfig:
     rcond: float | None = None
     """Relative singular-value cutoff of the rank (None: NumPy's ``matrix_rank`` default)."""
     max_constraint_residual_a: float = 1e-6
-    """Largest current (A) by which an accepted solution may miss the linear constraints."""
+    """Largest current (A) by which an accepted solution may miss a cluster's balance, unless
+    the round-off of the terms the balance sums is larger
+    (:data:`~gridfm_datakit_distr.state_estimation.constraints.CONSTRAINT_ROUNDOFF`)."""
     min_ref_pu: float = 1e-4
     """Smallest ``Re V_ref`` (per unit of its base) of an accepted solution."""
     loss: Loss = "linear"
@@ -135,19 +141,13 @@ class WLSConfig:
             "gtol": self.gtol,
             "max_memory_mb": self.max_memory_mb,
             "cond_threshold": self.cond_threshold,
+            "max_constraint_residual_a": self.max_constraint_residual_a,
             "min_ref_pu": self.min_ref_pu,
             "f_scale": self.f_scale,
         }
         for name, value in positive.items():
             if not (math.isfinite(value) and value > 0):
                 raise ValueError(f"{name} must be positive and finite, got {value}")
-        if not (
-            math.isfinite(self.max_constraint_residual_a) and self.max_constraint_residual_a >= 0
-        ):
-            raise ValueError(
-                f"max_constraint_residual_a must be finite and >= 0, "
-                f"got {self.max_constraint_residual_a}"
-            )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -394,8 +394,11 @@ def _verify(
     if reference_failure is not None:
         status, reason = reference_failure
         return _result(start, status, failure_reason=reason, **run)
-    if residual.max_current_residual_a > cfg.max_constraint_residual_a:
-        reason = f"constraints missed by {residual.max_current_residual_a:.3g} A"
+    tol_a = cfg.max_constraint_residual_a
+    excess = constraint_excess(constraints.left_null_b, constraints.y_state, v, tol_a)
+    if excess > 1.0:
+        reason = f"constraints missed by {residual.max_current_residual_a:.3g} A "
+        reason += f"({excess:.3g} times the scaled tolerance)"
         return _result(start, "invalid_result", failure_reason=reason, **run)
     obs = problem.diagnose(v, cfg, "solution")
     run["observability_solution"] = obs

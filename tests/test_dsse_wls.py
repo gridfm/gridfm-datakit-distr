@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -35,6 +36,7 @@ from gridfm_datakit_distr.measurements.types import (
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.state_estimation.constraints import (
+    LinearConstraints,
     linear_constraints,
     model_from_measurement_data,
 )
@@ -43,13 +45,21 @@ from gridfm_datakit_distr.state_estimation.priors import (
     augment_with_priors,
     fit_service_priors_from_samples,
 )
+from gridfm_datakit_distr.state_estimation.sparse import solve_wls_sparse
 from gridfm_datakit_distr.state_estimation.wls import (
     WLSConfig,
     WLSResult,
     solve_wls_dense,
 )
-from tests.test_dsse_constraints import delta_secondary, unfed_island
+from tests.test_dsse_constraints import (
+    STIFF_NODE,
+    SWITCH_S,
+    delta_secondary,
+    stiff_switch,
+    unfed_island,
+)
 from tests.test_dsse_observability import HEAD_V, METER_P, METER_Q, METER_U, V_10, V_220
+from tests.test_dsse_sparse import placed_layout, with_unit_pmus
 from tests.test_measurement_operators import channel, layout_of, two_wire
 from tests.test_measurement_placement import four_wire_feeder, solve
 
@@ -356,7 +366,7 @@ def test_invalid_inputs_raise() -> None:
         solve_wls_dense(model, layout, obs, reference="north")
     for name, value in (
         ("max_nfev", 0), ("ftol", 0.0), ("loss", "cauchy"), ("f_scale", -1.0),
-        ("max_dense_nodes", 0),
+        ("max_dense_nodes", 0), ("max_constraint_residual_a", 0.0),
     ):  # fmt: skip
         with pytest.raises(ValueError, match=name):
             WLSConfig(**{name: value})  # type: ignore[arg-type]
@@ -387,6 +397,88 @@ def test_a_full_rank_that_hangs_on_the_cutoff_is_ill_conditioned() -> None:
     assert (result.status, result.v_est) == ("ill_conditioned", None)
     assert result.observability_solution is not None
     assert result.observability_solution.cutoff_sensitive
+
+
+# ---------------------------------------------------------------- stiff switch
+
+
+def stiff_switch_case() -> tuple[
+    ElectricalModel, MeasurementLayout, ObservationSet, NDArray[np.complex128]
+]:
+    """:func:`~tests.test_dsse_constraints.stiff_switch` metered at its head and every service,
+    read without noise, and its exact solution (V)."""
+    model, truth = stiff_switch()
+    layout = feeder_layout(model)
+    return model, layout, observe(model, layout, truth), truth
+
+
+def leak_at_switch(monkeypatch: pytest.MonkeyPatch, amps: float) -> None:
+    """Every voltage the estimator reads leaves the feasible set: ``amps`` (A) leak at the
+    switch's b2 end."""
+    to_complex = LinearConstraints.to_complex
+
+    def leaking(self: LinearConstraints, dy: NDArray[np.float64]) -> NDArray[np.complex128]:
+        v = to_complex(self, dy)
+        v[STIFF_NODE] += amps / SWITCH_S
+        return v
+
+    monkeypatch.setattr(LinearConstraints, "to_complex", leaking)
+
+
+def test_a_stiff_switchs_round_off_is_no_constraint_violation() -> None:
+    """IEEE 13's 1e7 S switch: the optimum misses the balances by round-off above the absolute
+    1e-6 A, but within the round-off of the terms they sum."""
+    model, layout, obs, truth = stiff_switch_case()
+    result = solve_wls_dense(model, layout, obs)
+    assert result.status == "ok", result.failure_reason
+    assert result.v_est is not None
+    assert result.max_constraint_residual_a > WLSConfig().max_constraint_residual_a
+    assert (np.abs(result.v_est - truth) / model.base_v()).max() < 1e-6
+
+
+def test_a_current_leaking_at_a_stiff_switch_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    model, layout, obs, _ = stiff_switch_case()
+    leak_at_switch(monkeypatch, 1.0)
+    result = solve_wls_dense(model, layout, obs)
+    assert (result.status, result.v_est) == ("invalid_result", None)
+    assert result.max_constraint_residual_a == pytest.approx(1.0, rel=1e-2)
+    assert result.failure_reason is not None
+    assert result.failure_reason.startswith("constraints missed by 1 A (")
+    assert result.failure_reason.endswith(" times the scaled tolerance)")
+
+
+@pytest.mark.network_data
+def test_ieee13_dense_estimate_is_accepted_and_matches_the_sparse_one(
+    network_master: Callable[[str], Path],
+) -> None:
+    """The catalog feeder of the 1e7 S switch, metered as the sparse estimator's catalog test
+    meters it (the head, every service, a PMU at each unit no meter reads), without noise:
+    the dense estimate is accepted and agrees with the sparse one on every node."""
+    from gridfm_datakit_distr.networks.catalog import load_catalog
+    from gridfm_datakit_distr.networks.prepare import load_network
+
+    network_master("ieee13")  # skips without the cache
+    loaded = load_network(load_catalog().network("ieee13"))
+    ctx, model = loaded.ctx, loaded.model
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    (ref,) = [n.idx for n in model.nodes if n.is_source and n.conductor == "a"]
+    truth = np.asarray(v * abs(v[ref]) / v[ref], dtype=np.complex128)
+    layout = with_unit_pmus(model, placed_layout(model))
+    z = compile_operators(model, layout).evaluate(truth)
+    # a magnitude of exactly 0 (an idle conductor) has no derivative: such a reading is withheld
+    keep = np.array([not (c.kind in ("v_mag", "i_mag") and abs(x) < 1e-6)
+                     for c, x in zip(layout.channels, z, strict=True)])  # fmt: skip
+    obs = observe(model, layout, truth, keep=keep)
+    dense = solve_wls_dense(model, layout, obs)
+    sparse = solve_wls_sparse(model, layout, obs)
+    assert dense.status == "ok", dense.failure_reason
+    assert sparse.status == "ok", sparse.failure_reason
+    assert dense.v_est is not None
+    assert sparse.v_est is not None
+    assert dense.max_constraint_residual_a > WLSConfig().max_constraint_residual_a
+    base = model.base_v()
+    assert (np.abs(dense.v_est - sparse.v_est) / base).max() < 1e-6
+    assert (np.abs(dense.v_est - truth) / base).max() < 1e-6
 
 
 # ---------------------------------------------------------------- whitening
