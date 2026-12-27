@@ -383,6 +383,17 @@ def test_unsupported_networks_and_references_are_refused(
     assert (result.status, result.rank_status, result.v_est) == (status, "unknown", None)
 
 
+@pytest.mark.parametrize("reference", ["", "unsynchronized"])
+def test_a_lost_angle_reference_is_ambiguous(reference: str) -> None:
+    """As in the dense estimator: a lost synchronized reference is a status, not an error."""
+    layout, obs = observe(two_wire(), [HEAD_V, METER_P, METER_Q], V_220, sigma=[1.0, 1.0, 1.0])
+    result = solve_wls_sparse(two_wire(), layout, obs, reference=reference)
+    assert (result.status, result.rank_status, result.v_est) == (
+        "ambiguous_reference", "unknown", None,
+    )  # fmt: skip
+    assert result.failure_reason
+
+
 def test_no_present_channel() -> None:
     layout, obs = observe(two_wire(), [HEAD_V, METER_P, METER_Q], V_220, sigma=[1.0, 1.0, 1.0])
     off = np.zeros(3, dtype=bool)
@@ -394,7 +405,7 @@ def test_no_present_channel() -> None:
 def test_inputs_that_do_not_fit_together_raise() -> None:
     layout, obs = observe(two_wire(), [HEAD_V, METER_P, METER_Q], V_220, sigma=[1.0, 1.0, 1.0])
     other, _ = observe(two_wire(), [HEAD_V, METER_P], V_220, sigma=[1.0, 1.0])
-    with pytest.raises(ValueError, match="does not belong"):
+    with pytest.raises(ValueError, match="other channels than the layout"):
         solve_wls_sparse(two_wire(), other, obs)
     with pytest.raises(ValueError, match="unknown reference"):
         solve_wls_sparse(two_wire(), layout, obs, reference="phase_x")

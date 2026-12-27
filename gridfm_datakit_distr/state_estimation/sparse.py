@@ -37,6 +37,10 @@ column rank on its null space: local observability. SuperLU's pivot ratio
 ``min |U_ii| / max |U_ii|`` reads it, a heuristic, not a bound: below ``pivot_tol`` the rank is
 ``deficient``, below ``ill_cond_tol`` ``unknown``, neither ever read as full; no damped solve
 decides. An estimate is returned only when every gate of :func:`solve_wls_sparse` holds.
+
+Experimental: a research solver, imported from this module (not the package root). It shares
+the input checks, the status vocabulary and the lost-reference handling of
+:func:`~gridfm_datakit_distr.state_estimation.wls.solve_wls_dense`.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from typing import Literal, cast, get_args
+from typing import Literal, get_args
 
 import numpy as np
 import scipy.sparse as sp
@@ -69,14 +73,11 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     _flat_start,
     _injection_clusters,
     check_supported,
-    model_from_measurement_data,
     reference_node,
 )
+from gridfm_datakit_distr.state_estimation.wls import WLSStatus, estimator_inputs, reads_sign
 
-SparseWLSStatus = Literal[
-    "ok", "no_measurements", "rank_deficient", "ill_conditioned", "ambiguous_reference",
-    "unsupported", "size_limit", "not_converged", "invalid_result",
-]  # fmt: skip
+SparseWLSStatus = WLSStatus
 """The dense estimator's statuses; ``size_limit`` is never returned here."""
 RankStatus = Literal["full", "deficient", "unknown"]
 
@@ -456,13 +457,6 @@ def _gauss_newton(p: _Problem, x0: NDArray[np.float64]) -> _Run:
     return _Run(point, cfg.max_iter, False, f"not converged in {cfg.max_iter} iterations")
 
 
-def _sign_invariant(layout: MeasurementLayout, present: NDArray[np.bool_]) -> bool:
-    """Whether every present channel reads the same at ``-V``: magnitudes and powers, not the
-    real or imaginary part of a voltage or current."""
-    linear = {"v_re", "v_im", "i_re", "i_im"}
-    return not any(c.kind in linear for c, on in zip(layout.channels, present, strict=True) if on)
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class _Verdict:
     status: SparseWLSStatus
@@ -536,8 +530,9 @@ def solve_wls_sparse(
     measurement data's). A :class:`NetworkMeasurementData` is read through its estimator-visible
     fields only.
 
-    Gates, in order: a present channel (``no_measurements``), a supported network
-    (``unsupported``) and reference (``ambiguous_reference``), as many present channels as free
+    Gates, in order: an angle reference that was not lost (``ambiguous_reference``), a present
+    channel (``no_measurements``), a supported network (``unsupported``) and reference
+    (``ambiguous_reference``), as many present channels as free
     variables (``rank_deficient``); then, at the final point: an undamped KKT pivot ratio of at
     least ``pivot_tol`` (``rank_deficient``) and ``ill_cond_tol`` (``ill_conditioned``), no
     undefined derivative (``rank_deficient``), convergence (``not_converged``), ``Re V_ref``
@@ -546,19 +541,7 @@ def solve_wls_sparse(
     ``ValueError`` when the inputs do not fit together."""
     t0 = time.perf_counter()
     cfg = config if config is not None else SparseWLSConfig()
-    if (
-        observation.channel_ids != layout.channel_ids
-        or observation.layout_digest != layout.digest()
-    ):
-        raise ValueError("the observation set does not belong to the layout")
-    if isinstance(network, NetworkMeasurementData):
-        model = model_from_measurement_data(network, layout=layout)
-        y_state = network.y_state if y_state is None else y_state
-    else:
-        model = network
-    ref_name = layout.reference if reference is None else reference
-    if ref_name not in get_args(Reference):
-        raise ValueError(f"unknown reference {ref_name!r}; one of {get_args(Reference)}")
+    model, y_state, ref = estimator_inputs(network, layout, observation, reference, y_state)
     present = np.asarray(observation.present, dtype=np.bool_)
     n_present = int(present.sum())
 
@@ -567,10 +550,13 @@ def solve_wls_sparse(
         verdict, run = _Verdict(status, rank, None, None, why), _Run(None, 0, False, why)
         return _result(verdict, run, None, n_free, n_present, (elapsed, 0.0, elapsed))
 
+    if ref is None:
+        why = f"no angle reference: {reference!r} (the synchronized phasors were lost)"
+        return early("ambiguous_reference", why, -1, "unknown")
     if n_present == 0:
         return early("no_measurements", "no present channel", -1, "unknown")
     try:
-        constraints = sparse_linear_constraints(model, cast(Reference, ref_name), y_state=y_state)
+        constraints = sparse_linear_constraints(model, ref, y_state=y_state)
     except ConstraintError as err:
         return early(err.status, str(err), -1, "unknown")
     n_free = constraints.n_free_vars
@@ -587,7 +573,7 @@ def solve_wls_sparse(
     )  # fmt: skip
     t1 = time.perf_counter()
     run = _gauss_newton(problem, x0)
-    verdict = _verdict(problem, run, _sign_invariant(layout, present))
+    verdict = _verdict(problem, run, not reads_sign(layout, present))
     t2 = time.perf_counter()
     return _result(verdict, run, problem, n_free, n_present, (t1 - t0, t2 - t1, t2 - t0))
 
