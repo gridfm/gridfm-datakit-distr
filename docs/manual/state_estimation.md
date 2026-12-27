@@ -56,13 +56,15 @@ regenerates every noise draw, so a bundle and `public_dict()` leave it out.
   ungrounded transformer winding's ground pad). If another magnitude channel happens to read 0 at
   the evaluation point, the solvers flag an undefined derivative and return `rank_deficient`.
   Readings are not clipped: a noisy magnitude near 0 can read negative.
-- **Measured solver limits on catalog feeders.** On MV feeders with hundreds of amperes (IEEE 13),
-  the dense reference's default absolute `max_constraint_residual_a = 1e-6` A gate can reject
-  its own optimum (around `7e-5` A residual; raising the gate or using the scale-aware sparse
-  solver accepts it). On large noisy four-wire LV feeders (`csiro_enwl/n02_f5`, 1,236 nodes)
-  without synchronized phasors, sparse Gauss-Newton can wander along weakly observable inter-phase
-  angle directions and hit `max_iter` (`not_converged`), whereas adding a synchronized head phasor
-  converges reliably.
+- **Measured solver limits on catalog feeders.** Both dense and sparse solvers enforce the same
+  scale-aware backward-error constraint gate (`max(max_constraint_residual_a, 64 * eps * |L||Y||V|)`),
+  so stiff MV switches (such as IEEE 13's `1e7 S` switch) pass at floating-point round-off while
+  genuine current-balance violations fail. On large noisy four-wire LV feeders (`csiro_enwl/n02_f5`,
+  1,236 nodes) without synchronized phasors, sparse Gauss-Newton with gain-driven Levenberg-Marquardt
+  damping and geodesic acceleration converges reliably at 10 %–100 % service coverage (with priors
+  below 100 %); at 0 % service share with population priors only, most snapshots still exhaust
+  `max_iter` along weakly observable inter-phase angle directions unless a synchronized head phasor
+  is added.
 
 ## 3. Channels, units and signs
 
@@ -386,20 +388,22 @@ one present it is refused: `ambiguous_reference` (dense) or `invalid_result` (sp
   y_state=None, initial_v=None)`: the reference. An SVD basis `N` of the constraints' null space,
   `x = x0 + N dy`, SciPy's trust-region `least_squares` on `dy`. `WLSConfig`: `max_dense_nodes`
   250 and `max_memory_mb` 128 (guarded before any dense allocation: `size_limit`),
-  `cond_threshold` 1e10, `max_constraint_residual_a` 1e-6, `loss` `linear`, `huber` or `soft_l1`,
+  `cond_threshold` 1e10, `max_constraint_residual_a` 1e-6 (scaled per cluster against
+  `64 * eps * |L||Y||V|` via `constraint_excess`), `loss` `linear`, `huber` or `soft_l1`,
   `f_scale` 1.345. Passing a `WhiteningTransform` minimizes `sum rho(W (h - z))` under the same
   rank, conditioning and constraint gates.
 - `state_estimation.sparse.solve_wls_sparse(...)` (experimental submodule, same arguments except
   no `whitening`), `SparseWLSConfig`: Gauss-Newton KKT steps with the sparse constraint rows, in
-  augmented-Lagrangian form, Ruiz-equilibrated and factorized by SuperLU, an Armijo line search on
-  an exact penalty, starting with a small initial damping (`damping_init = 1e-6`, dropping to `0`
-  after the first accepted step to avoid jumping into spurious stationary basins off the flat
-  start); `loss` `linear` or `huber` (`huber_delta` 1.345, by reweighting). No dense `(n, n)` array
+  augmented-Lagrangian form, Ruiz-equilibrated and factorized by SuperLU, with a rho-only Armijo
+  line search once feasible, Nielsen gain-driven Levenberg-Marquardt damping (`damping_init = 1e-6`),
+  geodesic acceleration on damped steps reusing the same LU factor, `max_iter = 100`, `ftol = 1e-8`,
+  and `loss` `linear` or `huber` (`huber_delta` 1.345, by reweighting). No dense `(n, n)` array
   is formed. Rank is read from the undamped KKT pivot ratio at the final point: below `pivot_tol`
   (1e-12) `rank_deficient`, below `ill_cond_tol` (1e-10) `ill_conditioned`. On a synthetic
   1,203-node four-wire feeder it converged in 6 iterations, about 1 s, with a traced Python peak
-  of 15.6 MiB; on CSIRO's `csiro_enwl/n02_f5` (1,236 nodes, four-wire), from clean readings, in 7
-  iterations, 0.86 s and 14.3 MiB, within 1e-6 pu of the stored voltages, neutrals included.
+  of 15.6 MiB; on CSIRO's `csiro_enwl/n02_f5` (1,236 nodes, four-wire), clean readings converge in
+  7 iterations (0.86 s, 14.3 MiB, within 1e-6 pu), and noisy 100 % coverage converges in ~48
+  iterations (5.3 s, 14.6 MiB, `1.06e-3 pu` customer MAE, `0.011 V` neutral MAE).
 
 An estimate (`v_est`, read-only) is returned only when the status is `ok`, after every check:
 finite point, reference on the positive real axis, constraints held, full rank and no undefined
