@@ -24,9 +24,10 @@ OPF labels of the outputs.
 
 **Replay** (:func:`replay_window`). The runner's live path again from its initial state and
 warm-up, the storage units commanded by :class:`PlanController`, each period's planned ``(P, Q)``
-from its start for one output step, the controls (taps, capacitors, inverters) free. Without a
-warm-up the first decision reads the path's declared initial energies. Reported apart from the
-frozen verification (:class:`ReplayOutcome`).
+from its start for one output step, the controls (taps, capacitors, inverters) free; the path stops
+at the window's last output, so nothing after it can change the replay. Without a warm-up the
+first decision reads the path's declared initial energies. Reported apart from the frozen
+verification (:class:`ReplayOutcome`).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import contextlib
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from itertools import islice
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -68,12 +70,13 @@ from gridfm_datakit_distr.scenarios.storage import StorageLimits, float64_tolera
 from gridfm_datakit_distr.solve.feedback import Command, DecisionContext, FeedbackLoop
 from gridfm_datakit_distr.solve.feedback_records import ExecutionRecord
 from gridfm_datakit_distr.solve.frames import InputFrame
+from gridfm_datakit_distr.solve.qsts_outputs import PathLog
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.solve.pf_batch import ScenarioOutcome
     from gridfm_datakit_distr.solve.qsts import QstsRunner
     from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
-    from gridfm_datakit_distr.solve.qsts_outputs import QstsPath
+    from gridfm_datakit_distr.solve.qsts_outputs import QstsOutput, QstsPath
 
 ReplayStatus = Literal["ok", "overridden", "violated", "failed"]
 REPLAY_STATUSES: tuple[ReplayStatus, ...] = ("ok", "overridden", "violated", "failed")
@@ -345,8 +348,8 @@ class ReplayOutcome:
 
 
 def replay_window(runner: QstsRunner, planned: PlannedWindow) -> ReplayOutcome:
-    """Replay ``planned`` on the runner's live path (module docstring); the runner's feedback
-    loop is restored afterwards."""
+    """Replay ``planned`` on the runner's live path up to the window's last output (module
+    docstring); the runner's feedback loop is restored afterwards."""
     periods, plan = planned.periods, planned.plan
     storage, storage_cfg = runner.storage, runner.scenarios.storage
     assert storage is not None
@@ -361,20 +364,24 @@ def replay_window(runner: QstsRunner, planned: PlannedWindow) -> ReplayOutcome:
     estimate = storage.e0[periods.r] if runner.plan.warmup_steps == 0 else None
     loop = FeedbackLoop(runner, PlanController(plan), decision_step_s=runner.plan.output_step_s,
                         initial_estimate_j=estimate)  # fmt: skip
-    try:
-        path = runner.run_path(periods.r)
+    log = PathLog()
+    runner.begin_unit()
+    try:  # the outputs up to the window's last: islice never advances the path past it
+        outputs = tuple(islice(runner.iter_path(periods.r, log), periods.j0 + periods.horizon))
     finally:
         runner.feedback = previous
     start, end = periods.start_s, int(periods.target_s[-1])
     ex = tuple(e for e in loop.executions if start <= e.start_s < end)
-    outcome = _compare(runner, planned, path, ex)
+    outcome = _compare(runner, planned, outputs, log.failure, ex)
     return replace(outcome, t_replay_s=time.perf_counter() - t0)
 
 
 def _compare(
-    runner: QstsRunner, planned: PlannedWindow, path: QstsPath, ex: tuple[ExecutionRecord, ...]
-) -> ReplayOutcome:
-    """The replay's findings against the plan."""
+    runner: QstsRunner, planned: PlannedWindow, outputs: Sequence[QstsOutput],
+    failure: str | None, ex: tuple[ExecutionRecord, ...],
+) -> ReplayOutcome:  # fmt: skip
+    """The replay's findings against the plan: ``outputs`` the replayed path's up to the window's
+    last, ``failure`` its path-level failure."""
     periods, plan = planned.periods, planned.plan
     units = {u.lower(): i for i, u in enumerate(plan.bess_names)}
     period_of = np.searchsorted(periods.target_s, [e.start_s for e in ex], side="right")
@@ -389,7 +396,7 @@ def _compare(
             energy = max(energy, abs(e.e_after_j - plan.e_j[k + 1, u]))
     changed, v_excess, loading, violations, failed = [], 0.0, 0.0, 0, []
     for k in range(periods.horizon):
-        out = path.outputs[periods.j0 + k]
+        out = outputs[periods.j0 + k]
         if out.state is None or out.live_v is None or out.transition != "ok":
             failed.append(f"output {periods.j0 + k}: {out.transition}")
             continue
@@ -400,8 +407,8 @@ def _compare(
         violations += not (x <= TOLERANCE_PU and worst <= 1.0 + TOLERANCE_PU)
     status: ReplayStatus = "ok"
     reason = None
-    if failed or path.failure is not None:
-        status, reason = "failed", path.failure or "; ".join(failed)
+    if failed or failure is not None:
+        status, reason = "failed", failure or "; ".join(failed)
     elif violations:
         status = "violated"
         reason = f"{violations} period end(s) beyond a limit: {v_excess:.2e} pu, {loading:.4f}"

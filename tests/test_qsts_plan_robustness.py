@@ -5,6 +5,7 @@ trajectory its baseline, and what bounds a window's replay.
 - A variant without storage units publishes its baseline with an incomplete window.
 - A path without a warm-up replays its window from the declared initial energy.
 - A unit its warm-up emptied is planned from empty, the ledger's round-off aside.
+- A replay stops at its window's last output: a live failure after it changes nothing.
 """
 
 from __future__ import annotations
@@ -19,13 +20,21 @@ import pytest
 pytest.importorskip("casadi")
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.engine.context import SolveStatus
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.io.windows import read_windows
 from gridfm_datakit_distr.opf.temporal import Tariff, TemporalInputs, resolve
 from gridfm_datakit_distr.scenarios.storage import StorageLimits
 from gridfm_datakit_distr.solve.executor import generate
-from gridfm_datakit_distr.solve.qsts_plan import ledger_energy
+from gridfm_datakit_distr.solve.qsts_plan import (
+    WindowPlanner,
+    ledger_energy,
+    replay_window,
+    window_periods,
+)
 from tests.test_qsts_dataset import TIMINGS, parquet_files
+from tests.test_qsts_feedback import fail_at
+from tests.test_qsts_plan import setup
 from tests.test_qsts_plans_generate import DEFAULT_PLANS, catalog, plan_config
 
 
@@ -162,3 +171,43 @@ def test_ledger_round_off_moves_onto_the_usable_range_and_nothing_else() -> None
     assert ledger_energy(limits, beyond, 6).tolist() == beyond.tolist()
     inside = np.array([1.0, 2e7])
     assert ledger_energy(limits, inside, 6).tolist() == inside.tolist()
+
+
+def test_a_replay_runs_its_window_and_stops_at_its_last_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outputs 0 and 1 (ends 1800 and 2700 s after a 900 s warm-up, 300 s ticks): the replay
+    solves no tick past 2700 s, a failure at 3000 s leaves it as it was, one at 2700 s fails it."""
+    runner, opf = setup(tmp_path)
+    periods = window_periods(runner, opf, runner.run_path(0), 0, 2)
+    assert not isinstance(periods, str), periods
+    assert periods.target_s.tolist() == [1800, 2700]
+    w = WindowPlanner(runner, opf).plan(
+        periods, Tariff(buy_eur_per_mwh=[20.0, 120.0], sell_eur_per_mwh=0.0),
+        charging=[[True], [False]],
+    )  # fmt: skip
+    solved: list[int] = []
+    real = runner._solve_tick
+
+    def recorded() -> SolveStatus:
+        hour, second = runner.live.ctx.clock()
+        solved.append(3600 * hour + second)
+        return real()
+
+    monkeypatch.setattr(runner, "_solve_tick", recorded)
+    clean = replay_window(runner, w)
+    assert clean.status == "ok", clean.reason
+    assert max(solved) == 2700
+    fail_at(monkeypatch, runner, 3000)
+    after = replay_window(runner, w)
+    assert after.status == "ok", after.reason
+
+    def trace(x: Any) -> list[tuple[float, ...]]:
+        return [(e.start_s, e.p_delivered_w, e.e_after_j) for e in x.executions]
+
+    assert trace(after) == trace(clean)
+    assert len(clean.executions) == 2 * 3
+    fail_at(monkeypatch, runner, 2700)
+    at_end = replay_window(runner, w)
+    assert at_end.status == "failed"
+    assert "2700" in (at_end.reason or "")
