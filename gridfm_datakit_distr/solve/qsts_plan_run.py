@@ -3,12 +3,15 @@
 Called from :func:`~gridfm_datakit_distr.solve.qsts_units.write_trajectory` after the baseline
 trajectory's outputs and trajectory tables have been staged, so live replays never affect the
 baseline outputs. Each window is planned on the label context, verified per period and jointly,
-optionally replayed live, and concatenated into the five ``plans/*`` parts of ``(r, run_id)``.
+optionally replayed live, and concatenated into the five ``plans/*`` parts of ``(r, run_id)``. A
+variant that drew no storage unit gets an incomplete ``windows`` row per window, published with its
+baseline; any other error fails the trajectory.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -18,6 +21,7 @@ from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.windows import part_name
 from gridfm_datakit_distr.io.writer import DatasetWriter
 from gridfm_datakit_distr.opf.temporal import Coupling, Tariff
+from gridfm_datakit_distr.scenarios.storage import StorageLimits
 from gridfm_datakit_distr.solve.plan_tables import incomplete_window, window_tables
 from gridfm_datakit_distr.solve.qsts import PathLog, QstsOutput, QstsRunner
 from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
@@ -43,6 +47,20 @@ def tariff_of(cfg: QstsTariff, horizon: int) -> Tariff:
     )
 
 
+def plan_options(cfg: QstsPlans, limits: StorageLimits) -> dict[str, Any]:
+    """The keywords of :meth:`WindowPlanner.plan` that ``cfg`` sets for the units of ``limits``:
+    the terminal rule, the prescribed modes (every unit alike) and the terminal band (J)."""
+    charging = None if cfg.charging is None else [[bool(f)] * limits.n_units for f in cfg.charging]
+    band = cfg.terminal_soc_band
+    return {
+        "terminal": cfg.terminal_rule,
+        "charging": charging,
+        "terminal_band_j": None if band is None else (limits.e_capacity_j * float(band[0]),
+                                                      limits.e_capacity_j * float(band[1])),
+        "terminal_value_eur_per_mwh": cfg.terminal_value_eur_per_mwh,
+    }  # fmt: skip
+
+
 def stage_trajectory_plans(
     writer: DatasetWriter,
     runner: QstsRunner,
@@ -56,9 +74,9 @@ def stage_trajectory_plans(
     *,
     planner: WindowPlanner | None = None,
 ) -> list[tuple[Path, Path]]:
-    """Plan, verify, optionally replay, and stage all ``plans/*`` parts of trajectory ``r``."""
+    """Plan, verify, optionally replay, and stage all ``plans/*`` parts of trajectory ``r``
+    (module docstring)."""
     storage = runner.storage
-    assert storage is not None
     path = QstsPath(
         r=r,
         outputs=tuple(outputs),
@@ -69,20 +87,7 @@ def stage_trajectory_plans(
     )
     active_planner = WindowPlanner(runner, opf) if planner is None else planner
     tariff = tariff_of(plans_cfg.tariff, plans_cfg.horizon)
-    n_bess = storage.limits.n_units
-    charging = (
-        None
-        if plans_cfg.charging is None
-        else [[bool(flag)] * n_bess for flag in plans_cfg.charging]
-    )
-    band_j = (
-        None
-        if plans_cfg.terminal_soc_band is None
-        else (
-            storage.limits.e_capacity_j * float(plans_cfg.terminal_soc_band[0]),
-            storage.limits.e_capacity_j * float(plans_cfg.terminal_soc_band[1]),
-        )
-    )
+    options = None if storage is None else plan_options(plans_cfg, storage.limits)
     coupling = Coupling(
         storage=plans_cfg.storage_mode,
         terminal=plans_cfg.terminal_rule,
@@ -90,6 +95,7 @@ def stage_trajectory_plans(
     )
     per_table: dict[str, list[pa.Table]] = {name: [] for name in schema.WINDOW_TABLES}
     for window_id, j0 in enumerate(plans_cfg.window_starts(runner.plan.steps)):
+        # without storage units: "no storage units to plan", an incomplete window
         periods = window_periods(runner, opf, path, j0, plans_cfg.horizon)
         if isinstance(periods, str):
             chunk = incomplete_window(
@@ -103,14 +109,8 @@ def stage_trajectory_plans(
                 coupling=coupling,
             )
         else:
-            planned = active_planner.plan(
-                periods,
-                tariff,
-                terminal=plans_cfg.terminal_rule,
-                charging=charging,
-                terminal_band_j=band_j,
-                terminal_value_eur_per_mwh=plans_cfg.terminal_value_eur_per_mwh,
-            )
+            assert options is not None  # a window has periods only with storage units
+            planned = active_planner.plan(periods, tariff, **options)
             replay = (
                 replay_window(runner, planned)
                 if plans_cfg.replay and planned.verdict.solved
