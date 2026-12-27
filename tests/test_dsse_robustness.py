@@ -1,6 +1,6 @@
 """Stress-test corruptions and robust state estimation: parity with the plain simulator, correlated
 errors and their whitening, synchronized phasor clocks, fixed biases and gross errors, Huber against
-least squares, and bad-data detection calibrated on validation samples only.
+least squares in the dense estimator, and bad-data detection calibrated on validation samples only.
 
 Closed form behind the correlated test. Two meters read the same ``(P, Q)`` with errors of
 covariance ``C± = s² [[1, ±r], [±r, 1]]``. Least squares weighs them equally:
@@ -39,13 +39,12 @@ from gridfm_datakit_distr.measurements.types import (
 )
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.state_estimation.robust import (
-    RobustWLSConfig,
     calibrate_bad_data_threshold,
     flag_bad_data,
     precision_recall_f1,
     score_bad_data_detection,
-    solve_robust_wls,
 )
+from gridfm_datakit_distr.state_estimation.wls import WLSConfig, WLSResult, solve_wls_dense
 from tests.test_dsse_constraints import feeder, feeder_currents
 from tests.test_dsse_constraints import solve as power_flow
 from tests.test_dsse_observability import DUP_P, DUP_Q, HEAD_V, METER_P, METER_Q
@@ -56,6 +55,7 @@ from tests.test_measurement_noise import layout as service_layout
 from tests.test_measurement_operators import channel, layout_of, two_wire
 
 SYNC = "synchronized"
+HUBER = WLSConfig(loss="huber")
 TWO_WIRE_TRUTH = np.array([230.0, 225.0 - 3.0j, 5.0 + 3.0j], dtype=np.complex128)
 """Source at 230 V; 220 V and 5.8 A at the customer, its phase and neutral currents balanced."""
 
@@ -66,6 +66,14 @@ def pq_cov(sp_: float, sq: float, rho: float) -> NDArray[np.float64]:
 
 def rms(error: NDArray[np.complex128]) -> float:
     return float(np.sqrt(np.mean(np.abs(error) ** 2)))
+
+
+def channel_residuals(fit: WLSResult, obs: ObservationSet) -> NDArray[np.float64]:
+    """The whitened residuals of the present channels spread over every channel, 0 elsewhere."""
+    assert fit.weighted_residuals is not None
+    spread = np.zeros(obs.present.size, dtype=np.float64)
+    spread[obs.present] = fit.weighted_residuals
+    return spread
 
 
 def study(**changes: Any) -> MeasurementConfig:
@@ -282,7 +290,7 @@ def test_synchronized_voltage_and_current_phasors_estimate_absolute_angles() -> 
         lay, clean, pmu_config(0.0), key=sample(model, 0), sigmas=PMU_SIGMA
     )
     assert (meta.phasor_reference_lost, meta.effective_reference) == (False, "synchronized")
-    fit = solve_robust_wls(model, lay, obs, whitening=w)
+    fit = solve_wls_dense(model, lay, obs, whitening=w, config=HUBER)
     assert fit.status == "ok", fit.failure_reason
     assert fit.v_est is not None
     assert rms(fit.v_est - truth) < 2.0
@@ -322,7 +330,7 @@ def test_a_lost_phasor_reference_follows_the_policy(policy: str, effective: str)
     assert (meta.phasor_reference_lost, meta.effective_reference) == (True, effective)
     assert w.present_indices.size == 0
     assert w.whitening_matrix.shape == (0, 0)
-    fit = solve_robust_wls(model, lay, obs, reference=meta.effective_reference)
+    fit = solve_wls_dense(model, lay, obs, reference=meta.effective_reference, whitening=w)
     assert fit.status == "ambiguous_reference"
     assert fit.v_est is None
 
@@ -473,8 +481,8 @@ class Feeder:
         return truth, obs, meta, w
 
     def estimate(self, obs: ObservationSet, w: WhiteningTransform, loss: Any = "huber") -> Any:
-        fit = solve_robust_wls(
-            self.model, self.layout, obs, whitening=w, config=RobustWLSConfig(loss=loss)
+        fit = solve_wls_dense(
+            self.model, self.layout, obs, whitening=w, config=WLSConfig(loss=loss)
         )
         assert fit.status == "ok", fit.failure_reason
         return fit
@@ -509,7 +517,7 @@ def test_a_threshold_calibrated_on_validation_flags_test_outliers() -> None:
         out = []
         for s in snapshots:
             _, obs, meta, w = net.observe(s, cfg)
-            out.append((obs, net.estimate(obs, w).channel_residuals, meta.bad_data_mask))
+            out.append((obs, channel_residuals(net.estimate(obs, w), obs), meta.bad_data_mask))
         return out
 
     val, test = huber_fits(range(25)), huber_fits(range(1000, 1025))
@@ -552,9 +560,8 @@ def test_whitened_least_squares_reaches_the_closed_form_gain() -> None:
         obs, _, w = simulate_corrupted_observations(
             lay, clean, study(), key=sample(model, s), sigmas=sigma, extra_blocks=blocks
         )
-        linear = RobustWLSConfig(loss="linear")
         for out, whitening in ((plain, None), (whitened, w)):
-            fit = solve_robust_wls(model, lay, obs, whitening=whitening, config=linear)
+            fit = solve_wls_dense(model, lay, obs, whitening=whitening)
             assert fit.status == "ok", fit.failure_reason
             assert fit.v_est is not None
             out.append(np.sum(np.abs(fit.v_est - TWO_WIRE_TRUTH) ** 2))
@@ -579,12 +586,11 @@ def two_wire_observation(
 @pytest.mark.parametrize("loss", ["linear", "huber", "soft_l1"])
 def test_exact_readings_give_back_the_truth(loss: str) -> None:
     model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q, DUP_P])
-    fit = solve_robust_wls(model, lay, obs, config=RobustWLSConfig(loss=loss))  # type: ignore[arg-type]
+    fit = solve_wls_dense(model, lay, obs, config=WLSConfig(loss=loss))  # type: ignore[arg-type]
     assert fit.status == "ok", fit.failure_reason
     assert fit.v_est is not None
-    assert fit.channel_residuals is not None
     np.testing.assert_allclose(fit.v_est, TWO_WIRE_TRUTH, atol=1e-6)
-    assert np.abs(fit.channel_residuals).max() < 1e-6
+    assert np.abs(channel_residuals(fit, obs)).max() < 1e-6
     assert fit.max_constraint_residual_a < 1e-9
     assert fit.observability_solution is not None
     assert fit.observability_solution.evaluation_point == "solution"
@@ -593,31 +599,34 @@ def test_exact_readings_give_back_the_truth(loss: str) -> None:
 
 def test_failures_are_statuses_not_exceptions() -> None:
     model, lay, obs = two_wire_observation([HEAD_V, METER_P])  # rank 2 < 3: Q lost
-    fit = solve_robust_wls(model, lay, obs)
-    assert fit.status == "rank_deficient"
-    assert fit.observability_solution is not None
-    assert fit.observability_solution.rank == 2
+    fit = solve_wls_dense(model, lay, obs, config=HUBER)
+    assert (fit.status, fit.v_est) == ("rank_deficient", None)
+    assert fit.observability_start is not None
+    assert fit.observability_start.rank == 2
     model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q], [False, False, False])
-    fit = solve_robust_wls(model, lay, obs)
-    assert (fit.status, fit.v_est, fit.channel_residuals) == ("no_measurements", None, None)
+    fit = solve_wls_dense(model, lay, obs, config=HUBER)
+    assert (fit.status, fit.v_est, fit.weighted_residuals) == ("no_measurements", None, None)
     assert math.isnan(fit.objective)
     model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q])
-    assert solve_robust_wls(model, lay, obs, reference="").status == "ambiguous_reference"
-    tiny = RobustWLSConfig(max_dense_nodes=2)
-    assert solve_robust_wls(model, lay, obs, config=tiny).status == "size_limit"
+    assert solve_wls_dense(model, lay, obs, reference="").status == "ambiguous_reference"
+    tiny = WLSConfig(loss="huber", max_dense_nodes=2)
+    assert solve_wls_dense(model, lay, obs, config=tiny).status == "size_limit"
 
 
 def test_mismatched_inputs_are_refused() -> None:
     model, lay, obs = two_wire_observation([HEAD_V, METER_P, METER_Q])
     _, other, _ = two_wire_observation([HEAD_V, METER_P, DUP_Q])
-    with pytest.raises(ValueError, match="another layout"):
-        solve_robust_wls(model, other, obs)
+    with pytest.raises(ValueError, match="other channels than the layout"):
+        solve_wls_dense(model, other, obs)
     partial = WhiteningTransform.from_observations(obs.sigma, np.array([True, True, False]))
-    with pytest.raises(ValueError, match="other channels"):
-        solve_robust_wls(model, lay, obs, whitening=partial)
-    for changes in ({"loss": "l2"}, {"f_scale": 0.0}, {"ftol": math.nan}, {"max_nfev": 0}):
+    with pytest.raises(ValueError, match="whitening covers"):
+        solve_wls_dense(model, lay, obs, whitening=partial)
+    for changes in (
+        {"loss": "l2"}, {"f_scale": 0.0}, {"ftol": math.nan}, {"max_nfev": 0},
+        {"max_dense_nodes": 0},
+    ):  # fmt: skip
         with pytest.raises(ValueError, match=next(iter(changes))):
-            RobustWLSConfig(**changes)
+            WLSConfig(**changes)
 
 
 # ---------------------------------------------------------------- detection and calibration

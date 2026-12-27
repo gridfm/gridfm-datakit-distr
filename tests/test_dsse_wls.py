@@ -18,6 +18,8 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.measurements.corruptions import CovarianceBlock, WhiteningTransform
+from gridfm_datakit_distr.measurements.jacobian import sparse_jacobian
 from gridfm_datakit_distr.measurements.operators import compile_operators
 from gridfm_datakit_distr.measurements.placement import (
     build_measurement_layout,
@@ -146,11 +148,15 @@ def test_the_customer_voltage_picks_the_220V_root_from_either_start(
 
 
 def feeder_layout(
-    model: ElectricalModel, synchronized: bool = False, **channels: tuple[str, ...]
+    model: ElectricalModel,
+    synchronized: bool = False,
+    reference: str | None = None,
+    **channels: tuple[str, ...],
 ) -> MeasurementLayout:
     heads, _ = select_feeder_heads(model)
     services, _ = enumerate_service_points(model)
-    reference = "synchronized" if synchronized else "source_phase_a"
+    if reference is None:
+        reference = "synchronized" if synchronized else "source_phase_a"
     return build_measurement_layout(
         model,
         heads=heads,
@@ -180,6 +186,22 @@ def test_a_phasor_only_estimate_is_the_linear_least_squares_solution() -> None:
     dy = np.linalg.lstsq(jac, rhs, rcond=None)[0].astype(np.float64)
     assert_voltages(result, constraints.to_complex(dy), atol=1e-10)
     assert result.weighted_residual_norm > 1.0  # the noise is in the fit
+
+
+@pytest.mark.parametrize("reference", ["source_phase_a", "source_phase_b", "source_phase_c"])
+def test_phasors_against_a_source_phase_fit_in_its_frame(reference: str) -> None:
+    """Phasors read against a source phase put that phase on the positive real axis: noiseless
+    readings of the truth turned into that frame are fitted exactly, the estimate in it."""
+    model, drawn = four_wire_feeder()
+    truth = solve(model, drawn)
+    layout = feeder_layout(model, synchronized=True, reference=reference)
+    ref = linear_constraints(model, reference).ref_node_idx  # type: ignore[arg-type]
+    assert ref is not None
+    framed = truth * np.exp(-1j * np.angle(truth[ref]))
+    assert abs(np.angle(truth[ref], deg=True)) > 100 or reference == "source_phase_a"
+    result = solve_wls_dense(model, layout, observe(model, layout, framed))
+    assert result.weighted_residual_norm < 1e-8
+    assert_voltages(result, framed, atol=1e-6 * float(model.base_v().max()))
 
 
 def test_a_noiseless_four_wire_round_trip_recovers_every_conductor() -> None:
@@ -332,11 +354,136 @@ def test_invalid_inputs_raise() -> None:
         solve_wls_dense(model, layout, obs, initial_v=np.array([230.0, np.nan, 0.0]))
     with pytest.raises(ValueError, match="unknown reference"):
         solve_wls_dense(model, layout, obs, reference="north")
-    for name, value in (("max_nfev", 0), ("ftol", 0.0), ("loss", "cauchy"), ("f_scale", -1.0)):
+    for name, value in (
+        ("max_nfev", 0), ("ftol", 0.0), ("loss", "cauchy"), ("f_scale", -1.0),
+        ("max_dense_nodes", 0),
+    ):  # fmt: skip
         with pytest.raises(ValueError, match=name):
             WLSConfig(**{name: value})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="exactly when"):
         WLSResult("ok", 0.0)
+
+
+@pytest.mark.parametrize("reference", ["", "unsynchronized"])
+def test_a_lost_angle_reference_is_ambiguous_not_the_layouts(reference: str) -> None:
+    """A sample whose synchronized reference was lost passes ``""`` or ``unsynchronized``: the
+    estimate must not fall back silently on the layout's reference."""
+    model, layout, obs = two_wire_case([HEAD_V, METER_P, METER_Q])
+    result = solve_wls_dense(model, layout, obs, reference=reference)
+    assert (result.status, result.v_est) == ("ambiguous_reference", None)
+    assert result.failure_reason
+
+
+def test_a_full_rank_that_hangs_on_the_cutoff_is_ill_conditioned() -> None:
+    """A rank that changes with the cutoff moved tenfold is not trusted, whatever the
+    condition number (the observability report's ``near_singular``)."""
+    model, layout, obs = two_wire_case([HEAD_V, METER_P, METER_Q])
+    reference = solve_wls_dense(model, layout, obs)
+    assert reference.observability_solution is not None
+    s = reference.observability_solution.singular_values
+    cfg = WLSConfig(rcond=float(s[-1] / s[0]) / 3.0)  # full rank, lost at 10 times the cutoff
+    assert float(s[0] / s[-1]) < cfg.cond_threshold
+    result = solve_wls_dense(model, layout, obs, config=cfg)
+    assert (result.status, result.v_est) == ("ill_conditioned", None)
+    assert result.observability_solution is not None
+    assert result.observability_solution.cutoff_sensitive
+
+
+# ---------------------------------------------------------------- whitening
+
+
+def pq_indices(layout: MeasurementLayout) -> list[int]:
+    """Indices ``[p0, q0, p1, q1, ...]`` of each service meter's P and Q channels."""
+    pairs: dict[str, list[int]] = {}
+    for i, c in enumerate(layout.channels):
+        if c.kind in ("p_service", "q_service"):
+            pairs.setdefault(c.sensor_id, []).append(i)
+    assert pairs
+    assert all(len(p) == 2 for p in pairs.values())
+    return [i for p in pairs.values() for i in p]
+
+
+def covariance_blocks(
+    indices: list[int], sigma: NDArray[np.float64], rho: float
+) -> tuple[CovarianceBlock, ...]:
+    blocks = []
+    for a, b in zip(indices[::2], indices[1::2], strict=True):
+        sa, sb = sigma[a], sigma[b]
+        cov = np.array([[sa * sa, rho * sa * sb], [rho * sa * sb, sb * sb]], dtype=np.float64)
+        blocks.append(CovarianceBlock((a, b), cov))
+    return tuple(blocks)
+
+
+@pytest.mark.parametrize("loss", ["linear", "huber", "soft_l1"])
+def test_uncorrelated_blocks_weigh_like_no_whitening(loss: str) -> None:
+    """Blocks of zero correlation whiten by ``1 / sigma``: the same estimate, residuals and
+    status as the plain estimator on the same readings. With this draw some whitened residuals
+    exceed ``f_scale``, so the robust losses leave their quadratic part."""
+    model, drawn = four_wire_feeder()
+    truth = solve(model, drawn)
+    layout = feeder_layout(model)
+    obs = observe(model, layout, truth, rng=np.random.default_rng(17))
+    blocks = covariance_blocks(pq_indices(layout), obs.sigma, 0.0)
+    w = WhiteningTransform.from_observations(obs.sigma, obs.present, blocks)
+    cfg = WLSConfig(loss=loss, max_nfev=1000)  # type: ignore[arg-type]  # Huber: ~250 here
+    plain = solve_wls_dense(model, layout, obs, config=cfg)
+    whitened = solve_wls_dense(model, layout, obs, config=cfg, whitening=w)
+    assert plain.status == whitened.status == "ok", (plain.failure_reason, whitened.failure_reason)
+    assert plain.v_est is not None
+    assert whitened.v_est is not None
+    np.testing.assert_allclose(whitened.v_est, plain.v_est, rtol=0, atol=1e-8)
+    assert plain.weighted_residuals is not None
+    assert whitened.weighted_residuals is not None
+    np.testing.assert_allclose(
+        whitened.weighted_residuals, plain.weighted_residuals, rtol=0, atol=1e-8
+    )
+    assert whitened.objective == pytest.approx(plain.objective, rel=1e-9)
+
+
+def test_a_correlated_phasor_estimate_is_the_generalized_least_squares_solution() -> None:
+    """Phasor readings are linear in ``V``: with correlated errors of covariance ``C`` the fit
+    is ``lstsq(W J, W (z - h(x0)))`` in ``dy`` for any ``W`` with ``Wᵀ W = C⁻¹``; here
+    ``W = chol(C)⁻¹`` built by hand, the Re and Im parts of each phasor correlated at 0.6."""
+    model, drawn = four_wire_feeder()
+    truth = solve(model, drawn)
+    layout = feeder_layout(
+        model, synchronized=True, head_channels=("v_mag", "i_mag"), service_channels=("v_mag",)
+    )
+    obs = observe(model, layout, truth, rng=np.random.default_rng(23))
+    pairs: dict[tuple[object, ...], list[int]] = {}
+    for i, c in enumerate(layout.channels):
+        where = (c.sensor_id, c.kind[0], c.node_p, c.node_q, c.element_idx, c.conductor_pos)
+        pairs.setdefault(where, []).append(i)
+    indices = [i for p in pairs.values() for i in p]
+    assert len(pairs) > 3
+    assert all(len(p) == 2 for p in pairs.values())
+    blocks = covariance_blocks(indices, obs.sigma, 0.6)
+    w = WhiteningTransform.from_observations(obs.sigma, obs.present, blocks)
+    result = solve_wls_dense(model, layout, obs, whitening=w)
+
+    cov = np.diag(obs.sigma**2)
+    for block in blocks:
+        cov[np.ix_(block.channel_indices, block.channel_indices)] = block.covariance
+    w_hand = np.linalg.inv(np.linalg.cholesky(cov))
+    constraints = linear_constraints(model, "synchronized")
+    compiled = compile_operators(model, layout)
+    v0 = constraints.to_complex(np.zeros(constraints.n_free_vars))
+    jac = sparse_jacobian(compiled, v0, v_scale=constraints.coordinates.v_scale).matrix
+    reduced = np.asarray(jac @ constraints.null_basis)
+    rhs = obs.z - compiled.evaluate(v0)
+    dy = np.linalg.lstsq(w_hand @ reduced, w_hand @ rhs, rcond=None)[0]
+    gls = constraints.to_complex(np.asarray(dy, dtype=np.float64))
+    assert_voltages(result, gls, atol=1e-9)
+    plain = solve_wls_dense(model, layout, obs)
+    assert plain.v_est is not None
+    assert np.abs(plain.v_est - gls).max() > 1e-3  # the correlation moves the estimate
+
+
+def test_the_whitening_must_cover_the_present_channels() -> None:
+    model, layout, obs = two_wire_case([HEAD_V, METER_P, METER_Q])
+    partial = WhiteningTransform.from_observations(obs.sigma, np.array([True, True, False]))
+    with pytest.raises(ValueError, match="whitening covers"):
+        solve_wls_dense(model, layout, obs, whitening=partial)
 
 
 # ---------------------------------------------------------------- estimator-safe input

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.measurements.corruptions import WhiteningTransform
 from gridfm_datakit_distr.measurements.jacobian import DEFAULT_MAG_FLOOR, sparse_jacobian
 from gridfm_datakit_distr.measurements.operators import CompiledOperators
 from gridfm_datakit_distr.measurements.types import MeasurementLayout, ObservationSet
@@ -87,13 +88,18 @@ def reduced_weighted_jacobian(
     layout: MeasurementLayout,
     include_priors: bool = True,
     mag_floor: float = DEFAULT_MAG_FLOOR,
+    whitening: WhiteningTransform | None = None,
 ) -> tuple[NDArray[np.float64], tuple[int, ...]]:
     """``J = diag(1 / sigma) Dh_scaled(v) N`` over the present channels (the priors among them
-    unless ``include_priors``), rows in layout order, and the undefined channels among them.
-    ``ValueError`` unless ``layout``, ``compiled``, ``obs`` and ``constraints`` agree."""
+    unless ``include_priors``), rows in layout order, and the undefined channels among them;
+    ``W Dh_scaled(v) N`` with a ``whitening`` ``W`` of exactly those rows. ``ValueError``
+    unless ``layout``, ``compiled``, ``obs``, ``constraints`` and ``whitening`` agree."""
     prior = _priors(compiled, constraints, obs, layout)
     keep = obs.present if include_priors else obs.present & ~prior
-    return _weighted_jacobian(compiled, constraints, obs, v, keep, mag_floor)
+    rows = np.flatnonzero(keep)
+    if whitening is not None and not np.array_equal(whitening.present_indices, rows):
+        raise ValueError("the whitening covers other channels than the Jacobian's rows")
+    return _weighted_jacobian(compiled, constraints, obs, v, keep, mag_floor, whitening)
 
 
 def diagnose_observability(
@@ -180,11 +186,14 @@ def _weighted_jacobian(
     v: NDArray[np.complex128],
     keep: NDArray[np.bool_],
     mag_floor: float,
+    whitening: WhiteningTransform | None = None,
 ) -> tuple[NDArray[np.float64], tuple[int, ...]]:
     result = sparse_jacobian(
         compiled, v, v_scale=constraints.coordinates.v_scale, mask=keep, mag_floor=mag_floor
     )
     reduced = np.asarray(result.matrix @ constraints.null_basis, dtype=np.float64)
+    if whitening is not None:
+        return whitening.whiten_jacobian(reduced), result.undefined_channels
     return reduced / obs.sigma[keep][:, None], result.undefined_channels
 
 

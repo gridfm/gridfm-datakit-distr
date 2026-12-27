@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.measurements.corruptions import CovarianceBlock, WhiteningTransform
 from gridfm_datakit_distr.measurements.jacobian import (
     dense_jacobian,
     directional_derivative,
@@ -449,6 +450,31 @@ def test_reduced_jacobian_is_whitened_and_projected() -> None:
     expected = (raw @ s.constraints.null_basis) / s.obs.sigma[keep][:, None]
     np.testing.assert_allclose(jac, expected, rtol=1e-14)
     assert undefined == ()
+
+
+def test_reduced_jacobian_with_a_whitening_is_its_product() -> None:
+    """A whitening ``W`` of the present rows replaces ``diag(1 / sigma)``: ``W Dh N``."""
+    sigma = {"head/v": 0.5, "meter/p": 20.0, "meter/q": 40.0}
+    s = setup([HEAD_V, METER_P, METER_Q], sigma=sigma)
+    keep = s.obs.present
+    block = CovarianceBlock(
+        tuple(np.flatnonzero(keep)[1:].tolist()),
+        np.array([[400.0, 0.5 * 800.0], [0.5 * 800.0, 1600.0]]),
+    )
+    w = WhiteningTransform.from_observations(s.obs.sigma, keep, [block])
+    v = np.asarray(V_220, dtype=np.complex128)
+    jac, undefined = reduced_weighted_jacobian(
+        s.compiled, s.constraints, s.obs, v, layout=s.layout, whitening=w
+    )
+    raw, _ = dense_jacobian(s.compiled, v, v_scale=s.constraints.coordinates.v_scale, mask=keep)
+    expected = w.whitening_matrix.toarray() @ (raw @ s.constraints.null_basis)
+    np.testing.assert_allclose(jac, expected, rtol=1e-14)
+    assert undefined == ()
+    fewer = WhiteningTransform.from_observations(s.obs.sigma, keep & (np.arange(keep.size) > 0))
+    with pytest.raises(ValueError, match="whitening covers"):
+        reduced_weighted_jacobian(
+            s.compiled, s.constraints, s.obs, v, layout=s.layout, whitening=fewer
+        )
 
 
 def test_undefined_derivative_blocks_observability() -> None:
