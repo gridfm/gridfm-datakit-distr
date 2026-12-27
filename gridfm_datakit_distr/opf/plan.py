@@ -17,6 +17,11 @@ accepted up to :data:`~gridfm_datakit_distr.opf.support.TOLERANCE_PU`.
   ratings, capability circle, reactive limit), per unit of the rating;
 - ``exclusive`` (each period and storage unit): ``min(P_ch, P_dis)`` per unit of
   ``max(S, s_base)``, as :func:`~gridfm_datakit_distr.opf.temporal.simultaneous` flags it;
+- ``split`` (each period and storage unit): the charge and discharge powers against the net power
+  they make up, ``|P - (P_dis - P_ch)|``, and either part below 0, per unit of ``max(S, s_base)``;
+- ``direction`` (each period and storage unit, prescribed modes only): the power against the
+  prescribed direction, ``|P_dis|`` in a charging period and ``|P_ch|`` in a discharging one, per
+  unit of ``max(S, s_base)``;
 - ``ramp`` (each period and DG): the step from the previous period's power (from the delivered
   ``P[-1]`` for the first) beyond its rate times the spacing of the decision times, per unit of
   the power base;
@@ -32,9 +37,14 @@ accepted up to :data:`~gridfm_datakit_distr.opf.support.TOLERANCE_PU`.
 
 A failed check is located in time: boundary ``b`` at ``2b``, period ``k`` at ``2k + 1`` (between
 its boundaries). :attr:`JointChecks.first_failure` is the earliest failure, ties in
-:data:`PLAN_CHECKS` order: a changed sign in a middle period fails ``energy`` at the boundary
-after it, a broken rating ``rating`` in that period, a changed duration ``duration``, a changed
-state ``state``, an unmet terminal requirement ``terminal``.
+:data:`PLAN_CHECKS` order: a changed sign of the net power in a middle period fails ``split`` in
+that period (its charge and discharge powers no longer make it up), a consistent discharge in a
+charging period ``direction``, a broken rating ``rating``, a changed duration ``duration``, a
+changed state ``state``, an unmet terminal requirement ``terminal``.
+
+The checks of the charge and discharge split (``exclusive``, ``split``, ``direction``) and of the
+energy apply to free storage alone (:attr:`WindowRules.limits` given): fixed set-points carry no
+split.
 
 CasADi-free and engine-free.
 """
@@ -45,6 +55,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
+from numpy.typing import NDArray
 
 from gridfm_datakit_distr.opf.constraints import storage_schedule_check
 from gridfm_datakit_distr.opf.support import TOLERANCE_PU, FloatArray
@@ -69,6 +80,8 @@ PLAN_CHECKS = (
     "duration",
     "rating",
     "exclusive",
+    "split",
+    "direction",
     "ramp",
     "price",
     "energy",
@@ -96,6 +109,8 @@ class WindowRules:
     limits: StorageLimits | None = None
     e0_j: FloatArray = field(default_factory=lambda: np.zeros(0))
     """``(n,)``: each storage unit's energy at the window's start (J)."""
+    charging: NDArray[np.bool_] | None = None
+    """``(H, n)``: the prescribed direction, true to charge; None when relaxed."""
     terminal: TerminalRule = "free"
     terminal_j: tuple[FloatArray, FloatArray] = (np.zeros(0), np.zeros(0))
     """Each unit's required final energy interval (J, :func:`terminal_interval`)."""
@@ -188,8 +203,8 @@ def plan_of(
     rules = WindowRules(
         start_s=float(start_s), target_s=np.asarray(target_s, dtype=np.float64).ravel(),
         states=tuple(states), s_base_va=problem.s_base_va, limits=r.limits, e0_j=r.e0_j,
-        terminal=r.terminal, terminal_j=terminal_interval(r), ramp=r.ramp, prices=r.prices,
-        value_eur_per_mwh=r.value,
+        charging=r.charging, terminal=r.terminal, terminal_j=terminal_interval(r), ramp=r.ramp,
+        prices=r.prices, value_eur_per_mwh=r.value,
     )  # fmt: skip
     periods = result.periods
     if t.p_ch_w.shape[1] == n:  # free storage: its split as solved
@@ -292,6 +307,7 @@ def check_plan(plan: WindowPlan) -> JointChecks:
     rebuilt = np.zeros((h + 1, 0))
     zeros_p, zeros_b = np.zeros((h, n)), np.zeros((h + 1, n))
     rating, exclusive, energy, bounds, terminal = zeros_p, zeros_p, zeros_b, zeros_b, zeros_b
+    split, direction = zeros_p, zeros_p
     if n and rules.limits is not None:
         lim, s = rules.limits, rules.s_base_va
         check = storage_schedule_check(lim, rules.e0_j, spacing, plan.bess_p_w, plan.bess_q_var,
@@ -299,20 +315,35 @@ def check_plan(plan: WindowPlan) -> JointChecks:
         rebuilt = check.e_j
         rating = np.max([check.excess[c] for c in _RATING], axis=0)
         bounds = np.max([check.excess[c] for c in _BOUNDS], axis=0)
-        exclusive = np.minimum(plan.p_ch_w, plan.p_dis_w) / np.maximum(lim.s_rated_va, s)
+        scale = np.maximum(lim.s_rated_va, s)
+        exclusive = np.minimum(plan.p_ch_w, plan.p_dis_w) / scale
+        split, direction = (x / scale for x in _split_excess(plan))
         cap = lim.e_capacity_j
         energy = np.abs(plan.e_j - rebuilt) / cap if plan.e_j.size else zeros_b
         lo, hi = rules.terminal_j
         terminal = zeros_b.copy()
         terminal[h] = np.maximum(np.maximum(lo - rebuilt[h], rebuilt[h] - hi), 0.0) / cap
-    excess |= {"rating": rating, "exclusive": exclusive, "energy": energy,
-               "energy_bounds": bounds, "terminal": terminal}  # fmt: skip
+    excess |= {"rating": rating, "exclusive": exclusive, "split": split, "direction": direction,
+               "energy": energy, "energy_bounds": bounds, "terminal": terminal}  # fmt: skip
     excess["ramp"] = _ramp_excess(plan, spacing) if m and rules.ramp else np.zeros((h, m))
     excess["price"] = _price_excess(plan, spacing)
-    for name in ("rating", "exclusive", "energy", "energy_bounds", "terminal"):
+    for name in ("rating", "exclusive", "split", "direction", "energy", "energy_bounds",
+                 "terminal"):  # fmt: skip
         items[name] = plan.bess_names
     items["ramp"] = plan.dg_names
     return JointChecks(excess, items, rebuilt)
+
+
+def _split_excess(plan: WindowPlan) -> tuple[FloatArray, FloatArray]:
+    """``(H, n)`` each (W): the charge and discharge powers against the net power they make up
+    or below 0 (``split``), and against the prescribed direction (``direction``, 0 when
+    relaxed)."""
+    ch, dis = plan.p_ch_w, plan.p_dis_w
+    negative = np.maximum(-np.minimum(ch, dis), 0.0)
+    split = np.maximum(np.abs(plan.bess_p_w - (dis - ch)), negative)
+    charging = plan.rules.charging
+    direction = np.zeros_like(split) if charging is None else np.abs(np.where(charging, dis, ch))
+    return split, direction
 
 
 def _ramp_excess(plan: WindowPlan, spacing: FloatArray) -> FloatArray:

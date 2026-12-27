@@ -5,7 +5,9 @@ On the lossless toy of ``test_opf_coupling`` (the storage unit at the source's t
 four-hour window at 20, 30, 120 and 110 EUR/MWh with a 2 kWh, 1 kW unit charging then
 discharging, cyclic, has the unique optimum ``P = (-1, -1, 1, 1)`` kW and saves 0.18 EUR; the
 two-hour window of the 0.10 EUR hand calculation too. Each plan verifies; a changed sign, rating,
-duration, state or terminal requirement in the middle of the window fails at its own check.
+duration, state or terminal requirement in the middle of the window fails at its own check, and so
+does a charge or discharge power that does not make up the net power, is negative or runs against
+the prescribed direction.
 """
 
 from __future__ import annotations
@@ -128,6 +130,13 @@ def perturbed(plan: WindowPlan, what: str) -> WindowPlan:
             return replace(plan, e_j=at(plan.e_j, plan.e_j[h, 0] + 0.5 * KWH, h))
         case "simultaneous":
             return replace(plan, p_dis_w=at(plan.p_dis_w, 300.0))
+        case "uncharged":  # the charge power dropped, the net power kept
+            return replace(plan, p_ch_w=at(plan.p_ch_w, 0.0))
+        case "negative":  # the same net power from a negative discharge
+            return replace(plan, p_ch_w=at(plan.p_ch_w, 0.0), p_dis_w=at(plan.p_dis_w, p[k, 0]))
+        case "direction":  # a consistent discharge in a charging period
+            return replace(plan, bess_p_w=at(p, -p[k, 0]), p_ch_w=at(plan.p_ch_w, 0.0),
+                           p_dis_w=at(plan.p_dis_w, -p[k, 0]))  # fmt: skip
         case "money":
             return replace(plan, period_eur=at(plan.period_eur, plan.period_eur[k] + 0.01))
     raise AssertionError(what)
@@ -136,13 +145,16 @@ def perturbed(plan: WindowPlan, what: str) -> WindowPlan:
 @pytest.mark.parametrize(
     ("what", "check", "at"),
     [
-        ("sign", "energy", MIDDLE + 1),  # the boundary after the period
+        ("sign", "split", MIDDLE),  # the charge power no longer makes up the net power
         ("rating", "rating", MIDDLE),
         ("duration", "duration", MIDDLE),
         ("state", "state", MIDDLE),
         ("terminal_requirement", "terminal", 4),
         ("terminal_energy", "energy", 4),
         ("simultaneous", "exclusive", MIDDLE),
+        ("uncharged", "split", MIDDLE),
+        ("negative", "split", MIDDLE),
+        ("direction", "direction", MIDDLE),
         ("money", "price", MIDDLE),
     ],
 )
