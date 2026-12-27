@@ -1,16 +1,20 @@
 """State-estimation evaluation: reference frames, customer subsets, statuses, aggregation and the
-flat-voltage baseline, on hand-built circuits solved exactly."""
+flat-voltage baseline, on hand-built circuits solved exactly; references streamed from a
+generated LV dataset."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.evaluation.dsse_dataset import iter_reference_samples
+from gridfm_datakit_distr.evaluation.metrics import evaluate_pf_scenario
 from gridfm_datakit_distr.evaluation.state_estimation import (
     DSSEEvaluationReport,
     EstimateRecord,
@@ -21,12 +25,15 @@ from gridfm_datakit_distr.evaluation.state_estimation import (
     evaluate_dsse,
     nominal_flat_voltage,
 )
+from gridfm_datakit_distr.measurements.config import MeasurementConfig
 from gridfm_datakit_distr.measurements.types import ChannelSpec, SampleKey
 from gridfm_datakit_distr.model.electrical import GROUND, ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
+from gridfm_datakit_distr.views.state_estimation import StateEstimationDataset
 from tests.test_dsse_constraints import circuit, delta_secondary, load, node, series
 from tests.test_measurement_operators import channel, layout_of, two_wire
 from tests.test_measurement_placement import four_wire_feeder, solve
+from tests.test_state_estimation_view import lv_dataset
 
 STUDY = "study"
 SHIFT = np.exp(0.7j)
@@ -351,6 +358,8 @@ def test_reference_samples_are_validated() -> None:
         reference(model, v, key(), sync="unsynchronized")
     with pytest.raises(ValueError, match="model of network"):
         reference(model, v, key(network="elsewhere"))
+    with pytest.raises(ValueError, match="trafo_thermal_mode"):
+        reference(model, v, key(), trafo_thermal_mode="hot")
     with pytest.raises(ValueError, match="unknown status"):
         EstimateRecord(key(), "fine")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="wall_time_s"):
@@ -437,3 +446,47 @@ def test_bad_data_detection_is_scored_on_present_channels() -> None:
     assert (counts.precision, counts.recall, counts.f1) == (0.5, 0.5, 0.5)
     assert report.to_dict()["pooled"]["bad_data"]["precision"] == 0.5
     assert single(ref, ok(key(), v)).pooled.bad_data is None
+
+
+# ---------------------------------------------------------------- references from a dataset
+
+
+@pytest.fixture(scope="module")
+def lv(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return lv_dataset(tmp_path_factory.mktemp("se_eval"))
+
+
+@pytest.mark.parametrize("mode", ["current", "power", "both"])
+def test_thermal_violations_follow_the_dataset_mode(lv: Path, mode: str) -> None:
+    """A source voltage 4 % low pushes the transformer over its rating in one mode and not the
+    other: the estimate's thermal detection is the power-flow metric's in the dataset's mode."""
+    data = StateEstimationDataset(lv, MeasurementConfig(study="thermal"))
+    data.reader.manifest.config["networks"]["trafo_thermal_mode"] = mode  # in memory only
+    record = next(r for r in data.reference_records() if r.eligible)
+    ref = next(iter_reference_samples(data))
+    assert (ref.key, ref.trafo_thermal_mode) == (record.key, mode)
+    (scenario,) = data.reader.scenarios([record.scenario_id])
+    v = ref.v_true.copy()
+    v[ref.model.source_nodes()] *= 0.961
+    pf = evaluate_pf_scenario(scenario, v, ref.vmin_pu, ref.vmax_pu, model_at_state=ref.model,
+                              trafo_thermal_mode=mode)  # type: ignore[arg-type]  # fmt: skip
+    report = evaluate_dsse([ref], [EstimateRecord(ref.key, "ok", v)])
+    assert report.pooled.violations["thermal"] == pf.confusion("thermal")
+
+
+def test_references_carry_the_phasor_fallback(lv: Path) -> None:
+    """A synchronized study whose phasors are all lost falls back to unsynchronized angles: its
+    references say so, and a common rotation of the truth is then no error."""
+    config = MeasurementConfig.model_validate(
+        {
+            "study": "lost", "reference": "synchronized", "head": {"synchronized_phasor": True},
+            "noise": {"sensor_dropout": 1.0, "phasor_loss_policy": "fallback_unsynchronized"},
+        }
+    )  # fmt: skip
+    refs = list(iter_reference_samples(StateEstimationDataset(lv, config)))
+    assert refs
+    assert {r.effective_reference for r in refs} == {"unsynchronized"}
+    turned = [EstimateRecord(r.key, "ok", r.v_true * np.exp(0.4j)) for r in refs]
+    report = evaluate_dsse(refs, turned)
+    assert report.counts.n_ok == len(refs)
+    assert report.pooled.subsets["all_pairs"].complex_pu.max <= 1e-9

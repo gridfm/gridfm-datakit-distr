@@ -12,7 +12,6 @@ from gridfm_datakit_distr import __version__
 
 if TYPE_CHECKING:
     from gridfm_datakit_distr.config.schema import GenerationConfig
-    from gridfm_datakit_distr.evaluation.state_estimation import ReferenceSample
     from gridfm_datakit_distr.networks.catalog import Catalog, LocalSource, Network, Source
     from gridfm_datakit_distr.solve.executor import Job
     from gridfm_datakit_distr.views.state_estimation import StateEstimationDataset
@@ -786,28 +785,6 @@ def dsse_export(
     typer.echo(f"bundle: {path}")
 
 
-def _dsse_references(data: StateEstimationDataset) -> list[ReferenceSample]:
-    """The truth of each eligible sample of ``data``, at the dataset's voltage limits."""
-    from gridfm_datakit_distr.evaluation.state_estimation import ReferenceSample
-
-    limits = data.reader.manifest.config["networks"]["voltage_limits"]
-    vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
-    references = []
-    for r in data.reference_records():
-        if not r.eligible or r.bundle is None or r.observation is None or r.v_true is None:
-            continue  # an estimator sees no sample of it
-        model = data.reader.model_at(r.variant_id, r.state_id)
-        layout, present = r.bundle.layout, r.observation.present
-        effective = None if r.simulation is None else r.simulation.effective_reference
-        references.append(
-            ReferenceSample(
-                r.key, model, r.v_true, layout, present, vmin_pu=vmin, vmax_pu=vmax,
-                effective_reference=effective,
-            )
-        )  # fmt: skip
-    return references
-
-
 @app.command("dsse-evaluate")
 def dsse_evaluate(
     dataset: DatasetArg,
@@ -835,6 +812,7 @@ def dsse_evaluate(
     import json
     from typing import cast
 
+    from gridfm_datakit_distr.evaluation.dsse_dataset import iter_reference_samples
     from gridfm_datakit_distr.evaluation.state_estimation import (
         EstimateRecord,
         EstimateStatus,
@@ -849,7 +827,7 @@ def dsse_evaluate(
         raise typer.Exit(2)
     data = _study_dataset(dataset, config, splits, split)
     try:
-        references = _dsse_references(data)
+        references = list(iter_reference_samples(data))
         if estimates is None:
             records = [
                 EstimateRecord(ref.key, "ok", nominal_flat_voltage(ref.model, ref.layout.reference))

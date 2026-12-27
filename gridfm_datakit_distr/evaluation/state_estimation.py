@@ -60,6 +60,7 @@ from gridfm_datakit_distr.measurements.types import VOLTAGE_KINDS, MeasurementLa
 from gridfm_datakit_distr.model.electrical import ElectricalModel
 from gridfm_datakit_distr.model.ground import conventional_zones
 from gridfm_datakit_distr.model.pairs import pair_voltages
+from gridfm_datakit_distr.opf.support import TrafoThermalMode
 from gridfm_datakit_distr.stats.physics import vuf
 
 FloatArray = NDArray[np.float64]
@@ -109,8 +110,11 @@ class EstimateRecord:
 class ReferenceSample:
     """The truth of one sample: the model at the scenario's network state, its power-flow node
     voltages (V), the measurement layout and the channels delivered (``present``), optionally
-    the channels corrupted as bad data, the voltage bounds (pu of nominal) and the reference
-    the observations carry when it is not the layout's (module doc)."""
+    the channels corrupted as bad data, the voltage bounds (pu of nominal), the reference the
+    observations carry when it is not the layout's (module doc) and the transformer loading
+    the thermal violations read (``networks.trafo_thermal_mode`` of the dataset,
+    :func:`~gridfm_datakit_distr.opf.support.thermal_mode_of`). Built from a dataset by
+    :func:`~gridfm_datakit_distr.evaluation.dsse_dataset.iter_reference_samples`."""
 
     key: SampleKey
     model: ElectricalModel
@@ -122,11 +126,14 @@ class ReferenceSample:
     vmin_pu: float = 0.90
     vmax_pu: float = 1.10
     effective_reference: str | None = None
+    trafo_thermal_mode: TrafoThermalMode = "current"
 
     def __post_init__(self) -> None:
         owner = f"reference {self.key}"
         if self.effective_reference not in (None, UNSYNCHRONIZED, *REFERENCES):
             raise ValueError(f"{owner}: unknown effective reference {self.effective_reference!r}")
+        if self.trafo_thermal_mode not in get_args(TrafoThermalMode):
+            raise ValueError(f"{owner}: unknown trafo_thermal_mode {self.trafo_thermal_mode!r}")
         if self.key.network_id != self.model.network_id:
             raise ValueError(f"{owner}: model of network {self.model.network_id!r}")
         self.layout.validate_against_model(self.model)
@@ -481,8 +488,9 @@ def _score(
     v_true = align_reference_frame(ref.model, ref.v_true, frame)
     raw = _errors(ref, v_est, v_true, neutrals)
     layout = _cached_layout(ref.model)
-    predicted = _violations(layout, v_est, ref.vmin_pu, ref.vmax_pu, "current")
-    actual = _violations(layout, v_true, ref.vmin_pu, ref.vmax_pu, "current")
+    mode = ref.trafo_thermal_mode
+    predicted = _violations(layout, v_est, ref.vmin_pu, ref.vmax_pu, mode)
+    actual = _violations(layout, v_true, ref.vmin_pu, ref.vmax_pu, mode)
     score = ScenarioDSSEMetrics(
         ref.key,
         "ok",
