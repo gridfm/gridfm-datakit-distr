@@ -1,5 +1,7 @@
 """Reproducible state-estimation benchmark studies over a power-flow dataset: meter coverage with
-and without training priors, and the runner the studies share.
+and without training priors, and the runner the studies share. A research script, not part of
+the package's API: import it from the repository root
+(``from scripts.benchmarks.dsse_study import run_coverage_study``).
 
 Protocol. The evaluation scenarios are those of one split, at most ``max_scenarios_per_feeder``
 labelled ones per network, the first by ``(variant_idx, s)`` (:func:`capped_split`), so a split
@@ -18,8 +20,7 @@ the noise streams ignoring ``placement_id``, reads the same values: with
 the cell's samples that fail without priors and succeed with them, every sample of the cell in
 the denominator (failed by either estimator or none); ``rank_lost_fraction`` the reverse.
 
-The robustness study (:mod:`~gridfm_datakit_distr.evaluation.dsse_robustness`) runs on the
-same runner.
+The robustness study (``scripts/benchmarks/dsse_robustness.py``) runs on the same runner.
 
 Timing and memory. ``wall_time_mean_s`` is the estimators' own wall time. ``peak_memory_mb`` is
 the peak of the Python and NumPy allocations traced (``tracemalloc``) in a separate solve of the

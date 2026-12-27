@@ -1,13 +1,18 @@
 """Robustness of state estimation to one stress factor at a time, on the runner of
-:mod:`~gridfm_datakit_distr.evaluation.dsse_study` (its protocol: capped evaluation split,
-priors fitted on the training split alone, matched keys, estimator-visible inputs only).
+``scripts/benchmarks/dsse_study.py`` (its protocol: capped evaluation split, priors fitted on the
+training split alone, matched keys, estimator-visible inputs only). A research script, not part
+of the package's API: import it from the repository root
+(``from scripts.benchmarks.dsse_robustness import run_robustness_study``).
 
 At one share, with population priors, each arm changes one factor of a clean Gaussian baseline:
 ``dropout`` (:data:`DROPOUT` of the sensors out), ``bias`` (:data:`BIAS_SIGMAS` sigmas on the
 first voltage-magnitude channel of each network), ``outliers`` (:data:`OUTLIER_RATE` of the
 readings off by ``outlier_scale`` sigmas) solved with the squared (``outliers_wls``) and the
 Huber (``outliers_huber``) loss, and ``phasor`` (a synchronized head phasor, angles referenced to
-it). Arms are compared to the baseline, and Huber to WLS, on the samples both solve.
+it). Arms are compared to the baseline, and Huber to WLS, on the samples both solve
+(:func:`~gridfm_datakit_distr.evaluation.state_estimation.compare_dsse_reports`: a customer
+subset only where it holds the same pairs in both, so a lost voltage reading moves a sample out
+of the dropout arm's comparison of that subset).
 
 Each outlier arm has its detector: it flags the channels whose whitened residual exceeds the
 threshold that maximizes F1 against the validation samples' hidden bad-data masks
@@ -26,19 +31,6 @@ from typing import Any
 
 import pyarrow as pa
 
-from gridfm_datakit_distr.evaluation.dsse_study import (
-    Solver,
-    StudyCellResult,
-    StudyProvenance,
-    _at,
-    _cell,
-    _distinct,
-    _provenance,
-    _Run,
-    _run,
-    _Variant,
-    capped_split,
-)
 from gridfm_datakit_distr.evaluation.metrics import ConfusionCounts
 from gridfm_datakit_distr.evaluation.state_estimation import (
     PairedComparison,
@@ -53,6 +45,19 @@ from gridfm_datakit_distr.state_estimation.priors import fit_service_priors
 from gridfm_datakit_distr.state_estimation.robust import (
     CalibratedThreshold,
     calibrate_bad_data_threshold,
+)
+from scripts.benchmarks.dsse_study import (
+    Solver,
+    StudyCellResult,
+    StudyProvenance,
+    _at,
+    _cell,
+    _distinct,
+    _provenance,
+    _Run,
+    _run,
+    _Variant,
+    capped_split,
 )
 
 ARMS = ("baseline", "dropout", "bias", "outliers_wls", "outliers_huber", "phasor")

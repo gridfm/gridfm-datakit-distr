@@ -7,20 +7,6 @@ Importing this package imports neither the engine nor CasADi.
 """
 
 from gridfm_datakit_distr.evaluation.dsse_dataset import iter_reference_samples, reference_sample
-from gridfm_datakit_distr.evaluation.dsse_robustness import (
-    BadDataResult,
-    RobustnessArmResult,
-    RobustnessStudyReport,
-    run_robustness_study,
-)
-from gridfm_datakit_distr.evaluation.dsse_study import (
-    CoverageStudyConfig,
-    CoverageStudyReport,
-    StudyCellResult,
-    StudyProvenance,
-    capped_split,
-    run_coverage_study,
-)
 from gridfm_datakit_distr.evaluation.factor_graph import (
     denormalize_opf_dispatch,
     evaluate_opf,
@@ -79,10 +65,7 @@ __all__ = [
     "OPF_LABEL_STATUSES",
     "PREDICTION_COLUMNS",
     "SPLIT_SCHEMA",
-    "BadDataResult",
     "ConfusionCounts",
-    "CoverageStudyConfig",
-    "CoverageStudyReport",
     "DSSEEvaluationReport",
     "DispatchError",
     "ErrorSummary",
@@ -97,18 +80,13 @@ __all__ = [
     "PFScenarioEvaluation",
     "PairedComparison",
     "ReferenceSample",
-    "RobustnessArmResult",
-    "RobustnessStudyReport",
     "SplitRegime",
     "StatusCounts",
-    "StudyCellResult",
-    "StudyProvenance",
     "ValueSummary",
     "aggregate_opf",
     "aggregate_pf",
     "align_reference_frame",
     "alignment_reference",
-    "capped_split",
     "compare_dsse_reports",
     "denormalize_opf_dispatch",
     "dispatch_error",
@@ -125,8 +103,6 @@ __all__ = [
     "nominal_flat_voltage",
     "read_splits",
     "reference_sample",
-    "run_coverage_study",
-    "run_robustness_study",
     "split_counts",
     "write_splits",
 ]

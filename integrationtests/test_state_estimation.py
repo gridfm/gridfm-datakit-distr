@@ -24,16 +24,11 @@ import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import (
-    CoverageStudyConfig,
     EstimateRecord,
     evaluate_dsse,
     evaluate_flat_baseline,
     iter_reference_samples,
-    run_coverage_study,
-    run_robustness_study,
 )
-from gridfm_datakit_distr.evaluation.dsse_robustness import ARMS, _calibrated
-from gridfm_datakit_distr.evaluation.dsse_study import _at, _run, _samples, _Variant, capped_split
 from gridfm_datakit_distr.evaluation.splits import make_splits
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.measurements.config import MeasurementConfig, NoiseConfig
@@ -53,6 +48,16 @@ from gridfm_datakit_distr.views.state_estimation import (
     load_dsse_bundle,
     read_estimates_parquet,
     write_estimates_parquet,
+)
+from scripts.benchmarks.dsse_robustness import ARMS, _calibrated, run_robustness_study
+from scripts.benchmarks.dsse_study import (
+    CoverageStudyConfig,
+    _at,
+    _run,
+    _samples,
+    _Variant,
+    capped_split,
+    run_coverage_study,
 )
 from tests.circuits import write_circuit
 from tests.test_measurement_dataset import LV_REGULATED, NETWORK, check_services, generation_config
