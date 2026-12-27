@@ -1,6 +1,6 @@
 """The sparse constrained Gauss-Newton estimator: its constraint rows against the dense build,
-its estimates against exact solutions and a dense least-squares reference, its refusals, and
-its memory on a 1200-node feeder.
+its estimates against exact solutions and a dense least-squares reference, its refusals, its
+memory on a 1200-node feeder, and its convergence along a weakly observed phase angle.
 
 Two-wire closed form (see ``test_dsse_observability``): ``{|V_src|, P, Q}`` fixes the state up
 to the two roots of the same 1100 W, 220 V and 10 V at the customer; adding the customer's
@@ -9,6 +9,7 @@ to the two roots of the same 1100 W, 220 V and 10 V at the customer; adding the 
 
 from __future__ import annotations
 
+import itertools
 import tracemalloc
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -415,8 +416,8 @@ def test_inputs_that_do_not_fit_together_raise() -> None:
 
 @pytest.mark.parametrize(
     "changes",
-    [{"max_iter": 0}, {"step_tol": 0.0}, {"pivot_tol": np.nan}, {"damping_init": -1.0},
-     {"pivot_tol": 1e-8, "ill_cond_tol": 1e-10}, {"loss": "cauchy"}],
+    [{"max_iter": 0}, {"step_tol": 0.0}, {"ftol": 0.0}, {"pivot_tol": np.nan},
+     {"damping_init": -1.0}, {"pivot_tol": 1e-8, "ill_cond_tol": 1e-10}, {"loss": "cauchy"}],
 )  # fmt: skip
 def test_config_validation(changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="must"):
@@ -538,6 +539,22 @@ def with_unit_pmus(model: ElectricalModel, layout: MeasurementLayout) -> Measure
                    channels=layout.channels + tuple(channels))  # fmt: skip
 
 
+def catalog_feeder(
+    network_master: Callable[[str], Path], network_id: str
+) -> tuple[ElectricalModel, NDArray[np.complex128]]:
+    """A catalog network and its power-flow state, source phase ``a`` at angle 0; skips the
+    test without the cache."""
+    from gridfm_datakit_distr.networks.catalog import load_catalog
+    from gridfm_datakit_distr.networks.prepare import load_network
+
+    network_master(network_id)
+    loaded = load_network(load_catalog().network(network_id))
+    ctx, model = loaded.ctx, loaded.model
+    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
+    (ref,) = [n.idx for n in model.nodes if n.is_source and n.conductor == "a"]
+    return model, np.asarray(v * abs(v[ref]) / v[ref], dtype=np.complex128)
+
+
 @pytest.mark.network_data
 @pytest.mark.parametrize(("network_id", "n_nodes"), [("ieee13", 41), ("csiro_enwl/n02_f5", 1236)])
 def test_catalog_feeders_are_recovered(
@@ -546,16 +563,8 @@ def test_catalog_feeders_are_recovered(
     network_id: str,
     n_nodes: int,
 ) -> None:
-    from gridfm_datakit_distr.networks.catalog import load_catalog
-    from gridfm_datakit_distr.networks.prepare import load_network
-
-    network_master(network_id)  # skips without the cache
-    loaded = load_network(load_catalog().network(network_id))
-    ctx, model = loaded.ctx, loaded.model
+    model, truth = catalog_feeder(network_master, network_id)
     assert model.n_nodes == n_nodes
-    v = ctx.ynode_voltages()[ctx.ynode_positions(n.opendss_node for n in model.nodes)]
-    (ref,) = [n.idx for n in model.nodes if n.is_source and n.conductor == "a"]
-    truth = np.asarray(v * abs(v[ref]) / v[ref], dtype=np.complex128)
     layout = with_unit_pmus(model, placed_layout(model))
     _, exact = observe(model, [], truth, layout=layout)
     # a magnitude of exactly 0 (an idle conductor) has no derivative: such a reading is withheld
@@ -565,3 +574,71 @@ def test_catalog_feeders_are_recovered(
                          exact.sigma, present, present)  # fmt: skip
     result, _ = traced(request, lambda: solve_wls_sparse(model, layout, obs))
     assert pu_error(model, estimate(result), truth) < 1e-6
+
+
+# ---------------------------------------------------------------- weakly observed angles
+
+
+def test_damping_crosses_the_valley_where_gauss_newton_crawls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without phasors, the angles of phases b and c are read only through the coupling of the
+    conductors: a long, curved, nearly flat valley. With this noise its floor lies 60 degrees
+    from the truth, where the dense reference started at the truth ends too. The residual
+    curvature dominates the Gauss-Newton model along it: the undamped step overshoots 30 to 1000
+    times, and Gauss-Newton with a line search crawls, still at 2.5 times the objective after
+    200 iterations. The damped iteration reaches the dense optimum within the default 100, and
+    never climbs once feasible."""
+    model, truth = radial_feeder(12)
+    layout, obs = observe(model, [], truth, layout=placed_layout(model), noise_seed=6)
+    reference = least_squares_reference(model, layout, obs, truth)
+    feasible: list[float] = []
+    check = sparse_module._check
+
+    def spy(p: Any, point: Any) -> Any:
+        if sparse_module._feasible(point):
+            feasible.append(point.rho)
+        return check(p, point)
+
+    monkeypatch.setattr(sparse_module, "_check", spy)
+    damped = solve_wls_sparse(model, layout, obs)
+    assert pu_error(model, estimate(damped), reference) < 1e-3
+    slack = sparse_module.ROUNDOFF_SLACK
+    assert all(b <= a + slack * max(1.0, a) for a, b in itertools.pairwise(feasible))
+
+    monkeypatch.setattr(sparse_module, "_adapt", lambda damping, growth, gain: (0.0, growth))
+    undamped = solve_wls_sparse(model, layout, obs, config=SparseWLSConfig(max_iter=200))
+    assert undamped.status == "not_converged"
+    assert undamped.objective > 2 * damped.objective
+    assert damped.iterations < undamped.iterations / 2
+
+
+@pytest.mark.slow
+@pytest.mark.network_data
+@pytest.mark.parametrize(("pseudo", "seed"), [(False, 3), (True, 4)], ids=["metered", "pseudo"])
+def test_a_noisy_catalog_feeder_converges(
+    network_master: Callable[[str], Path], request: pytest.FixtureRequest, pseudo: bool, seed: int
+) -> None:
+    """csiro_enwl/n02_f5 without phasors, every reading noisy (0.5 % meters): every service
+    metered, or 70 % of them read only as pseudo-measurements (power to 30 %, at least 50 W or
+    var, and no voltage), as a 30 % share with priors. Undamped after its first step, the
+    estimator crawled along the angle valley and stopped unconverged at its former cap of 50
+    iterations on both."""
+    model, truth = catalog_feeder(network_master, "csiro_enwl/n02_f5")
+    layout = placed_layout(model)
+    _, exact = observe(model, [], truth, layout=layout)
+    rng = np.random.default_rng(seed)
+    sigma, present = np.array(exact.sigma), np.ones(len(layout.channels), dtype=bool)
+    if pseudo:
+        sensors = sorted({c.sensor_id for c in layout.channels if c.kind == "p_service"})
+        prior = set(rng.permutation(sensors)[: int(0.7 * len(sensors))])
+        for k, c in enumerate(layout.channels):
+            if c.sensor_id in prior and c.kind in ("p_service", "q_service"):
+                sigma[k] = max(0.3 * abs(exact.z[k]), 50.0)
+            present[k] = not (c.sensor_id in prior and c.kind == "v_mag")
+    z = np.where(present, exact.z + sigma * rng.standard_normal(sigma.size), 0.0)
+    obs = ObservationSet(layout.digest(), layout.channel_ids, z, sigma, present, present)
+    result, _ = traced(request, lambda: solve_wls_sparse(model, layout, obs))
+    error = np.abs(np.abs(estimate(result)) - np.abs(truth)) / model.base_v()
+    assert float(error.mean()) < 5e-3
+    assert result.iterations <= 60
