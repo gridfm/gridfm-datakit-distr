@@ -22,8 +22,9 @@ OPF labels of the outputs.
 
 **Replay** (:func:`replay_window`). The runner's live path again from its initial state and
 warm-up, the storage units commanded by :class:`PlanController`, each period's planned ``(P, Q)``
-from its start for one output step, the controls (taps, capacitors, inverters) free. Reported apart
-from the frozen verification (:class:`ReplayOutcome`).
+from its start for one output step, the controls (taps, capacitors, inverters) free. Without a
+warm-up the first decision reads the path's declared initial energies. Reported apart from the
+frozen verification (:class:`ReplayOutcome`).
 """
 
 from __future__ import annotations
@@ -330,7 +331,8 @@ def replay_window(runner: QstsRunner, planned: PlannedWindow) -> ReplayOutcome:
     """Replay ``planned`` on the runner's live path (module docstring); the runner's feedback
     loop is restored afterwards."""
     periods, plan = planned.periods, planned.plan
-    storage_cfg = runner.scenarios.storage
+    storage, storage_cfg = runner.storage, runner.scenarios.storage
+    assert storage is not None
     if periods.j0 != 0 and (storage_cfg is None or storage_cfg.policy != "idle"):
         # a non-idle baseline prefix before j0 would run idle under PlanController alone
         raise ValueError(
@@ -338,8 +340,10 @@ def replay_window(runner: QstsRunner, planned: PlannedWindow) -> ReplayOutcome:
         )
     previous = runner.feedback
     t0 = time.perf_counter()
-    loop = FeedbackLoop(runner, PlanController(plan),
-                        decision_step_s=runner.plan.output_step_s)  # fmt: skip
+    # without a warm-up nothing is measured before the first decision: the path's declared start
+    estimate = storage.e0[periods.r] if runner.plan.warmup_steps == 0 else None
+    loop = FeedbackLoop(runner, PlanController(plan), decision_step_s=runner.plan.output_step_s,
+                        initial_estimate_j=estimate)  # fmt: skip
     try:
         path = runner.run_path(periods.r)
     finally:

@@ -3,6 +3,7 @@ trajectory its baseline, and what bounds a window's replay.
 
 - A tariff the coupled solver refuses is refused by the config, before anything runs.
 - A variant without storage units publishes its baseline with an incomplete window.
+- A path without a warm-up replays its window from the declared initial energy.
 """
 
 from __future__ import annotations
@@ -111,3 +112,15 @@ def test_a_variant_without_storage_units_publishes_its_baseline_and_an_incomplet
         (False, False, "no storage units to plan")
     ]
     assert all(t.num_rows == 0 for name, t in tables.items() if name != "plans/windows")
+
+
+def test_a_path_without_warm_up_replays_its_window_from_the_declared_energy(
+    tmp_path: Path,
+) -> None:
+    _, raw = with_and_without_plans(trajectories={"warmup_steps": 0})
+    (out,) = generated(tmp_path, raw)
+    tables = read_windows(out)
+    rows = tables["plans/windows"].to_pylist()
+    assert [(w["plan_verified"], w["replay_status"]) for w in rows] == [(True, "ok")]
+    starts = tables["plans/executions"]["start_s"].to_numpy()
+    assert starts.min() == 0  # the first period is commanded from the path's start
