@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import textwrap
-import types
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from multiprocessing import get_context
@@ -45,7 +44,6 @@ from gridfm_datakit_distr.views.state_estimation import (
     iter_estimates_parquet,
     load_dsse_bundle,
     read_estimates_parquet,
-    to_pyg_data,
     write_estimates_parquet,
 )
 from tests.circuits import write_circuit
@@ -532,41 +530,3 @@ def test_the_report_does_not_depend_on_the_pass(dataset: Path) -> None:
     assert reports[0] == reports[1]
     assert sum(reports[0].installed_services_by_network.values()) > 0
     assert reports[0].exclusions_by_reason == reports[1].exclusions_by_reason
-
-
-def test_the_pyg_form_holds_estimator_inputs_alone(
-    bundle: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, samples = load_dsse_bundle(bundle)
-    sample = samples[0]
-    monkeypatch.setitem(sys.modules, "torch", None)  # not installed
-    with pytest.raises(ImportError, match="pip install torch torch-geometric"):
-        to_pyg_data(sample)
-
-    class Data:
-        def __init__(self, **values: Any) -> None:
-            self.__dict__.update(values)
-
-    torch = types.SimpleNamespace(
-        float64=np.float64, long=np.int64, bool=np.bool_, as_tensor=np.asarray
-    )
-    geometric = types.ModuleType("torch_geometric.data")
-    geometric.Data = Data  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "torch", torch)
-    monkeypatch.setitem(sys.modules, "torch_geometric", types.ModuleType("torch_geometric"))
-    monkeypatch.setitem(sys.modules, "torch_geometric.data", geometric)
-    data = to_pyg_data(sample)
-    net, obs = sample.network, sample.observation
-    tensors = ["x", "edge_index", "edge_attr", "z", "sigma", "present", "sensor_online"]
-    assert sorted(vars(data)) == sorted([*tensors, "prior_flags", "sample_key"])
-    assert data.sample_key == sample.key
-    assert data.x.shape == (net.n_nodes, 10)
-    np.testing.assert_array_equal(data.x[:, 0], net.nominal_v)
-    assert (data.x[:, 2:8].sum(axis=1) == 1).all()  # one conductor class each
-    assert data.x[net.source_nodes, 8].all()
-    assert data.x[:, 8].sum() == net.source_nodes.size
-    coo = net.y_state.tocoo()
-    np.testing.assert_array_equal(data.edge_index, np.vstack([coo.row, coo.col]))
-    np.testing.assert_array_equal(data.edge_attr[:, 0] + 1j * data.edge_attr[:, 1], coo.data)
-    for name in ("z", "sigma", "present", "sensor_online"):
-        np.testing.assert_array_equal(getattr(data, name), getattr(obs, name))

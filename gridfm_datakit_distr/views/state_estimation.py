@@ -57,7 +57,7 @@ from gridfm_datakit_distr.views.dsse_bundle import (
     state_hash,
     write_estimates_parquet,
 )
-from gridfm_datakit_distr.views.dsse_pyg import to_pyg_data
+from gridfm_datakit_distr.views.dsse_pyg import CHANNEL_KINDS, graph_arrays, to_pyg_data
 from gridfm_datakit_distr.views.dsse_sample import (
     ASSUMPTIONS,
     KEY_COLUMNS,
@@ -69,11 +69,11 @@ from gridfm_datakit_distr.views.dsse_sample import (
 )
 
 __all__ = [
-    "ASSUMPTIONS", "BUNDLE_FORMAT_VERSION", "DIGEST_KEYS", "ESTIMATE_SCHEMA",
+    "ASSUMPTIONS", "BUNDLE_FORMAT_VERSION", "CHANNEL_KINDS", "DIGEST_KEYS", "ESTIMATE_SCHEMA",
     "KEY_COLUMNS", "MANIFEST_FILE", "OBSERVATIONS_FILE", "OBSERVATION_SCHEMA", "ROWS_PER_GROUP",
     "VIEW_VERSION", "EstimateRow", "RealizationDigest", "StateEstimationDataset",
     "StateEstimationSample", "StudyReport", "dataset_digest", "estimator_sample",
-    "export_dsse_bundle", "iter_dsse_bundle", "iter_estimates_parquet",
+    "export_dsse_bundle", "graph_arrays", "iter_dsse_bundle", "iter_estimates_parquet",
     "load_dsse_bundle", "read_dsse_manifest", "read_estimates_parquet", "state_hash",
     "to_pyg_data", "write_estimates_parquet",
 ]  # fmt: skip
