@@ -96,12 +96,14 @@ def dataset_windows(
 
     Never spans two trajectories, never crosses an unlabelled or out-of-split step, and refuses
     ``split`` alone on a QSTS dataset (pass a temporal split table from
-    :func:`~gridfm_datakit_distr.evaluation.make_temporal_splits`)."""
+    :func:`~gridfm_datakit_distr.evaluation.make_temporal_splits`). A table of several splits
+    needs ``split``: ``ValueError`` without it (``select_scenarios(..., one_split=True)``), so no
+    window can mix the steps of two splits."""
     if task not in ("pf", "opf"):
         raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
     reader = DatasetReader(root)
     allowed = reader.labelled_ids(task)
     if splits is not None or split is not None:
-        chosen = select_scenarios(reader, task, splits, split)
+        chosen = select_scenarios(reader, task, splits, split, one_split=True)
         allowed = np.intersect1d(allowed, chosen)
     return sequence_windows(reader.meta, length, stride=stride, allowed_ids=allowed)

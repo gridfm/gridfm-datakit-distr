@@ -11,6 +11,9 @@ Two datasets built on :class:`~gridfm_datakit_distr.views.factor_graph.FactorGra
   :class:`PlannedWindowGraph` aligning the ``H`` per-unit graphs of the window's periods with the
   planned active/reactive dispatches (per unit of ``S_b``) and the storage energy trajectory (J).
 
+A split table of several splits needs ``split``: neither view pools the splits of a table, so no
+item mixes the outputs of two splits.
+
 Imports none of OpenDSS, CasADi, PyTorch or ``evaluation/``. :func:`to_hetero_window` converts a
 :class:`PlannedWindowGraph` to a list of PyTorch Geometric ``HeteroData`` objects on demand.
 """
@@ -50,7 +53,8 @@ _WindowKey = tuple[str, str, int, int]
 
 class SequenceGraphDataset:
     """Consecutive labelled QSTS outputs as tuples of :class:`FactorGraph`, within one trajectory
-    and one split (:func:`~gridfm_datakit_distr.io.sequences.dataset_windows`)."""
+    and one split (:func:`~gridfm_datakit_distr.io.sequences.dataset_windows`); a ``splits``
+    table of several splits needs ``split`` (``ValueError`` without it)."""
 
     def __init__(
         self,
@@ -157,8 +161,10 @@ class WindowGraphDataset:
     """Multi-period planned windows of a QSTS dataset as :class:`PlannedWindowGraph`.
 
     By default keeps only complete, verified plans (``only_verified=True``). Passing ``splits``
-    and/or ``split`` keeps only windows whose every period falls in the selected split (never
-    leaking across split boundaries; refuses ``split`` alone on QSTS datasets).
+    and/or ``split`` keeps only windows whose every period falls in the selected split; a table
+    of several splits needs ``split`` (``ValueError`` without it,
+    :func:`~gridfm_datakit_distr.io.splits.select_scenarios` ``one_split``), and ``split`` alone
+    is refused on QSTS datasets.
     """
 
     def __init__(
@@ -179,7 +185,7 @@ class WindowGraphDataset:
         reader = self.graphs.reader
         allowed: set[int] | None = None
         if splits is not None or split is not None:
-            allowed = set(select_scenarios(reader, "pf", splits, split).tolist())
+            allowed = set(select_scenarios(reader, "pf", splits, split, one_split=True).tolist())
         meta = reader.meta
         if "trajectory_id" not in meta.column_names or "step_idx" not in meta.column_names:
             self._sid_of: dict[tuple[str, int, int], int] = {}

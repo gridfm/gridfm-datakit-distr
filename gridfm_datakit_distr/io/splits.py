@@ -353,13 +353,19 @@ def select_scenarios(
     task: Literal["pf", "opf"],
     splits: pa.Table | Path | None,
     split: str | None,
+    *,
+    one_split: bool = False,
 ) -> NDArray[np.int64]:
     """The ``scenario_id`` (sorted) of the rows of ``splits``, a :data:`SPLIT_SCHEMA` table, the
     path of one or None (``make_splits`` of the reader's dataset for ``task``); those of ``split``
     if given. ``ValueError`` unless every row, whatever ``split``, names one scenario of the dataset
     by its key and by its ``scenario_id``, and no scenario is in two splits. The table may hold
     fewer scenarios than the dataset, and may have been made on another whose rows match, such as a
-    merge's input whose networks kept their index: it selects that input's scenarios alone."""
+    merge's input whose networks kept their index: it selects that input's scenarios alone.
+
+    With ``one_split`` (the sequence and window views), ``ValueError`` when ``split`` is None and
+    the table holds more than one split: pooling them would drop each scenario's split, and a
+    window of consecutive outputs could then mix train and test steps."""
     if splits is None:
         if _is_qsts(reader.root):
             raise ValueError(
@@ -377,6 +383,13 @@ def select_scenarios(
         _check_dataset(table, reader, str(splits))
     if split is not None:
         table = table.filter(pc.equal(table["split"], pa.scalar(split)))
+    elif one_split:
+        names = sorted(str(x) for x in pc.unique(table["split"]).to_pylist())
+        if len(names) > 1:
+            raise ValueError(
+                f"the split table holds the splits {names}: pass split=... to select one "
+                "(pooling them would let a window of consecutive outputs mix splits)"
+            )
     return np.unique(np.asarray(table["scenario_id"].to_numpy(), dtype=np.int64))
 
 

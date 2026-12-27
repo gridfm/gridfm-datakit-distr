@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
@@ -103,3 +105,20 @@ def test_window_graph_dataset_aligns_plans_with_factor_graphs_and_splits(
     )
     assert len(WindowGraphDataset(planned_dataset, splits=partial, split="train")) == 0
     assert len(WindowGraphDataset(planned_dataset, run_id="other")) == 0
+
+
+@pytest.mark.parametrize("view", ["sequence", "window"])
+def test_a_table_of_several_splits_needs_a_named_split(planned_dataset: Path, view: str) -> None:
+    """Pooling a table's train and test rows would let one item hold steps of both: refused; a
+    table of one split, or a named split, is accepted."""
+    table, _ = make_temporal_splits(planned_dataset, cutoffs_s=(47 * 900, 49 * 900))
+
+    def build(**kw: Any) -> SequenceGraphDataset | WindowGraphDataset:
+        if view == "sequence":
+            return SequenceGraphDataset(planned_dataset, 2, **kw)
+        return WindowGraphDataset(planned_dataset, **kw)
+
+    with pytest.raises(ValueError, match=r"pass split="):
+        build(splits=table)
+    train = table.filter(pc.equal(table["split"], pa.scalar("train")))
+    assert len(build(splits=train)) == len(build(splits=table, split="train")) > 0
