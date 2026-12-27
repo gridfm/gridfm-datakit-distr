@@ -134,6 +134,7 @@ def test_the_workflow_from_a_dataset_to_a_report(
         path,
         expected_public_study_digest=TIGHT.public_study_digest(),
         expected_dataset_digest=data.dataset_digest,
+        expected_realization_digest=data.realization_digest,
     )
     records = [EstimateRecord(key, "ok", v, t) for key, _, v, t in read]
     report = evaluate_dsse(iter_reference_samples(data), records, expected_study_id=TIGHT.study)

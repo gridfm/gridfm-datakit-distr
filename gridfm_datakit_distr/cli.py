@@ -785,6 +785,22 @@ def dsse_export(
     typer.echo(f"bundle: {path}")
 
 
+def _provenance(estimates: Path) -> dict[str, str]:
+    """The digests of the study, dataset and noise realisation an estimates file was made for
+    (its schema metadata, written for a bundle): all of them or none; ``ValueError`` for some."""
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.views.state_estimation import DIGEST_KEYS
+
+    metadata = pq.read_schema(estimates).metadata or {}
+    stored = {k.decode(): v.decode() for k, v in metadata.items()}
+    found = {k: stored[k] for k in DIGEST_KEYS if k in stored}
+    if found and len(found) < len(DIGEST_KEYS):
+        raise ValueError(f"{estimates}: incomplete provenance metadata ({', '.join(found)} of "
+                         f"{', '.join(DIGEST_KEYS)})")  # fmt: skip
+    return found
+
+
 @app.command("dsse-evaluate")
 def dsse_evaluate(
     dataset: DatasetArg,
@@ -803,12 +819,23 @@ def dsse_evaluate(
         bool,
         typer.Option("--strict-keys", help="Refuse estimates that leave out an eligible sample."),
     ] = False,
+    allow_unverified: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unverified",
+            help="Score an estimates file that names no study, dataset nor noise realisation "
+            "(not written for a bundle); the report marks it unverified.",
+        ),
+    ] = False,
     out: Annotated[
         Path | None, typer.Option("--out", help="Also write the report to this JSON file.")
     ] = None,
 ) -> None:
     """Score state estimates, or the nominal flat-voltage baseline, against the power-flow
-    voltages of a measurement study's samples and print the main metrics."""
+    voltages of a measurement study's samples and print the main metrics. The estimates file
+    must name the study, dataset and noise realisation of a bundle of this study (its schema
+    metadata), unless --allow-unverified accepts one that names none. Samples and estimates are
+    read once, a sample at a time."""
     import json
     from typing import cast
 
@@ -817,35 +844,49 @@ def dsse_evaluate(
         EstimateRecord,
         EstimateStatus,
         evaluate_dsse,
-        nominal_flat_voltage,
+        evaluate_flat_baseline,
     )
     from gridfm_datakit_distr.io.manifest import atomic_write_text
-    from gridfm_datakit_distr.views.state_estimation import read_estimates_parquet
+    from gridfm_datakit_distr.views.state_estimation import iter_estimates_parquet
 
     if flat_baseline == (estimates is not None):
         typer.echo("error: give an estimates file or --flat-baseline, one of them", err=True)
         raise typer.Exit(2)
     data = _study_dataset(dataset, config, splits, split)
+    references = iter_reference_samples(data)
     try:
-        references = list(iter_reference_samples(data))
         if estimates is None:
-            records = [
-                EstimateRecord(ref.key, "ok", nominal_flat_voltage(ref.model, ref.layout.reference))
-                for ref in references
-            ]
+            provenance = "flat_baseline"
+            report = evaluate_flat_baseline(references, expected_study_id=data.config.study)
         else:
-            rows = read_estimates_parquet(
-                estimates,
-                expected_public_study_digest=data.config.public_study_digest(),
-                expected_dataset_digest=data.dataset_digest,
+            digests = _provenance(estimates)
+            if not (digests or allow_unverified):
+                raise ValueError(f"{estimates} has no provenance metadata (study, dataset and "
+                                 "noise realisation digests): write it with the bundle's "
+                                 "manifest, or pass --allow-unverified")  # fmt: skip
+            provenance = "bundle" if digests else "unverified"
+            rows = (
+                iter_estimates_parquet(
+                    estimates,
+                    expected_public_study_digest=data.config.public_study_digest(),
+                    expected_dataset_digest=data.dataset_digest,
+                )
+                if digests
+                else iter_estimates_parquet(estimates)
             )
-            records = [EstimateRecord(k, cast(EstimateStatus, st), v, t) for k, st, v, t in rows]
-        report = evaluate_dsse(
-            references, records, expected_study_id=data.config.study, strict_keys=strict_keys
-        )
+            records = (EstimateRecord(k, cast(EstimateStatus, st), v, t) for k, st, v, t in rows)
+            report = evaluate_dsse(
+                references, records, expected_study_id=data.config.study, strict_keys=strict_keys
+            )
+            # known once the samples were read: checked after the one pass, before any output
+            if digests and digests["realization_digest"] != data.realization_digest:
+                raise ValueError(f"{estimates}: estimates of another noise realisation of this "
+                                 "study (another seed, placement or replicate)")  # fmt: skip
     except (OSError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
+    if provenance == "unverified":
+        typer.echo(f"warning: {estimates} names no study nor dataset: scored unverified", err=True)
     c, pooled = report.counts, report.pooled
     where = f" ({split})" if split else ""
     typer.echo(f"{report.study_id}{where}: {c.n_ok} ok of {c.n_eligible} eligible samples, "
@@ -858,6 +899,10 @@ def dsse_evaluate(
     typer.echo(f"  instrumented customers, |V| error (pu): mae {instrumented:.6g}")
     typer.echo(f"  neutrals, |V| error (V): mae {pooled.neutral_mag_v.mae:.6g}")
     if out is not None:
-        payload = {**report.to_dict(), "study_report": data.study_report().public_dict()}
+        payload = {
+            **report.to_dict(),
+            "estimates_provenance": provenance,
+            "study_report": data.study_report().public_dict(),
+        }
         atomic_write_text(out, json.dumps(payload, indent=1) + "\n")
         typer.echo(f"report: {out}")
