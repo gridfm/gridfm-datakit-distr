@@ -9,8 +9,11 @@ table gives the same scenarios on every run. Every configuration of a study is s
 so the cells compare matched keys. Priors of the unmetered services are fitted on the training
 split alone (:func:`~gridfm_datakit_distr.state_estimation.priors.fit_service_priors`), and
 bad-data thresholds on the validation split alone; the three splits must differ. An estimator
-sees what a bundle holds (:func:`~gridfm_datakit_distr.views.state_estimation.estimator_sample`):
-the truth goes to :func:`~gridfm_datakit_distr.evaluation.state_estimation.evaluate_dsse` only.
+sees what a bundle holds (:func:`~gridfm_datakit_distr.views.state_estimation.estimator_sample`),
+its service points included (read off the model it can build,
+:func:`~gridfm_datakit_distr.state_estimation.constraints.model_from_measurement_data`): the
+truth (:func:`~gridfm_datakit_distr.evaluation.dsse_dataset.reference_sample`) goes to
+:func:`~gridfm_datakit_distr.evaluation.state_estimation.evaluate_dsse` only.
 
 Coverage (:func:`run_coverage_study`). Each ``(share, prior_policy)`` cell pools every
 placement and replicate. At a share of 0 or 1 every placement meters the same services and,
@@ -48,6 +51,7 @@ import numpy as np
 import pyarrow as pa
 from numpy.typing import NDArray
 
+from gridfm_datakit_distr.evaluation.dsse_dataset import reference_sample
 from gridfm_datakit_distr.evaluation.metrics import ErrorSummary
 from gridfm_datakit_distr.evaluation.state_estimation import (
     DSSEEvaluationReport,
@@ -298,27 +302,21 @@ def _samples(
     """The estimator's sample and the evaluator's truth of each eligible record of ``data``
     (streamed without corruptions); with corruptions in ``config``, the readings are drawn
     again with them, on the same outages and Gaussian errors, and the truth gets their mask."""
-    limits = data.reader.manifest.config["networks"]["voltage_limits"]
-    vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
     corrupt = config.noise != data.config.noise
     for r in data.reference_records():
         if not r.eligible:
             continue  # counted by the study report
-        assert r.bundle is not None and r.simulation is not None  # noqa: PT018
-        assert r.v_true is not None
         sample, mask = estimator_sample(r), None
         if corrupt:
+            assert r.bundle is not None  # eligible
+            assert r.simulation is not None
             clean = r.simulation.clean_values
             obs, meta, _ = simulate_corrupted_observations(
                 r.bundle.layout, clean, config, key=r.key
             )
             sample, mask = dataclasses.replace(sample, observation=obs), meta.bad_data_mask
-        model = data.reader.model_at(r.variant_id, r.state_id)
-        yield sample, ReferenceSample(
-            r.key, model, r.v_true, r.bundle.layout, sample.observation.present,
-            bad_data_mask=mask, vmin_pu=vmin, vmax_pu=vmax,
-            effective_reference=r.simulation.effective_reference,
-        )  # fmt: skip
+        present = sample.observation.present
+        yield sample, reference_sample(r, data.reader, present=present, bad_data_mask=mask)
 
 
 def _run(
@@ -345,8 +343,9 @@ def _run(
         truths.append(truth)
         network_id, n_channels = sample.key.network_id, len(sample.layout.channels)
         layouts.setdefault(network_id, sample.layout)
-        if sample.layout.variant_id not in services:  # topology: the true model's service ids
-            services[sample.layout.variant_id] = enumerate_service_points(truth.model)[0]
+        if sample.layout.variant_id not in services:  # what the estimator can build
+            model = model_from_measurement_data(sample.network, layout=sample.layout)
+            services[sample.layout.variant_id] = enumerate_service_points(model)[0]
         sources = [sample.network.node_conductors[k] for k in sample.network.source_nodes]
         reference = alignment_reference(sample.reference, sources)
         for name, variant in variants.items():
