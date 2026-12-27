@@ -155,6 +155,9 @@ module = [
     "gridfm_datakit_distr.views.factor_graph",
     "gridfm_datakit_distr.views.bus_graph",
     "gridfm_datakit_distr.views.torch_graph",
+    "gridfm_datakit_distr.views.dsse_sample",
+    "gridfm_datakit_distr.views.dsse_bundle",
+    "gridfm_datakit_distr.views.dsse_pyg",
     "gridfm_datakit_distr.views.state_estimation",
 ]
 disallow_any_generics = true
