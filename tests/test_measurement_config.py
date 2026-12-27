@@ -225,15 +225,26 @@ def test_synchronized_channels_report_components() -> None:
     assert config.enabled_service_channels() == ("v_re", "v_im", "p_terminal", "q_terminal")
 
 
-def test_synchronized_reference_needs_synchronized_channels() -> None:
-    rejects(study(reference="synchronized"), "synchronized phasor channel")
-    # the flag alone is not enough: the phasor meter must exist and report V or I
+def test_synchronized_reference_needs_a_voltage_phasor() -> None:
+    match = "synchronized voltage phasor"
+    rejects(study(reference="synchronized"), match)
+    # the flag alone is not enough: the phasor meter must exist and report V
     rejects(
         study(reference="synchronized", head={"selector": "none", "synchronized_phasor": True}),
-        "synchronized phasor channel",
+        match,
     )
     no_phasor = {"synchronized_phasor": True, "voltage_sigma_v": None, "current_sigma_a": None}
-    rejects(study(reference="synchronized", head=no_phasor), "synchronized phasor channel")
+    rejects(study(reference="synchronized", head=no_phasor), match)
+    # current phasors alone would outlive the time reference: refused, with or without
+    # voltage phasors on the service meters
+    current_only = {"synchronized_phasor": True, "voltage_sigma_v": None}
+    rejects(study(reference="synchronized", head=current_only), match)
+    services = {"share": 1.0, "synchronized_phasor": True}
+    rejects(study(reference="synchronized", head=current_only, services=services), match)
+    # a source phase frame takes current phasors alone
+    assert MeasurementConfig.model_validate(study(head=current_only)).enabled_head_channels() == (
+        "i_re", "i_im", "p_terminal", "q_terminal",
+    )  # fmt: skip
     for section in ("head", "services"):
         data = study(reference="synchronized", **{section: {"synchronized_phasor": True}})
         assert MeasurementConfig.model_validate(data).reference == "synchronized"
@@ -254,7 +265,7 @@ def test_with_updates_revalidates() -> None:
         config.head.with_updates(voltage_sigma_v=0.0)
     with pytest.raises(ValidationError, match="unknown"):
         config.with_updates(unknown=1)
-    with pytest.raises(ValidationError, match="synchronized phasor channel"):
+    with pytest.raises(ValidationError, match="synchronized voltage phasor"):
         config.with_updates(reference="synchronized")
     with pytest.raises(ValidationError, match="non-empty 'explicit'"):
         config.with_updates(head={"selector": "explicit"})

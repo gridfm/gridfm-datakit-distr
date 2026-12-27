@@ -169,12 +169,17 @@ class MeasurementConfig(_Config):
 
     @model_validator(mode="after")
     def _synchronized_reference(self) -> Self:
-        channels = self.enabled_head_channels() + self.enabled_service_channels()
-        if self.reference == "synchronized" and not {"v_re", "i_re"} & set(channels):
+        # the time reference survives while a voltage phasor does (noise._reference): a meter's
+        # current phasors without its voltage phasor would outlive it in the absolute frame
+        meters = (self.enabled_head_channels(), self.enabled_service_channels())
+        if self.reference == "synchronized" and (
+            not any("v_re" in kinds for kinds in meters)
+            or any("i_re" in kinds and "v_re" not in kinds for kinds in meters)
+        ):
             raise ValueError(
-                "reference 'synchronized' needs an enabled synchronized phasor channel: set"
-                " synchronized_phasor with a voltage or current sigma on an enabled head or"
-                " service meter"
+                "reference 'synchronized' needs a synchronized voltage phasor: set"
+                " synchronized_phasor with a voltage sigma on an enabled head or service meter,"
+                " and a voltage sigma on every meter that reports current phasors"
             )
         return self
 
