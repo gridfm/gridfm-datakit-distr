@@ -186,3 +186,24 @@ def test_partial_estimates(
         result = cli("dsse-evaluate", dataset, study, *args)
         assert result.exit_code == 2
         assert "one of them" in result.output
+
+
+def test_dsse_evaluate_spool_full_exits_1_with_tmpdir_hint(
+    dataset: Path, study: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When temporary spool files run out of disk space, dsse-evaluate exits 1 with the TMPDIR
+    hint (matching evaluate) and leaves --out untouched."""
+    import errno
+
+    from gridfm_datakit_distr.evaluation import state_estimation as eval_se
+
+    def full(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(eval_se, "ErrorSpool", full)
+    out = tmp_path / "report.json"
+    result = cli("dsse-evaluate", dataset, study, "--flat-baseline", "--out", out)
+    assert result.exit_code == 1, result.output
+    assert "TMPDIR" in result.output
+    assert "No space left on device" in result.output
+    assert not out.exists()

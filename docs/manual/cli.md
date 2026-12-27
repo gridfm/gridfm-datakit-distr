@@ -27,7 +27,7 @@ extra is installed, or uv removes it).
 `~/.cache/gridfm_datakit_distr`, one directory per source; `fetch`,
 `inspect`, `validate` and `generate` take `--cache DIR` instead. The package itself reads no other
 environment variable. Python also reads `TMPDIR` to choose the folder of temporary files, which can
-be large for [`evaluate`](#evaluate).
+be large for [`evaluate`](#evaluate) and [`dsse-evaluate`](#dsse-evaluate).
 
 ## `version`
 
@@ -422,4 +422,5 @@ on a missing dataset, a study config that does not parse or validate, an invalid
 option, both or neither of `ESTIMATES` and `--flat-baseline`, an estimates file of another study,
 dataset or realization (or without metadata unless `--allow-unverified`), with missing columns, a
 repeated key or an estimate of no selected sample, and, with `--strict-keys`, an eligible sample
-without estimate.
+without estimate. If the temporary spool files run out of space (`ENOSPC`, `EDQUOT`, `EFBIG`), the
+command exits with 1, prints a `TMPDIR` hint and leaves any `--out` file untouched.

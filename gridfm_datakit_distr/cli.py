@@ -628,6 +628,20 @@ def splits(
         typer.echo(f"splits: {write_splits(table, out)}")
 
 
+def _exit_on_spool_space(exc: OSError) -> None:
+    """Exit 1 with a TMPDIR hint when ``exc`` is a full-disk/quota/file-size error from the
+    temporary error spool; otherwise return without acting."""
+    import errno
+    import tempfile
+
+    if exc.errno not in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)):
+        return
+    typer.echo(f"error: cannot write the temporary files in {tempfile.gettempdir()}: "
+               f"{exc.strerror}. Set TMPDIR to a folder on a disk with enough space (check "
+               "also its quota and the file size limit, ulimit -f).", err=True)  # fmt: skip
+    raise typer.Exit(1) from exc
+
+
 @app.command()
 def evaluate(
     dataset: DatasetArg,
@@ -666,9 +680,7 @@ def evaluate(
     """Score predictions against the labels of a dataset, power flow (node voltages) or OPF
     (dispatch), and print the metrics (docs/manual/evaluation.md); without --splits and --split,
     every scenario predicted."""
-    import errno
     import json
-    import tempfile
 
     from gridfm_datakit_distr.evaluation.runner import evaluate_predictions
     from gridfm_datakit_distr.io.manifest import atomic_write_text
@@ -687,13 +699,9 @@ def evaluate(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     except OSError as exc:
-        # it writes nothing but the temporary files of the PF errors; EDQUOT: not on every platform
-        if exc.errno not in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)):
-            raise
-        typer.echo(f"error: cannot write the temporary files in {tempfile.gettempdir()}: "
-                   f"{exc.strerror}. Set TMPDIR to a folder on a disk with enough space (check "
-                   "also its quota and the file size limit, ulimit -f).", err=True)  # fmt: skip
-        raise typer.Exit(1) from exc
+        # it writes nothing but the temporary files of the PF errors
+        _exit_on_spool_space(exc)
+        raise
     text = json.dumps(result.to_dict(), indent=1)
     if out is not None:
         atomic_write_text(out, text + "\n")
@@ -882,7 +890,11 @@ def dsse_evaluate(
             if digests and digests["realization_digest"] != data.realization_digest:
                 raise ValueError(f"{estimates}: estimates of another noise realisation of this "
                                  "study (another seed, placement or replicate)")  # fmt: skip
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        _exit_on_spool_space(exc)
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    except ValueError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     if provenance == "unverified":
