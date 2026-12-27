@@ -7,10 +7,12 @@ trajectory its baseline, and what bounds a window's replay.
 - A unit its warm-up emptied is planned from empty, the ledger's round-off aside.
 - A replay stops at its window's last output: a live failure after it changes nothing.
 - The storage ledger is indexed once per path.
+- The outputs kept for planning carry no node voltages and plan alike.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,7 @@ from gridfm_datakit_distr.solve.qsts_plan import (
     replay_window,
     window_periods,
 )
+from gridfm_datakit_distr.solve.qsts_units import planning_view
 from tests.test_qsts_dataset import TIMINGS, parquet_files
 from tests.test_qsts_feedback import fail_at
 from tests.test_qsts_plan import setup
@@ -241,3 +244,24 @@ def test_a_replay_runs_its_window_and_stops_at_its_last_output(
     at_end = replay_window(runner, w)
     assert at_end.status == "failed"
     assert "2700" in (at_end.reason or "")
+
+
+def test_the_outputs_kept_for_planning_drop_the_voltages_and_plan_alike(tmp_path: Path) -> None:
+    runner, opf = setup(tmp_path)
+    path = runner.run_path(0)
+    lean = replace(path, outputs=tuple(planning_view(o) for o in path.outputs))
+    assert all(o.live_v is not None and o.outcome.pf.v is not None for o in path.outputs)
+    assert all(o.live_v is None and o.outcome.pf.v is None for o in lean.outputs)
+    full_periods = window_periods(runner, opf, path, 0, 4)
+    lean_periods = window_periods(runner, opf, lean, 0, 4, energy_index(path))
+    assert not isinstance(full_periods, str)
+    assert not isinstance(lean_periods, str)
+    tariff = Tariff(buy_eur_per_mwh=[20.0, 20.0, 120.0, 120.0], sell_eur_per_mwh=0.0)
+    modes = [[True], [True], [False], [False]]
+    planner = WindowPlanner(runner, opf)
+    full = planner.plan(full_periods, tariff, charging=modes)
+    lean_plan = planner.plan(lean_periods, tariff, charging=modes)
+    assert full.verdict.plan_verified
+    assert lean_plan.verdict.plan_verified
+    np.testing.assert_array_equal(lean_plan.plan.bess_p_w, full.plan.bess_p_w)
+    np.testing.assert_array_equal(lean_plan.plan.e_j, full.plan.e_j)

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
@@ -122,7 +122,7 @@ def write_trajectory(
             counts.add(output)
             part.append(output)
             if plans_cfg is not None:
-                all_outputs.append(output)
+                all_outputs.append(planning_view(output))
             if opf is not None:  # before the next output: the label context still holds this one
                 rows.append(opf.label(output))
             if output.point.offset + 1 == runner.plan.part_length(output.point.chunk):
@@ -158,6 +158,14 @@ def write_trajectory(
                 source_path.unlink(missing_ok=True)
         raise
     return {**runner.take_build_timings(), **log.timings, "write_s": write}
+
+
+def planning_view(output: QstsOutput) -> QstsOutput:
+    """``output`` as the windows of ``scenarios.plans`` read it, kept for the whole path: its
+    inputs, state and status, without the live and label node voltages (V), which planning never
+    reads and which would otherwise be held for every output of the path."""
+    o = output.outcome
+    return replace(output, live_v=None, outcome=replace(o, pf=replace(o.pf, v=None)))
 
 
 def _stage_part(
