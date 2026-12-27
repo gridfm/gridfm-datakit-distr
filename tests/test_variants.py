@@ -642,3 +642,42 @@ def test_a_drawn_default_survives_the_record(targets: VariantTargets) -> None:
     assert "variant_scale" not in without.drawn
     assert "variant_scale" not in json.loads(without.to_json())  # not drawn, so omitted
     assert forced == without  # the same values: equality ignores the drawn-ness
+
+
+def test_line_geometry_length_perturbation(tmp_path: Path) -> None:
+    """OpenDSS ignores ``Edit Line.<x> length=...`` on ``LineGeometry``-defined lines unless
+    the geometry is re-specified; ``edit_script`` must realise the length scaling within
+    ``EDIT_TOL``."""
+    from gridfm_datakit_distr.networks.catalog import local_network
+    from gridfm_datakit_distr.networks.prepare import PrepareOptions, load_network
+    from gridfm_datakit_distr.variants.generate import EDIT_TOL, generate_variant
+
+    dss = tmp_path / "geom_line.dss"
+    dss.write_text(
+        "Clear\n"
+        "New Circuit.geom basekv=12.47 pu=1.0 phases=3\n"
+        "New WireData.w1 gmr=0.005 rad=0.01 rac=0.3 runits=km radunits=m gmrunits=m\n"
+        "New LineGeometry.g1 nconds=3 nphases=3\n"
+        "~ cond=1 wire=w1 x=-1.0 h=10.0 units=m\n"
+        "~ cond=2 wire=w1 x=0.0 h=10.0 units=m\n"
+        "~ cond=3 wire=w1 x=1.0 h=10.0 units=m\n"
+        "New Line.l1 bus1=sourcebus.1.2.3 bus2=b1.1.2.3 phases=3 geometry=g1 length=1.0 units=km\n"
+        "New Load.ld1 bus1=b1.1.2.3 phases=3 kv=12.47 kw=100 kvar=20 model=1\n"
+        "Set voltagebases=[12.47]\n"
+        "Calcvoltagebases\n",
+        encoding="utf-8",
+    )
+    net, _ = local_network(dss, "geom_test", neutral="kron")
+    base = load_network(net, PrepareOptions())
+    t = collect_targets(base)
+    assert len(t.lines) == 1
+    assert t.lines[0].geometry == "g1"
+
+    spec = VariantSpec(
+        variants(line_length_scale={"distribution": "uniform", "low": 0.9, "high": 1.1})
+    )
+    res = generate_variant(net, t, spec, seed=7, k=0, keep_prepared=True)
+    assert res.status == "ok"
+    assert res.model is not None
+    assert res.perturbation is not None
+    assert check_edits(res.perturbation, t, res.model) <= EDIT_TOL

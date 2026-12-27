@@ -55,6 +55,8 @@ class LineTarget:
     """Shunt capacitance per unit length (nF)."""
     yprim: ComplexMatrix
     """Yprim of the unperturbed line (S)."""
+    geometry: str = ""
+    """OpenDSS ``LineGeometry`` name when geometry-defined, empty otherwise."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +242,7 @@ def _lines(prepared: LoadedNetwork) -> tuple[LineTarget, ...]:
                 x=np.asarray(api.Lines.XMatrix(), dtype=np.float64).reshape(n, n),
                 c=np.asarray(api.Lines.CMatrix(), dtype=np.float64).reshape(n, n),
                 yprim=e.yprim,
+                geometry=api.Lines.Geometry().strip(),
             )
         )
     return tuple(out)

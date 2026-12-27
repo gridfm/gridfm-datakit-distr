@@ -497,7 +497,8 @@ def edit_script(
                 f"units={t.units} length={t.length * alpha!r}"
             )
         elif alpha != 1.0 or t.element in p.line_length:
-            script.append(f"Edit {t.element} length={t.length * alpha!r}")
+            geom = f' geometry="{t.geometry}"' if t.geometry else ""
+            script.append(f"Edit {t.element} length={t.length * alpha!r}{geom}")
     for g in targets.groundings:
         if g.key in p.grounding_ohm:
             script.append(f"{g.command}{p.grounding_ohm[g.key]!r}")
