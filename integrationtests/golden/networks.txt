@@ -38,3 +38,6 @@ csiro_enwl/n25_f2
 edp/industrial
 edp/rural
 edp/urban
+smartds/aus_p2u
+smartds/gso_rural
+smartds/sfo_p4u

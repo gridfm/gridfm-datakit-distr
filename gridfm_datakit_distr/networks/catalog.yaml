@@ -83,6 +83,18 @@ sources:
       RAR5 archives: extraction needs unrar, 7z, 7zz or bsdtar on PATH. Smart-meter profiles
       in PQ_csv/ (rural, urban) and LV_PQ_csv/, MV_PQ_csv/ (industrial).
 
+  smartds:
+    kind: files
+    title: NREL SMART-DS v1.0 regional slice (AUS, GSO, SFO base_peak OpenDSS feeders)
+    homepage: https://data.openei.org/submissions/2981
+    base_url: https://oedi-data-lake.s3.amazonaws.com/SMART-DS/v1.0/peak
+    license: CC-BY-3.0
+    citation: >-
+      Palmintier, B.; Hale, E.; Hansen, T. M.; Jones, W.; Biagioni, D.; Baker, K.; Wu, H.;
+      Giraldez, J.; Ju, H.; Hodge, B.-M. (2020): SMART-DS: Synthetic Models for Advanced,
+      Realistic Testing: Distribution Systems and Scenarios (v1.0). NREL, OpenEI OEDI.
+      https://data.openei.org/submissions/2981
+
 networks:
   # The IEEE MV feeders draw no load level (load_level false): their loads are spot or aggregate
   # loads over many substation areas, and the level's spread is measured on LV feeders of one
@@ -176,6 +188,29 @@ networks:
     base_loads: loadshape_coincident_peak
     load_level: false
     extra_commands: ["Set VoltageBases=[22 0.4]"]
+  # NREL SMART-DS v1.0 regional slice (AUS urban-suburban, GSO rural, SFO 4 kV urban):
+  # base_peak masters end with Solve/Plot; Fuse controls carry no admittance and are disabled.
+  - id: smartds/aus_p2u
+    source: smartds
+    master: AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Master.dss
+    neutral: kron
+    master_stop_before: Solve
+    load_level: false
+    extra_commands: ["BatchEdit Fuse..* enabled=no"]
+  - id: smartds/gso_rural
+    source: smartds
+    master: GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Master.dss
+    neutral: kron
+    master_stop_before: Solve
+    load_level: false
+    extra_commands: ["BatchEdit Fuse..* enabled=no"]
+  - id: smartds/sfo_p4u
+    source: smartds
+    master: SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Master.dss
+    neutral: kron
+    master_stop_before: Solve
+    load_level: false
+    extra_commands: ["BatchEdit Fuse..* enabled=no"]
 
 # Collections expand into one network per feeder from the source manifest.
 collections:

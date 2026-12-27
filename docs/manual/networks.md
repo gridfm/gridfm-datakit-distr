@@ -12,6 +12,7 @@ the conformance suite. Sources and checksums: `gridfm_datakit_distr/networks/cat
 | `epri_circuits` | `epri_ckt5`, `epri_ckt7`, `epri_ckt24`, `epri_m1` | EPRI distribution test circuits (Ckt5, Ckt7, Ckt24) and EPRI DPV feeder M1 (DSS-Extensions mirror of the EPRI distribution) | BSD-3-Clause |
 | `csiro_enwl` | `csiro_enwl/nNN_fM`: 128 four-wire LV feeders of the ENWL networks, each also three-wire Kron-reduced (`@kron`) | CSIRO data collection, DOI 10.25919/jaae-vc35 | CC BY 4.0; cable impedance data CC BY-NC 3.0 |
 | `edp` | `edp/industrial`, `edp/rural`, `edp/urban` | Mendeley Data, DOI 10.17632/gspyzvvrhm.2 (RAR5 archives) | CC BY 4.0 |
+| `smartds` | `smartds/aus_p2u`, `smartds/gso_rural`, `smartds/sfo_p4u` | NREL SMART-DS v1.0 regional slice (AUS, GSO, SFO `base_peak` feeders on OEDI S3) | CC BY 3.0 |
 
 Nothing of them is in the repository: [`fetch`](cli.md#fetch) downloads a source into the network
 cache and verifies every file against its SHA-256 manifest. Every network carries its licence and
@@ -227,6 +228,9 @@ networks of `integrationtests/golden/networks.txt`; a network without a golden f
 | `edp/industrial` | `edp` | 777 / 2888 | 191 | mixed (MV Kron, LV four-wire) | 22, 0.4 | master cut before the monitors, base loads at the coincident peak, LV neutrals grounded through 5 + j0.01 Ω | C1–C7 pass |
 | `edp/rural` | `edp` | 4649 / 18 595 | 2731 | explicit | 22, 0.4 | master cut, base loads at the coincident peak | C1–C7 pass |
 | `edp/urban` | `edp` | 6444 / 25 775 | 35 297 | explicit | 22, 0.4 | master cut, base loads at the coincident peak | C1–C7 pass |
+| `smartds/aus_p2u` | `smartds` | 1122 / 2106 | 931 (split phase) | kron | 12.47, 0.48, 0.208 | master cut before `Solve`, fuses disabled | C1–C7 pass |
+| `smartds/gso_rural` | `smartds` | 3294 / 6470 | 2212 (split phase) | kron | 12.47, 0.48, 0.208 | master cut before `Solve`, fuses disabled | C1–C7 pass |
+| `smartds/sfo_p4u` | `smartds` | 70 / 172 | 28 (split phase) | kron | 4.0, 0.48, 0.208 | master cut before `Solve`, fuses disabled | C1–C7 pass |
 
 Voltage levels list the zone nominal voltages: regulated zones whose nominal comes from a
 regulator winding (2.4 kV × √3 = 4.157 kV) are shown under their system level. The European LV and
@@ -251,9 +255,9 @@ nothing drawn, for two reasons:
 
 - measured nominal loads: the EDP networks, whose nominal is the measured coincident peak (above);
 - MV feeders: `ieee13`, `ieee34`, `ieee37`, `ieee123`, `ieee_342_lvn`, `ieee8500`, `epri_ckt5`,
-  `epri_ckt7`, `epri_ckt24`, `epri_m1`. Their loads are spot or aggregate loads over many
-  substation areas, while the spread of `L` is measured on LV feeders of one substation area each,
-  whose customers share a level.
+  `epri_ckt7`, `epri_ckt24`, `epri_m1`, `smartds/aus_p2u`, `smartds/gso_rural`, `smartds/sfo_p4u`.
+  Their loads are spot or aggregate loads over many substation areas, while the spread of `L` is
+  measured on LV feeders of one substation area each, whose customers share a level.
 
 ## Known differences and exclusions
 

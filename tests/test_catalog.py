@@ -172,7 +172,8 @@ def test_mv_feeders_and_measured_loads_draw_no_load_level() -> None:
     off = {n.id for n in catalog.networks.values() if not n.load_level}
     assert off == {"ieee13", "ieee34", "ieee37", "ieee123", "ieee_342_lvn", "ieee8500",
                    "epri_ckt5", "epri_ckt7", "epri_ckt24", "epri_m1",
-                   "edp/industrial", "edp/rural", "edp/urban"}  # fmt: skip
+                   "edp/industrial", "edp/rural", "edp/urban",
+                   "smartds/aus_p2u", "smartds/gso_rural", "smartds/sfo_p4u"}  # fmt: skip
     assert catalog.network("ieee_eulv").load_level  # an LV feeder draws it, as the CSIRO ones
     assert catalog.network("csiro_enwl/n01_f1").load_level
 
