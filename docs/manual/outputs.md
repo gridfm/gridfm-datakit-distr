@@ -80,7 +80,7 @@ This document is the contract between the generator and its consumers (models, b
     paths/part-*.parquet           # one row per trajectory, in its first chunk's part
     events/part-*.parquet          # its control actions, in the same part (may be empty)
     storage/part-*.parquet         # its storage units' energy ledger, in the same part (may be empty)
-  plans/                           # optional planned windows, written by the planning API (§6.2)
+  plans/                           # with scenarios.plans, or the planning API (§6.2)
     windows/part-*.parquet         # one part per trajectory and run
     window_steps/part-*.parquet
     window_actions/part-*.parquet
@@ -451,12 +451,18 @@ powers are the unit's terminal powers, positive discharging into the network.
 ### 6.2 Planned windows
 
 Optional tables of storage dispatch plans over windows of a QSTS trajectory and of their live
-execution (added in 2.5.0). `generate` does not write them: they are written by the planning API
-(`solve.qsts_plan`, `solve.plan_tables`, `io.windows.write_window_parts`) and read with
-`io.windows.read_windows`, which gives empty tables for a dataset without them. They are a
-separate target from the snapshot OPF labels of [§8](#8-opf): no planned action enters an `opf/`
-table, and the trajectory, its states and every power-flow table are those of the same dataset
-without plans.
+execution (added in 2.5.0). `generate` writes them when `scenarios.plans` is configured (with
+`opf`, `storage` and `scenarios.storage`; [Configuration](config.md)): once a trajectory's baseline
+parts are staged, it plans, verifies and optionally replays every configured window, and publishes
+the trajectory's `plans/*` parts atomically with them. A variant that drew no storage unit still
+publishes its trajectory and its PF and OPF tables, as without plans, with one incomplete
+`windows` row per window (`complete` false, `failure_reason` `no storage units to plan`) and no
+other `plans/*` row; any other planning error fails the trajectory. The planning API
+(`solve.qsts_plan`, `solve.plan_tables`, `io.windows.write_window_parts`) writes the same tables
+from Python. They are read with `io.windows.read_windows`, which gives empty tables for a dataset
+without them. They are a separate target from the snapshot OPF labels of [§8](#8-opf): no planned
+action enters an `opf/` table, and the trajectory, its states and every power-flow table are those
+of the same dataset without plans.
 
 A **window** of trajectory `r` starts at the end of output `j0 − 1` (the warm-up's end for
 `j0 = 0`) and plans the `H` outputs `j0` to `j0 + H − 1`: period `k` is the interval that output
@@ -473,19 +479,54 @@ row with `complete` false and the reason, and no other rows.
 is verified in OpenDSS at its state, as a snapshot label ([§8](#8-opf); `max_dv_pu` ≤ 1e-6 pu).
 `joint_verified` holds when the joint checks, outside the solver, pass on the planned powers: each
 period's state and duration, the ratings and the capability circle, no unit charging and
-discharging at once, the DG ramps, the period's cost from its prices, the energy rebuilt from the
+discharging at once, each storage unit's charge and discharge powers making up its net power
+(`P = P_dis − P_ch`, each ≥ 0; check `split`) and, with `storage_mode: prescribed`, following the
+prescribed direction (no discharge in a charging period, no charge in a discharging one; check
+`direction`), the DG ramps, the period's cost from its prices, the energy rebuilt from the
 initial energy and the planned powers (`window_energy.e_rebuilt_j`) against the planned one and the
 bounds, and the terminal rule. `plan_verified` = `complete`, solved (`Solve_Succeeded`), every
 stage verified and the joint checks passed; `failure_reason` names the first failure in time. The
-**replay** (`replay_status`; windows starting at the warm-up's end) runs the plan's commands
-live, from the same warm-up, through the units' local limits and the trajectory's time-driven
-controls; it never changes the plan's verdict. `failed`: the live path did not reach the window's
-end (`replay_reason`); else `violated`: a voltage or thermal limit exceeded at a period's end
-(`n_violations`); else `overridden`: some command clipped or replaced (`n_overridden`,
-`unserved_j`); else `ok`. Periods whose live state differs from the planned one (the controls
-moved otherwise) are counted apart (`n_changed_states`), whatever the status. A planned target is a row of a window
-with `plan_verified` (`io.windows.verified_plan_mask`); an executed command is an `executions` row
-with `outcome = executed` (`io.windows.executed_mask`).
+**replay** (`replay_status`; `scenarios.plans.replay`, each solved plan) runs the trajectory's
+live path again from its start and warm-up, each storage unit commanded with each period's planned
+`(P, Q)` from the period's start for one output step, through the units' local limits and the
+trajectory's time-driven controls (taps, capacitors, inverters); it stops at the window's end, the
+end of output `j0 + H − 1` (`target_s[-1]`), so nothing after it enters the replay, and it never
+changes the plan's verdict. A window at `j0 > 0` replays an idle prefix: before the window's start
+the plan issues no command and every storage unit holds the idle fallback `(0, 0)`, which is the
+baseline only under `scenarios.storage.policy: idle`; the configuration refuses `replay` with such
+a window under any other policy, so a replayed window starts from the baseline's energy.
+`failed`: the live path did not reach the window's end (`replay_reason`); else `violated`: a
+voltage or thermal limit exceeded at a period's end (`n_violations`); else `overridden`: some
+command clipped or replaced (`n_overridden`, `unserved_j`); else `ok`. Periods whose live state
+differs from the planned one (the controls moved otherwise) are counted apart
+(`n_changed_states`), whatever the status.
+
+`ok` guarantees, up to the window's end: the live path reached every output of the window; every
+storage unit-tick inside it executed its planned command unchanged (no local limit clipped it, no
+fallback replaced it, and its delivery, read back at the accepted solve, matched it within 1e-6
+relative); and at every period end no voltage exceeded its bounds by more than 1e-6 pu and no
+transformer or line its rating by more than 1e-6 of it. It does not guarantee that the PV, wind
+and DG units followed their planned dispatch: the replay commands the storage units alone, and
+every other unit stays with its live owner (`window_actions.owner`: PV and wind with the scenario's
+set-point or their inverter's local control), so a planned PV or wind curtailment or reactive
+power is never executed. Nor does it cover the limits between period ends, the planned control states (`n_changed_states`), the gap to the planned energy
+(`max_energy_gap_j`, reported apart) or anything after the window. A planned target is a row of a
+window with `plan_verified` (`io.windows.verified_plan_mask`); an executed command is an
+`executions` row with `outcome = executed` (`io.windows.executed_mask`).
+
+**As graphs.** `views.window_graph.WindowGraphDataset` reads a window as a `PlannedWindowGraph`
+([Factor graph §8](factor_graph.md#8-qsts-sequences-and-multi-period-planned-windows)): its `H`
+factor graphs, the planned labels and the ex-ante inputs, declared before the window is solved.
+Besides the stored bounds and initial energy, these are the tariff `buy_eur_per_mwh`,
+`sell_eur_per_mwh` and `use_eur_per_mwh` (`(H,)`, EUR/MWh), the efficiencies `eta_ch` and
+`eta_dis` (`(B,)`) and `terminal_value_eur_per_mwh` (under `terminal_rule: value`, else None),
+read from the manifest's `scenarios.plans` and `scenarios.storage` for the run `generate` wrote
+(`scenarios.plans.run_id`), and `charging` (`(H, B)`, true to charge), read from the storage
+units' `window_actions.mode` with `storage_mode: prescribed`, else None. A run written otherwise
+(through the planning API, or under another run id) has None for the tariff, the efficiencies and
+the terminal value; a window of the generated run whose horizon, storage mode or terminal rule is
+not the manifest's raises `ValueError`. `plan_verified` and `replay_status` are diagnostics, never
+inputs.
 
 **Parts and keys.** One part per trajectory and run in each table,
 `part-{network_idx:05d}-{variant_idx:04d}-r{r:05d}-{run_id}.parquet` (`run_id`: letters, digits

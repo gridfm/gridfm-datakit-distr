@@ -774,9 +774,10 @@ invalid command, with the reason recorded. Commands pass through the unit's limi
 (active power only: a reactive request is overridden and recorded). The loop records every command
 with its outcome, every accepted tick of every unit (requested, feasible and delivered power,
 energy before and after, overrides, fallback) and of the network (state, source power, losses,
-PV), in float64; `solve.feedback_records.paired_summary` compares a controlled run with its baseline
-on the output intervals both reached and reports the missing intervals and their duration. These
-records are not part of the generated dataset.
+PV), in float64 (`solve.feedback_records`). Attached from Python, these records stay in memory and
+are not part of the generated dataset; the replay of a planned window, the loop's use inside
+`generate` (`scenarios.plans.replay`), writes its storage ticks to `plans/executions`
+([Outputs §6.2](outputs.md#62-planned-windows)).
 
 ## Seeds and reproducibility
 
