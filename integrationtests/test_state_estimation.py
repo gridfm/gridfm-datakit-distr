@@ -209,7 +209,7 @@ def test_the_coverage_study(lv: Path, lv_splits: pa.Table) -> None:
     assert cells[0.0, "none"].counts.n_ok == cells[0.5, "none"].counts.n_ok == 0
     restored = cells[0.5, "population"]
     assert restored.counts.n_ok > 0
-    assert restored.rank_restored_fraction == restored.counts.n_ok / restored.n_observations
+    assert restored.success_restored_fraction == restored.counts.n_ok / restored.n_observations
     full, with_priors = cells[1.0, "none"], cells[1.0, "population"]
     assert full.counts.n_ok == full.n_observations
     assert with_priors.all_customer_mag_mae_pu == full.all_customer_mag_mae_pu
@@ -328,7 +328,7 @@ def test_a_catalog_feeder_from_its_readings_to_the_studies(
     if network == "ieee13":
         assert cells[1.0, "none"].counts.n_ok == cells[1.0, "none"].n_observations
         assert cells[1.0, "none"].all_customer_mag_mae_pu < 1e-3
-        assert cells[0.3, "population"].rank_restored_fraction == 0
+        assert cells[0.3, "population"].success_restored_fraction == 0
     else:
         assert cells[0.0, "population"].iterations_mean > 0
     json.dumps(coverage.to_dict(), allow_nan=False)

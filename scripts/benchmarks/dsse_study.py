@@ -19,9 +19,9 @@ Coverage (:func:`run_coverage_study`). Each ``(share, prior_policy)`` cell pools
 placement and replicate. At a share of 0 or 1 every placement meters the same services and,
 the noise streams ignoring ``placement_id``, reads the same values: with
 ``collapse_extreme_placements`` one placement stands for all (``n_nominal_placements`` and
-``n_effective_placements`` both kept). With priors, ``rank_restored_fraction`` is the share of
-the cell's samples that fail without priors and succeed with them, every sample of the cell in
-the denominator (failed by either estimator or none); ``rank_lost_fraction`` the reverse.
+``n_effective_placements`` both kept). With priors, ``success_restored_fraction`` is the share
+of the cell's samples that fail without priors and succeed with them, every sample of the cell
+in the denominator (failed by either estimator or none); ``success_lost_fraction`` the reverse.
 
 The robustness study (``scripts/benchmarks/dsse_robustness.py``) runs on the same runner.
 
@@ -152,8 +152,8 @@ class StudyCellResult:
     instrumented_mag_mae_pu: float
     all_customer_mag_mae_pu: float
     neutral_mag_mae_v: float
-    rank_restored_fraction: float
-    rank_lost_fraction: float
+    success_restored_fraction: float
+    success_lost_fraction: float
     wall_time_mean_s: float
     peak_memory_mb: float
     iterations_mean: float
@@ -427,8 +427,8 @@ def _cell(
         instrumented_mag_mae_pu=mae("instrumented_customer"),
         all_customer_mag_mae_pu=mae("all_customer"),
         neutral_mag_mae_v=_pooled([rep.pooled.neutral_mag_v for rep in reports]),
-        rank_restored_fraction=restored,
-        rank_lost_fraction=lost,
+        success_restored_fraction=restored,
+        success_lost_fraction=lost,
         wall_time_mean_s=_mean([s.wall_time_s for s in solved]),
         peak_memory_mb=max((r.peak_mb for r in runs), default=math.nan),
         iterations_mean=_mean([float(s.iterations) for s in solved]),
