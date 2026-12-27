@@ -154,6 +154,15 @@ class QstsPlans(_Config):
         use = _as_series(self.tariff.use_eur_per_mwh, self.horizon, "tariff.use_eur_per_mwh")
         if any(s > b for b, s in zip(buy, sell, strict=True)):
             raise ValueError("tariff.sell_eur_per_mwh must not exceed buy_eur_per_mwh")
+        if any(s < 0.0 for s in sell):
+            raise ValueError("tariff.sell_eur_per_mwh must be non-negative")
+        # the import/export split is the coupled horizon's structure (opf.temporal's Tariff)
+        below = [s < b for b, s in zip(buy, sell, strict=True)]
+        if any(below) and not all(below):
+            raise ValueError(
+                "tariff.sell_eur_per_mwh must be below buy_eur_per_mwh in every period or equal "
+                "to it in every period, not a mix of both"
+            )
         if any(u < 0.0 for u in use):
             raise ValueError("tariff.use_eur_per_mwh must be non-negative")
         return self
