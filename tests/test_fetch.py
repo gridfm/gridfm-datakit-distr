@@ -485,3 +485,27 @@ def test_the_installed_list_records_downloads_and_extracted_files(
     assert listed == format_manifest(
         {"Pack.zip": sha256(blob), "Pack/Master/master.dss": sha256(b"Clear\n")}
     )
+
+
+def test_files_source_fetches_and_verifies_manifest(tmp_path: Path, web: FakeWeb) -> None:
+    from gridfm_datakit_distr.networks.catalog import FilesSource
+
+    data = b"Clear\nNew Circuit.demo\n"
+    web.pages["https://data.test/bucket/sub/Master.dss"] = data
+    source = FilesSource(
+        id="static",
+        kind="files",
+        title="Static files",
+        homepage="https://data.test/",
+        license="CC-BY-4.0",
+        citation="test",
+        base_url="https://data.test/bucket/",
+        manifest={"sub/Master.dss": sha256(data)},
+    )
+    res = fetch_source(source, root=tmp_path)
+    assert res.n_files == 1
+    assert (tmp_path / "static" / "sub" / "Master.dss").read_bytes() == data
+
+    empty = source.model_copy(update={"manifest": {}})
+    with pytest.raises(FetchError, match="non-empty manifest"):
+        fetch_source(empty, root=tmp_path)
