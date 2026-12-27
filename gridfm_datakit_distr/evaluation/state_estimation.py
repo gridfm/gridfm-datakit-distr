@@ -33,11 +33,16 @@ Statuses. Each eligible sample (a converged power flow) gets one :data:`Estimate
 whose reference node sits at about 0 V is ``ambiguous_reference``; a sample without estimate is
 ``missing``. Only ``ok`` samples are scored; none counts as a zero error.
 
+Paired comparisons (:func:`compare_dsse_reports`) compare a subset of a sample only where it holds
+the same pairs in both reports: a customer whose meter one study loses and the other keeps sits
+in different subsets, and such a sample is counted apart, never compared.
+
 Nothing here imports the engine or CasADi.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -163,8 +168,9 @@ class SubsetMetrics:
 @dataclass(frozen=True, slots=True)
 class ScenarioDSSEMetrics:
     """One eligible sample: its status and, when ``ok``, its errors (per :data:`SUBSETS`; neutral
-    in V; VUF a ratio), violation counts and bad-data detection counts (present channels only;
-    None unless both the truth and the estimate mark bad data). Empty or None otherwise."""
+    in V; VUF a ratio), violation counts, bad-data detection counts (present channels only;
+    None unless both the truth and the estimate mark bad data) and per subset a digest of the
+    pairs it holds. Empty or None otherwise."""
 
     key: SampleKey
     status: EstimateStatus
@@ -175,6 +181,7 @@ class ScenarioDSSEMetrics:
     vuf: ErrorSummary | None = None
     violations: dict[str, ConfusionCounts] = field(default_factory=dict)
     bad_data: ConfusionCounts | None = None
+    subset_digests: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,20 +268,23 @@ class DSSEEvaluationReport:
 
 @dataclass(frozen=True, slots=True)
 class PairedMetric:
-    """One subset's magnitude error (pu) of two reports on their common ``ok`` samples with
-    errors in the subset: the MAE pooled over those samples, and on how many each is lower."""
+    """One subset's magnitude error (pu) of two reports on their common ``ok`` samples where it
+    holds the same pairs, not none: the MAE pooled over those samples, and on how many each is
+    lower. ``n_population_mismatch``: common ``ok`` samples where it holds other pairs in each
+    report (other meters read), left out."""
 
     n_scenarios: int
     mae_a: float
     mae_b: float
     n_a_better: int
     n_b_better: int
+    n_population_mismatch: int
 
 
 @dataclass(frozen=True, slots=True)
 class PairedComparison:
     """Two estimators on one study: each one's counts and full success rate, and the
-    magnitude errors per :data:`SUBSETS` on the samples both solved."""
+    magnitude errors per :data:`SUBSETS` on the samples both solved (:class:`PairedMetric`)."""
 
     study_id: str
     counts_a: StatusCounts
@@ -408,13 +418,14 @@ def evaluate_dsse(
 def compare_dsse_reports(
     report_a: DSSEEvaluationReport, report_b: DSSEEvaluationReport
 ) -> PairedComparison:
-    """Paired comparison of two reports of one study on the samples ``ok`` in both, with each
-    report's full success rate (``n_ok / n_eligible``). ``ValueError`` across studies."""
+    """Paired comparison of two reports of one study on the samples ``ok`` in both, each subset
+    where it holds the same pairs in both (:class:`PairedMetric`), with each report's full
+    success rate (``n_ok / n_eligible``). ``ValueError`` across studies."""
     if report_a.study_id != report_b.study_id:
         raise ValueError(f"reports of studies {report_a.study_id!r} and {report_b.study_id!r}")
     ok_a = {s.key: s for s in report_a.per_scenario if s.status == "ok"}
     ok_b = {s.key: s for s in report_b.per_scenario if s.status == "ok"}
-    common = [k for k in ok_a if k in ok_b]
+    common = [(ok_a[k], ok_b[k]) for k in ok_a if k in ok_b]
     return PairedComparison(
         study_id=report_a.study_id,
         counts_a=report_a.counts,
@@ -422,13 +433,7 @@ def compare_dsse_reports(
         success_rate_a=report_a.counts.success_rate,
         success_rate_b=report_b.counts.success_rate,
         n_common_ok=len(common),
-        mag_pu={
-            name: _paired(
-                [ok_a[k].subsets[name].mag_pu for k in common],
-                [ok_b[k].subsets[name].mag_pu for k in common],
-            )
-            for name in SUBSETS
-        },
+        mag_pu={name: _paired(common, name) for name in SUBSETS},
     )
 
 
@@ -486,7 +491,7 @@ def _score(
     except ValueError:
         return failed("ambiguous_reference")
     v_true = align_reference_frame(ref.model, ref.v_true, frame)
-    raw = _errors(ref, v_est, v_true, neutrals)
+    raw, digests = _errors(ref, v_est, v_true, neutrals)
     layout = _cached_layout(ref.model)
     mode = ref.trafo_thermal_mode
     predicted = _violations(layout, v_est, ref.vmin_pu, ref.vmax_pu, mode)
@@ -498,6 +503,7 @@ def _score(
         **_summaries([raw]),
         violations={c: _confusion(predicted[c], actual[c]) for c in VIOLATIONS},
         bad_data=_bad_data(ref, flagged),
+        subset_digests=digests,
     )
     return score, raw
 
@@ -507,9 +513,10 @@ def _errors(
     v_est: ComplexArray,
     v_true: ComplexArray,
     neutrals: dict[int, NDArray[np.intp]],
-) -> dict[str, FloatArray]:
+) -> tuple[dict[str, FloatArray], dict[str, str]]:
     """Raw errors of aligned voltages: ``<subset>.mag`` and ``<subset>.complex`` per
-    :data:`SUBSETS` (pu), ``neutral_mag_v``, ``neutral_complex_v`` (V) and ``vuf``."""
+    :data:`SUBSETS` (pu), ``neutral_mag_v``, ``neutral_complex_v`` (V) and ``vuf``; per subset,
+    a digest of the pairs it holds."""
     layout = _cached_layout(ref.model)
     installed, live = _direct_voltage(ref.layout, ref.present, layout.pairs)
     customer = layout.customer
@@ -535,7 +542,8 @@ def _errors(
     raw["neutral_mag_v"] = np.abs(np.abs(v_est[n]) - np.abs(v_true[n]))
     raw["neutral_complex_v"] = np.abs(v_est[n] - v_true[n])
     raw["vuf"] = np.abs(vuf(v_est[layout.abc])[alive] - vuf_true[alive])
-    return raw
+    digests = {s: hashlib.blake2b(m.tobytes(), digest_size=8).hexdigest() for s, m in masks.items()}
+    return raw, digests
 
 
 def _direct_voltage(
@@ -613,9 +621,16 @@ def _macro(by_network: Mapping[str, FeederSummary], subset: str) -> float:
     return math.fsum(maes) / len(maes) if maes else math.nan
 
 
-def _paired(a: Sequence[ErrorSummary], b: Sequence[ErrorSummary]) -> PairedMetric:
-    """:class:`PairedMetric` of per-sample summaries in the same sample order."""
-    both = [(x, y) for x, y in zip(a, b, strict=True) if x.count and y.count]
+def _paired(
+    common: Sequence[tuple[ScenarioDSSEMetrics, ScenarioDSSEMetrics]], subset: str
+) -> PairedMetric:
+    """:class:`PairedMetric` of ``subset`` over the ``ok`` samples of two reports, matched."""
+    both, mismatch = [], 0
+    for a, b in common:
+        if a.subset_digests[subset] != b.subset_digests[subset]:
+            mismatch += 1
+        elif a.subsets[subset].mag_pu.count:
+            both.append((a.subsets[subset].mag_pu, b.subsets[subset].mag_pu))
 
     def pooled(side: Sequence[ErrorSummary]) -> float:
         n = sum(e.count for e in side)
@@ -627,6 +642,7 @@ def _paired(a: Sequence[ErrorSummary], b: Sequence[ErrorSummary]) -> PairedMetri
         mae_b=pooled([y for _, y in both]),
         n_a_better=sum(x.mae < y.mae for x, y in both),
         n_b_better=sum(y.mae < x.mae for x, y in both),
+        n_population_mismatch=mismatch,
     )
 
 

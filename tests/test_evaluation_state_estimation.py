@@ -428,6 +428,7 @@ def test_networks_are_macro_averaged_and_reports_compared_on_common_successes() 
     assert paired.mae_a == pytest.approx(e1 * pu / 4)
     assert paired.mae_b == pytest.approx(3.0 * pu / 4)
     assert (paired.n_a_better, paired.n_b_better) == (1, 1)
+    assert paired.n_population_mismatch == 0
     json.dumps(cmp.to_dict(), allow_nan=False)
     other = evaluate_dsse([reference(m1, v1, key(0, "f1", "s2"))], [])
     with pytest.raises(ValueError, match="reports of studies"):
@@ -446,6 +447,28 @@ def test_bad_data_detection_is_scored_on_present_channels() -> None:
     assert (counts.precision, counts.recall, counts.f1) == (0.5, 0.5, 0.5)
     assert report.to_dict()["pooled"]["bad_data"]["precision"] == 0.5
     assert single(ref, ok(key(), v)).pooled.bad_data is None
+
+
+def test_identical_estimates_never_beat_themselves_across_customer_masks() -> None:
+    """One estimate scored twice, the second time with pair a's meter out: a subset that holds
+    other pairs in each report is not compared; the others tie."""
+    model, v = feeder()
+    lost = PRESENT.copy()
+    lost[3] = False  # ma/v: pair a goes from instrumented to outage only
+    est = stretched(stretched(v, *PAIR["a"], 6.0), *PAIR["c"], 2.0)
+    reports = [
+        single(reference(model, v, key(), present=p), ok(key(), est)) for p in (PRESENT, lost)
+    ]
+    cmp = compare_dsse_reports(*reports)
+    for name, paired in cmp.mag_pu.items():
+        assert paired.n_a_better == paired.n_b_better == 0, name
+        assert paired.n_scenarios + paired.n_population_mismatch == 1, name
+        if paired.n_scenarios:
+            assert paired.mae_a == paired.mae_b, name
+    for name in ("never_metered_customer", "all_customer", "all_pairs"):
+        assert cmp.mag_pu[name].n_scenarios == 1, name
+    for name in ("unmetered_customer", "instrumented_customer", "outage_only_customer"):
+        assert cmp.mag_pu[name].n_population_mismatch == 1, name
 
 
 # ---------------------------------------------------------------- references from a dataset
