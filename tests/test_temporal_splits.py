@@ -21,6 +21,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.splits import REGIMES, SPLIT_SCHEMA, make_splits
 from gridfm_datakit_distr.io.temporal_splits import (
     TEMPORAL_REGIMES,
@@ -59,6 +60,7 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for table, rows in (("trajectories/paths", paths), ("scenarios/scenario_meta", meta)):
         (root / table).mkdir(parents=True)
         pq.write_table(pa.Table.from_pylist(rows), root / table / "part-00000-0000-00000.parquet")
+    Manifest.create(root, config={}, versions={})  # not a QSTS config: publication not checked
     return root
 
 

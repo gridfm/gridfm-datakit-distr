@@ -15,6 +15,8 @@ QSTS datasets are cut per trajectory (:class:`~gridfm_datakit_distr.io.layout.Pa
 copy their ``trajectories/paths`` parts (keyed by network and variant id, no ``scenario_id``);
 they may differ only by whole paths appended at the end (:mod:`.merge_paths`). The optional
 ``plans/`` parts of a variant are copied with it, renamed as its other parts, their rows unchanged.
+Every input, and the output before it is published, must pass the reader's publication check
+(:func:`~gridfm_datakit_distr.io.reader.check_publication`).
 
 Nothing here imports the engine (a test checks it).
 """
@@ -48,6 +50,7 @@ from gridfm_datakit_distr.io.reader import (
     OPF_TABLES,
     VARIANT_TABLES,
     VARIANTS,
+    check_publication,
     check_version,
     read_table,
     read_table_or_none,
@@ -166,6 +169,7 @@ def merge(inputs: Sequence[Path], out: Path, *, overwrite: bool = False) -> Mani
         write_card(tmp, manifest)
         manifest.save()  # last: a directory without it is not a dataset
         _check_parts(tmp, manifest)
+        check_publication(manifest, tmp)
         _check_out(roots, out, overwrite)  # again: something may have been written there since
         _publish(tmp, out, roots)
     except BaseException:
@@ -301,9 +305,11 @@ def _part_keys(manifest: Manifest) -> dict[str, list[str]]:
 
 def _complete(root: Path) -> Manifest:
     """The manifest of the dataset in ``root``; ``ValueError`` unless it is a dataset of a
-    readable schema whose every unit is done."""
+    readable schema whose every unit is done and whose publication is complete
+    (:func:`~gridfm_datakit_distr.io.reader.check_publication`, as the reader checks it)."""
     manifest = _manifest(root)
     check_version(manifest, root)
+    check_publication(manifest, root)
     planned = [key for chunks in _part_keys(manifest).values() for key in chunks]
     unfinished = [k for k in planned if (u := manifest.units.get(k)) is None or u.status != "done"]
     if unfinished:

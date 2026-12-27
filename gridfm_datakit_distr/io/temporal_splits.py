@@ -42,7 +42,12 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from gridfm_datakit_distr.io.reader import labelled_ids, read_table, read_table_or_none
+from gridfm_datakit_distr.io.reader import (
+    labelled_ids,
+    published_manifest,
+    read_table,
+    read_table_or_none,
+)
 from gridfm_datakit_distr.io.splits import DEFAULT_FRACTIONS, SPLIT_SCHEMA, split_counts
 from gridfm_datakit_distr.model.ids import split_scenario_id
 
@@ -112,10 +117,13 @@ def make_temporal_splits(
 ) -> tuple[pa.Table, TemporalSplitReport]:
     """The temporal split of the outputs of the QSTS ``dataset`` (module docstring) and its
     report. ``cutoffs_s``: ``(t1, t2)``, default the ``fractions`` (train, val, test) of the
-    span of all trajectories. ``ValueError`` on a dataset without trajectories, an unknown regime
-    or network, bad cutoffs, and an empty train or test part unless ``allow_empty``."""
+    span of all trajectories. ``ValueError`` on a dataset the reader refuses
+    (:func:`~gridfm_datakit_distr.io.reader.published_manifest`: a pending unit, a part not
+    recorded), without trajectories, an unknown regime or network, bad cutoffs, and an empty
+    train or test part unless ``allow_empty``."""
     if regime not in TEMPORAL_REGIMES:
         raise ValueError(f"unknown temporal regime {regime!r}: one of {TEMPORAL_REGIMES}")
+    published_manifest(dataset)
     paths = read_table_or_none(dataset / "trajectories" / "paths")
     if paths is None or paths.num_rows == 0:
         raise ValueError(f"{dataset}: no trajectories/paths (not a QSTS dataset)")

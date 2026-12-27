@@ -612,6 +612,16 @@ def check_publication(manifest: Manifest, root: Path) -> None:
                 )
 
 
+def published_manifest(root: Path) -> Manifest:
+    """The manifest of the dataset at ``root``, checked as every reader of it checks it: a
+    readable schema (:func:`check_version`) and a complete publication (:func:`check_publication`).
+    ``ValueError`` otherwise."""
+    manifest = Manifest.load(root)
+    check_version(manifest, root)
+    check_publication(manifest, root)
+    return manifest
+
+
 def _meta_columns(path: Path) -> list[str]:
     """``META_COLUMNS`` plus whichever of ``TEMPORAL_META_COLUMNS`` the stored schema holds."""
     source = _source(path)
@@ -629,9 +639,7 @@ class DatasetReader:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.manifest = manifest = Manifest.load(root)
-        check_version(manifest, root)
-        check_publication(manifest, root)
+        self.manifest = manifest = published_manifest(root)
         meta_path = root / "scenarios" / "scenario_meta"
         self.meta = read_table(meta_path, columns=_meta_columns(meta_path))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
