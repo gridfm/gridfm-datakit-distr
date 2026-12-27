@@ -582,3 +582,49 @@ def test_priors_restore_the_observability_a_lost_service_meter_takes() -> None:
     assert result.weighted_residual_norm < 1e-8
     assert result.v_est is not None
     assert (np.abs(result.v_est - truth) / model.base_v()).max() > 1e-6
+
+
+def test_whitening_conditioning_gate_reads_whitened_jacobian() -> None:
+    """Rank and conditioning gates in diagnose_observability and solve_wls_dense must inspect
+    the whitened Jacobian W Dh N, not the unwhitened diag(1 / sigma) Dh N."""
+    from gridfm_datakit_distr.state_estimation.observability import diagnose_observability
+
+    model = two_wire()
+    layout = layout_of(model, [HEAD_V, METER_U, METER_P, METER_Q])
+    obs = observe(model, layout, V_220)
+    unwhitened = solve_wls_dense(model, layout, obs)
+    assert unwhitened.status == "ok"
+    assert unwhitened.observability_solution is not None
+    base_cond = unwhitened.observability_solution.condition_number
+    assert base_cond < 1e4
+
+    # A nearly singular 2x2 covariance block between P and Q (channels 2, 3) inflates W and
+    # therefore W Dh N, while diag(1 / sigma) stays unchanged.
+    s_p, s_q = float(obs.sigma[2]), float(obs.sigma[3])
+    rho = 1.0 - 1e-12
+    cov = np.array([[s_p * s_p, rho * s_p * s_q], [rho * s_p * s_q, s_q * s_q]], dtype=np.float64)
+    whitening = WhiteningTransform.from_observations(
+        obs.sigma, obs.present, blocks=(CovarianceBlock(channel_indices=(2, 3), covariance=cov),)
+    )
+    constraints = linear_constraints(model, "source_phase_a")
+    compiled = compile_operators(model, layout)
+    diag_plain = diagnose_observability(compiled, constraints, obs, V_220, layout=layout)
+    diag_white = diagnose_observability(
+        compiled,
+        constraints,
+        obs,
+        V_220,
+        layout=layout,
+        cond_threshold=1e5,
+        whitening=whitening,
+    )
+    assert diag_white.condition_number > 1e5 * diag_plain.condition_number
+    assert diag_white.near_singular
+
+    tight = solve_wls_dense(
+        model, layout, obs, whitening=whitening, config=WLSConfig(cond_threshold=1e5)
+    )
+    assert tight.status == "ill_conditioned"
+    assert tight.v_est is None
+    assert tight.observability_solution is not None
+    assert tight.observability_solution.condition_number > 1e5

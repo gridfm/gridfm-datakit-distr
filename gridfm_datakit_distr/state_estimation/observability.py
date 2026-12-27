@@ -113,16 +113,22 @@ def diagnose_observability(
     rcond: float | None = None,
     cond_threshold: float = 1e10,
     mag_floor: float = DEFAULT_MAG_FLOOR,
+    whitening: WhiteningTransform | None = None,
 ) -> ObservabilityReport:
     """The :class:`ObservabilityReport` of the present channels of ``obs`` at node voltages
-    ``v`` (V), labelled ``evaluation_point`` (module doc for the rank cutoff)."""
+    ``v`` (V), labelled ``evaluation_point`` (module doc for the rank cutoff). With
+    ``whitening`` (covering exactly the present channels), evaluates ``W Dh_scaled(v) N``."""
     if rcond is not None and not (math.isfinite(rcond) and rcond >= 0):
         raise ValueError(f"rcond must be finite and >= 0, got {rcond}")
     if not cond_threshold > 0:
         raise ValueError(f"cond_threshold must be > 0, got {cond_threshold}")
     prior = _priors(compiled, constraints, obs, layout)
     present = obs.present
-    j, undefined = _weighted_jacobian(compiled, constraints, obs, v, present, mag_floor)
+    if whitening is not None and not np.array_equal(
+        whitening.present_indices, np.flatnonzero(present)
+    ):
+        raise ValueError("the whitening covers other channels than the Jacobian's rows")
+    j, undefined = _weighted_jacobian(compiled, constraints, obs, v, present, mag_floor, whitening)
     s = _singular_values(j)
     tol = _cutoff(j.shape, s, rcond)
     rank = _rank(s, tol)

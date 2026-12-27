@@ -357,6 +357,7 @@ class _Problem:
             evaluation_point=point,
             rcond=cfg.rcond,
             cond_threshold=cfg.cond_threshold,
+            whitening=self.whitening,
         )
 
 
