@@ -35,11 +35,14 @@ from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.views.state_estimation import (
     ASSUMPTIONS,
     BUNDLE_FORMAT_VERSION,
+    DIGEST_KEYS,
     MANIFEST_FILE,
     OBSERVATIONS_FILE,
+    RealizationDigest,
     StateEstimationDataset,
     StateEstimationSample,
     export_dsse_bundle,
+    iter_estimates_parquet,
     load_dsse_bundle,
     read_estimates_parquet,
     to_pyg_data,
@@ -107,7 +110,8 @@ def fingerprint(sample: StateEstimationSample) -> str:
     digest = hashlib.sha256()
     net = sample.network
     names = (net.node_buses, net.node_conductors, net.node_opendss_names, net.pd_element_names,
-             net.pd_element_classes, net.pd_terminals, net.allowed_device_branches)  # fmt: skip
+             net.pd_element_classes, net.pd_terminals, net.allowed_device_branches,
+             net.unit_connections)  # fmt: skip
     text = (repr(sample.key), sample.layout.digest(), sample.reference, sample.assumptions, names)
     digest.update(repr(text).encode())
     for name, array in sorted(arrays_of([sample]).items()):
@@ -252,14 +256,19 @@ def test_the_bundle_names_no_truth(bundle: Path, dataset: Path) -> None:
     manifest = json.loads(files[MANIFEST_FILE])
     assert manifest["bundle_format_version"] == BUNDLE_FORMAT_VERSION
     assert manifest["public_study_digest"] == STUDY.public_study_digest()
-    assert manifest["n_samples"] == len(manifest["sample_keys"]) > 0
+    assert (
+        manifest["realization_digest"] == StateEstimationDataset(dataset, STUDY).realization_digest
+    )
+    assert manifest["n_samples"] == pq.ParquetFile(bundle / OBSERVATIONS_FILE).metadata.num_rows > 0
+    assert "sample_keys" not in manifest  # the keys are in the observations alone
     for private in (STUDY.study_digest(), STUDY.placement_digest()):  # digests over the seed
         assert not [name for name, content in files.items() if private.encode() in content]
 
 
 def test_the_seed_changes_the_private_digest_alone(dataset: Path, tmp_path: Path) -> None:
     """The bundle names the study by a digest without the seed: a low-entropy seed cannot be
-    found by trial from it. The private report still tells the two studies apart."""
+    found by trial from it. The private report still tells the two studies apart, and the
+    bundles' realization digests (their observations differ)."""
     reseeded = STUDY.with_updates(seed=STUDY.seed + 1)
     manifests, reports = [], []
     for name, study in (("a", STUDY), ("b", reseeded)):
@@ -271,6 +280,7 @@ def test_the_seed_changes_the_private_digest_alone(dataset: Path, tmp_path: Path
     assert reports[0].placement_digest != reports[1].placement_digest
     assert manifests[0]["public_study_digest"] == manifests[1]["public_study_digest"]
     assert manifests[0]["study_report"] == manifests[1]["study_report"]
+    assert manifests[0]["realization_digest"] != manifests[1]["realization_digest"]
     for manifest in manifests:
         assert not {"seed", "study_digest", "placement_digest"} & set(manifest["study_report"])
 
@@ -407,10 +417,15 @@ def test_a_bundle_of_another_format_or_layout_is_refused(bundle: Path, tmp_path:
     with pytest.raises(ValueError, match=r"bundle format '0\.9'"):
         load_dsse_bundle(copy)
     (copy / MANIFEST_FILE).write_text(json.dumps(manifest))
-    layout_file = copy / next(iter(manifest["network_state_files"].values()))["layout"]
+    stem, entry = next(iter(manifest["network_state_files"].items()))
+    layout_file = copy / "states" / f"{stem}.layout.json"
     meta = json.loads(layout_file.read_text())
     meta["layout"]["channels"][0]["sign"] = -1.0
     layout_file.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="SHA-256 differs"):
+        load_dsse_bundle(copy)
+    entry["layout_sha256"] = hashlib.sha256(layout_file.read_bytes()).hexdigest()
+    (copy / MANIFEST_FILE).write_text(json.dumps(manifest))  # a manifest made to match
     with pytest.raises(ValueError, match="does not match its digest"):
         load_dsse_bundle(copy)
 
@@ -424,22 +439,24 @@ def test_estimates_round_trip_and_stale_ones_are_refused(bundle: Path, tmp_path:
         for i, s in enumerate(samples)
     ]  # fmt: skip
     rows[1] = (rows[1][0], "not_converged", None, None)
-    path = write_estimates_parquet(rows, tmp_path / "est.parquet", bundle_manifest=manifest)
+    path = write_estimates_parquet(iter(rows), tmp_path / "est.parquet", bundle_manifest=manifest)
     assert not list(tmp_path.glob(".*.tmp"))
     digests = {"expected_public_study_digest": manifest["public_study_digest"],
                "expected_dataset_digest": manifest["dataset_manifest_digest"]}  # fmt: skip
-    back = read_estimates_parquet(path, **digests)
+    realization = {"expected_realization_digest": manifest["realization_digest"]}
+    back = read_estimates_parquet(path, **digests, **realization)
     assert [(k, st, t) for k, st, _, t in back] == [(k, st, t) for k, st, _, t in rows]
     for (_, _, v, _), (_, _, w, _) in zip(back, rows, strict=True):
         assert (v is None and w is None) or (
             v is not None and w is not None and v.tobytes() == w.tobytes()
         )
-    with pytest.raises(ValueError, match="another study or dataset"):
-        read_estimates_parquet(path, expected_public_study_digest="0" * 64)
-    with pytest.raises(ValueError, match="another study or dataset"):
-        read_estimates_parquet(path, expected_dataset_digest="0" * 64)
+    for name in [*digests, *realization]:
+        with pytest.raises(ValueError, match="another study, dataset or realization"):
+            read_estimates_parquet(path, **{name: "0" * 64})
     plain = write_estimates_parquet(rows, tmp_path / "plain.parquet")
     assert len(read_estimates_parquet(plain, **digests)) == len(rows)  # no digests to check
+    with pytest.raises(ValueError, match="without a realization_digest"):
+        read_estimates_parquet(plain, **realization)  # but its observations must be named
     key = SampleKey(NETWORK, 0, 0, "stream", 0, 0)
     one = write_estimates_parquet([(key, "ok", np.array([1 + 2j, 3 - 4j]), None)], tmp_path / "o")
     table = pq.read_table(one)
@@ -457,6 +474,64 @@ def test_estimates_round_trip_and_stale_ones_are_refused(bundle: Path, tmp_path:
     pq.write_table(table, tmp_path / "twice.parquet")
     with pytest.raises(ValueError, match=r"each node 0\.\.n-1 once"):
         read_estimates_parquet(tmp_path / "twice.parquet")
+
+
+def test_the_realization_digest_names_the_observations(dataset: Path, bundle: Path) -> None:
+    """One digest per realization: the same study gives it again, after a shuffled pass too,
+    and it is a function of what the bundle holds alone (its samples give it again). Another
+    seed, under the same seedless study digest, gives another."""
+    data = StateEstimationDataset(dataset, STUDY, batch_size=3, cache_size=1)
+    list(data.observations(shuffle=True, shuffle_seed=5))  # a shuffled pass names no order
+    digest = data.realization_digest
+    assert digest == StateEstimationDataset(dataset, STUDY).realization_digest
+    _, samples = load_dsse_bundle(bundle)
+    again = RealizationDigest()
+    for sample in samples:
+        again.add(sample.key, sample.reference, sample.observation)
+    assert again.hexdigest() == digest
+    reseeded = STUDY.with_updates(seed=STUDY.seed + 1)
+    assert reseeded.public_study_digest() == STUDY.public_study_digest()
+    assert StateEstimationDataset(dataset, reseeded).realization_digest != digest
+
+
+def test_estimates_of_another_realization_are_refused(
+    dataset: Path, bundle: Path, tmp_path: Path
+) -> None:
+    """Estimates made from one run of a study are refused for a run under another seed, which
+    the seedless study digest does not tell apart; at the call, before a row is read."""
+    manifest, samples = load_dsse_bundle(bundle)
+    rows = [(s.key, "ok", np.ones(s.network.n_nodes, np.complex128), None) for s in samples]
+    path = write_estimates_parquet(rows, tmp_path / "e.parquet", bundle_manifest=manifest)
+    data = StateEstimationDataset(dataset, STUDY)
+    expected = {
+        "expected_public_study_digest": STUDY.public_study_digest(),
+        "expected_dataset_digest": data.dataset_digest,
+        "expected_realization_digest": data.realization_digest,
+    }
+    assert [k for k, *_ in read_estimates_parquet(path, **expected)] == [s.key for s in samples]
+    other = StateEstimationDataset(dataset, STUDY.with_updates(seed=STUDY.seed + 1))
+    assert other.config.public_study_digest() == expected["expected_public_study_digest"]
+    stale = {**expected, "expected_realization_digest": other.realization_digest}
+    for read in (read_estimates_parquet, iter_estimates_parquet):
+        with pytest.raises(ValueError, match="another study, dataset or realization"):
+            read(path, **stale)
+    partial = {k: manifest[k] for k in DIGEST_KEYS if k != "realization_digest"}
+    with pytest.raises(ValueError, match="has no realization_digest"):
+        write_estimates_parquet(rows, tmp_path / "x.parquet", bundle_manifest=partial)
+    assert not (tmp_path / "x.parquet").exists()
+
+
+def test_the_report_does_not_depend_on_the_pass(dataset: Path) -> None:
+    """The report keeps counts of each variant's first network state, not the state: a cache
+    of one state, a shuffled order and small batches give the same report."""
+    reports = []
+    for cache_size, batch_size, shuffle in ((1, 2, True), (64, 64, False)):
+        data = StateEstimationDataset(dataset, STUDY, batch_size=batch_size, cache_size=cache_size)
+        list(data.observations(shuffle=shuffle, shuffle_seed=3))
+        reports.append(data.study_report())
+    assert reports[0] == reports[1]
+    assert sum(reports[0].installed_services_by_network.values()) > 0
+    assert reports[0].exclusions_by_reason == reports[1].exclusions_by_reason
 
 
 def test_the_pyg_form_holds_estimator_inputs_alone(
