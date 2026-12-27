@@ -7,7 +7,7 @@ Two datasets built on :class:`~gridfm_datakit_distr.views.factor_graph.FactorGra
   :class:`~gridfm_datakit_distr.views.factor_graph.FactorGraph` instances from one trajectory
   and one split.
 - :class:`WindowGraphDataset`: planned multi-period windows from ``plans/*``
-  (:func:`~gridfm_datakit_distr.io.windows.read_windows`), each item a
+  (:data:`~gridfm_datakit_distr.io.schema.WINDOW_TABLES`), each item a
   :class:`PlannedWindowGraph` aligning the ``H`` per-unit graphs of the window's periods with the
   planned active/reactive dispatches (per unit of ``S_b``) and the storage energy trajectory (J).
 
@@ -27,10 +27,13 @@ from typing import Any
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 
+from gridfm_datakit_distr.io.reader import read_table
+from gridfm_datakit_distr.io.schema import WINDOW_TABLES
 from gridfm_datakit_distr.io.sequences import dataset_windows
 from gridfm_datakit_distr.io.splits import select_scenarios
-from gridfm_datakit_distr.io.windows import read_windows, verified_plan_mask
+from gridfm_datakit_distr.io.windows import duplicated_keys
 from gridfm_datakit_distr.views.factor_dataset import FactorGraphDataset, _devices_of
 from gridfm_datakit_distr.views.factor_schema import (
     DEFAULT_CACHE_SIZE,
@@ -47,8 +50,11 @@ __all__ = [
     "to_hetero_window",
 ]
 
-_WindowKey = tuple[str, str, int, int]
-"""``(run_id, variant_id, trajectory_id, window_id)``."""
+_KEY = ["run_id", "variant_id", "trajectory_id", "window_id"]
+"""The key of a window in every ``plans/*`` table."""
+_STEP_OF = ["variant_id", "trajectory_id", "step_idx"]
+"""The columns that name a window period's output in ``scenarios/scenario_meta`` (a variant id
+holds its network's)."""
 
 
 class SequenceGraphDataset:
@@ -144,25 +150,56 @@ class PlannedWindowGraph:
     """``(H + 1, B)``: upper energy bound at boundaries ``0 .. H`` (J)."""
 
 
-def _group_by_window(table: pa.Table) -> dict[_WindowKey, list[dict[str, Any]]]:
-    grouped: dict[_WindowKey, list[dict[str, Any]]] = {}
-    for row in table.to_pylist():
-        key: _WindowKey = (
-            str(row["run_id"]),
-            str(row["variant_id"]),
-            int(row["trajectory_id"]),
-            int(row["window_id"]),
+def _read_plans(root: Path, name: str, run_id: str | None) -> pa.Table:
+    """The rows of ``plans/<name>`` of run ``run_id`` (every run if None), cast to its schema;
+    empty without the table. Reads that run's rows alone."""
+    expected = WINDOW_TABLES[name]
+    try:
+        data = read_table(
+            root / name, filters=None if run_id is None else [("run_id", "=", run_id)]
         )
-        grouped.setdefault(key, []).append(row)
-    return grouped
+    except FileNotFoundError:
+        return expected.empty_table()
+    return data.cast(expected)
+
+
+def _blocks(rows: pa.Table, wins: pa.Table, order: tuple[str, ...]) -> tuple[pa.Table, IntArray]:
+    """The rows of the windows of ``wins`` (numbered by its ``_w`` column), by window then
+    ``order``, and where each window's rows start: ``(len(wins) + 1,)``."""
+    rows = rows.join(wins.select([*_KEY, "_w"]), keys=_KEY, join_type="inner")
+    rows = rows.sort_by([("_w", "ascending"), *((c, "ascending") for c in order)])
+    w = np.asarray(rows["_w"].to_numpy(), dtype=np.int64)
+    return rows, np.searchsorted(w, np.arange(wins.num_rows + 1)).astype(np.int64)
+
+
+def _grid(k: IntArray, element: IntArray, n: int, what: str) -> IntArray:
+    """The elements of a window's rows sorted by ``(k, element)``, ``k`` a period or a boundary;
+    ``ValueError`` unless they are every ``(k, element)`` of ``k = 0 .. n - 1`` once."""
+    units = np.unique(element)
+    if not (
+        np.array_equal(k, np.repeat(np.arange(n), units.size))
+        and np.array_equal(element, np.tile(units, n))
+    ):
+        raise ValueError(
+            f"{what}: {k.size} row(s) for {n} x {units.size} (k, element_idx) keys: a row is "
+            "missing, repeated or out of range"
+        )
+    return units
 
 
 class WindowGraphDataset:
     """Multi-period planned windows of a QSTS dataset as :class:`PlannedWindowGraph`.
 
-    By default keeps only complete, verified plans (``only_verified=True``). Passing ``splits``
-    and/or ``split`` keeps only windows whose every period falls in the selected split; a table
-    of several splits needs ``split`` (``ValueError`` without it,
+    Keeps the complete windows, and of them only the verified plans by default
+    (``only_verified=True``); reads the rows of run ``run_id`` alone when given. Every window
+    kept is checked whole at construction: ``ValueError`` unless its ``window_steps`` are its
+    periods ``0 .. H - 1``, its ``window_actions`` every period of each controllable unit and its
+    ``window_energy`` every boundary ``0 .. H`` of each coupled storage unit, once (a verified
+    window with coupled storage needs its energy rows); nothing missing is read as 0. A unit
+    absent from every period of a window cannot be told from a unit it does not control.
+
+    Passing ``splits`` and/or ``split`` keeps only windows whose every period falls in the
+    selected split; a table of several splits needs ``split`` (``ValueError`` without it,
     :func:`~gridfm_datakit_distr.io.splits.select_scenarios` ``one_split``), and ``split`` alone
     is refused on QSTS datasets.
     """
@@ -183,166 +220,138 @@ class WindowGraphDataset:
             root, task="pf", scenario_ids=[], s_base_va=s_base_va, cache_size=cache_size
         )
         reader = self.graphs.reader
-        allowed: set[int] | None = None
+        allowed = None
         if splits is not None or split is not None:
-            allowed = set(select_scenarios(reader, "pf", splits, split, one_split=True).tolist())
-        meta = reader.meta
-        if "trajectory_id" not in meta.column_names or "step_idx" not in meta.column_names:
-            self._sid_of: dict[tuple[str, int, int], int] = {}
+            allowed = select_scenarios(reader, "pf", splits, split, one_split=True)
+        wins = _read_plans(root, "plans/windows", run_id)
+        keep = wins["complete"]
+        if only_verified:
+            keep = pc.and_(keep, wins["plan_verified"])
+        wins = wins.filter(keep).sort_by([(c, "ascending") for c in _KEY])
+        if n := duplicated_keys(wins, tuple(_KEY)):
+            raise ValueError(f"{root}: plans/windows holds {n} row(s) of a repeated key {_KEY}")
+        self._wins = wins.append_column("_w", pa.array(np.arange(wins.num_rows), pa.int64()))
+        self._keys = list(zip(*(wins[c].to_pylist() for c in _KEY), strict=True))
+        self._steps, self._sids, self._kept = self._select(reader.meta, allowed, run_id)
+        self._acts, self._a_at = _blocks(
+            _read_plans(root, "plans/window_actions", run_id), self._wins, ("k", "element_idx")
+        )
+        self._energy, self._e_at = _blocks(
+            _read_plans(root, "plans/window_energy", run_id),
+            self._wins,
+            ("boundary", "element_idx"),
+        )
+        self._check_blocks()
+
+    def _select(
+        self, meta: pa.Table, allowed: IntArray | None, run_id: str | None
+    ) -> tuple[pa.Table, IntArray, IntArray]:
+        """The periods of the windows (``window_steps`` by window and ``k``, each window's rows
+        from ``self._s_at``), each period's ``scenario_id`` (-1 for none) and the windows kept:
+        every period an output of the dataset, in ``allowed`` if given. ``ValueError`` when the
+        periods of a window are not ``0 .. H - 1``."""
+        steps = _read_plans(self.root, "plans/window_steps", run_id)
+        if set(_STEP_OF) <= set(meta.column_names):  # a snapshot dataset has no trajectory
+            outputs = meta.select([*_STEP_OF, "scenario_id"])
+            steps = steps.join(outputs, keys=_STEP_OF, join_type="left outer")
         else:
-            self._sid_of = {
-                (str(v), int(r), int(j)): int(sid)
-                for sid, v, r, j in zip(
-                    meta["scenario_id"].to_numpy().tolist(),
-                    meta["variant_id"].to_pylist(),
-                    meta["trajectory_id"].to_pylist(),
-                    meta["step_idx"].to_pylist(),
-                    strict=True,
-                )
-                if r is not None and j is not None
-            }
-        tables = read_windows(root)
-        wins = tables["plans/windows"]
-        steps_by_win = _group_by_window(tables["plans/window_steps"])
-        actions_by_win = _group_by_window(tables["plans/window_actions"])
-        energy_by_win = _group_by_window(tables["plans/window_energy"])
-        mask = verified_plan_mask(wins, wins) if wins.num_rows else np.zeros(0, dtype=bool)
-        selected: list[tuple[dict[str, Any], list[int], list[dict[str, Any]]]] = []
-        for idx, row in enumerate(wins.to_pylist()):
-            if run_id is not None and row["run_id"] != run_id:
-                continue
-            if only_verified and not bool(mask[idx]):
-                continue
-            if not bool(row["complete"]):
-                continue
-            key: _WindowKey = (
-                str(row["run_id"]),
-                str(row["variant_id"]),
-                int(row["trajectory_id"]),
-                int(row["window_id"]),
+            steps = steps.append_column("scenario_id", pa.nulls(steps.num_rows, pa.int64()))
+        steps, self._s_at = _blocks(steps, self._wins, ("k",))
+        w, k = _ints(steps, "_w"), _ints(steps, "k")
+        wrong = np.diff(self._s_at) != _ints(self._wins, "horizon")
+        np.logical_or.at(wrong, w, k != np.arange(w.size) - self._s_at[w])
+        if wrong.any():
+            raise ValueError(
+                f"{self.root}: window {self._keys[int(np.argmax(wrong))]}: plans/window_steps "
+                "are not its periods 0 .. H - 1, once each"
             )
-            step_rows = sorted(steps_by_win.get(key, ()), key=lambda r: int(r["k"]))
-            if len(step_rows) != int(row["horizon"]):
-                continue
-            sids: list[int] = []
-            ok = True
-            for sr in step_rows:
-                sid = self._sid_of.get(
-                    (str(row["variant_id"]), int(row["trajectory_id"]), int(sr["step_idx"]))
+        sids = np.asarray(
+            steps["scenario_id"].fill_null(pa.scalar(-1, pa.int64())).to_numpy(), dtype=np.int64
+        )
+        good = sids >= 0
+        if allowed is not None:
+            good &= np.isin(sids, allowed)
+        ok = np.ones(self._wins.num_rows, dtype=bool)
+        np.logical_and.at(ok, w, good)
+        return steps, sids, np.flatnonzero(ok)
+
+    def _check_blocks(self) -> None:
+        """``ValueError`` unless the actions and energy of every window kept are whole (class
+        docstring)."""
+        ak, ae = _ints(self._acts, "k"), _ints(self._acts, "element_idx")
+        eb, ee = _ints(self._energy, "boundary"), _ints(self._energy, "element_idx")
+        bess = pc.equal(self._acts["der_type"], pa.scalar("bess"))
+        coupled = np.asarray(pc.and_(bess, pc.is_valid(self._acts["mode"])).to_numpy(), dtype=bool)
+        horizon = _ints(self._wins, "horizon")
+        verified = np.asarray(self._wins["plan_verified"].to_numpy(), dtype=bool)
+        for j in self._kept:
+            what = f"{self.root}: window {self._keys[j]}"
+            a, b, c, d = self._a_at[j], self._a_at[j + 1], self._e_at[j], self._e_at[j + 1]
+            _grid(ak[a:b], ae[a:b], int(horizon[j]), f"{what}: plans/window_actions")
+            stored = _grid(eb[c:d], ee[c:d], int(horizon[j]) + 1, f"{what}: plans/window_energy")
+            want = np.unique(ae[a:b][coupled[a:b]])
+            if (stored.size or verified[j]) and not np.array_equal(stored, want):
+                raise ValueError(
+                    f"{what}: plans/window_energy holds the storage elements {stored.tolist()}, "
+                    f"plans/window_actions the coupled storage elements {want.tolist()}"
                 )
-                if sid is None or (allowed is not None and sid not in allowed):
-                    ok = False
-                    break
-                sids.append(sid)
-            if ok:
-                selected.append((row, sids, step_rows))
-        self._windows = selected
-        self._actions = actions_by_win
-        self._energy = energy_by_win
 
     def __len__(self) -> int:
-        return len(self._windows)
+        return int(self._kept.size)
 
     def __getitem__(self, i: int) -> PlannedWindowGraph:
-        row, sids, step_rows = self._windows[i]
-        key: _WindowKey = (
-            str(row["run_id"]),
-            str(row["variant_id"]),
-            int(row["trajectory_id"]),
-            int(row["window_id"]),
-        )
+        j = int(self._kept[i])
+        row = self._wins.slice(j, 1).to_pylist()[0]
+        h, at = int(row["horizon"]), int(self._s_at[j])
+        steps = self._steps.slice(at, h)
+        sids = self._sids[at : at + h].tolist()
         graphs = tuple(self.graphs.load(sids))
-        for k, (g, sr) in enumerate(zip(graphs, step_rows, strict=True)):
-            if g.static.state_id != str(sr["state_id"]):
+        for k, (g, state) in enumerate(zip(graphs, steps["state_id"].to_pylist(), strict=True)):
+            if g.static.state_id != state:
                 raise ValueError(
-                    f"window {key} period {k}: stored state_id {sr['state_id']!r} "
+                    f"window {self._keys[j]} period {k}: stored state_id {state!r} "
                     f"differs from scenario {g.scenario_id}'s {g.static.state_id!r}"
                 )
-        h = int(row["horizon"])
         s_base = graphs[0].static.s_base_va
-        dev = graphs[0].static.devices
-        dt_s = np.array([float(sr["dt_s"]) for sr in step_rows], dtype=np.float64)
-        source_p_pu = np.array(
-            [float(sr["source_p_w"]) / s_base for sr in step_rows], dtype=np.float64
-        )
-        period_eur = np.array(
-            [np.nan if sr["cost_eur"] is None else float(sr["cost_eur"]) for sr in step_rows],
-            dtype=np.float64,
-        )
-        act_rows = self._actions.get(key, ())
-        unit_eidx = sorted({int(r["element_idx"]) for r in act_rows})
-        unit_pos = {e: u for u, e in enumerate(unit_eidx)}
-        u_cnt = len(unit_eidx)
-        unit_device = (
-            _devices_of(dev, np.array(unit_eidx, dtype=np.int64), sids[0])
-            if u_cnt
-            else np.zeros(0, dtype=np.int64)
-        )
-        p_pu = np.zeros((h, u_cnt), dtype=np.float64)
-        q_pu = np.zeros((h, u_cnt), dtype=np.float64)
-        p_min_pu = np.zeros((h, u_cnt), dtype=np.float64)
-        p_max_pu = np.zeros((h, u_cnt), dtype=np.float64)
-        q_max_pu = np.zeros((h, u_cnt), dtype=np.float64)
-        s_rated_pu = np.zeros((h, u_cnt), dtype=np.float64)
-        for ar in act_rows:
-            k, u = int(ar["k"]), unit_pos[int(ar["element_idx"])]
-            p_pu[k, u] = float(ar["p_w"]) / s_base
-            q_pu[k, u] = float(ar["q_var"]) / s_base
-            p_min_pu[k, u] = float(ar["p_min_w"]) / s_base
-            p_max_pu[k, u] = float(ar["p_max_w"]) / s_base
-            q_max_pu[k, u] = float(ar["q_max_var"]) / s_base
-            s_rated_pu[k, u] = float(ar["s_rated_va"]) / s_base
-        en_rows = self._energy.get(key, ())
-        bess_eidx = sorted({int(r["element_idx"]) for r in en_rows})
-        bess_pos = {e: b for b, e in enumerate(bess_eidx)}
-        b_cnt = len(bess_eidx)
-        storage_device = (
-            _devices_of(dev, np.array(bess_eidx, dtype=np.int64), sids[0])
-            if b_cnt
-            else np.zeros(0, dtype=np.int64)
-        )
-        e_planned_j = np.zeros((h + 1, b_cnt), dtype=np.float64)
-        e_lo_j = np.zeros((h + 1, b_cnt), dtype=np.float64)
-        e_hi_j = np.zeros((h + 1, b_cnt), dtype=np.float64)
-        for er in en_rows:
-            b_idx, u = int(er["boundary"]), bess_pos[int(er["element_idx"])]
-            e_planned_j[b_idx, u] = float(er["e_planned_j"])
-            e_lo_j[b_idx, u] = float(er["e_lo_j"])
-            e_hi_j[b_idx, u] = float(er["e_hi_j"])
+        acts = self._acts.slice(self._a_at[j], self._a_at[j + 1] - self._a_at[j])
+        energy = self._energy.slice(self._e_at[j], self._e_at[j + 1] - self._e_at[j])
+        units, bess = _ints(acts, "element_idx")[: acts.num_rows // h], _ints(energy, "element_idx")
+        bess = bess[: bess.size // (h + 1)]
+
+        def grid(table: pa.Table, col: str, rows: int, scale: float = 1.0) -> FloatArray:
+            values = np.asarray(table[col].to_numpy(), dtype=np.float64)
+            return values.reshape(rows, values.size // rows) / scale
+
+        def devices(element_idx: IntArray) -> IntArray:
+            return _devices_of(graphs[0].static.devices, element_idx, sids[0])
+
         return PlannedWindowGraph(
-            run_id=str(row["run_id"]),
-            network_id=str(row["network_id"]),
-            variant_id=str(row["variant_id"]),
-            trajectory_id=int(row["trajectory_id"]),
-            window_id=int(row["window_id"]),
-            start_step=int(row["start_step"]),
-            horizon=h,
-            storage_mode=str(row["storage_mode"]),
-            terminal_rule=str(row["terminal_rule"]),
+            run_id=str(row["run_id"]), network_id=str(row["network_id"]),
+            variant_id=str(row["variant_id"]), trajectory_id=int(row["trajectory_id"]),
+            window_id=int(row["window_id"]), start_step=int(row["start_step"]), horizon=h,
+            storage_mode=str(row["storage_mode"]), terminal_rule=str(row["terminal_rule"]),
             plan_verified=bool(row["plan_verified"]),
             replay_status=None if row["replay_status"] is None else str(row["replay_status"]),
             objective_eur=None if row["objective_eur"] is None else float(row["objective_eur"]),
             cost_eur=None if row["cost_eur"] is None else float(row["cost_eur"]),
-            graphs=graphs,
-            dt_s=dt_s,
-            source_p_pu=source_p_pu,
-            period_eur=period_eur,
-            unit_device=unit_device,
-            p_pu=p_pu,
-            q_pu=q_pu,
-            p_min_pu=p_min_pu,
-            p_max_pu=p_max_pu,
-            q_max_pu=q_max_pu,
-            s_rated_pu=s_rated_pu,
-            storage_device=storage_device,
-            e_planned_j=e_planned_j,
-            e_lo_j=e_lo_j,
-            e_hi_j=e_hi_j,
-        )
+            graphs=graphs, dt_s=grid(steps, "dt_s", h).ravel(),
+            source_p_pu=grid(steps, "source_p_w", h, s_base).ravel(),
+            period_eur=grid(steps, "cost_eur", h).ravel(),  # a null cost reads NaN
+            unit_device=devices(units), p_pu=grid(acts, "p_w", h, s_base),
+            q_pu=grid(acts, "q_var", h, s_base), p_min_pu=grid(acts, "p_min_w", h, s_base),
+            p_max_pu=grid(acts, "p_max_w", h, s_base), q_max_pu=grid(acts, "q_max_var", h, s_base),
+            s_rated_pu=grid(acts, "s_rated_va", h, s_base), storage_device=devices(bess),
+            e_planned_j=grid(energy, "e_planned_j", h + 1), e_lo_j=grid(energy, "e_lo_j", h + 1),
+            e_hi_j=grid(energy, "e_hi_j", h + 1),
+        )  # fmt: skip
 
     def __iter__(self) -> Iterator[PlannedWindowGraph]:
         for i in range(len(self)):
             yield self[i]
+
+
+def _ints(table: pa.Table, col: str) -> IntArray:
+    return np.asarray(table[col].to_numpy(), dtype=np.int64)
 
 
 def to_hetero_window(window: PlannedWindowGraph, *, dtype: str = "float32") -> list[Any]:

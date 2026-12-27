@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
@@ -32,6 +34,17 @@ def planned_dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     out = root / "out"
     generate(cfg, out, catalog=cat, root=root)
     return out
+
+
+def copied(dataset: Path, tmp_path: Path) -> Path:
+    root = tmp_path / "copy"
+    shutil.copytree(dataset, root)
+    return root
+
+
+def first_part(root: Path, table: str) -> Path:
+    """The ``plans/<table>`` part of trajectory 0."""
+    return next((root / "plans" / table).glob("*-r00000-*.parquet"))
 
 
 def test_sequence_graph_dataset_respects_temporal_splits(planned_dataset: Path) -> None:
@@ -122,3 +135,26 @@ def test_a_table_of_several_splits_needs_a_named_split(planned_dataset: Path, vi
         build(splits=table)
     train = table.filter(pc.equal(table["split"], pa.scalar("train")))
     assert len(build(splits=train)) == len(build(splits=table, split="train")) > 0
+
+
+@pytest.mark.parametrize("table", ["window_steps", "window_actions", "window_energy"])
+def test_a_missing_plan_row_is_refused_not_read_as_zero(
+    planned_dataset: Path, tmp_path: Path, table: str
+) -> None:
+    """One row less in the verified first window (its first period, the first unit's action in
+    it, the first storage unit's initial energy): ``ValueError`` at construction."""
+    root = copied(planned_dataset, tmp_path)
+    part = first_part(root, table)
+    pq.write_table(pq.read_table(part).slice(1), part)
+    with pytest.raises(ValueError, match=table):
+        WindowGraphDataset(root)
+
+
+def test_a_verified_window_without_its_energy_rows_is_refused(
+    planned_dataset: Path, tmp_path: Path
+) -> None:
+    root = copied(planned_dataset, tmp_path)
+    part = first_part(root, "window_energy")
+    pq.write_table(pq.read_table(part).slice(0, 0), part)
+    with pytest.raises(ValueError, match="coupled storage elements"):
+        WindowGraphDataset(root)
