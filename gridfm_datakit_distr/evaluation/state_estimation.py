@@ -69,6 +69,12 @@ from gridfm_datakit_distr.evaluation.metrics import (
     to_plain,
 )
 from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS
+from gridfm_datakit_distr.measurements.operators import (
+    REFERENCES as REFERENCES,
+)
+from gridfm_datakit_distr.measurements.operators import (
+    align_reference_frame as align_reference_frame,
+)
 from gridfm_datakit_distr.measurements.types import VOLTAGE_KINDS, MeasurementLayout, SampleKey
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -89,7 +95,6 @@ EstimateStatus = Literal[
 ESTIMATE_STATUSES: tuple[str, ...] = get_args(EstimateStatus)
 UNOBSERVABLE = ("rank_deficient", "ill_conditioned")
 FAILED = ("not_converged", "invalid_result", "ambiguous_reference", "no_measurements", "size_limit")
-REFERENCES = ("synchronized", "source_phase_a", "source_phase_b", "source_phase_c")
 UNSYNCHRONIZED = "unsynchronized"
 """The effective reference of a synchronized sample whose phasors were all lost."""
 SUBSETS = (
@@ -314,32 +319,6 @@ class PairedComparison:
         out = _plain(self)
         assert isinstance(out, dict)
         return out
-
-
-def align_reference_frame(
-    model: ElectricalModel, v: ComplexArray, reference: str, *, min_ref_pu: float = 1e-4
-) -> ComplexArray:
-    """Node voltages ``v`` (V) turned so that the source node of phase ``x`` of
-    ``reference = "source_phase_x"`` is real and positive; ``synchronized``: ``v`` as is.
-    ``ValueError`` for an unknown reference, without exactly one source node on that phase, or
-    when the reference voltage is not finite or below ``min_ref_pu`` of its base voltage: its
-    angle is then undefined, and nothing is borrowed from elsewhere to fix it."""
-    v = np.asarray(v, dtype=np.complex128)
-    if reference == "synchronized":
-        return v
-    if reference not in REFERENCES:
-        raise ValueError(f"unknown reference {reference!r}; one of {REFERENCES}")
-    phase = reference.removeprefix("source_phase_")
-    found = [node.idx for node in model.nodes if node.is_source and node.conductor == phase]
-    if len(found) != 1:
-        raise ValueError(f"{model.variant_id}: {len(found)} source nodes on phase {phase}")
-    (k,) = found
-    ref = complex(v[k])
-    if not (np.isfinite(ref) and abs(ref) >= min_ref_pu * model.nodes[k].base_v_ln):
-        raise ValueError(f"{model.variant_id}: reference voltage {ref} V, its angle is undefined")
-    out = v * (ref.conjugate() / abs(ref))
-    out[k] = abs(ref)  # exactly real, not to round-off
-    return out
 
 
 def alignment_reference(reference: str, source_conductors: Sequence[str]) -> str | None:
