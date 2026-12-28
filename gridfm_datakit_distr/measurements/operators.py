@@ -47,6 +47,25 @@ _MAG, _RE, _IM = 0, 1, 2
 _COMPONENT = {"mag": _MAG, "re": _RE, "im": _IM, "p": _RE, "q": _IM}
 REFERENCES = ("synchronized", "source_phase_a", "source_phase_b", "source_phase_c")
 """Angle references: absolute (synchronized) angles, or a source phase at angle 0."""
+NOMINAL_ANGLE_DEG = {"a": 0.0, "b": -120.0, "c": 120.0, "s1": 0.0, "s2": 180.0}
+"""Angle of each phase conductor in balanced nominal operation (degrees); a neutral sits at 0 V."""
+
+
+def nominal_voltage(model: ElectricalModel, ref_conductor: str | None) -> NDArray[np.complex128]:
+    """Balanced nominal voltages (V): each phase node at its nominal line-to-neutral voltage and
+    :data:`NOMINAL_ANGLE_DEG`, turned so that conductor ``ref_conductor`` sits at angle 0 (None:
+    as is), each neutral at 0 V."""
+    shift = 0.0 if ref_conductor is None else NOMINAL_ANGLE_DEG[ref_conductor]
+    return np.array(
+        [
+            0.0
+            if node.conductor == "n"
+            else node.nominal_v_ln
+            * np.exp(1j * np.deg2rad(NOMINAL_ANGLE_DEG[node.conductor] - shift))
+            for node in model.nodes
+        ],
+        dtype=np.complex128,
+    )
 
 
 def reference_source_node(model: ElectricalModel, reference: str) -> int | None:

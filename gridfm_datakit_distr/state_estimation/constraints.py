@@ -44,7 +44,10 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.measurements.operators import reference_source_node
+from gridfm_datakit_distr.measurements.operators import (
+    NOMINAL_ANGLE_DEG as NOMINAL_ANGLE_DEG,
+)
+from gridfm_datakit_distr.measurements.operators import nominal_voltage, reference_source_node
 from gridfm_datakit_distr.measurements.types import (
     MeasurementLayout,
     NetworkMeasurementData,
@@ -60,8 +63,6 @@ Reference = Literal["synchronized", "source_phase_a", "source_phase_b", "source_
 """The angle reference: absolute angles (synchronized measurements), or a source phase at 0."""
 Status = Literal["unsupported", "size_limit", "ambiguous_reference"]
 
-NOMINAL_ANGLE_DEG = {"a": 0.0, "b": -120.0, "c": 120.0, "s1": 0.0, "s2": 180.0}
-"""Angle of each phase conductor at the flat start (degrees); a neutral starts at 0 V."""
 DENSE_FACTOR = 4
 """Dense float64 arrays of ``(2 n_nodes)^2`` entries held at the peak of the build: the
 constraint rows, the SVD's right factor, the null-space basis and the dense admittance."""
@@ -143,20 +144,6 @@ class StateCoordinates:
         if x.shape != (self.n_vars,):
             raise ValueError(f"expected {self.n_vars} scaled coordinates, got shape {x.shape}")
         return np.asarray((x[self.re_slice] + 1j * x[self.im_slice]) * self.v_scale)
-
-
-def complex_to_scaled(
-    v: NDArray[np.complex128], v_scale: NDArray[np.float64]
-) -> NDArray[np.float64]:
-    """:meth:`StateCoordinates.to_scaled` for the scales ``v_scale`` (V)."""
-    return StateCoordinates(v_scale).to_scaled(v)
-
-
-def scaled_to_complex(
-    x: NDArray[np.float64], v_scale: NDArray[np.float64]
-) -> NDArray[np.complex128]:
-    """:meth:`StateCoordinates.to_complex` for the scales ``v_scale`` (V)."""
-    return StateCoordinates(v_scale).to_complex(x)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -444,17 +431,7 @@ def _row_and_null_space(
 
 def _flat_start(model: ElectricalModel, ref: int | None) -> NDArray[np.complex128]:
     """Balanced nominal voltages (V), rotated so the reference node sits at angle 0."""
-    shift = 0.0 if ref is None else NOMINAL_ANGLE_DEG[model.nodes[ref].conductor]
-    return np.array(
-        [
-            0.0
-            if node.conductor == "n"
-            else node.nominal_v_ln
-            * np.exp(1j * np.deg2rad(NOMINAL_ANGLE_DEG[node.conductor] - shift))
-            for node in model.nodes
-        ],
-        dtype=np.complex128,
-    )
+    return nominal_voltage(model, None if ref is None else model.nodes[ref].conductor)
 
 
 def _element_indices(layout: MeasurementLayout) -> list[int]:
