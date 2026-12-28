@@ -114,7 +114,14 @@ class ArchivesSource(_SourceBase):
     """Archive file name -> download URL."""
 
 
-Source = GithubSource | CsiroDapSource | ArchivesSource
+class FilesSource(_SourceBase):
+    """Static files downloaded directly from ``base_url/<path>`` for every path in the manifest."""
+
+    kind: Literal["files"]
+    base_url: str
+
+
+Source = GithubSource | CsiroDapSource | ArchivesSource | FilesSource
 
 
 class Network(_Model):

@@ -1,0 +1,22 @@
+# NREL SMART-DS v1.0 regional slice (AUS, GSO, SFO base_peak feeders).
+# Base URL: https://oedi-data-lake.s3.amazonaws.com/SMART-DS/v1.0/peak
+e542c5bb681651c2d304458145f9d90005d72ac9674a934f0712852d105536ba  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Buscoords.dss
+60d9eaac15a9572a6e4ad80f47f5434ac454fb015ae1341c608d731cea34f059  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Capacitors.dss
+0832157f4df5363cbd8367aed95b0ef31d4a9671280183b772f142bbdfe261e1  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/LineCodes.dss
+f0e42d99e0377a0628c0dd737e3863b3b8000061319c98b1dc1f56957c360d44  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Lines.dss
+a1810d56dba00964c3dbfd30005cd8ea398b02e4114a6ac9a2b66ad0aa7a88ba  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Loads.dss
+4083611e7d28a262053964db2cefcdbc6ee62476dbc0c7c3309ff082a50898ca  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Master.dss
+f3c1719a92a8712582480a6188a6d85b8a90addc5da7d51bf3a6bf9c6bfe71a4  AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Transformers.dss
+8ceeec3695f5ad3f465415f9ebbd8557bcf8ab76b88a41253d6d7a0490dc5535  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Buscoords.dss
+598c24a9061f67099f0523d583a4f204b139709a2f07a6c21aa1822358475ce5  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/LineCodes.dss
+7d7a8192455ca720ba035fe5789ed37f4017a0cf1d62900b4489f7f18270b649  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Lines.dss
+598361b8f146dd17da73738b6831f399011882aa2890ddace23c512cfc0fc208  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Loads.dss
+a0808c59a045d68dad7790c8547694ca97e2453d2c5f580f0dd1802a721169d1  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Master.dss
+b17af66cfbdb8b079bd736fa114329c72d77592eb8af03b18637f9845043df18  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Regulators.dss
+e39dd231dc4b4ab468beff3fdfab326f83d9d070345088cbce4384b9c03566ca  GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Transformers.dss
+ab0a726df7539af7af1e4429f80d66fc9cf12b0049e20805be77b7a914ecf93e  SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Buscoords.dss
+792797f49d8d7857d2417b5251270eac79b3e3e73099108e40429ee639dc0dd9  SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/LineCodes.dss
+353fcc22a49f56a75b0cdd23030049456a2a3fb09dcc9480e47f43f8a104a449  SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Lines.dss
+cf238510b9915544a3a3284253d4d2093a3eb7a59969f7c7921e49eb61fe779b  SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Loads.dss
+5a183add2e8f7cc2451151762c58823bdec07308087fe55643de9b06fae3fa1a  SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Master.dss
+c5855a1ae271ed36d6bc2acac94a82f6a1dbe8f6cfae3350fd069bcb73f05cb1  SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Transformers.dss

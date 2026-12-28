@@ -698,11 +698,12 @@ def test_meta_rows_indexes_the_meta_table(dataset: Path) -> None:
     search on the index built at init, and refuses an id that is no scenario of the dataset."""
     reader = DatasetReader(dataset)
     sids = reader.meta.column("scenario_id").to_pylist()
-    rows = reader.meta_rows(sids[::-1])
-    assert reader.meta.take(rows).column("scenario_id").to_pylist() == sids[::-1]
+    requested = [*reversed(sids), sids[0]]
+    rows = reader.meta_rows(requested)
+    assert reader.meta.take(rows).column("scenario_id").to_pylist() == requested
     assert reader.meta_rows([]).size == 0
     with pytest.raises(KeyError, match="not scenarios of the dataset"):
-        reader.meta_rows([max(sids) + 1])
+        reader.meta_rows([sids[0], max(sids) + 1])
 
 
 def test_the_variant_lookup_resolves_the_part_key_from_the_id(dataset: Path) -> None:

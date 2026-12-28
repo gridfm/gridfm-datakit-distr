@@ -244,3 +244,29 @@ def test_two_contexts_in_two_threads_solve_concurrently(two_bus: Path, lateral: 
         np.testing.assert_array_equal(got, ref)
     for got, ref in zip(concurrent_b, reference_b, strict=True):
         np.testing.assert_array_equal(got, ref)
+
+
+def test_load_traps_debugtrace_files_out_of_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compiling a circuit with ``RegControl ... debugtrace=yes`` must not leave ``REG_*.csv``
+    files in the process working directory."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    master = tmp_path / "reg_debug.dss"
+    master.write_text(
+        "Clear\n"
+        "New Circuit.regdbg basekv=12.47 pu=1.0 phases=3\n"
+        "New Transformer.t1 phases=3 windings=2 buses=(sourcebus, b1) kvs=(12.47, 12.47) "
+        "kvas=(5000, 5000)\n"
+        "New Regcontrol.r1 transformer=t1 winding=2 vreg=120 band=2 ptratio=60 debugtrace=yes\n"
+        "New Load.ld1 bus1=b1 phases=3 kv=12.47 kw=100 kvar=20 model=1\n"
+        "Set voltagebases=[12.47]\n"
+        "Calcvoltagebases\n",
+        encoding="utf-8",
+    )
+    ctx = DssContext.new()
+    ctx.load(master, ("Edit Regcontrol.r1 debugtrace=no",))
+    assert ctx.solve().converged
+    assert list(cwd.iterdir()) == []
