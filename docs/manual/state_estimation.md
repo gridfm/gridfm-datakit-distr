@@ -36,8 +36,9 @@ regenerates every noise draw, so a bundle and `public_dict()` leave it out.
 - **The model is exact.** Topology, line parameters, and the taps and capacitor steps of each
   network state are given (`ASSUMPTIONS`: `exact_topology`, `exact_line_parameters`,
   `exact_tap_and_capacitor_state`); each network state carries its own `y_state`. Parameter
-  errors, wrong switch states and topology identification are outside the workflow, as are
-  asynchronous or time-series metering: each sample is one snapshot.
+  errors, wrong switch states and topology identification are outside the workflow. Each sample
+  of §§1–8 is one snapshot; asynchronous, time-stamped readings along the trajectories of a QSTS
+  dataset are §9.
 - **Local, not global.** A solver's observability verdict is local: the reduced Jacobian has full
   rank `n_free_vars` at the point. It does not exclude another solution: magnitudes and powers
   admit several power-flow roots (a two-wire test circuit has a high- and a low-voltage root, each
@@ -553,3 +554,299 @@ identical placements at 0 % and 100 % and reporting `success_restored_fraction` 
 `success_lost_fraction` with and without priors) and `scripts/benchmarks/dsse_robustness.py`
 (`run_robustness_study`, paired one-factor-at-a-time dropout, bias, outlier WLS vs. Huber with
 validation-calibrated detection, and synchronized phasor arms).
+
+## 9. Temporal and asynchronous state estimation
+
+Along the trajectories of a QSTS dataset, meters report at their own times and with their own
+delays: SCADA reads the feeder head at every output step and arrives after a transport delay,
+smart meters integrate windows (15 minutes by default) and report after each window closes (2
+minutes by default). Four modules simulate those readings causally, estimate each step from what
+has arrived, and score the trajectories: `measurements.temporal_types` (config, readings,
+frames), `measurements.temporal` (streamer), `state_estimation.temporal` (estimators) and
+`evaluation.temporal_state_estimation` (metrics).
+As in §1, the readings come from the stored voltages: no power flow is solved again and nothing
+is written to the dataset.
+
+### 9.1 Datasets and splits
+
+`TemporalMeasurementStreamer(reader, config, *, cache_size=64)` needs a dataset of schema 2.5.0
+or later, with the temporal columns of `scenarios/scenario_meta`
+([Outputs](outputs.md#61-qsts-trajectories)) and at least one trajectory. A snapshot dataset
+(every `trajectory_id` null) is refused (`ValueError`): its scenarios are independent draws, and
+no window can be integrated from shuffled snapshots. The streamer also refuses a `synchronized`
+reference, synchronized service meters, and the noise settings the snapshot stream does not
+simulate (§5).
+
+The outputs of one trajectory, and of trajectories that read overlapping rows of one source
+series, are correlated. Split them with `make_temporal_splits`
+([Evaluation](evaluation.md#temporal-splits-qsts-datasets)), which keeps each overlap group in
+one split, before fitting priors or simulating readings: fit `fit_service_priors(reader, splits)`
+on the training trajectories and list the test ones with
+`streamer.list_trajectories(splits=splits, split="test")`. A trajectory with outputs in several
+splits of the table is refused (`ValueError`), and so is `split` without a table.
+
+### 9.2 Readings, times and units
+
+Every reading is a `TemporalReading`, bound to its trajectory and to integer times in seconds
+from the trajectory's start:
+
+| Field | Meaning |
+|---|---|
+| `network_id`, `variant_id`, `variant_idx`, `trajectory_id` | the trajectory |
+| `sensor_id`, `channel_id`, `channel_kind` | the layout channel read (§3); the energy and the average power of one window share it |
+| `quantity_kind`, `unit` | what the value is, in which unit (below) |
+| `interval_start_s`, `interval_end_s` | the physical interval the value describes; equal for an instantaneous reading |
+| `covered_duration_s` | seconds of the interval the value integrates; 0 for an instantaneous reading |
+| `is_partial` | the interval covers less than a full smart-meter window |
+| `obs_time_s` | when the meter makes the reading |
+| `arrival_time_s` | when the estimator receives it |
+| `step_indices` | the trajectory steps the value aggregates |
+| `value`, `sigma`, `present` | reading and standard deviation; an absent reading has `present` False and `value` 0.0 |
+
+Construction checks the invariants (`ValueError`): the unit matches the quantity,
+`0 <= interval_start_s <= interval_end_s <= obs_time_s <= arrival_time_s`, an instantaneous
+reading has zero span and is not partial, an interval reading has a positive span and
+`0 < covered_duration_s <= span` (below the span only when partial), `step_indices` is not empty,
+`value` is finite and `sigma` finite and positive.
+
+| `quantity_kind` | Unit | Value |
+|---|---|---|
+| `instantaneous_v`, `instantaneous_i` | V, A | magnitude at one instant |
+| `instantaneous_w`, `instantaneous_var` | W, var | power at one instant |
+| `interval_avg_w`, `interval_avg_var` | W, var | duration-weighted mean power over the interval |
+| `active_energy_wh`, `reactive_energy_varh` | Wh, varh | `sum(p_k * dt_k) / 3600` over the interval |
+| `interval_v_rms`, `interval_v_mean` | V | duration-weighted RMS or mean of the voltage magnitude |
+
+Energy, average power and instantaneous power each carry their own `quantity_kind` and unit
+(`TEMPORAL_QUANTITY_UNITS`) and are never conflated: a constant 1,000 W over a 900 s window is
+`active_energy_wh` 250 Wh and `interval_avg_w` 1,000 W (`integrate_energy_wh`,
+`interval_average`). `voltage_aggregation` sets the voltage a smart meter reports
+(`aggregate_voltage`): `rms` (default, `interval_v_rms`), `arithmetic_mean` (`interval_v_mean`)
+or `instantaneous` (the last step's magnitude, an `instantaneous_v` at the interval's end).
+
+An aggregate over steps of durations `dt_k` (total `T`) has the standard deviation
+`sigma * sqrt(sum((dt_k / T)^2))`, `sigma / sqrt(K)` on `K` uniform steps, times `T / 3600` for an
+energy (`interval_sigma`). The per-step errors are assumed independent: a meter whose error is a
+fixed fraction of its reading over the window would not average down. The energy and the average
+power of one channel are one measurement in two units and share one standardized error.
+
+### 9.3 Asynchronous arrival
+
+`TemporalMeasurementConfig` wraps the snapshot study (`base`, a `MeasurementConfig`, §5) and adds
+the timing. It is frozen and strict like the base (unknown keys refused, no coercion, no NaN or
+infinity); `with_updates(**fields)` returns a validated copy, `study_digest()`,
+`public_study_digest()` (seedless) and `placement_digest()` (the base's) hash it.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `base` | required | the snapshot study: placement, sigmas, reference, outages (§5) |
+| `scada_delay_s`, `scada_jitter_s` | 0, 0 | SCADA transport delay, and a uniform integer jitter in `[0, scada_jitter_s]` (s) |
+| `smart_meter_window_s` | 900 | smart-meter integration window (s) |
+| `smart_meter_delay_s`, `smart_meter_jitter_s` | 120, 0 | smart-meter delay after the window's end, and jitter (s) |
+| `smart_meter_emit_energy_wh`, `smart_meter_emit_avg_w` | true, true | report energies (Wh, varh), average powers (W, var) or both; at least one when service P or Q is enabled |
+| `voltage_aggregation` | `rms` | `rms`, `arithmetic_mean` or `instantaneous` (§9.2) |
+| `allow_partial_windows` | false | emit the runs of a window that an ineligible step cuts short |
+| `packet_drop_rate` | 0.0 | probability that a packet is lost, in `[0, 1]` |
+
+`streamer.simulate_trajectory(variant_id, trajectory_id)` returns a `TrajectoryTelemetry`: the
+metered `placement_service_ids`, the planned `steps` (`TrajectoryStepInfo`: `step_idx`,
+`elapsed_s`, `duration_s`, `eligible`, `skip_reason`, ...), every reading by arrival, absent ones
+included, and per step its truth (`truth_steps`: model, layout, `v_true`, clean readings), for
+the evaluator alone.
+
+- **Fixed placement.** Meters are placed once per variant (seed, network, variant,
+  `placement_id`; §4) and read along the whole trajectory, across tap and capacitor changes: each
+  step reads its own network state's `y_state` through the same channels. A state whose meters
+  differ is refused (`ValueError`).
+- **SCADA.** At every eligible step the head meter reads each channel instantaneously at
+  `t_k = elapsed_s`, delivered at `t_k + scada_delay_s + jitter`.
+- **Smart meters.** From the start `t_0` of the first step, time is cut into windows
+  `(t_0 + mW, t_0 + (m + 1)W]`, `W = smart_meter_window_s`. Each service meter reports a window's
+  energy and/or average P and Q and its aggregated voltage, observed at the window's end and
+  delivered `smart_meter_delay_s + jitter` later. The output steps must tile the windows (a step
+  crossing a window end is a `ValueError`); a window the trajectory does not reach the end of is
+  never closed and gives no reading.
+- **Interruptions.** A step without a usable state (`pf_not_converged`, `transition_<status>`,
+  `missing_state`, `missing_voltages`, `ambiguous_reference`) gives no SCADA reading and breaks
+  its window: an aggregate is never bridged across it. A run of contiguous eligible steps covering
+  the whole window is complete; a shorter run is partial (`is_partial`, with its own interval and
+  `step_indices`) and is emitted only with `allow_partial_windows`.
+- **Outages and losses.** A sensor out (`noise.sensor_dropout`, per SCADA step or per meter
+  window) or a lost packet (`packet_drop_rate`) gives absent readings, still delivered as
+  markers. Each draw is seeded by the trajectory and a time known when the reading is made (the
+  step index, or the interval's end), never by the trajectory's length or a later step.
+- **Causality.** `telemetry.causal_frame_at(step_idx)` is the `CausalStepFrame` an estimator sees
+  at `query_time_s = elapsed_s`: the step's network and layout and the present readings with
+  `arrival_time_s <= query_time_s` and `interval_end_s <= query_time_s`
+  (`readings_available_at`); a frame refuses a reading that arrives or ends later
+  (`ValueError`). It holds no stored voltage, set-point, clean reading or future observation; an
+  ineligible step has no frame (`ValueError`). Changing or truncating a trajectory after a step
+  leaves every reading delivered by then, and every frame up to that step, bit for bit identical.
+
+### 9.4 Snapshot and rolling estimators
+
+Both estimators take the same frames, solve the WLS of §7.2 (`solver` `"sparse"`, the default, or
+`"dense"`) and return one `TemporalStepEstimate` per step: `status`, `v_est` (V, only when `ok`),
+`wall_time_s`, `n_used_readings`, `max_reading_age_s`, `mean_reading_age_s`, `used_warm_start`,
+`used_temporal_priors` and `failure_reason`. `estimate_trajectory(frames, *, priors=None)` takes
+the frames of one trajectory in increasing query time (`ValueError` otherwise); a fitted
+`PseudoMeasurementModel` (§7.3) adds its pseudo-measurements to every service left without a
+power reading or a temporal prior.
+
+- **`CausalSnapshotEstimator(solver="sparse", dense_config=None, sparse_config=None)`**, the
+  per-step baseline, reads only the present instantaneous readings observed at the query time
+  itself (`obs_time_s == query_time_s`). A delayed SCADA reading or a smart-meter window never
+  reaches it, and it keeps nothing between steps.
+- **`CausalRollingEstimator(config=None)`** (`RollingEstimatorConfig()` by default) reads, per
+  channel, the most recent present reading observed within `max_staleness_s` (1800) of the query
+  time `t`, its sigma inflated by how far its information lies from `t`:
+  `sigma_eff = hypot(sigma, drift * age)`, `drift` by channel unit (`v_drift_v_per_s` 0.005,
+  `i_drift_a_per_s` 0.01, `p_drift_w_per_s` 1.0, `q_drift_var_per_s` 0.5).
+
+  | Reading | Value read | `age` |
+  |---|---|---|
+  | instantaneous (fresh or delayed) | as reported | `t - obs_time_s` |
+  | interval average; aggregated voltage, onto `v_mag` | as reported | `t` minus the interval's midpoint |
+  | energy | the average power `E * 3600 / covered_duration_s` (W, var), its sigma likewise | as an interval average |
+
+  A partial window's sigma is multiplied by `partial_window_sigma_scale` (1.5). One reading per
+  channel: the most recent effective time wins, then an average power over an energy of the same
+  window, then the later reading in the frame, so one window is never counted twice.
+
+  The last successful estimate (`memory`), at most `max_memory_age_s` (1800) old and of the same
+  network, variant and node count, warm-starts the solve (`use_warm_start`) and, with
+  `use_temporal_priors`, gives a temporal prior (`temporal:{service_id}`, `is_prior`) for each
+  service P, Q or `|U|` the readings leave unread: the previous estimate's value, read by the
+  service meter's operator at the previous state's admittance, with
+  `sigma = hypot(prior_sigma, drift * dt)` (`temporal_prior_p_sigma_w` 300,
+  `temporal_prior_q_sigma_var` 150, `temporal_prior_v_sigma_v` 2.0). A failed step leaves the
+  memory as it was; a frame of another trajectory starts from an empty one.
+
+The memory is the only state carried from step to step, so an estimate at `t` is a deterministic
+function of the frames up to `t`: changing a later frame changes no earlier estimate, bit for
+bit. `build_snapshot_observation(frame)` and `build_rolling_observation(frame, *, config,
+prev_state=None)` return what a step solves; the latter's `RollingAssimilationInfo` counts the
+readings by source (`n_fresh_instantaneous`, `n_delayed_instantaneous`, `n_interval_readings`,
+`n_energy_converted`) and the temporal priors (`n_temporal_priors`).
+
+### 9.5 Temporal evaluation
+
+Each eligible step is scored as a snapshot (§8). Its truth is a `TemporalReferenceStep` (`key`,
+`scenario_s`, the step's `TrajectoryStepInfo.s`, `query_time_s`, `model`, `v_true`, `layout`,
+`present_direct_v`; `pf_status`, `effective_reference`, `vmin_pu` and `vmax_pu` as in
+`ReferenceSample`), its estimate a `TemporalEstimateInput` (`key`, `status`, `v_est`,
+`wall_time_s`, `n_used_readings`, the two reading ages, and the caller's flags
+`has_partial_window` and `has_late_packet`). `present_direct_v` marks, per layout channel, a
+direct voltage reading arrived by the query time: a customer whose reading has not arrived counts
+as unmetered at that step.
+
+`evaluate_temporal_dsse(references, estimates, *, expected_study_id=None, strict_keys=False,
+staleness_edges_s=(0.0, 300.0, 900.0))` keys each step by `TemporalKey.to_sample_key(scenario_s)`,
+scores the whole study once with `evaluate_dsse` and returns a `TemporalDSSEEvaluationReport`:
+
+- `overall`: the `DSSEEvaluationReport` of every step (§8);
+- `by_trajectory`: per `(network_id, variant_idx, trajectory_id)`, a `TrajectorySummary` with the
+  status counts, the magnitude MAEs pooled over the pairs of its `ok` steps
+  (`unmetered_mag_mae_pu`, `all_customer_mag_mae_pu`, `neutral_mag_mae_v`) and the staleness of
+  their inputs (`mean_reading_age_s`, `max_reading_age_s`);
+- `macro_trajectory_unmetered_mae_pu`: the unweighted mean of the trajectories' unmetered MAE,
+  over those with a scored unmetered pair, so a long trajectory weighs no more than a short one;
+- `by_staleness`: the `ok` steps binned by `mean_reading_age_s` on the edges `e_0 < ... < e_k`,
+  `[0, e_0]`, `(e_0, e_1]`, ..., `(e_k, inf)` and `age_unknown` (NaN), each with `n_ok` and its
+  pooled MAEs (labels `age_le_0s`, `age_0_300s`, `age_300_900s`, `age_gt_900s`, `age_unknown`
+  by default);
+- `partial_window_ok`, `late_packet_ok`: the `ok` steps the caller flagged.
+
+It refuses (`ValueError`) several studies, a repeated step or estimate key, two steps sharing a
+sample key, query times that do not increase with the step index, an estimate without reference
+and bad edges; an eligible step without estimate is `missing` (a `ValueError` with `strict_keys`).
+
+`compare_temporal_estimators(rolling, snapshot)` pairs two evaluations of the same eligible steps
+(`ValueError` otherwise) and returns a `TemporalComparisonReport`: each one's full success rate
+over `n_total_steps` (`rolling_success_rate`, `snapshot_success_rate`), the counts
+`n_common_ok`, `n_rolling_only_ok` and `n_snapshot_only_ok`, the paired accuracy on the steps both
+solved (`paired`, the `PairedComparison` of §8 with `a` the rolling estimator), and the rolling
+estimator's unmetered MAE on the steps only it solved (`rolling_only_unmetered_mae_pu`). Success
+and accuracy stay apart: the paired MAEs cover the common `ok` steps alone. Both reports have
+`to_dict()`.
+
+### 9.6 Walkthrough
+
+```python
+from pathlib import Path
+
+import numpy as np
+
+from gridfm_datakit_distr.evaluation import make_temporal_splits
+from gridfm_datakit_distr.evaluation.temporal_state_estimation import (
+    TemporalEstimateInput,
+    TemporalReferenceStep,
+    compare_temporal_estimators,
+    evaluate_temporal_dsse,
+)
+from gridfm_datakit_distr.io.reader import DatasetReader
+from gridfm_datakit_distr.measurements.config import load_measurement_config
+from gridfm_datakit_distr.measurements.temporal import TemporalMeasurementStreamer
+from gridfm_datakit_distr.measurements.temporal_types import TemporalMeasurementConfig
+from gridfm_datakit_distr.state_estimation import fit_service_priors
+from gridfm_datakit_distr.state_estimation.temporal import (
+    CausalRollingEstimator,
+    CausalSnapshotEstimator,
+)
+
+root = Path("data/qsts_feeders")  # a QSTS dataset of schema 2.5.0 or later
+splits, _ = make_temporal_splits(root, "temporal")  # before any prior or reading
+reader = DatasetReader(root)
+config = TemporalMeasurementConfig(
+    base=load_measurement_config("scripts/config/dsse_example.yaml"),
+    scada_delay_s=10,
+    scada_jitter_s=20,
+    smart_meter_window_s=900,
+    smart_meter_delay_s=120,
+    allow_partial_windows=True,
+)
+streamer = TemporalMeasurementStreamer(reader, config)
+priors = fit_service_priors(reader, splits)  # the training trajectories alone
+estimators = {"snapshot": CausalSnapshotEstimator(), "rolling": CausalRollingEstimator()}
+references, estimates = [], {name: [] for name in estimators}
+for variant_id, trajectory_id in streamer.list_trajectories(splits=splits, split="test"):
+    telemetry = streamer.simulate_trajectory(variant_id, trajectory_id)
+    steps = [t for t in telemetry.truth_steps if t.info.eligible]
+    frames = [telemetry.causal_frame_at(t.info.step_idx) for t in steps]
+    for t, frame in zip(steps, frames, strict=True):
+        arrived_v = {r.channel_id for r in frame.arrived_readings if r.channel_kind[:2] == "v_"}
+        references.append(
+            TemporalReferenceStep(
+                key=frame.key,
+                scenario_s=t.info.s,
+                query_time_s=frame.query_time_s,
+                model=t.model,
+                v_true=t.v_true,
+                layout=t.layout,
+                present_direct_v=np.array([c in arrived_v for c in t.layout.channel_ids]),
+            )
+        )
+    for name, estimator in estimators.items():
+        estimates[name] += [
+            TemporalEstimateInput(
+                e.key,
+                e.status,
+                e.v_est,
+                e.wall_time_s,
+                n_used_readings=e.n_used_readings,
+                max_reading_age_s=e.max_reading_age_s,
+                mean_reading_age_s=e.mean_reading_age_s,
+            )
+            for e in estimator.estimate_trajectory(frames, priors=priors)
+        ]
+snapshot = evaluate_temporal_dsse(references, estimates["snapshot"])
+rolling = evaluate_temporal_dsse(references, estimates["rolling"])
+comparison = compare_temporal_estimators(rolling, snapshot)
+print(comparison.rolling_success_rate, comparison.snapshot_success_rate)
+print(comparison.paired.mag_pu["unmetered_customer"], comparison.rolling_only_unmetered_mae_pu)
+print([(b.label, b.n_ok, b.unmetered_mag_mae_pu) for b in rolling.by_staleness])
+```
+
+Only eligible steps have a frame and a stored state; the steps the streamer skipped stay in
+`telemetry.steps` with their `skip_reason`. `arrived_v` holds every direct voltage reading
+(`v_mag`, `v_re`, `v_im`) delivered by the query time, whatever its age.
