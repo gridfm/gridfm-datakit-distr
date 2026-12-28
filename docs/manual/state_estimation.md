@@ -334,7 +334,7 @@ rows = iter_estimates_parquet(
     expected_realization_digest=test.realization_digest,
 )
 report = evaluate_dsse(references, (EstimateRecord(*row) for row in rows))
-flat = evaluate_flat_baseline(test)
+flat = evaluate_flat_baseline(references)
 print(report.counts.success_rate, report.pooled.subsets["unmetered_customer"].mag_pu)
 print(compare_dsse_reports(report, flat).mag_pu["unmetered_customer"])
 ```

@@ -461,8 +461,11 @@ def test_manual_walkthrough_snippets_run(
             exec(compile(code, f"state-estimation-snippet-{i}", "exec"), namespace)
     report = namespace["report"]
     flat = namespace["flat"]
-    assert report.counts.n_eligible == 7
-    assert flat.counts.n_ok == 7
+    n_test = len(namespace["references"])
+    assert n_test > 0
+    assert report.counts.n_eligible == n_test
+    assert report.counts.n_attempted == n_test
+    assert flat.counts.n_ok == n_test
     assert (work / "bundles" / "lv_sparse_test" / "bundle_manifest.json").is_file()
     assert (work / "estimates.parquet").is_file()
     assert out.getvalue().strip()
