@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from gridfm_datakit_distr.config.schema import GenerationConfig
     from gridfm_datakit_distr.networks.catalog import Catalog, LocalSource, Network, Source
     from gridfm_datakit_distr.solve.executor import Job
+    from gridfm_datakit_distr.views.state_estimation import StateEstimationDataset
 
 app = typer.Typer(
     name="gridfm_datakit_distr",
@@ -724,6 +725,20 @@ def splits(
         typer.echo(f"splits: {write_splits(table, out)}")
 
 
+def _exit_on_spool_space(exc: OSError) -> None:
+    """Exit 1 with a TMPDIR hint when ``exc`` is a full-disk/quota/file-size error from the
+    temporary error spool; otherwise return without acting."""
+    import errno
+    import tempfile
+
+    if exc.errno not in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)):
+        return
+    typer.echo(f"error: cannot write the temporary files in {tempfile.gettempdir()}: "
+               f"{exc.strerror}. Set TMPDIR to a folder on a disk with enough space (check "
+               "also its quota and the file size limit, ulimit -f).", err=True)  # fmt: skip
+    raise typer.Exit(1) from exc
+
+
 @app.command()
 def evaluate(
     dataset: DatasetArg,
@@ -762,9 +777,7 @@ def evaluate(
     """Score predictions against the labels of a dataset, power flow (node voltages) or OPF
     (dispatch), and print the metrics (docs/manual/evaluation.md); without --splits and --split,
     every scenario predicted."""
-    import errno
     import json
-    import tempfile
 
     from gridfm_datakit_distr.evaluation.runner import evaluate_predictions
     from gridfm_datakit_distr.io.manifest import atomic_write_text
@@ -783,13 +796,9 @@ def evaluate(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     except OSError as exc:
-        # it writes nothing but the temporary files of the PF errors; EDQUOT: not on every platform
-        if exc.errno not in (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC)):
-            raise
-        typer.echo(f"error: cannot write the temporary files in {tempfile.gettempdir()}: "
-                   f"{exc.strerror}. Set TMPDIR to a folder on a disk with enough space (check "
-                   "also its quota and the file size limit, ulimit -f).", err=True)  # fmt: skip
-        raise typer.Exit(1) from exc
+        # it writes nothing but the temporary files of the PF errors
+        _exit_on_spool_space(exc)
+        raise
     text = json.dumps(result.to_dict(), indent=1)
     if out is not None:
         atomic_write_text(out, text + "\n")
@@ -814,3 +823,195 @@ def _metric_lines(name: str, value: Any) -> list[str]:
     if isinstance(value, dict):
         return [f"  {name}: " + ", ".join(f"{k} {v:.6g}" for k, v in value.items())]
     return [f"  {name}: {value:.6g}"]
+
+
+StudyArg = Annotated[Path, typer.Argument(help="Measurement study config (YAML).")]
+StudySplitsOpt = Annotated[
+    Path | None,
+    typer.Option("--splits", help="Split table (splits --out): its power-flow scenarios."),
+]
+StudySplitOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--split",
+        help="Only this split (train, val or test) of --splits, else of the in_distribution "
+        "splits.",
+    ),
+]
+
+
+def _study_dataset(
+    dataset: Path, config: Path, splits: Path | None, split: str | None
+) -> StateEstimationDataset:
+    """The measurement study ``config`` over ``dataset``; exit 2 if either cannot be read."""
+    import yaml
+
+    from gridfm_datakit_distr.measurements.config import load_measurement_config
+    from gridfm_datakit_distr.views.state_estimation import StateEstimationDataset
+
+    _require_dataset(dataset)
+    try:
+        return StateEstimationDataset(dataset, load_measurement_config(config), splits, split=split)
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # pydantic's ValidationError: a ValueError
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+
+
+@app.command("dsse-export")
+def dsse_export(
+    dataset: DatasetArg,
+    config: StudyArg,
+    out: Annotated[Path, typer.Argument(help="Directory of the bundle: new or empty.")],
+    splits: StudySplitsOpt = None,
+    split: StudySplitOpt = None,
+) -> None:
+    """Export what a state estimator may see of a measurement study over a dataset (observations,
+    network states, layouts; no truth) as a bundle; the dataset is only read."""
+    import math
+
+    from gridfm_datakit_distr.views.state_estimation import export_dsse_bundle
+
+    data = _study_dataset(dataset, config, splits, split)
+    try:
+        path = export_dsse_bundle(data, out)
+    except (FileExistsError, ValueError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    r = data.study_report()
+    skipped = ", ".join(f"{reason} {n}" for reason, n in r.skip_reasons.items())
+    typer.echo(f"{r.study}: {r.n_eligible} samples of {r.n_total} scenarios"
+               + (f" ({r.n_skipped} skipped: {skipped})" if r.n_skipped else ""))  # fmt: skip
+    installed = sum(r.installed_services_by_network.values())
+    eligible = sum(r.eligible_services_by_network.values())
+    online = "n/a" if math.isnan(r.online_rate) else f"{r.online_rate:.1%}"
+    typer.echo(f"service meters: {installed} of {eligible} service points; sensors online {online}")
+    excluded = ", ".join(f"{reason} {n}" for reason, n in r.exclusions_by_reason.items())
+    typer.echo(f"exclusions: {excluded or 'none'}")
+    typer.echo(f"bundle: {path}")
+
+
+def _provenance(estimates: Path) -> dict[str, str]:
+    """The digests of the study, dataset and noise realisation an estimates file was made for
+    (its schema metadata, written for a bundle): all of them or none; ``ValueError`` for some."""
+    import pyarrow.parquet as pq
+
+    from gridfm_datakit_distr.views.state_estimation import DIGEST_KEYS
+
+    metadata = pq.read_schema(estimates).metadata or {}
+    stored = {k.decode(): v.decode() for k, v in metadata.items()}
+    found = {k: stored[k] for k in DIGEST_KEYS if k in stored}
+    if found and len(found) < len(DIGEST_KEYS):
+        raise ValueError(f"{estimates}: incomplete provenance metadata ({', '.join(found)} of "
+                         f"{', '.join(DIGEST_KEYS)})")  # fmt: skip
+    return found
+
+
+@app.command("dsse-evaluate")
+def dsse_evaluate(
+    dataset: DatasetArg,
+    config: StudyArg,
+    estimates: Annotated[
+        Path | None,
+        typer.Argument(help="Estimates (Parquet, written by write_estimates_parquet)."),
+    ] = None,
+    splits: StudySplitsOpt = None,
+    split: StudySplitOpt = None,
+    flat_baseline: Annotated[
+        bool,
+        typer.Option("--flat-baseline", help="Score the nominal flat-voltage baseline instead."),
+    ] = False,
+    strict_keys: Annotated[
+        bool,
+        typer.Option("--strict-keys", help="Refuse estimates that leave out an eligible sample."),
+    ] = False,
+    allow_unverified: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unverified",
+            help="Score an estimates file that names no study, dataset nor noise realisation "
+            "(not written for a bundle); the report marks it unverified.",
+        ),
+    ] = False,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Also write the report to this JSON file.")
+    ] = None,
+) -> None:
+    """Score state estimates, or the nominal flat-voltage baseline, against the power-flow
+    voltages of a measurement study's samples and print the main metrics. The estimates file
+    must name the study, dataset and noise realisation of a bundle of this study (its schema
+    metadata), unless --allow-unverified accepts one that names none. Samples and estimates are
+    read once, a sample at a time."""
+    import json
+    from typing import cast
+
+    from gridfm_datakit_distr.evaluation.dsse_dataset import iter_reference_samples
+    from gridfm_datakit_distr.evaluation.state_estimation import (
+        EstimateRecord,
+        EstimateStatus,
+        evaluate_dsse,
+        evaluate_flat_baseline,
+    )
+    from gridfm_datakit_distr.io.manifest import atomic_write_text
+    from gridfm_datakit_distr.views.state_estimation import iter_estimates_parquet
+
+    if flat_baseline == (estimates is not None):
+        typer.echo("error: give an estimates file or --flat-baseline, one of them", err=True)
+        raise typer.Exit(2)
+    data = _study_dataset(dataset, config, splits, split)
+    references = iter_reference_samples(data)
+    try:
+        if estimates is None:
+            provenance = "flat_baseline"
+            report = evaluate_flat_baseline(references, expected_study_id=data.config.study)
+        else:
+            digests = _provenance(estimates)
+            if not (digests or allow_unverified):
+                raise ValueError(f"{estimates} has no provenance metadata (study, dataset and "
+                                 "noise realisation digests): write it with the bundle's "
+                                 "manifest, or pass --allow-unverified")  # fmt: skip
+            provenance = "bundle" if digests else "unverified"
+            rows = (
+                iter_estimates_parquet(
+                    estimates,
+                    expected_public_study_digest=data.config.public_study_digest(),
+                    expected_dataset_digest=data.dataset_digest,
+                )
+                if digests
+                else iter_estimates_parquet(estimates)
+            )
+            records = (EstimateRecord(k, cast(EstimateStatus, st), v, t) for k, st, v, t in rows)
+            report = evaluate_dsse(
+                references, records, expected_study_id=data.config.study, strict_keys=strict_keys
+            )
+            # known once the samples were read: checked after the one pass, before any output
+            if digests and digests["realization_digest"] != data.realization_digest:
+                raise ValueError(f"{estimates}: estimates of another noise realisation of this "
+                                 "study (another seed, placement or replicate)")  # fmt: skip
+    except OSError as exc:
+        _exit_on_spool_space(exc)
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if provenance == "unverified":
+        typer.echo(f"warning: {estimates} names no study nor dataset: scored unverified", err=True)
+    c, pooled = report.counts, report.pooled
+    where = f" ({split})" if split else ""
+    typer.echo(f"{report.study_id}{where}: {c.n_ok} ok of {c.n_eligible} eligible samples, "
+               f"success rate {c.success_rate:.6g} ({c.n_missing} missing, {c.n_failed} failed, "
+               f"{c.n_unobservable} unobservable, {c.n_unsupported} unsupported)")  # fmt: skip
+    u = pooled.subsets["unmetered_customer"].mag_pu
+    typer.echo(f"  unmetered customers, |V| error (pu): mae {u.mae:.6g}, rmse {u.rmse:.6g}, "
+               f"p99 {u.p99:.6g}, max {u.max:.6g}")  # fmt: skip
+    instrumented = pooled.subsets["instrumented_customer"].mag_pu.mae
+    typer.echo(f"  instrumented customers, |V| error (pu): mae {instrumented:.6g}")
+    typer.echo(f"  neutrals, |V| error (V): mae {pooled.neutral_mag_v.mae:.6g}")
+    if out is not None:
+        payload = {
+            **report.to_dict(),
+            "estimates_provenance": provenance,
+            "study_report": data.study_report().public_dict(),
+        }
+        atomic_write_text(out, json.dumps(payload, indent=1) + "\n")
+        typer.echo(f"report: {out}")
