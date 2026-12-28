@@ -11,7 +11,12 @@ and feeders held out by network group."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import re
+import shlex
+import shutil
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +26,9 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
+from typer.testing import CliRunner
 
+from gridfm_datakit_distr.cli import app
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.evaluation import (
     EstimateRecord,
@@ -421,3 +428,55 @@ def test_feeders_held_out_by_group_get_the_pooled_prior_alone(
         assert len(refused.unavailable_service_ids) == given.n_added_services
         n += 1
     assert n == 2
+
+
+def _walkthrough_blocks(language: str) -> list[str]:
+    """Code blocks in the walkthrough section of ``docs/manual/state_estimation.md``."""
+    manual = Path(__file__).parents[1] / "docs" / "manual" / "state_estimation.md"
+    _, _, tail = manual.read_text(encoding="utf-8").partition("## 6. Walkthrough")
+    section, _, _ = tail.partition("\n## 7.")
+    return re.findall(rf"```{language}\n(.*?)```", section, re.S)
+
+
+def test_manual_walkthrough_snippets_run(
+    lv: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every Python and CLI block in the state-estimation manual runs verbatim."""
+    repo = Path(__file__).parents[1]
+    py_blocks = _walkthrough_blocks("python")
+    bash_blocks = _walkthrough_blocks("bash")
+    assert len(py_blocks) == 3
+    assert len(bash_blocks) == 1
+
+    work = tmp_path / "walkthrough"
+    (work / "data").mkdir(parents=True)
+    shutil.copytree(lv, work / "data" / "lv_feeders")
+    (work / "scripts").symlink_to(repo / "scripts")
+    monkeypatch.chdir(work)
+
+    namespace: dict[str, Any] = {}
+    out = io.StringIO()
+    for i, code in enumerate(py_blocks):
+        with contextlib.redirect_stdout(out):
+            exec(compile(code, f"state-estimation-snippet-{i}", "exec"), namespace)
+    report = namespace["report"]
+    flat = namespace["flat"]
+    assert report.counts.n_eligible == 7
+    assert flat.counts.n_ok == 7
+    assert (work / "bundles" / "lv_sparse_test" / "bundle_manifest.json").is_file()
+    assert (work / "estimates.parquet").is_file()
+    assert out.getvalue().strip()
+
+    # Re-run the CLI commands from the manual against a fresh bundle directory.
+    shutil.rmtree(work / "bundles" / "lv_sparse_test")
+    commands = re.sub(r"\\\n\s*", " ", bash_blocks[0]).strip().splitlines()
+    assert len(commands) == 4
+    runner = CliRunner()
+    for line in commands:
+        argv = shlex.split(line)
+        assert argv[0] == "gridfm_datakit_distr"
+        result = runner.invoke(app, argv[1:])
+        assert result.exit_code == 0, f"{line}\n{result.output}"
+    cli_report = json.loads((work / "report.json").read_text(encoding="utf-8"))
+    assert cli_report["counts"]["n_eligible"] == report.counts.n_eligible
+    assert cli_report["counts"]["n_ok"] == report.counts.n_ok
