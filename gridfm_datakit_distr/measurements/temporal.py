@@ -30,7 +30,9 @@ variant index, ``r`` the trajectory id, ``rep`` the noise replicate, ``end_s`` t
 reading's interval. A reading is absent (``present`` False, value 0.0, still delivered as a
 marker) when its sensor is out (``noise.sensor_dropout``) or its packet lost
 (``packet_drop_rate``). The energy and the average power of one meter channel are one
-measurement in two units: they share one standardized error. Engine-free.
+measurement in two units: they share one standardized error, and the channel id of the layout
+(``quantity_kind`` tells them apart), so an estimator reads either onto that channel.
+Engine-free.
 """
 
 from __future__ import annotations
@@ -188,15 +190,15 @@ def interval_sigma(
     return sigma * total / 3600.0 if is_energy_wh else sigma
 
 
-def _order(r: TemporalReading) -> tuple[int, int, str, int]:
-    return r.arrival_time_s, r.obs_time_s, r.channel_id, r.interval_start_s
+def _order(r: TemporalReading) -> tuple[int, int, str, str, int]:
+    return r.arrival_time_s, r.obs_time_s, r.channel_id, r.quantity_kind, r.interval_start_s
 
 
 def readings_available_at(
     readings: Sequence[TemporalReading], query_time_s: int, *, include_absent: bool = False
 ) -> tuple[TemporalReading, ...]:
     """The readings delivered by ``query_time_s`` (arrived, interval ended), present ones only
-    unless ``include_absent``, by arrival, observation time and channel id."""
+    unless ``include_absent``, by arrival, observation time, channel id and quantity."""
     chosen = (
         r
         for r in readings
@@ -579,7 +581,7 @@ class TemporalMeasurementStreamer:
                             clean=value,
                             sigma=s,
                             eps=float(eps) if ok else None,
-                            channel_id=f"{channel.channel_id}/{quantity}",
+                            channel_id=channel.channel_id,
                             interval_start_s=end if instant else start,
                             interval_end_s=end,
                             covered_duration_s=0 if instant else end - start,

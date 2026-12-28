@@ -268,7 +268,8 @@ def test_smart_meters_integrate_the_trajectory(dataset: Path) -> None:
         assert [s.info.elapsed_s for s in steps] == list(
             range(r.interval_start_s + 60, r.interval_end_s + 1, 60)
         )
-        channel = r.channel_id.rsplit("/", 1)[0]
+        channel = r.channel_id
+        assert channel in position  # the layout channel itself, whatever the quantity
         series = [float(s.clean_instantaneous[position[channel]]) for s in steps]  # type: ignore[index]
         dt = [60, 60, 60]
         clean = {
