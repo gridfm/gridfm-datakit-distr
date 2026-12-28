@@ -10,6 +10,7 @@ baseline; any other error fails the trajectory.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -78,9 +79,8 @@ def stage_trajectory_plans(
     k: int,
     *,
     planner: WindowPlanner | None = None,
-) -> list[tuple[Path, Path]]:
-    """Plan, verify, optionally replay, and stage all ``plans/*`` parts of trajectory ``r``
-    (module docstring)."""
+) -> Iterator[tuple[Path, Path]]:
+    """Yield each staged plans table after verification and optional replay."""
     storage = runner.storage
     path = QstsPath(
         r=r,
@@ -133,8 +133,6 @@ def stage_trajectory_plans(
         for name, table in chunk.items():
             per_table[name].append(table)
     key = part_name(i, k, r, plans_cfg.run_id)
-    staged: list[tuple[Path, Path]] = []
     for name, expected in schema.WINDOW_TABLES.items():
         combined = pa.concat_tables(per_table[name]) if per_table[name] else expected.empty_table()
-        staged.append(writer.stage_part(name, key, combined, expected))
-    return staged
+        yield writer.stage_part(name, key, combined, expected)

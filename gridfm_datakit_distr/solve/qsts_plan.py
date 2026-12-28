@@ -382,8 +382,9 @@ def replay_window(runner: QstsRunner, planned: PlannedWindow) -> ReplayOutcome:
                         initial_estimate_j=estimate)  # fmt: skip
     log = PathLog()
     runner.begin_unit()
-    try:  # the outputs up to the window's last: islice never advances the path past it
-        outputs = tuple(islice(runner.iter_path(periods.r, log), periods.j0 + periods.horizon))
+    try:  # Run the prefix for its control history, retaining only the window's outputs.
+        j0 = periods.j0
+        outputs = tuple(islice(runner.iter_path(periods.r, log), j0, j0 + periods.horizon))
     finally:
         runner.feedback = previous
     start, end = periods.start_s, int(periods.target_s[-1])
@@ -396,8 +397,7 @@ def _compare(
     runner: QstsRunner, planned: PlannedWindow, outputs: Sequence[QstsOutput],
     failure: str | None, ex: tuple[ExecutionRecord, ...],
 ) -> ReplayOutcome:  # fmt: skip
-    """The replay's findings against the plan: ``outputs`` the replayed path's up to the window's
-    last, ``failure`` its path-level failure."""
+    """Compare the window's outputs to the plan, including any path-level failure."""
     periods, plan = planned.periods, planned.plan
     units = {u.lower(): i for i, u in enumerate(plan.bess_names)}
     period_of = np.searchsorted(periods.target_s, [e.start_s for e in ex], side="right")
@@ -412,7 +412,7 @@ def _compare(
             energy = max(energy, abs(e.e_after_j - plan.e_j[k + 1, u]))
     changed, v_excess, loading, violations, failed = [], 0.0, 0.0, 0, []
     for k in range(periods.horizon):
-        out = outputs[periods.j0 + k]
+        out = outputs[k]
         if out.state is None or out.live_v is None or out.transition != "ok":
             failed.append(f"output {periods.j0 + k}: {out.transition}")
             continue

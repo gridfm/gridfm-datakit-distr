@@ -26,6 +26,7 @@ from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.engine.context import SolveStatus
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.io.windows import read_windows
+from gridfm_datakit_distr.io.writer import DatasetWriter
 from gridfm_datakit_distr.opf.temporal import Tariff, TemporalInputs, resolve
 from gridfm_datakit_distr.scenarios.storage import StorageLimits
 from gridfm_datakit_distr.solve import qsts_plan, qsts_plan_run
@@ -118,6 +119,31 @@ def test_the_config_refuses_exactly_the_tariffs_the_solver_refuses(
 
 
 # ----------------------------------------------------------------------------- generate
+
+
+@pytest.mark.parametrize("prefix", ["scenarios/", "plans/"])
+def test_interrupt_during_staging_cleans_up_earlier_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """Interrupt the second write in a batch, before finalisation can clean up."""
+    stage = DatasetWriter.stage_part
+    written = 0
+
+    def interrupt(writer: DatasetWriter, table: str, *args: Any) -> tuple[Path, Path]:
+        nonlocal written
+        if table.startswith(prefix):
+            if written:
+                raise KeyboardInterrupt
+            written += 1
+        return stage(writer, table, *args)
+
+    monkeypatch.setattr(DatasetWriter, "stage_part", interrupt)
+    cfg = GenerationConfig.model_validate(plan_config(start_indices=[40], plans=DEFAULT_PLANS))
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        generate(cfg, out, catalog=catalog(tmp_path), root=tmp_path)
+    assert not list(out.rglob("*.staged"))
+    assert not list(out.rglob("part-*.parquet"))
 
 
 def test_a_variant_without_storage_units_publishes_its_baseline_and_an_incomplete_window(
@@ -244,6 +270,22 @@ def test_a_replay_runs_its_window_and_stops_at_its_last_output(
     at_end = replay_window(runner, w)
     assert at_end.status == "failed"
     assert "2700" in (at_end.reason or "")
+
+
+def test_late_window_replays_the_prefix_and_reports_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, opf = setup(tmp_path)
+    periods = window_periods(runner, opf, runner.run_path(0), 1, 2)
+    assert not isinstance(periods, str), periods
+    window = WindowPlanner(runner, opf).plan(
+        periods, Tariff(buy_eur_per_mwh=[20.0, 120.0], sell_eur_per_mwh=0.0),
+        charging=[[True], [False]],
+    )  # fmt: skip
+    fail_at(monkeypatch, runner, 1200)  # first tick after warm-up, before this window
+    replay = replay_window(runner, window)
+    assert replay.status == "failed"
+    assert "1200" in (replay.reason or "")
 
 
 def test_the_outputs_kept_for_planning_drop_the_voltages_and_plan_alike(tmp_path: Path) -> None:
