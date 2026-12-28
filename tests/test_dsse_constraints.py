@@ -29,12 +29,10 @@ from gridfm_datakit_distr.state_estimation.constraints import (
     ConstraintSizeLimitError,
     StateCoordinates,
     UnsupportedNetworkError,
-    complex_to_scaled,
     constraint_excess,
     constraint_residual,
     linear_constraints,
     model_from_measurement_data,
-    scaled_to_complex,
 )
 from gridfm_datakit_distr.state_estimation.priors import (
     augment_with_priors,
@@ -452,11 +450,11 @@ def test_the_size_guard_refuses_before_any_dense_allocation(
 def test_the_scaled_coordinates_round_trip() -> None:
     v_scale = np.array([230.0, 6350.0, 230.0])
     v = np.array([231.0 - 4.0j, -3100.0 - 5400.0j, 2.0 + 1.0j])
-    x = complex_to_scaled(v, v_scale)
     coords = StateCoordinates(v_scale)
+    x = coords.to_scaled(v)
     np.testing.assert_allclose(x[coords.re_slice], v.real / v_scale)
     np.testing.assert_allclose(x[coords.im_slice], v.imag / v_scale)
-    np.testing.assert_allclose(scaled_to_complex(x, v_scale), v, rtol=1e-15)
+    np.testing.assert_allclose(coords.to_complex(x), v, rtol=1e-15)
     with pytest.raises(ValueError, match="scaled coordinates"):
         coords.to_complex(np.zeros(7))
     with pytest.raises(ValueError, match="finite positive"):

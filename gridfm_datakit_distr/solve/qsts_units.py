@@ -19,7 +19,7 @@ need.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -128,7 +128,7 @@ def write_trajectory(
             if output.point.offset + 1 == runner.plan.part_length(output.point.chunk):
                 start = perf_counter()
                 key = part_key(i, k, output.point.chunk)
-                staged += _stage_part(writer, runner, key, part)
+                staged.extend(_stage_part(writer, runner, key, part))
                 if opf is not None:
                     for name, table in opf.tables(rows).items():
                         staged.append(
@@ -147,8 +147,10 @@ def write_trajectory(
             assert opf is not None
             from gridfm_datakit_distr.solve.qsts_plan_run import stage_trajectory_plans
 
-            staged += stage_trajectory_plans(
-                writer, runner, opf, r, all_outputs, log, plans_cfg, i, k, planner=planner
+            staged.extend(
+                stage_trajectory_plans(
+                    writer, runner, opf, r, all_outputs, log, plans_cfg, i, k, planner=planner
+                )
             )
         publish(staged)
         write += perf_counter() - start
@@ -170,8 +172,8 @@ def planning_view(output: QstsOutput) -> QstsOutput:
 
 def _stage_part(
     writer: DatasetWriter, runner: QstsRunner, key: str, part: Sequence[QstsOutput]
-) -> list[tuple[Path, Path]]:
-    """Stage the scenario and state tables of one output part."""
+) -> Iterator[tuple[Path, Path]]:
+    """Yield each staged file immediately so cleanup covers interrupted parts."""
     plan = runner.plan
     temporal = [
         {
@@ -185,12 +187,10 @@ def _stage_part(
         }
         for o in part
     ]
-    staged = []
     for name, table in chunk_tables(runner, [o.outcome for o in part], temporal).items():
-        staged.append(writer.stage_part(name, key, table, schema.SCENARIO_TABLES[name]))
+        yield writer.stage_part(name, key, table, schema.SCENARIO_TABLES[name])
     for name, table in state_tables(runner.new_states()).items():
-        staged.append(writer.stage_part(name, key, table, schema.TABLES[name]))
-    return staged
+        yield writer.stage_part(name, key, table, schema.TABLES[name])
 
 
 def events_table(runner: QstsRunner, r: int, log: PathLog) -> pa.Table:

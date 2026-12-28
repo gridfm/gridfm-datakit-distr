@@ -55,6 +55,7 @@ from gridfm_datakit_distr.io.reader import (
     check_version,
     read_table,
     read_table_or_none,
+    stored_columns,
 )
 from gridfm_datakit_distr.io.writer import DatasetWriter, part_key, read_states
 from gridfm_datakit_distr.model.ids import SCENARIO_BITS, VARIANT_BITS
@@ -357,16 +358,6 @@ def _check_parts(root: Path, manifest: Manifest) -> None:
         )
 
 
-def _stored_columns(path: Path) -> set[str]:
-    """The column names of a dataset table stored as one file or as a directory of parts
-    (empty: the table has no file)."""
-    single = path.with_suffix(".parquet")
-    if single.is_file():
-        return set(pq.read_schema(single).names)
-    parts = sorted(path.glob("*.parquet")) if path.is_dir() else []
-    return set(pq.read_schema(parts[0]).names) if parts else set()
-
-
 def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
     """The states named in ``scenarios/scenario_meta`` or ``opf/opf_meta.opf_state_id`` (a
     class-C OPF's) that ``states/states`` does not hold;
@@ -377,7 +368,7 @@ def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
     stored = read_table_or_none(root / "states" / "states", columns=["state_id"])
     named = {str(s) for s in pc.unique(meta["state_id"]).drop_null().to_pylist()}
     opf_path = root / "opf" / "opf_meta"
-    if "opf_state_id" in _stored_columns(opf_path):  # schema 2.3.0; read that column alone
+    if "opf_state_id" in stored_columns(opf_path):  # schema 2.3.0; read that column alone
         opf = read_table_or_none(opf_path, columns=["opf_state_id"])
         if opf is not None:
             named.update(str(s) for s in pc.unique(opf["opf_state_id"]).drop_null().to_pylist())

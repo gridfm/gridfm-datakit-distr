@@ -318,7 +318,7 @@ def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
     return GroupedRows(table, key, where="rows_by_key").tables()
 
 
-def _stored_columns(path: Path) -> set[str]:
+def stored_columns(path: Path) -> set[str]:
     """The column names of a dataset table stored as one file or as a directory of parts
     (empty: the table has no file)."""
     single = path.with_suffix(".parquet")
@@ -358,7 +358,7 @@ def labelled_ids(
         return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
     columns = ["scenario_id", "opf_status", "verified"]
     path = root / "opf" / "opf_meta"
-    if require_controls_hold and "controls_hold" in _stored_columns(path):
+    if require_controls_hold and "controls_hold" in stored_columns(path):
         columns.append("controls_hold")  # schema 2.3.0: older 2.x datasets lack the column
     opf = read_table(path, columns=columns)
     if only_labelled:
@@ -624,11 +624,7 @@ def published_manifest(root: Path) -> Manifest:
 
 def _meta_columns(path: Path) -> list[str]:
     """``META_COLUMNS`` plus whichever of ``TEMPORAL_META_COLUMNS`` the stored schema holds."""
-    source = _source(path)
-    if source is None:
-        return list(META_COLUMNS)
-    sample = next(iter(sorted(source.glob("*.parquet")))) if source.is_dir() else source
-    stored = set(pq.read_schema(sample).names)
+    stored = stored_columns(path)
     return [*META_COLUMNS, *(c for c in TEMPORAL_META_COLUMNS if c in stored)]
 
 

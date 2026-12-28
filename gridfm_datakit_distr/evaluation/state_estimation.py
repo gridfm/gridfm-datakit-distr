@@ -70,11 +70,15 @@ from gridfm_datakit_distr.evaluation.metrics import (
 )
 from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS
 from gridfm_datakit_distr.measurements.operators import (
+    NOMINAL_ANGLE_DEG as NOMINAL_ANGLE_DEG,
+)
+from gridfm_datakit_distr.measurements.operators import (
     REFERENCES as REFERENCES,
 )
 from gridfm_datakit_distr.measurements.operators import (
     align_reference_frame as align_reference_frame,
 )
+from gridfm_datakit_distr.measurements.operators import nominal_voltage
 from gridfm_datakit_distr.measurements.types import VOLTAGE_KINDS, MeasurementLayout, SampleKey
 from gridfm_datakit_distr.model.cache import BoundedCache
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -107,8 +111,6 @@ _RAW = (
     "neutral_mag_v", "neutral_complex_v", "vuf",
 )  # fmt: skip
 """The raw error arrays of a scored sample (:func:`_errors`)."""
-NOMINAL_ANGLE_DEG = {"a": 0.0, "b": -120.0, "c": 120.0, "s1": 0.0, "s2": 180.0}
-"""Angle of each phase conductor in balanced nominal operation (degrees); a neutral sits at 0 V."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -339,21 +341,8 @@ def nominal_flat_voltage(model: ElectricalModel, reference: str = "source_phase_
     ignores transformer phase shifts."""
     if reference not in REFERENCES:
         raise ValueError(f"unknown reference {reference!r}; one of {REFERENCES}")
-    shift = (
-        0.0
-        if reference == "synchronized"
-        else NOMINAL_ANGLE_DEG[reference.removeprefix("source_phase_")]
-    )
-    return np.array(
-        [
-            0.0
-            if node.conductor == "n"
-            else node.nominal_v_ln
-            * np.exp(1j * np.deg2rad(NOMINAL_ANGLE_DEG[node.conductor] - shift))
-            for node in model.nodes
-        ],
-        dtype=np.complex128,
-    )
+    phase = None if reference == "synchronized" else reference.removeprefix("source_phase_")
+    return nominal_voltage(model, phase)
 
 
 def evaluate_dsse(
