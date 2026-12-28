@@ -35,7 +35,7 @@ jobs:
           path: .network-cache
           key: networks-v2-${{ hashFiles('gridfm_datakit_distr/networks/catalog.yaml', 'gridfm_datakit_distr/networks/manifests/*.sha256') }}
       - name: Fetch networks (verified; a cached copy is checked against what fetch recorded)
-        run: uv run --extra opf --extra julia gridfm_datakit_distr fetch epri_ieee csiro_enwl edp
+        run: uv run --extra opf --extra julia gridfm_datakit_distr fetch epri_ieee epri_circuits csiro_enwl edp smartds
       - name: Slow catalog tests
         run: uv run --extra opf --extra julia pytest -m "network_data and slow and not julia and not perf"
       - name: Julia and PowerModelsDistribution

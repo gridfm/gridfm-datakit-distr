@@ -39,6 +39,7 @@ from gridfm_datakit_distr.networks.catalog import (
     ArchivesSource,
     CatalogError,
     CsiroDapSource,
+    FilesSource,
     GithubSource,
     Source,
     format_manifest,
@@ -173,6 +174,16 @@ def _list_archives(source: ArchivesSource) -> list[RemoteFile]:
     return [RemoteFile(name, url) for name, url in source.archives.items()]
 
 
+def _list_files(source: FilesSource) -> list[RemoteFile]:
+    if not source.manifest:
+        raise FetchError(f"{source.id}: a 'files' source requires a non-empty manifest")
+    base = source.base_url.rstrip("/")
+    return [
+        RemoteFile(path=path, url=f"{base}/{urllib.parse.quote(path, safe='/')}")
+        for path in sorted(source.manifest)
+    ]
+
+
 def list_remote(source: Source, discover: bool = False) -> list[RemoteFile]:
     """Files to download for ``source``.
 
@@ -183,6 +194,8 @@ def list_remote(source: Source, discover: bool = False) -> list[RemoteFile]:
         files = _list_github(source, discover or not source.manifest)
     elif isinstance(source, CsiroDapSource):
         files = _list_csiro_dap(source)
+    elif isinstance(source, FilesSource):
+        files = _list_files(source)
     else:
         files = _list_archives(source)
     for item in files:

@@ -28,6 +28,8 @@ def check_against_engine(ctx: DssContext, model: ElectricalModel) -> None:
     v_model = v[[order[n.opendss_node.lower()] for n in model.nodes]]
     plan = build_plan(model)
     i_local = plan.currents(v_model)
+    batch = np.column_stack((v_model, -v_model))
+    np.testing.assert_allclose(plan.currents(batch), np.column_stack((i_local, -i_local)))
     for e in model.pd_elements():
         rows = plan.element_idx == e.idx
         expected = engine_currents(ctx, e.name)

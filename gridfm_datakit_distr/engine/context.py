@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import tempfile
 import threading
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
@@ -178,10 +179,13 @@ class DssContext:
             raise FileNotFoundError(path)
         if '"' in str(path):
             raise ValueError(f"the OpenDSS parser cannot read a path containing '\"': {path}")
-        self.command("Clear")
-        self.command(f'Redirect "{path}"')
-        for cmd in extra_commands:
-            self.command(cmd)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.command("Clear")
+            self.command(f'Set DataPath="{tmp}"')
+            self.command(f'Redirect "{path}"')
+            for cmd in extra_commands:
+                self.command(cmd)
+            self.command('Set DataPath=""')
         if not self.buses_without_voltage_base():
             return ()
         self.command("CalcVoltageBases")

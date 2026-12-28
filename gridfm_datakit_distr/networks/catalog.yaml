@@ -15,12 +15,34 @@ sources:
     repo: dss-extensions/electricdss-tst  # DSS-Extensions mirror of the EPRI OpenDSS distribution
     revision: 3b208397160213cae4a9e2d0a7d1aa3528ce26e1  # 2024-06-24, latest commit
     subdir: Version8/Distrib/IEEETestCases
-    include: [IEEELineCodes.DSS, 13Bus/, 34Bus/, 37Bus/, 123Bus/, LVTestCase/, 8500-Node/]
+    include:
+      - IEEELineCodes.DSS
+      - 13Bus/
+      - 34Bus/
+      - 37Bus/
+      - 123Bus/
+      - LVTestCase/
+      - LVTestCaseNorthAmerican/
+      - 8500-Node/
     license: >-
       Feeder data: IEEE PES test feeders, no formal licence. OpenDSS scripts: BSD-3-Clause
       (Copyright EPRI and DSS-Extensions contributors; License.txt of the repository).
     citation: >-
       IEEE PES Distribution Test Feeders, https://cmte.ieee.org/pes-testfeeders/resources;
+      OpenDSS models from the EPRI OpenDSS distribution.
+
+  epri_circuits:
+    kind: github
+    title: EPRI OpenDSS distribution test circuits (Ckt5, Ckt7, Ckt24 and DPV feeder M1)
+    homepage: https://github.com/dss-extensions/electricdss-tst
+    repo: dss-extensions/electricdss-tst  # DSS-Extensions mirror of the EPRI OpenDSS distribution
+    revision: 3b208397160213cae4a9e2d0a7d1aa3528ce26e1  # 2024-06-24, latest commit
+    subdir: Version8/Distrib/EPRITestCircuits
+    include: [ckt5/, ckt7/, ckt24/, epri_dpv/M1/]
+    license: >-
+      BSD-3-Clause (Copyright EPRI and DSS-Extensions contributors; License.txt of the repository).
+    citation: >-
+      EPRI Distribution Test Circuits (Ckt5, Ckt7, Ckt24) and EPRI Distributed PV (DPV) Feeder M1;
       OpenDSS models from the EPRI OpenDSS distribution.
 
   csiro_enwl:
@@ -61,6 +83,18 @@ sources:
       RAR5 archives: extraction needs unrar, 7z, 7zz or bsdtar on PATH. Smart-meter profiles
       in PQ_csv/ (rural, urban) and LV_PQ_csv/, MV_PQ_csv/ (industrial).
 
+  smartds:
+    kind: files
+    title: NREL SMART-DS v1.0 regional slice (AUS, GSO, SFO base_peak OpenDSS feeders)
+    homepage: https://data.openei.org/submissions/2981
+    base_url: https://oedi-data-lake.s3.amazonaws.com/SMART-DS/v1.0/peak
+    license: CC-BY-3.0
+    citation: >-
+      Palmintier, B.; Hale, E.; Hansen, T. M.; Jones, W.; Biagioni, D.; Baker, K.; Wu, H.;
+      Giraldez, J.; Ju, H.; Hodge, B.-M. (2020): SMART-DS: Synthetic Models for Advanced,
+      Realistic Testing: Distribution Systems and Scenarios (v1.0). NREL, OpenEI OEDI.
+      https://data.openei.org/submissions/2981
+
 networks:
   # The IEEE MV feeders draw no load level (load_level false): their loads are spot or aggregate
   # loads over many substation areas, and the level's spread is measured on LV feeders of one
@@ -88,6 +122,29 @@ networks:
     neutral: kron
     load_level: false
   - {id: ieee123, source: epri_ieee, master: 123Bus/IEEE123Master.dss, neutral: kron, load_level: false}
+  # IEEE 342-node Low Voltage Networked Test System (heavily meshed urban secondary network).
+  - {id: ieee_342_lvn, source: epri_ieee, master: LVTestCaseNorthAmerican/Master.dss, neutral: kron, load_level: false}
+  # EPRI MV/LV test circuits with discrete controls and loadshapes.
+  - {id: epri_ckt5, source: epri_circuits, master: ckt5/Master_ckt5.dss, neutral: kron, load_level: false}
+  - {id: epri_ckt7, source: epri_circuits, master: ckt7/Master_ckt7.dss, neutral: kron, load_level: false}
+  - id: epri_ckt24
+    source: epri_circuits
+    master: ckt24/master_ckt24.dss
+    neutral: kron
+    load_level: false
+    # substation_ckt24.dss sets debugtrace=yes on SubXFMR_Regulator; disable it before batch solves.
+    extra_commands:
+      - Edit Regcontrol.SubXFMR_Regulator debugtrace=no
+  - id: epri_m1
+    source: epri_circuits
+    master: epri_dpv/M1/Master_NoPV.dss
+    neutral: kron
+    load_level: false
+    # Master_NoPV.dss declares Vsource basekV=67 while Sub_Xfmr.dss sets voltagebases=[66, ...],
+    # leaving sourcebus 1.5% off its rated base. Re-base with the source's 67 kV rating.
+    extra_commands:
+      - Set voltagebases=[67, 12.47, 0.48, 0.416, 0.208]
+      - CalcVoltageBases
   # A UK feeder: its loads are rated 0.23 kV on the 0.416 kV level, so 230 V is its nominal
   # phase-to-neutral voltage (voltage limits are per unit of it), not the 240.2 V base.
   # It is ENWL's feeder csiro_enwl/n01_f1 (905 of its 905 lines are lines of n01_f1, by directed
@@ -131,6 +188,29 @@ networks:
     base_loads: loadshape_coincident_peak
     load_level: false
     extra_commands: ["Set VoltageBases=[22 0.4]"]
+  # NREL SMART-DS v1.0 regional slice (AUS urban-suburban, GSO rural, SFO 4 kV urban):
+  # base_peak masters end with Solve/Plot; Fuse controls carry no admittance and are disabled.
+  - id: smartds/aus_p2u
+    source: smartds
+    master: AUS/P2U/scenarios/base_peak/opendss/p2uhs0_1247/p2uhs0_1247--p2udt1587/Master.dss
+    neutral: kron
+    master_stop_before: Solve
+    load_level: false
+    extra_commands: ["BatchEdit Fuse..* enabled=no"]
+  - id: smartds/gso_rural
+    source: smartds
+    master: GSO/rural/scenarios/base_peak/opendss/rhs0_1247/rhs0_1247--rdt1527/Master.dss
+    neutral: kron
+    master_stop_before: Solve
+    load_level: false
+    extra_commands: ["BatchEdit Fuse..* enabled=no"]
+  - id: smartds/sfo_p4u
+    source: smartds
+    master: SFO/P4U/scenarios/base_peak/opendss/p4uhs0_4/p4uhs0_4--p4udt0/Master.dss
+    neutral: kron
+    master_stop_before: Solve
+    load_level: false
+    extra_commands: ["BatchEdit Fuse..* enabled=no"]
 
 # Collections expand into one network per feeder from the source manifest.
 collections:

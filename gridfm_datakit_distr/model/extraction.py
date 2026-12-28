@@ -49,7 +49,7 @@ class ExtractionPlan:
         object.__setattr__(self, "yblk", (self.fixed + self.dependent).tocsr())
 
     def currents(self, v: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        """Currents into the elements at each local position (A)."""
+        """Currents at each local position (A) for one voltage vector or one per column."""
         return np.asarray(self.yblk @ (self.select @ v))
 
     def at_state(self, model: ElectricalModel) -> ExtractionPlan:
