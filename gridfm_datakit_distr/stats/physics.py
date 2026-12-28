@@ -371,7 +371,7 @@ def _add_chunk(
         voltage_viol[mine] = ((bound < vmin) | (bound > vmax)).any(axis=1)
         if m.rows is None:
             m.rows = _rows(m, plan, model)
-        i_local = np.asarray((plan.yblk @ (plan.select @ v[mine].T)).T)  # Yprim · V, (scen, rows)
+        i_local = plan.currents(v[mine].T).T  # (scenarios, local positions)
         xf = _transformer_loadings(model, v[mine], mode)
         found = _loadings(s, m.rows, i_local, xf)
         if found is not None:

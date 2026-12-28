@@ -315,7 +315,7 @@ def rows_by_key(table: pa.Table, key: str) -> dict[Any, pa.Table]:
     return GroupedRows(table, key, where="rows_by_key").tables()
 
 
-def _stored_columns(path: Path) -> set[str]:
+def stored_columns(path: Path) -> set[str]:
     """The column names of a dataset table stored as one file or as a directory of parts
     (empty: the table has no file)."""
     single = path.with_suffix(".parquet")
@@ -355,7 +355,7 @@ def labelled_ids(
         return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
     columns = ["scenario_id", "opf_status", "verified"]
     path = root / "opf" / "opf_meta"
-    if require_controls_hold and "controls_hold" in _stored_columns(path):
+    if require_controls_hold and "controls_hold" in stored_columns(path):
         columns.append("controls_hold")  # schema 2.3.0: older 2.x datasets lack the column
     opf = read_table(path, columns=columns)
     if only_labelled:
@@ -597,15 +597,11 @@ class DatasetReader:
         """The rows of ``self.meta`` of the scenarios ``ids``, in that order: a binary search
         on the index built at init, not a scan of the table. ``KeyError`` naming the ids that
         are no scenario of the dataset."""
-        want = np.asarray([int(i) for i in ids], dtype=np.int64)
-        at = np.searchsorted(self._meta_sids, want).astype(np.intp, copy=False)
-        found = at < self._meta_sids.size
-        found[found] = self._meta_sids[at[found]] == want[found]
+        rows, found = self._meta_rows_or_missing(ids)
         if not found.all():
-            raise KeyError(
-                f"{self.root}: not scenarios of the dataset: {want[~found][:5].tolist()}"
-            )
-        return self._meta_order[at]
+            missing = np.asarray(ids, dtype=np.int64)[~found][:5].tolist()
+            raise KeyError(f"{self.root}: not scenarios of the dataset: {missing}")
+        return rows
 
     def _meta_rows_or_missing(
         self, ids: Sequence[int]
