@@ -408,7 +408,8 @@ class TemporalMeasurementStreamer:
             every = set(select_scenarios(self.reader, "pf", splits, None).tolist())
         sids = meta["scenario_id"].to_pylist()
         picked = {p for sid, p in zip(sids, paths, strict=True) if sid in chosen}
-        crossing = {p for sid, p in zip(sids, paths, strict=True) if sid in every - chosen}
+        others = every - chosen
+        crossing = {p for sid, p in zip(sids, paths, strict=True) if sid in others}
         if picked & crossing:
             raise ValueError(
                 f"trajectories {sorted(picked & crossing)[:3]} have outputs in several splits: "

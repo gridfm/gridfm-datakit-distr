@@ -11,15 +11,13 @@ Engine-free and strictly typed.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 from dataclasses import dataclass
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
-from gridfm_datakit_distr.measurements.config import MeasurementConfig
+from gridfm_datakit_distr.measurements.config import MeasurementConfig, _Config, _sha256
 from gridfm_datakit_distr.measurements.types import (
     ChannelKind,
     MeasurementLayout,
@@ -69,20 +67,13 @@ TEMPORAL_ASSUMPTIONS: tuple[str, ...] = (
 )
 
 
-def _sha256(payload: Any) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-class TemporalMeasurementConfig(BaseModel):
+class TemporalMeasurementConfig(_Config):
     """Configuration for causal, asynchronous measurements over QSTS trajectories.
 
     Wraps :class:`MeasurementConfig` (reusing head, service, reference, and noise specs) and
     adds SCADA transport delay, smart-meter aggregation windows, voltage aggregation, and
     asynchronous arrival semantics.
     """
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
     base: MeasurementConfig
     scada_delay_s: int = Field(default=0, ge=0)
@@ -111,12 +102,6 @@ class TemporalMeasurementConfig(BaseModel):
                 "must be True when service power channels are enabled"
             )
         return self
-
-    def with_updates(self, **updates: Any) -> Self:
-        """Return a re-validated copy with ``updates`` applied."""
-        data = self.model_dump(mode="python")
-        data.update(updates)
-        return type(self).model_validate(data)
 
     def study_digest(self) -> str:
         """Full SHA-256 digest of the resolved temporal measurement study (includes seed)."""

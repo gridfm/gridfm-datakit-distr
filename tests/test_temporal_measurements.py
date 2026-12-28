@@ -490,6 +490,15 @@ def test_rejects_invalid_configs(updates: dict[str, Any]) -> None:
         STUDY.with_updates(**updates)
 
 
+def test_public_digest_hides_the_seed() -> None:
+    """The seed moves the private digest only; any other field moves both."""
+    reseeded = STUDY.with_updates(base=BASE.with_updates(seed=BASE.seed + 1))
+    assert reseeded.study_digest() != STUDY.study_digest()
+    assert reseeded.public_study_digest() == STUDY.public_study_digest()
+    delayed = STUDY.with_updates(scada_delay_s=STUDY.scada_delay_s + 1)
+    assert delayed.public_study_digest() != STUDY.public_study_digest()
+
+
 def test_without_smart_meters_any_window_will_do(dataset: Path) -> None:
     """A window that splits the steps is refused only where smart meters read it."""
     misaligned = STUDY.with_updates(smart_meter_window_s=90)
