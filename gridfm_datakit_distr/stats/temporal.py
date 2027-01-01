@@ -5,9 +5,9 @@ A trajectory's series are indexed by ``step_idx`` (its outputs: the ``scenario_m
 
 - ``p_net``: the feeder's net active load, ``Σ scenarios/loads.p_w - Σ scenarios/der.p_w`` (W)
   at the set-points of a converged output;
-- ``vm_mean``: the mean ``|V|`` to ground of the phase nodes (a, b, c, s1, s2), per unit of
-  each node's nominal line-to-neutral voltage (``kv_nominal_ln``, else ``kv_base_ln``), of a
-  converged output (``scenarios/node_results``).
+- ``vm_mean``: the mean phase-to-neutral ``|V|`` (to ground at a bus without a neutral, phase to
+  phase in a zone grounded by convention; per unit of each pair's nominal voltage, as in
+  :mod:`.physics`) of a converged output (``scenarios/node_results``).
 
 Per network and series:
 
@@ -39,9 +39,10 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
-from gridfm_datakit_distr.io.reader import node_voltages, read_table_or_none
+from gridfm_datakit_distr.io.model_parquet import NODES
+from gridfm_datakit_distr.io.reader import VariantTables, node_voltages, read_table_or_none
 from gridfm_datakit_distr.io.writer import part_key
-from gridfm_datakit_distr.model.units import PHASE_LABELS
+from gridfm_datakit_distr.model.pairs import pair_nominal_v, pair_voltages, phase_neutral_pairs
 from gridfm_datakit_distr.stats.entropy import histogram_entropy, value_histogram
 from gridfm_datakit_distr.stats.streaming import NETWORK_SHIFT, VARIANT_SHIFT, lookup
 
@@ -92,7 +93,7 @@ def _series_stats(series: Sequence[NDArray[np.float64]], lags: Sequence[int]) ->
 def _vm_mean(root: Path, sids: NDArray[np.int64]) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
     """The converged outputs of ``sids`` (sorted) and their :mod:`vm_mean <.temporal>`."""
     out_ids, out_vm = [], []
-    nominal: dict[int, tuple[NDArray[np.float64], NDArray[np.bool_]]] = {}
+    layout: dict[int, tuple[int, NDArray[np.int64], NDArray[np.float64]]] = {}
     for part in sorted((root / "scenarios" / "node_results").glob("part-*.parquet")):
         table = pq.read_table(part)
         if table.num_rows == 0:
@@ -101,18 +102,18 @@ def _vm_mean(root: Path, sids: NDArray[np.int64]) -> tuple[NDArray[np.int64], ND
         if not np.isin(first, sids):
             continue
         key = first >> VARIANT_SHIFT
-        if key not in nominal:
-            nodes = pq.read_table(
-                root / "variants" / "nodes" / f"part-{part_key(key >> 16, key & 0xFFFF)}.parquet",
-                columns=["node_idx", "conductor", "kv_base_ln", "kv_nominal_ln"],
-            ).sort_by("node_idx")
-            kv = pc.coalesce(nodes["kv_nominal_ln"], nodes["kv_base_ln"]).to_numpy()
-            phase = np.isin(nodes["conductor"].to_numpy(zero_copy_only=False), PHASE_LABELS)
-            nominal[key] = (np.asarray(kv, dtype=np.float64) * 1e3, phase)
-        base, phase = nominal[key]
-        ids, v = node_voltages(table, base.size, part)
+        if key not in layout:
+            stored = VariantTables(root, part_key(key >> 16, key & 0xFFFF))
+            model = stored.model()
+            convention = (
+                stored.tables[NODES].column("ground_by_convention").to_numpy(zero_copy_only=False)
+            )
+            pairs = phase_neutral_pairs(model, set(np.flatnonzero(convention).tolist()))
+            layout[key] = (len(model.nodes), pairs, pair_nominal_v(model, pairs))
+        n_nodes, pairs, pair_nom = layout[key]
+        ids, v = node_voltages(table, n_nodes, part)
         out_ids.append(ids)
-        out_vm.append((np.abs(v[:, phase]) / base[phase]).mean(axis=1))
+        out_vm.append((np.abs(pair_voltages(v, pairs)) / pair_nom).mean(axis=1))
     if not out_ids:
         return np.zeros(0, dtype=np.int64), np.zeros(0)
     ids, vm = np.concatenate(out_ids), np.concatenate(out_vm)
