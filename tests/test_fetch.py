@@ -349,6 +349,46 @@ def test_a_cut_download_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 2
 
 
+def test_http_get_retries_rate_limit_and_honors_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HTTP 429 allows more retries than transient 5xx and honors a numeric Retry-After header."""
+    from email.message import Message
+
+    class Response:
+        def read(self) -> bytes:
+            return b"ok"
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    slept: list[float] = []
+    attempts = 0
+
+    def urlopen(request: object, timeout: float) -> Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 5:
+            headers = Message()
+            if attempts == 1:
+                headers["Retry-After"] = "3"
+            elif attempts == 2:
+                headers["Retry-After"] = "999"  # clamped to MAX_RETRY_DELAY_S
+            raise fetch_mod.urllib.error.HTTPError(
+                "https://files.test/rate", 429, "Too Many Requests", headers, None
+            )
+        return Response()
+
+    monkeypatch.setattr(fetch_mod.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fetch_mod.time, "sleep", slept.append)
+    assert fetch_mod.http_get("https://files.test/rate") == b"ok"
+    assert attempts == 6
+    assert slept[:2] == [3.0, fetch_mod.MAX_RETRY_DELAY_S]
+
+
 def test_rar_without_extractor_fails_with_instructions(
     tmp_path: Path, web: FakeWeb, monkeypatch: pytest.MonkeyPatch
 ) -> None:

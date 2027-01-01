@@ -51,6 +51,10 @@ USER_AGENT = f"gridfm-datakit-distr/{__version__}"
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
 """HTTP statuses retried: rate limits and transient server errors (529: overloaded)."""
 ATTEMPTS = 4
+RATE_LIMIT_ATTEMPTS = 7
+"""Attempts allowed when the server replies HTTP 429 (rate limited)."""
+MAX_RETRY_DELAY_S = 30.0
+"""Upper bound on a single retry wait (s), including a server's ``Retry-After`` header."""
 
 # External RAR extractors, tried in order: (executable, argument template).
 _RAR_TOOLS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -92,34 +96,53 @@ class FetchResult:
     lock_file: Path | None = None
 
 
+def _retry_after(exc: urllib.error.HTTPError, fallback: float) -> float:
+    """Wait (s) for an HTTP 429 response: numeric ``Retry-After`` clamped to
+    ``[1, MAX_RETRY_DELAY_S]``, else ``min(fallback, MAX_RETRY_DELAY_S)``."""
+    raw = exc.headers.get("Retry-After") if exc.headers is not None else None
+    if raw is not None:
+        try:
+            parsed = float(raw.strip())
+            if parsed > 0:
+                return min(max(parsed, 1.0), MAX_RETRY_DELAY_S)
+        except ValueError:
+            pass
+    return min(fallback, MAX_RETRY_DELAY_S)
+
+
 def http_get(url: str, *, accept: str | None = None, timeout: float = 60.0) -> bytes:
-    """GET with :data:`ATTEMPTS` tries, 1, 2, 4 s apart, on :data:`RETRY_STATUS` and network
-    errors (a dropped connection, a timeout). Failures raise :class:`FetchError` from the last
-    error (an ``urllib.error.HTTPError`` for an HTTP status)."""
+    """GET with :data:`ATTEMPTS` tries (up to :data:`RATE_LIMIT_ATTEMPTS` on HTTP 429, honoring a
+    numeric ``Retry-After`` header) and exponential backoff capped at :data:`MAX_RETRY_DELAY_S` on
+    :data:`RETRY_STATUS` and network errors (a dropped connection, a timeout). Failures raise
+    :class:`FetchError` from the last error (an ``urllib.error.HTTPError`` for an HTTP status)."""
     headers = {"User-Agent": USER_AGENT}
     if accept:
         headers["Accept"] = accept
     delay = 1.0
-    for attempt in range(1, ATTEMPTS + 1):
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 data: bytes = response.read()
                 return data
         except urllib.error.HTTPError as exc:
-            if exc.code not in RETRY_STATUS or attempt == ATTEMPTS:
+            limit = RATE_LIMIT_ATTEMPTS if exc.code == 429 else ATTEMPTS
+            if exc.code not in RETRY_STATUS or attempt >= limit:
                 raise FetchError(f"GET {url}: HTTP {exc.code}") from exc
+            wait = _retry_after(exc, delay) if exc.code == 429 else min(delay, MAX_RETRY_DELAY_S)
         except (
             urllib.error.URLError,
             http.client.HTTPException,
             TimeoutError,
             ConnectionError,
         ) as exc:
-            if attempt == ATTEMPTS:
+            if attempt >= ATTEMPTS:
                 raise FetchError(f"GET {url}: {exc}") from exc
-        time.sleep(delay)
-        delay *= 2
-    raise AssertionError("unreachable")
+            wait = min(delay, MAX_RETRY_DELAY_S)
+        time.sleep(wait)
+        delay = min(delay * 2, MAX_RETRY_DELAY_S)
 
 
 def git_blob_sha1(data: bytes) -> str:
