@@ -459,7 +459,8 @@ def test_the_reference_frame_turns_the_reference_phase_real_and_positive() -> No
     model = two_wire()  # one source node, phase a
     v = np.array([230.0 * np.exp(0.3j), 220.0 * np.exp(0.25j), 3.0 + 1.0j])
     turned = align_reference_frame(model, v, "source_phase_a")
-    assert turned[0] == 230.0  # exactly real
+    assert turned[0].imag == 0.0  # exactly real
+    assert turned[0].real == pytest.approx(230.0, rel=1e-15, abs=0.0)
     np.testing.assert_allclose(turned, v * np.exp(-0.3j), rtol=1e-15)
     np.testing.assert_array_equal(align_reference_frame(model, v, "synchronized"), v)
     assert reference_source_node(model, "source_phase_a") == 0

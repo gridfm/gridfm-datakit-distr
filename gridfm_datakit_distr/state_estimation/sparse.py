@@ -119,6 +119,10 @@ GEODESIC_RATIO = 0.75
 ROUNDOFF_SLACK = 1e-12
 """Relative change of the objective that is round-off: the increase a line-search step may
 make."""
+VERDICT_MAG_FLOOR = 1e-9
+"""Magnitude (V or A) at or below which a magnitude channel's derivative is treated as undefined
+at the final verdict: safely above the ~1e-11 V float64 round-off of zero-injection KKT solves
+on MV/LV circuits without altering intermediate Gauss-Newton iterations."""
 RUIZ_SWEEPS = 8
 
 
@@ -607,8 +611,14 @@ def _verdict(p: _Problem, run: _Run, sign_invariant: bool) -> _Verdict:
     if check.ratio < cfg.ill_cond_tol:
         reason = f"pivot ratio {check.ratio:.3g} below ill_cond_tol: rank inconclusive"
         return _Verdict("ill_conditioned", "unknown", point, check, reason)
-    if check.undefined:
-        reason = f"derivative undefined (magnitude at zero) at channels {list(check.undefined[:5])}"
+    undefined = check.undefined
+    if not undefined:
+        v_final = p.constraints.coordinates.to_complex(point.x)
+        undefined = sparse_jacobian(
+            p.compiled, v_final, mask=p.present, mag_floor=VERDICT_MAG_FLOOR
+        ).undefined_channels
+    if undefined:
+        reason = f"derivative undefined (magnitude at zero) at channels {list(undefined[:5])}"
         return _Verdict("rank_deficient", "unknown", point, check, reason)
     if not run.converged:
         return _Verdict("not_converged", "full", point, check, run.message)

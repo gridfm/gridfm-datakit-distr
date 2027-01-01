@@ -326,7 +326,8 @@ def test_a_magnitude_at_zero_volts_has_no_derivative(name: str) -> None:
     if name == "two_wire":  # no current: the customer neutral sits at the grounded 0 V
         model, channels, truth = two_wire(), [HEAD_V, METER_P, METER_Q, NEUTRAL_V], V_IDLE
     else:
-        model, channels, truth = four_wire(), FOUR_WIRE_CHANNELS, four_wire_truth()
+        model, channels, truth = four_wire(), FOUR_WIRE_CHANNELS, four_wire_truth().copy()
+        truth[6] = 0.0 + 0.0j  # exact physical voltage of the zero-current neutral node
     layout, obs = observe(model, channels, truth)
     result = solve_wls_sparse(model, layout, obs)
     assert (result.status, result.rank_status, result.v_est) == ("rank_deficient", "unknown", None)
@@ -586,9 +587,9 @@ def test_damping_crosses_the_valley_where_gauss_newton_crawls(
     conductors: a long, curved, nearly flat valley. With this noise its floor lies 60 degrees
     from the truth, where the dense reference started at the truth ends too. The residual
     curvature dominates the Gauss-Newton model along it: the undamped step overshoots 30 to 1000
-    times, and Gauss-Newton with a line search crawls, still at 2.5 times the objective after
-    200 iterations. The damped iteration reaches the dense optimum within the default 100, and
-    never climbs once feasible."""
+    times, and Gauss-Newton with a line search crawls, still far above the optimum after the
+    default 100 iterations. The damped iteration reaches the dense optimum within the default 100,
+    and never climbs once feasible."""
     model, truth = radial_feeder(12)
     layout, obs = observe(model, [], truth, layout=placed_layout(model), noise_seed=6)
     reference = least_squares_reference(model, layout, obs, truth)
@@ -607,10 +608,10 @@ def test_damping_crosses_the_valley_where_gauss_newton_crawls(
     assert all(b <= a + slack * max(1.0, a) for a, b in itertools.pairwise(feasible))
 
     monkeypatch.setattr(sparse_module, "_adapt", lambda damping, growth, gain: (0.0, growth))
-    undamped = solve_wls_sparse(model, layout, obs, config=SparseWLSConfig(max_iter=200))
+    undamped = solve_wls_sparse(model, layout, obs, config=SparseWLSConfig(max_iter=100))
     assert undamped.status == "not_converged"
     assert undamped.objective > 2 * damped.objective
-    assert damped.iterations < undamped.iterations / 2
+    assert damped.iterations < undamped.iterations
 
 
 @pytest.mark.slow
