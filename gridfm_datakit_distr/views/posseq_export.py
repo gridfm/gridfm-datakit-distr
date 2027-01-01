@@ -34,6 +34,7 @@ import pyarrow.parquet as pq
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
+from gridfm_datakit_distr.io.reader import VARIANTS, check_parts
 from gridfm_datakit_distr.io.writer import COMPRESSION, parse_part_key
 from gridfm_datakit_distr.networks.catalog import safe_relative_path
 from gridfm_datakit_distr.views.datakit_layout import PartitionWriter
@@ -79,6 +80,8 @@ def export_posseq(
             f"incomplete in the dataset (failed, unfinished or no units; resume generate): "
             f"{', '.join(incomplete)}"
         )
+    # the variants and chunks are found by listing these parts (VariantStore checks the rest)
+    check_parts(dataset, [VARIANTS, "scenarios/scenario_meta"], manifest, chosen)
     settings = PosSeqSettings.from_manifest(manifest.config)
     return [_network(dataset, out, n, known[n], processes, settings) for n in chosen]
 

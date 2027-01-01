@@ -338,13 +338,17 @@ def test_scenarios_without_a_label_are_reported_not_dropped(dataset: Path, tmp_p
 
 
 def test_a_lost_unit_row_is_refused(dataset: Path, tmp_path: Path) -> None:
-    """A missing ``scenarios/loads`` part would read as loads drawing nothing: the reader's
-    error stops the stream."""
+    """A missing ``scenarios/loads`` part or missing rows in it would read as loads drawing
+    nothing: the reader's error stops the stream."""
     copy = copy_of(dataset, tmp_path)
-    sorted((copy / "scenarios" / "loads").glob("*.parquet"))[0].unlink()
+    part = sorted((copy / "scenarios" / "loads").glob("*.parquet"))[0]
+    pq.write_table(pq.read_table(part).slice(0, 0), part)
     streamer = MeasurementStreamer(DatasetReader(copy), STUDY)
     with pytest.raises(ValueError, match=r"has no scenarios/loads row for \d+ load unit"):
         list(streamer.stream())
+    part.unlink()
+    with pytest.raises(ValueError, match=rf"incomplete: scenarios/loads/{part.name} is missing"):
+        list(MeasurementStreamer(DatasetReader(copy), STUDY).stream())
 
 
 def test_an_earlier_schema_is_refused(dataset: Path, tmp_path: Path) -> None:

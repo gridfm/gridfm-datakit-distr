@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.card import RatedCounts, rated_elements
 from gridfm_datakit_distr.io.manifest import Manifest
-from gridfm_datakit_distr.io.reader import read_table_or_none
+from gridfm_datakit_distr.io.reader import check_parts, read_table_or_none
 from gridfm_datakit_distr.opf.support import SOLVED, is_opf_label
 
 ACTIVE_COUNTS = {"vmin": "n_vmin_active", "vmax": "n_vmax_active", "rating": "n_rating_active"}
@@ -215,8 +215,10 @@ def _plans(table: pa.Table) -> dict[str, PlanSummary]:
 
 
 def summary(dataset: Path) -> Summary:
-    """The summary of the dataset in ``dataset``."""
+    """The summary of the dataset in ``dataset``; ``ValueError`` if a done unit's part of
+    ``scenarios/scenario_meta`` or ``opf/opf_meta`` is missing (its scenarios would not count)."""
     manifest = Manifest.load(dataset)
+    check_parts(dataset, ["scenarios/scenario_meta", "opf/opf_meta"], manifest)
     units: Counter[str] = Counter(str(u.status) for u in manifest.units.values())
     scenarios: dict[str, Counter[str]] = {}
     solve_ms: dict[str, tuple[float, float]] = {}

@@ -39,8 +39,10 @@ from gridfm_datakit_distr.io.reader import (
     UnitRows,
     VariantTables,
     check_unit_rows,
+    lost_part,
     node_voltages,
     read_table,
+    unit_parts,
     unit_rows,
 )
 from gridfm_datakit_distr.io.writer import parse_part_key, part_key
@@ -139,6 +141,10 @@ class VariantStore:
         older ones stored the auto base even with a configured one)."""
         self.tolerance = settings.validation_tolerance
         self._meta_parts = sorted((root / "scenarios/scenario_meta").glob(f"part-{key}-*.parquet"))
+        for meta in self._meta_parts:  # those of the tables read here: not the OPF ones
+            for rel in unit_parts(meta.stem.removeprefix("part-"), opf=False):
+                if not (root / rel).is_file():
+                    raise lost_part(root, rel)
         self._orders: dict[str, list[int]] = {}
         """The reference row order of each unit table (:meth:`_order`), read once."""
         self._units: UnitRows | None = None
@@ -206,10 +212,9 @@ class VariantStore:
             return cached
         order: list[int] = []
         for meta in self._meta_parts:
-            path = self.root / table / meta.name
-            if not path.is_file():
-                continue
-            rows = pq.read_table(path, columns=["scenario_id", "element_idx"])
+            rows = pq.read_table(
+                self.root / table / meta.name, columns=["scenario_id", "element_idx"]
+            )
             if rows.num_rows:
                 sid = int(rows.column("scenario_id")[0].as_py())
                 first = rows.filter(pc.equal(rows.column("scenario_id"), pa.scalar(sid)))

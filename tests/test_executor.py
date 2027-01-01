@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import ctypes
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -34,7 +35,9 @@ from gridfm_datakit_distr.solve.executor import (
     plan_units,
 )
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
+from gridfm_datakit_distr.views.factor_graph import DEVICE_KINDS, FactorGraphDataset
 from gridfm_datakit_distr.views.posseq_export import export_posseq
+from gridfm_datakit_distr.views.stored import PosSeqSettings, VariantStore
 from tests.balance import power_balance
 from tests.circuits import VARIANT_FEEDER, write_circuit
 
@@ -277,6 +280,95 @@ def test_a_crash_with_an_uncompacted_journal_resumes(tmp_path: Path) -> None:
     assert {u.status for u in manifest.units.values()} == {"done"}
     assert not (out / JOURNAL).exists()  # finalisation compacted the journal away
     same_dataset(tmp_path / "full", out)
+
+
+def test_a_copy_that_lost_parts_is_refused_then_completed_by_a_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A done dataset that lost a scenario part and a variant part: a read refuses it (the
+    loads were read as none, zeros beside the stored voltages); a resume runs the two units that
+    wrote them again and ends with the dataset of the first run."""
+    cat, out = catalog(tmp_path), tmp_path / "out"
+    generate(config(), out, catalog=cat, root=tmp_path)
+    original = FactorGraphDataset(out)[0]
+    loads = original.static.devices.kind == DEVICE_KINDS.index("load")
+    assert np.count_nonzero(original.p0_pu[loads])
+    shutil.copytree(out, tmp_path / "full")
+    lost = "scenarios/loads/part-00000-0000-00000.parquet"
+    (out / lost).unlink()
+    (out / "variants/nodes/part-00001-0001.parquet").unlink()
+    refusal = rf"{out} is incomplete: {lost} is missing"
+    with pytest.raises(ValueError, match=refusal):
+        FactorGraphDataset(out)[0]
+    settings = PosSeqSettings.from_manifest(Manifest.load(out).config)
+    with pytest.raises(ValueError, match=refusal):
+        VariantStore(out, 0, 0, settings)
+    real = executor.run_unit
+    rerun: list[str] = []
+
+    def counting(unit: Any) -> Any:
+        rerun.append(unit.key)
+        return real(unit)
+
+    monkeypatch.setattr(executor, "run_unit", counting)
+    generate(config(), out, catalog=cat, root=tmp_path)
+    assert rerun == ["00000-0000-00000", "00001-0001-00000"]
+    graph = FactorGraphDataset(out)[0]
+    np.testing.assert_array_equal(graph.p0_pu, original.p0_pu)
+    np.testing.assert_array_equal(graph.v_pf_pu, original.v_pf_pu)
+    same_dataset(tmp_path / "full", out)
+
+
+@pytest.fixture(scope="module")
+def done(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Catalog]:
+    """A done dataset ``out`` of :func:`config` in the root of its catalog; a new run reads no
+    state (``missing_states`` is not called)."""
+    root = tmp_path_factory.mktemp("done")
+    cat = catalog(root)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(executor, "missing_states", None)
+        generate(config(), root / "out", catalog=cat, root=root)
+    return root, cat
+
+
+REG = ["00001-0000-00000", "00001-0000-00001", "00001-0000-00002"]
+"""The units of t/reg's first variant, with a regulator: its states have Yprims."""
+STATES, YPRIMS = "states/states/part-00001-0000", "states/yprim_state/part-00001-0000"
+ELEMENTS = "variants/elements/part-00001-0000"
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [
+        [STATES],
+        [YPRIMS],
+        ["scenarios/scenario_meta/part-00001-0000-00001", YPRIMS],
+        [ELEMENTS, STATES],
+        [ELEMENTS, YPRIMS],
+    ],
+)
+def test_a_resume_runs_again_a_variant_that_lost_states(
+    done: tuple[Path, Catalog], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: list[str]
+) -> None:
+    """A done dataset that lost the merged states of a variant, alone or with a part of a unit:
+    a resume runs every unit of the variant again (a unit writes each state it meets), also
+    without ``variants/elements``, which tells the Yprims a state needs, and ends with the
+    dataset of the first run."""
+    root, cat = done
+    out = shutil.copytree(root / "out", tmp_path / "out")
+    for rel in lost:
+        (out / f"{rel}.parquet").unlink()
+    real = executor.run_unit
+    rerun: list[str] = []
+
+    def counting(unit: Any) -> Any:
+        rerun.append(unit.key)
+        return real(unit)
+
+    monkeypatch.setattr(executor, "run_unit", counting)
+    generate(config(), out, catalog=cat, root=root)
+    assert rerun == REG
+    same_dataset(root / "out", out)
 
 
 def test_an_interrupted_pool_stops_and_resumes(

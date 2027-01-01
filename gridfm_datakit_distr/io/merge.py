@@ -25,13 +25,12 @@ Nothing here imports the engine (a test checks it).
 from __future__ import annotations
 
 import copy
-import json
 import os
 import re
 import shutil
 import uuid
 import warnings
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -43,19 +42,16 @@ import pyarrow.parquet as pq
 from gridfm_datakit_distr.config.schema import DATASET_NAME
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
+from gridfm_datakit_distr.io.integrity import missing_states
 from gridfm_datakit_distr.io.layout import PartLayout
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, config_hash
 from gridfm_datakit_distr.io.merge_paths import check_paths, same_paths
-from gridfm_datakit_distr.io.model_parquet import ELEMENTS, YPRIM_STATE
 from gridfm_datakit_distr.io.reader import (
-    OPF_TABLES,
-    VARIANT_TABLES,
     VARIANTS,
     check_publication,
     check_version,
+    missing_parts,
     read_table,
-    read_table_or_none,
-    stored_columns,
 )
 from gridfm_datakit_distr.io.writer import DatasetWriter, part_key, read_states
 from gridfm_datakit_distr.model.ids import SCENARIO_BITS, VARIANT_BITS
@@ -327,110 +323,30 @@ def _complete(root: Path) -> Manifest:
 
 def _check_parts(root: Path, manifest: Manifest) -> None:
     """``ValueError`` unless ``root`` holds the parts ``generate`` writes for the units of
-    ``manifest``, all done: one, if without rows, of each variant table and, per chunk, of each
-    scenario table (the OPF ones only with ``opf``); and the states of its scenarios
-    (:func:`_missing_states`). The rows of the parts are not checked otherwise."""
+    ``manifest``, all done (:func:`missing_parts`), and the states of its scenarios
+    (:func:`missing_states`). The rows of the parts are not checked otherwise."""
     parts = _part_keys(manifest)
     chunks = [key for of_variant in parts.values() for key in of_variant]
-    expected = {t: list(parts) for t in VARIANT_TABLES} | {
-        t: chunks
-        for t in schema.SCENARIO_TABLES
-        if t not in OPF_TABLES or manifest.config.get("opf") is not None
-    }
+    lost = missing_parts(root, chunks, manifest.config.get("opf") is not None)
+    missing = [part for of_unit in lost.values() for part in of_unit]
     first_chunks = PartLayout.of(manifest.config).path_chunks()  # one paths row per trajectory
     if first_chunks:
-        expected |= {
-            t: [f"{key}-{c:05d}" for key in parts for c in first_chunks]
-            for t in schema.TRAJECTORY_TABLES
-        }
-    held = {table: {p.name for p in (root / table).glob("part-*.parquet")} for table in expected}
-    missing = [
-        f"{table}/{name}"
-        for table, keys in expected.items()
-        for key in keys
-        if (name := f"part-{key}.parquet") not in held[table]
-    ]
-    missing = missing or _missing_states(root, parts)  # which reads those parts
+        for table in schema.TRAJECTORY_TABLES:
+            held = {p.name for p in (root / table).glob("part-*.parquet")}
+            missing.extend(
+                f"{table}/{name}"
+                for key in parts
+                for c in first_chunks
+                if (name := f"part-{key}-{c:05d}.parquet") not in held
+            )
+    if not missing:  # it reads those parts
+        found = missing_states(root, parts)
+        missing = [state for key in sorted(found) for state in found[key]]
     if missing:
         raise ValueError(
             f"{root} is incomplete: {len(missing)} part(s) or state(s) of its done units missing, "
             f"e.g. {missing[0]} (restore them or generate the dataset again)"
         )
-
-
-def _missing_states(root: Path, parts: dict[str, list[str]]) -> list[str]:
-    """The states named in ``scenarios/scenario_meta`` or ``opf/opf_meta.opf_state_id`` (a
-    class-C OPF's) that ``states/states`` does not hold;
-    without any, the states of ``states/states`` whose tap-dependent Yprims ``states/yprim_state``
-    does not hold. The states are compared, not the parts: a run can stop with one table merged per
-    variant and the other not. ``parts``: :func:`_part_keys`."""
-    meta = read_table(root / "scenarios" / "scenario_meta", columns=["state_id"])
-    stored = read_table_or_none(root / "states" / "states", columns=["state_id"])
-    named = {str(s) for s in pc.unique(meta["state_id"]).drop_null().to_pylist()}
-    opf_path = root / "opf" / "opf_meta"
-    if "opf_state_id" in stored_columns(opf_path):  # schema 2.3.0; read that column alone
-        opf = read_table_or_none(opf_path, columns=["opf_state_id"])
-        if opf is not None:
-            named.update(str(s) for s in pc.unique(opf["opf_state_id"]).drop_null().to_pylist())
-    lost = named if stored is None else named.difference(stored["state_id"].to_pylist())
-    if lost:
-        return [f"states/states of state {s}" for s in sorted(lost)]
-    missing: list[str] = []
-    for key, chunks in parts.items():
-        dependent = pq.read_table(
-            root / ELEMENTS / f"part-{key}.parquet",
-            columns=["name", "element_class", "enabled"],
-            filters=[("is_pd", "=", True), ("is_tap_dependent", "=", True)],
-        ).to_pylist()
-        columns = ["state_id", "capacitor_states"]
-        states = read_states(root, "states/states", columns=columns, key=key) if dependent else None
-        if states is None:
-            continue
-        yprims = read_states(root, YPRIM_STATE, columns=["state_id"], key=key)
-        held = set() if yprims is None else set(pc.unique(yprims["state_id"]).to_pylist())
-        enabled = {e["name"].lower(): e["element_class"] for e in dependent if e["enabled"]}
-        # a transformer always has entries, as with_state_yprims assumes
-        if yprims is not None and "transformer" not in enabled.values():
-            held |= _zero_states(root, key, chunks, states, enabled.keys())
-        missing += [
-            f"{YPRIM_STATE} of state {s}" for s in states["state_id"].to_pylist() if s not in held
-        ]
-    return missing
-
-
-def _zero_states(
-    root: Path, key: str, chunks: list[str], states: pa.Table, enabled: Collection[str]
-) -> set[str]:
-    """The ``states`` of variant ``key`` that can have no rows in ``states/yprim_state``, which
-    stores non-zero entries only, when its ``enabled`` tap-dependent elements are capacitors alone:
-
-    - those with every capacitor open;
-    - those whose part is there: a closed capacitor can be of 0 kvar, which no table tells. It is
-      the part of a chunk with a scenario in the state, or the one merged per variant if that of
-      ``states/states`` has the state. Rows lost from such a part go unnoticed."""
-    zero = {
-        r["state_id"]
-        for r in states.to_pylist()
-        if not any(
-            f"capacitor.{name}" in enabled and any(steps)
-            for name, steps in json.loads(r["capacitor_states"]).items()
-        )
-    }
-    sources = [("states/states", key), *(("scenarios/scenario_meta", c) for c in chunks)]
-    for table, part in sources:
-        name = f"part-{part}.parquet"
-        if not (root / YPRIM_STATE / name).is_file():
-            continue  # no yprim part for this source: its states are not excused
-        source_part = root / table / name
-        if source_part.is_file():
-            zero.update(pq.read_table(source_part, columns=["state_id"])["state_id"].to_pylist())
-        else:
-            # the two state tables lie differently (one consolidated, the other still in chunk
-            # parts): read the source as it lies, so the mismatch does not crash the check
-            found = read_states(root, table, columns=["state_id"], key=part)
-            if found is not None:
-                zero.update(str(s) for s in found["state_id"].to_pylist())
-    return zero
 
 
 def _check_compatible(roots: Sequence[Path], manifests: Sequence[Manifest]) -> None:

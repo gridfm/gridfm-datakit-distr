@@ -67,6 +67,23 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return out
 
 
+@pytest.mark.parametrize("table", ["scenario_meta", "node_results"])
+def test_stats_refuses_a_missing_part(dataset: Path, tmp_path: Path, table: str) -> None:
+    import shutil
+
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    out = shutil.copytree(dataset, tmp_path / "copy")
+    lost = f"scenarios/{table}/part-00000-0000-00000.parquet"
+    (out / lost).unlink()
+    result = CliRunner().invoke(app, ["stats", str(out)])
+    assert result.exit_code == 2, result.output
+    assert lost in result.output
+    assert not (out / "stats" / "stats.json").exists()
+
+
 def test_physics_against_a_direct_computation(dataset: Path) -> None:
     stats = physics(dataset, 0.94, 1.10)
     assert set(stats) == {"t/feeder", "t/reg"}
@@ -190,6 +207,33 @@ def test_an_ungrounded_zone_counts_its_violations_phase_to_phase(tmp_path: Path)
         assert sc.v is not None
         e = evaluate_pf_scenario(sc, sc.v, 0.9, 1.1, model_at_state=reader.state_model(sc))
         assert e.actual["voltage"] is False
+
+
+def test_a_rated_neutral_alone_counts_its_overloads(tmp_path: Path) -> None:
+    """Phase conductors without ``normamps``, a neutral of 1 A: the statistics count its
+    overloads and keep its loading, as the power-flow metrics do; no thermal rate."""
+    from gridfm_datakit_distr.evaluation.runner import evaluate_predictions
+    from tests.circuits import FOUR_WIRE
+
+    original = FOUR_WIRE["master.dss"]
+    lines = (
+        "New Line.l1 bus1=src.1.2.3 bus2=b1.1.2.3 phases=3 r1=0.4 x1=0.2 "
+        "r0=0.7 x0=0.5 c1=0 c0=0 length=0.2 units=km\n"
+        "New Line.n bus1=src.4 bus2=b1.4 phases=1 r1=0.6 x1=0.35 r0=0.6 "
+        "x0=0.35 c1=0 c0=0 normamps=1 length=0.2 units=km\n"
+    )
+    circuit = (
+        original[: original.index("New Linecode")]
+        + lines
+        + original[original.index("New Load.house") :]
+    )
+    out = _one_network(tmp_path, {"master.dss": circuit})
+    evaluation = evaluate_predictions(out, out / "scenarios/node_results")
+    summary = physics(out, *evaluation.voltage_limits_pu)["t/net"].summary()
+    assert evaluation.metrics.neutral_violations.tp == evaluation.n_scenarios == 2
+    assert summary["violation_rates"].get("neutral") == 1.0
+    assert "thermal" not in summary["violation_rates"]
+    assert "neutral_loading" in summary["distributions"]
 
 
 def test_a_dead_bus_has_no_unbalance_factor(tmp_path: Path) -> None:

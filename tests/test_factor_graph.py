@@ -4,6 +4,7 @@ them at the labels, and they go back exactly to the evaluation's inputs."""
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import types
@@ -28,10 +29,11 @@ from gridfm_datakit_distr.evaluation.factor_graph import (
     evaluate_pf,
 )
 from gridfm_datakit_distr.evaluation.splits import write_splits
-from gridfm_datakit_distr.io.reader import read_table
+from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.electrical import GROUND, zip_power
 from gridfm_datakit_distr.model.pairs import unit_branches
 from gridfm_datakit_distr.networks.catalog import ArchivesSource, Catalog, Network
+from gridfm_datakit_distr.opf.support import is_opf_label
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.validate.closed_loop import fixed_point
 from gridfm_datakit_distr.views import factor_graph as fg
@@ -539,6 +541,23 @@ def test_splits_select_the_scenarios(pf_root: Path, tmp_path: Path) -> None:
         FactorGraphDataset(pf_root, task="opf")
     with pytest.raises(ValueError, match="task must be"):
         FactorGraphDataset(pf_root, task="se")  # type: ignore[arg-type]
+
+
+def test_the_labelled_scenarios_of_each_task(pf_root: Path, opf_root: Path) -> None:
+    """``DatasetReader.labelled_ids``, which the factor graph and the evaluation share: the
+    converged power flows, the verified OPF labels, in stored order; ``ValueError`` without OPF
+    tables."""
+    for root in (pf_root, opf_root):
+        reader = DatasetReader(root)
+        converged = [r["scenario_id"] for r in reader.meta.to_pylist()
+                     if r["pf_status"] == "converged"]  # fmt: skip
+        assert reader.labelled_ids("pf").tolist() == converged
+    opf = read_table(opf_root / "opf" / "opf_meta").to_pylist()
+    labels = [r["scenario_id"] for r in opf if is_opf_label(r["opf_status"], r["verified"])]
+    assert labels
+    assert DatasetReader(opf_root).labelled_ids("opf").tolist() == labels
+    with pytest.raises(ValueError, match="no OPF labels"):
+        DatasetReader(pf_root).labelled_ids("opf")
 
 
 def test_a_split_table_is_checked_whole(pf_root: Path, tmp_path: Path) -> None:
@@ -1095,3 +1114,17 @@ def test_an_earlier_schema_without_controls_hold(opf_root: Path, tmp_path: Path)
     assert sorted(FactorGraphDataset(root, task="opf").scenario_ids.tolist()) == labels
     graphs = FactorGraphDataset(root, task="opf", require_controls_hold=True)
     assert sorted(graphs.scenario_ids.tolist()) == labels
+
+
+def test_a_copy_that_lost_an_opf_part_is_refused(opf_root: Path, tmp_path: Path) -> None:
+    """A done unit's ``opf/opf_meta`` part missing: the OPF reads refuse rather than drop its
+    labels; the PF splits do not read it."""
+    copy = shutil.copytree(opf_root, tmp_path / "d")
+    lost = "opf/opf_meta/part-00000-0000-00000.parquet"
+    (copy / lost).unlink()
+    for read in (lambda: make_splits(copy, task="opf", allow_empty=True),
+                 lambda: DatasetReader(copy).labelled_ids("opf"),
+                 lambda: FactorGraphDataset(copy, task="opf")):  # fmt: skip
+        with pytest.raises(ValueError, match=f"incomplete: {lost} is missing"):
+            read()
+    assert make_splits(copy, allow_empty=True).equals(make_splits(opf_root, allow_empty=True))

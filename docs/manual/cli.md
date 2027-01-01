@@ -104,7 +104,12 @@ replaces an existing dataset: a run stopped there leaves the output directory as
 - created when it does not exist;
 - **resumed** when it holds a dataset with the same `config_hash`, the same versions (generator,
   OpenDSS, and CasADi with OPF labels), the same schema version and matching fingerprints
-  for custom networks. Units marked `done` in `manifest.json` are kept. All others run again.
+  for custom networks. The generator keeps completed units with intact output and reruns
+  unfinished units. If a scenario or variant part is missing, the unit that wrote it runs
+  again. If a network state or a required state-dependent Yprim is missing, the generator
+  reruns the affected variant because several units can share that state. It also reruns the
+  variant if its `variants/elements` part is missing, since that table identifies the required
+  Yprims.
 - **refused** when the config, versions or a custom circuit changed, unless `settings.overwrite`
   (`--overwrite`), which **deletes the directory** and starts again;
 - refused, and left untouched, when it is not empty and has no `manifest.json`.
@@ -210,6 +215,8 @@ writes one PNG per quantity to `<dataset>/stats/`. Voltage limits are the datase
 `networks.voltage_limits`. Only converged scenarios count. Loadings exist for the rated lines,
 switches and transformers alone: the summary gives each network's rated lines and transformers
 against all of them (`rated lines 0/12, transformers 3/3`; `rated_elements` in `stats.json`).
+If a completed unit is missing a scenario metadata, OPF metadata or node results part, `stats` exits with
+code 2 and leaves any existing report untouched.
 
 With OPF labels (`opf/opf_meta` present), it also prints, per network, the scenarios by
 `opf_status` and `opf_class`, how many were verified in OpenDSS, with regulators or switched
@@ -271,7 +278,8 @@ format to `<DIR>/<network_id>/raw` (gridfm-graphkit's `data_path`), with
 it ([Outputs §7.2](outputs.md#72-positive-sequence-export-export-posseq-not-stored-in-the-dataset)).
 `--network` exports only that network (repeatable); `--processes` builds that many variants at a
 time (default 1). A network with failed or unfinished units is refused (exit 2): resume `generate`
-or leave it out with `--network`. Exit 1 if a view raised an error.
+or leave it out with `--network`. The same applies if a selected network is missing a variant
+or scenario metadata part. Exit 1 if a view raised an error.
 
 ## `splits`
 
@@ -279,6 +287,8 @@ or leave it out with `--network`. Exit 1 if a view raised an error.
 a regime and prints the counts ([Evaluation](evaluation.md#splits): the regimes, the hash, the
 split table). It writes nothing unless given `--out FILE`, which also writes the split table there
 (Parquet, `read_splits` reads it; parent directories created, an existing file replaced).
+If a completed unit is missing a metadata part needed for the split, the command names
+the missing part and exits with code 2 before writing the split.
 
 | Option | Effect |
 |---|---|

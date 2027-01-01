@@ -15,8 +15,11 @@ writes the manifest: after each unit, its status, appended to a journal and comp
 ``manifest.json`` periodically and at the end.
 
 **Resume.** A matching ``config_hash``, versions and custom circuit fingerprints allow a resume:
-``done`` units are skipped, the others (re)run; a unit's files are written atomically under fixed
-names, so a rerun overwrites rather than duplicates. A failed unit's files are removed. A network
+``done`` units are skipped, the others (re)run, as is a done unit whose parts are missing (a
+copy that lost files: ``io.reader.unit_parts``) and every unit of a variant whose states are
+(``io.integrity.missing_states``) or whose ``variants/elements`` part is, which the check needs; a
+unit's files are written atomically under fixed names, so a rerun overwrites rather than
+duplicates. A failed unit's files are removed. A network
 whose units are all done is not loaded again: its row of ``catalog/networks`` is read back. Another
 config needs ``settings.overwrite`` (the directory is replaced) or another dataset name.
 
@@ -51,8 +54,10 @@ from gridfm_datakit_distr.extract.extract_electrical import unit_models
 from gridfm_datakit_distr.extract.source import read_source
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import networks_table, write_card
+from gridfm_datakit_distr.io.integrity import missing_states
 from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest, Unit, UnitStatus, config_hash
-from gridfm_datakit_distr.io.reader import read_table_or_none
+from gridfm_datakit_distr.io.model_parquet import ELEMENTS
+from gridfm_datakit_distr.io.reader import missing_parts, read_table_or_none
 from gridfm_datakit_distr.io.writer import (
     STATE_TABLES,
     VARIANT_PART_TABLES,
@@ -261,6 +266,7 @@ def generate(
     catalog = catalog or load_catalog()
     checked = preflight_data or preflight(config, catalog, root)
     manifest, known, replacing = _open(config, out, checked.jobs)
+    _reopen_lost(out, manifest)  # before _network_tables: its networks load again
     jobs, networks = _network_tables(config, checked, catalog, root, manifest, known)
     if replacing:  # every network has loaded and can be represented in the dataset
         shutil.rmtree(out)
@@ -497,6 +503,46 @@ def _done_networks(config: GenerationConfig, jobs: Sequence[Job], manifest: Mani
         if (known := manifest.units.get(u.key)) is None or known.status != "done"
     }
     return {job.network_idx for job in jobs} - pending
+
+
+def _reopen_lost(out: Path, manifest: Manifest) -> None:
+    """Set back to pending the done units of ``manifest`` whose parts ``out`` lacks
+    (:func:`missing_parts`), then those of a variant that lacks states (:func:`missing_states`)
+    or its ``variants/elements`` part, without which its states cannot be checked: they run
+    again, as any unit is deterministic, the whole variant for its states (a unit writes each
+    state it meets)."""
+    done = [u.key for u in manifest.units.values() if u.status == "done"]
+    if not done:  # nothing to check: a new dataset reads no state
+        return
+    lost = missing_parts(out, done, manifest.config.get("opf") is not None)
+    for key, parts in lost.items():
+        _reopen(manifest, [key], f"{len(parts)} part(s) missing, e.g. {parts[0]}")
+    variants: dict[str, list[str]] = {}
+    for u in manifest.units.values():
+        variants.setdefault(part_key(u.network_idx, u.variant_idx), []).append(u.key)
+    variants = {
+        key: chunks
+        for key, chunks in variants.items()
+        if any(manifest.units[c].status == "done" for c in chunks)
+    }
+    # shortcut: a unit stopped between its scenario and state parts, or a failed chunk 0 (its
+    # files removed), makes its variant run again whole: wasted work, never a wrong dataset
+    found = missing_states(out, variants)
+    for key, chunks in variants.items():
+        elements = f"{ELEMENTS}/part-{key}.parquet"
+        if key in found:
+            message = f"{len(found[key])} state(s) of its variant missing, e.g. {found[key][0]}"
+            _reopen(manifest, chunks, message)
+        elif not (out / elements).is_file():
+            _reopen(manifest, chunks, f"{elements} missing: the states of its variant unchecked")
+
+
+def _reopen(manifest: Manifest, keys: Sequence[str], message: str) -> None:
+    """Set the done units ``keys`` back to pending, with ``message``."""
+    for key in keys:
+        unit = manifest.units[key]
+        if unit.status == "done":
+            unit.status, unit.message = "pending", message
 
 
 def _record(manifest: Manifest, r: UnitResult) -> None:

@@ -448,11 +448,15 @@ def stats(
     if plots and not figures.available():
         typer.echo("error: --plots needs matplotlib: install the 'plots' extra", err=True)
         raise typer.Exit(2)
-    s = summary(dataset)
-    typer.echo(summary_text(s), nl=False)
     limits = Manifest.load(dataset).config["networks"]["voltage_limits"]
     vmin, vmax = float(limits["vmin_pu"]), float(limits["vmax_pu"])
-    found = physics(dataset, vmin, vmax)
+    try:
+        s = summary(dataset)
+        found = physics(dataset, vmin, vmax)
+    except (ValueError, FileNotFoundError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(summary_text(s), nl=False)
     typer.echo(report_text(found), nl=False)
     path = write_report(
         dataset,

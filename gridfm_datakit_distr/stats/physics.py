@@ -45,7 +45,13 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 from gridfm_datakit_distr.io.model_parquet import NODES
-from gridfm_datakit_distr.io.reader import StatePlanCache, VariantTables, node_voltages, read_table
+from gridfm_datakit_distr.io.reader import (
+    StatePlanCache,
+    VariantTables,
+    check_parts,
+    node_voltages,
+    read_table,
+)
 from gridfm_datakit_distr.io.writer import parse_part_key, part_key
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.electrical import ElectricalModel
@@ -298,9 +304,12 @@ def physics(
     """Statistics of every network of the dataset in ``root`` (converged scenarios). Element
     currents are recomputed as Yprim · V from the stored tables (they need not be stored).
     ``mode``: the transformers' thermal limits; None: the dataset's
-    (:func:`~gridfm_datakit_distr.opf.support.thermal_mode_of` of its manifest)."""
+    (:func:`~gridfm_datakit_distr.opf.support.thermal_mode_of` of its manifest). ``ValueError`` if
+    a done unit's part of ``scenarios/node_results`` or ``scenarios/scenario_meta`` is missing."""
+    manifest = Manifest.load(root)
+    check_parts(root, ["scenarios/node_results", "scenarios/scenario_meta"], manifest)
     if mode is None:
-        mode = thermal_mode_of(Manifest.load(root).config)
+        mode = thermal_mode_of(manifest.config)
     networks = {
         int(r["network_idx"]): str(r["network_id"])
         for r in read_table(
@@ -389,9 +398,8 @@ def _loadings(
     xf: NDArray[np.float64],
 ) -> NDArray[np.bool_] | None:
     """Add the line, neutral and transformer (``xf``: (scenarios, transformers)) loadings;
-    returns the thermal violation per row, None when no line or transformer is rated."""
-    if not (layout.line_phase[0].size or xf.size):
-        return None
+    returns the thermal violation per row, None when no phase conductor or transformer is rated
+    (a rated neutral alone counts as neutral violations, as ``evaluation.metrics`` counts them)."""
     thermal = np.zeros(i_local.shape[0], dtype=bool)
     i_abs = np.abs(i_local)
     rows, line, amps = layout.line_phase
@@ -409,7 +417,7 @@ def _loadings(
     if xf.size:
         s.histogram("transformer_loading").add(xf)
         thermal |= (xf > 1).any(axis=1)
-    return thermal
+    return thermal if layout.line_phase[0].size or xf.size else None
 
 
 def write_report(

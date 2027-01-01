@@ -19,7 +19,9 @@ import pyarrow.parquet as pq
 import pytest
 
 from gridfm_datakit_distr.config.schema import GenerationConfig
+from gridfm_datakit_distr.evaluation.splits import make_splits
 from gridfm_datakit_distr.io import schema
+from gridfm_datakit_distr.io.manifest import Manifest
 from gridfm_datakit_distr.io.model_parquet import with_zip_columns
 from gridfm_datakit_distr.io.reader import (
     META_COLUMNS,
@@ -34,6 +36,8 @@ from gridfm_datakit_distr.model.ids import split_scenario_id, split_variant_id
 from gridfm_datakit_distr.solve.executor import generate
 from gridfm_datakit_distr.stats.physics import physics
 from gridfm_datakit_distr.validate.closed_loop import closed_loop
+from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset
+from gridfm_datakit_distr.views.posseq_export import export_posseq
 from gridfm_datakit_distr.views.stored import PosSeqSettings, VariantStore
 from tests.test_executor import catalog, config
 
@@ -418,10 +422,7 @@ def _failed_power_flow(root: Path, ids: list[int]) -> None:
     for part in sorted((root / "scenarios" / "node_results").glob("part-*.parquet")):
         nodes = pq.read_table(part)
         kept = nodes.filter(pc.invert(pc.is_in(nodes["scenario_id"], wanted)))
-        if kept.num_rows:
-            pq.write_table(kept, part)
-        else:
-            part.unlink()
+        pq.write_table(kept, part)
 
 
 def test_a_batch_without_stored_voltages_reads(dataset: Path, tmp_path: Path) -> None:
@@ -472,16 +473,16 @@ def test_the_scenarios_hold_their_stored_rows(dataset: Path) -> None:
 def test_a_scenario_without_the_rows_of_its_units_is_refused(
     dataset: Path, tmp_path: Path, table: str, unit: str
 ) -> None:
-    """A lost part of ``scenarios/loads`` or ``scenarios/der`` would read as units drawing
-    nothing: the reader, the factor graph and the positive-sequence export name the first
+    """A ``scenarios/loads`` or ``scenarios/der`` part whose rows were lost would read as units
+    drawing nothing: the reader, the factor graph and the positive-sequence export name the first
     scenario with draws that lacks a row of a unit its variant has, and the unit's class; the
-    other parts read as before."""
+    other parts read as before (a missing part file is refused earlier by ``lost_part``)."""
     from gridfm_datakit_distr.views.factor_graph import FactorGraphDataset
 
     copy = tmp_path / "d"
     shutil.copytree(dataset, copy)
     lost = sorted((copy / "scenarios" / table).glob("*.parquet"))[0]
-    lost.unlink()
+    pq.write_table(pq.read_table(lost).slice(0, 0), lost)
     reader = DatasetReader(copy)
     i, k, _ = parse_part_key(lost)
     store = VariantStore(copy, i, k, PosSeqSettings.from_manifest(reader.manifest.config))
@@ -752,3 +753,27 @@ def test_the_reader_does_not_scan_the_meta_table_per_call(
     reader.variant(vid)
     list(reader.scenarios([sid]))
     assert spy.scans == 0
+
+
+def test_a_copy_that_lost_a_part_is_refused_whole(dataset: Path, tmp_path: Path) -> None:
+    """A done unit's part missing from a table read whole or found by listing its parts is
+    refused, not read as a unit without scenarios; an export of another network reads on, and a
+    unit not done has nothing to lose (an unfinished dataset reads as far as it goes)."""
+    copy = shutil.copytree(dataset, tmp_path / "d")
+    lost = "scenarios/scenario_meta/part-00000-0000-00000.parquet"
+    (copy / lost).unlink()
+    for read in (DatasetReader, make_splits, FactorGraphDataset,
+                 lambda root: export_posseq(root, tmp_path / "all")):  # fmt: skip
+        with pytest.raises(ValueError, match=f"incomplete: {lost} is missing"):
+            read(copy)
+    assert export_posseq(copy, tmp_path / "reg", ["t/reg"])[0].scenarios > 0
+    variant = "variants/variants/part-00001-0000.parquet"
+    (copy / variant).unlink()
+    with pytest.raises(ValueError, match=f"incomplete: {variant} is missing"):
+        export_posseq(copy, tmp_path / "reg", ["t/reg"])
+    manifest = Manifest.load(copy)
+    unit = manifest.units["00000-0000-00000"]
+    manifest.units[unit.key] = replace(unit, status="pending")
+    manifest.save()
+    rows = DatasetReader(dataset).meta.num_rows - (unit.stop - unit.first)
+    assert DatasetReader(copy).meta.num_rows == rows

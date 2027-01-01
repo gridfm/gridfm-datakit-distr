@@ -68,6 +68,7 @@ from numpy.typing import NDArray
 from gridfm_datakit_distr.io.reader import PF_LABEL_STATUS as PF_LABEL_STATUS
 from gridfm_datakit_distr.io.reader import (
     DatasetReader,
+    check_parts,
     labelled_ids,
     read_table,
     read_table_or_none,
@@ -173,6 +174,7 @@ def make_splits(
             "regime='temporal') for overlap-safe chronological splits",
             stacklevel=2,
         )
+    check_parts(dataset, ["scenarios/scenario_meta"])
     columns = ["scenario_id", "network_id", "pf_status", "der_penetration"]
     meta = read_table(dataset / "scenarios" / "scenario_meta", columns=columns)
     if only_labelled or require_controls_hold:

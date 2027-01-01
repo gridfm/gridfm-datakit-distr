@@ -13,7 +13,7 @@ Nothing here imports the engine (a test checks it).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -28,7 +28,7 @@ from numpy.typing import NDArray
 
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.layout import PartLayout
-from gridfm_datakit_distr.io.manifest import Manifest
+from gridfm_datakit_distr.io.manifest import MANIFEST, Manifest
 from gridfm_datakit_distr.io.model_parquet import (
     ELEMENTS,
     NODES,
@@ -335,6 +335,7 @@ def labelled_ids(
     *,
     only_labelled: bool = True,
     require_controls_hold: bool = False,
+    manifest: Manifest | None = None,
 ) -> NDArray[np.int64]:
     """The ``scenario_id`` of the scenarios of ``meta`` (its ``scenario_id`` and ``pf_status``
     columns) that ``task`` keeps. With ``only_labelled``, those with a label of ``task``: a
@@ -344,9 +345,10 @@ def labelled_ids(
     (``opf``). With ``require_controls_hold`` (``opf`` only), not the scenarios whose
     ``opf_meta.controls_hold`` is False: those without controls (null) and those whose controls
     hold stay, and a dataset before schema 2.3.0 has no ``controls_hold`` column, so none is
-    left out then. ``ValueError`` on an unknown ``task`` or on ``require_controls_hold`` with
-    ``pf``; ``FileNotFoundError`` when OPF labels are asked of a dataset without
-    ``opf/opf_meta`` (:meth:`DatasetReader.labelled_ids` turns it into a ``ValueError``)."""
+    left out then. ``ValueError`` on an unknown ``task``, on ``require_controls_hold`` with
+    ``pf``, or if a done unit's ``opf/opf_meta`` part is missing (:func:`check_parts`);
+    ``FileNotFoundError`` when OPF labels are asked of a dataset without ``opf/opf_meta``
+    (:meth:`DatasetReader.labelled_ids` turns it into a ``ValueError``)."""
     if task not in ("pf", "opf"):
         raise ValueError(f"task must be 'pf' or 'opf', not {task!r}")
     if require_controls_hold and task != "opf":
@@ -356,6 +358,8 @@ def labelled_ids(
             return np.asarray(meta.column("scenario_id").to_numpy(), dtype=np.int64)
         done = meta.filter(pc.equal(meta["pf_status"], pa.scalar(PF_LABEL_STATUS)))
         return np.asarray(done.column("scenario_id").to_numpy(), dtype=np.int64)
+    if manifest is not None or (root / MANIFEST).is_file():
+        check_parts(root, ["opf/opf_meta"], manifest)
     columns = ["scenario_id", "opf_status", "verified"]
     path = root / "opf" / "opf_meta"
     if require_controls_hold and "controls_hold" in stored_columns(path):
@@ -532,6 +536,62 @@ def _source(path: Path) -> Path | None:
     return path if path.is_dir() and any(path.glob("*.parquet")) else None
 
 
+def unit_parts(key: str, opf: bool) -> list[str]:
+    """The parts ``generate`` writes for unit ``key`` (a chunk's :func:`part_key`), from the
+    dataset root: one, if without rows, of each scenario table (the OPF ones only with ``opf``)
+    and, for chunk 0, one of each variant table. The states it meets are merged per variant
+    (``consolidate_states``): not listed. Every schema-2 dataset holds these for its done units."""
+    variant, chunk = key.rsplit("-", 1)
+    own = [f"{t}/part-{variant}.parquet" for t in VARIANT_TABLES] if int(chunk) == 0 else []
+    tables = (t for t in schema.SCENARIO_TABLES if opf or t not in OPF_TABLES)
+    return [*own, *(f"{t}/part-{key}.parquet" for t in tables)]
+
+
+def missing_parts(
+    root: Path, keys: Iterable[str], opf: bool, tables: Collection[str] | None = None
+) -> dict[str, list[str]]:
+    """Per unit of ``keys`` that lacks some of its parts (:func:`unit_parts`) in ``root``: those
+    missing, of ``tables`` alone if given. Each table's directory is listed once (a merge or a
+    resume checks every unit)."""
+    tables = (*VARIANT_TABLES, *schema.SCENARIO_TABLES) if tables is None else tuple(tables)
+    held = {f"{t}/{p.name}" for t in tables for p in (root / t).glob("part-*.parquet")}
+    found = {
+        key: [p for p in unit_parts(key, opf) if p.rpartition("/")[0] in tables and p not in held]
+        for key in keys
+    }
+    return {key: parts for key, parts in found.items() if parts}
+
+
+def check_parts(
+    root: Path,
+    tables: Collection[str],
+    manifest: Manifest | None = None,
+    networks: Collection[str] | None = None,
+) -> None:
+    """``ValueError`` (:func:`lost_part`) if ``root`` lacks a part of ``tables`` that a done unit
+    of its manifest (of ``networks`` alone if given) wrote: read whole, or by listing its parts, a
+    table would take that unit's rows as none. A unit not done is expected to have written
+    nothing, so an unfinished dataset reads as far as it goes. ``manifest``: the dataset's, read
+    when not given."""
+    manifest = manifest if manifest is not None else Manifest.load(root)
+    done = [
+        key
+        for key, u in manifest.units.items()
+        if u.status == "done" and (networks is None or u.network_id in networks)
+    ]
+    lost = missing_parts(root, done, manifest.config.get("opf") is not None, tables)
+    if lost:
+        raise lost_part(root, min(min(parts) for parts in lost.values()))
+
+
+def lost_part(root: Path, rel: str) -> ValueError:
+    """The error for a part of a unit (:func:`unit_parts`) that ``root`` lacks: reading on would
+    take its rows as none (a copy of the dataset that lost files)."""
+    return ValueError(
+        f"{root} is incomplete: {rel} is missing (restore it or generate the dataset again)"
+    )
+
+
 def read_table(path: Path, filters: Any = None, columns: list[str] | None = None) -> pa.Table:
     """A dataset table at ``path`` (without suffix), stored as one file or as parts; ``filters``
     and ``columns`` as for :func:`pyarrow.parquet.read_table`. Reads only: creates nothing."""
@@ -631,11 +691,13 @@ def _meta_columns(path: Path) -> list[str]:
 class DatasetReader:
     """Read a generated dataset. Each read opens the parts its keys name; the most recent
     variants and network states (model and ``Y_state``) are cached (:data:`MAX_CACHED_VARIANTS`,
-    :data:`MAX_CACHED_STATES`)."""
+    :data:`MAX_CACHED_STATES`). ``ValueError`` if a done unit's ``scenarios/scenario_meta`` part
+    is missing (:func:`check_parts`)."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.manifest = manifest = published_manifest(root)
+        check_parts(root, ["scenarios/scenario_meta"], manifest)
         meta_path = root / "scenarios" / "scenario_meta"
         self.meta = read_table(meta_path, columns=_meta_columns(meta_path))
         self.chunk_size = int(manifest.config["settings"]["chunk_size"])
@@ -705,6 +767,7 @@ class DatasetReader:
                 task,
                 only_labelled=only_labelled,
                 require_controls_hold=require_controls_hold,
+                manifest=self.manifest,
             )
         except FileNotFoundError:
             raise ValueError(f"{self.root}: no OPF labels (no opf/opf_meta)") from None
@@ -791,27 +854,34 @@ class DatasetReader:
 
     def rows(self, table: str, ids: Sequence[int], columns: list[str] | None = None) -> pa.Table:
         """The rows of scenario table ``table`` for ``ids``, read from the chunk parts that hold
-        them (``part_key`` of each id's network, variant and chunk, :class:`PartLayout`). A
-        nullable column of this schema that a dataset of an earlier one lacks is read as nulls.
-        For a table of :data:`UNIT_TABLES`, ``ValueError`` unless each scenario of ``ids`` whose
-        draws were made has exactly the rows of its variant's units (:func:`check_unit_rows`)."""
+        them (``part_key`` of each id's network, variant and chunk, :class:`PartLayout`);
+        ``ValueError`` if a done unit's part is missing (:func:`lost_part`). A nullable column of
+        this schema that a dataset of an earlier one lacks is read as nulls. For a table of
+        :data:`UNIT_TABLES`, ``ValueError`` unless each scenario of ``ids`` whose draws were made
+        has exactly the rows of its variant's units (:func:`check_unit_rows`)."""
         by_key: dict[str, list[int]] = {}
         for sid in ids:
             i, k, s = split_scenario_id(int(sid))
             by_key.setdefault(part_key(i, k, self.layout.chunk(s)), []).append(int(sid))
         pieces = []
         full = schema.SCENARIO_TABLES[table]
+        opf = self.manifest.config.get("opf") is not None
         wanted = columns if columns is not None else full.names
         read = wanted
         if table in UNIT_TABLES:  # with the columns of the check
             read = list(dict.fromkeys(["scenario_id", "element_idx", *wanted]))
         for key, mine in by_key.items():
-            path = self.root / table / f"part-{key}.parquet"
-            if path.exists():  # a chunk without rows of this table writes none
-                stored = pq.read_schema(path).names
-                piece = pq.read_table(path, filters=[("scenario_id", "in", mine)],
-                                      columns=[c for c in read if c in stored])  # fmt: skip
-                pieces.append(_with_nulls(piece, full, read))
+            rel = f"{table}/part-{key}.parquet"
+            path = self.root / rel
+            if not path.exists():
+                unit = self.manifest.units.get(key)
+                if unit is not None and unit.status == "done" and rel in unit_parts(key, opf):
+                    raise lost_part(self.root, rel)
+                continue  # no done unit writes it (an id of none, OPF without opf): no rows
+            stored = pq.read_schema(path).names
+            piece = pq.read_table(path, filters=[("scenario_id", "in", mine)],
+                                  columns=[c for c in read if c in stored])  # fmt: skip
+            pieces.append(_with_nulls(piece, full, read))
         found = pa.concat_tables(pieces) if pieces else full.empty_table().select(read)
         if table in UNIT_TABLES:
             self._check_unit_rows(table, ids, found)
