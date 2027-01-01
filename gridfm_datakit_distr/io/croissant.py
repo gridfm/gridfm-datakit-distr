@@ -4,9 +4,11 @@
 partitioned table (``<table>/*.parquet``), one file object with its SHA-256 per single-file table,
 one record set per table with the columns its files store (``io/schema.py`` for this schema
 version; a list column is a repeated field; a QSTS dataset's trajectory and plan tables when it
-holds them), licences and citations from ``catalog/networks``, and
+holds them), licences (SPDX URLs, and the text of any source without a formal licence on all its
+data: ``networks.catalog.derived_license_summary``) and citations from ``catalog/networks``, and
 the Responsible-AI (RAI) fields: those this generator knows from the resolved config (how the data
-were made, its known limitations: those of the dataset card), the others as placeholders for the
+were made, its known limitations: those of the dataset card, and the licensing restriction of a
+dataset not cleared for commercial use), the others as placeholders for the
 publisher, who may set any RAI field (``rai``). Nothing in it depends on the date or the machine,
 so it is the same for the same dataset and fields. Validation (``validate``) needs the optional
 ``mlcroissant``.
@@ -26,6 +28,7 @@ import pyarrow.parquet as pq
 from gridfm_datakit_distr.io import schema
 from gridfm_datakit_distr.io.card import can_be_positive, known_limitations, rated_elements
 from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
+from gridfm_datakit_distr.networks.catalog import derived_license_summary
 
 CONFORMS_TO = "http://mlcommons.org/croissant/1.0"
 CONTEXT: dict[str, Any] = {
@@ -282,6 +285,10 @@ def croissant(root: Path, *, rai: Mapping[str, Any] | None = None) -> dict[str, 
             }
         )
     networks = [n["network_id"] for n in manifest.networks]
+    licensing = derived_license_summary(catalog)
+    limitations = known_limitations(manifest, catalog, rated_elements(root))
+    if not licensing.commercial_ok:
+        limitations.append(licensing.recommended_release_note)
     citations = sorted({str(n["citation"]) for n in catalog if n["citation"]})
     description = (
         f"Power-flow dataset of {len(networks)} three-phase unbalanced distribution network(s) "
@@ -300,14 +307,14 @@ def croissant(root: Path, *, rai: Mapping[str, Any] | None = None) -> dict[str, 
         "name": config["dataset_name"],
         "description": description,
         "version": manifest.schema_version,
-        "license": sorted({_license(str(n["license"])) for n in catalog}),
+        "license": sorted({_license(text) for text in licensing.licenses}),
         "citeAs": "\n\n".join(citations),
         "keywords": ["power flow", "distribution network", "three-phase", "unbalanced", "OpenDSS"],
         "distribution": distribution,
         "recordSet": record_sets,
         "rai:dataCollection": _collection(config, catalog),
         "rai:dataCollectionType": "Simulation",
-        "rai:dataLimitations": known_limitations(manifest, catalog, rated_elements(root)),
+        "rai:dataLimitations": limitations,
         **dict.fromkeys(RAI_PLACEHOLDERS, PLACEHOLDER),
         **fields,
     }

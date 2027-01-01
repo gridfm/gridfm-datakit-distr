@@ -16,6 +16,7 @@ from gridfm_datakit_distr.io.manifest import Manifest, atomic_write_text
 from gridfm_datakit_distr.io.reader import read_table, read_table_or_none
 from gridfm_datakit_distr.model.classes import LINE_CLASSES
 from gridfm_datakit_distr.model.ids import split_variant_id
+from gridfm_datakit_distr.networks.catalog import derived_license_summary
 
 RATED_KEYS = ("n_lines_rated", "n_lines_total", "n_transformers_rated", "n_transformers_total")
 RatedCounts = dict[str, int]
@@ -85,9 +86,9 @@ def dataset_card(
                 f"{c['n_transformers_rated']} of {c['n_transformers_total']} |"
             )
         lines.append(row)
+    lines += ["", *licensing_lines(networks)]
     total = sum(statuses.values())
     lines += [
-        "",
         "## Contents",
         "",
         f"- Scenarios: {total} ("
@@ -132,6 +133,22 @@ def dataset_card(
     for citation in sorted({n["citation"] for n in networks if n["citation"]}):
         lines.append(f"- {citation}")
     return "\n".join(lines) + "\n"
+
+
+def licensing_lines(networks: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The card's licensing section from the ``catalog/networks`` rows
+    (:func:`~gridfm_datakit_distr.networks.catalog.derived_license_summary`)."""
+    summary = derived_license_summary(networks)
+    sources = ", ".join(f"`{s}` {t}" for s, t in sorted(summary.per_source_tiers.items()))
+    return [
+        "## Licensing",
+        "",
+        f"- Licence tier of the dataset: `{summary.tier}` "
+        + ("(commercial use allowed)" if summary.commercial_ok else "(no commercial use)")
+        + f"; per source: {sources}.",
+        f"- {summary.recommended_release_note}",
+        "",
+    ]
 
 
 def known_limitations(
