@@ -78,7 +78,7 @@ from gridfm_datakit_distr.evaluation.opf import (
 from gridfm_datakit_distr.evaluation.splits import SPLITS
 from gridfm_datakit_distr.io.reader import DatasetReader
 from gridfm_datakit_distr.model.source import Source, source_active_power
-from gridfm_datakit_distr.model.units import DER_ORDER, UnitBounds
+from gridfm_datakit_distr.model.units import DER_ORDER
 from gridfm_datakit_distr.opf.plan import PLAN_CHECKS, JointChecks, WindowPlan, WindowRules
 from gridfm_datakit_distr.opf.plan import check_plan as _check_plan
 from gridfm_datakit_distr.opf.support import TOLERANCE_PU, live_source
@@ -515,15 +515,7 @@ def _stages(
         cols = {kind: [names[n] for n in spec.controls.names_of(kind)] for kind in DER_ORDER}
         bess = replace(spec.controls.bess, p_avail_w=p.p_w[k, cols["bess"]],
                        q_max_var=w.q_max_pu[k, cols["bess"]] * u.s_base_va)  # fmt: skip
-        spec = replace(
-            spec,
-            controls=replace(
-                spec.controls,
-                bess=UnitBounds(
-                    p_avail_w=bess.p_avail_w, s_rated_va=bess.s_rated_va, q_max_var=bess.q_max_var
-                ),
-            ),
-        )
+        spec = replace(spec, controls=replace(spec.controls, bess=bess))
         d = OPFDispatch(**{f"{kind}_{x}": a[k, cols[kind]] for kind in DER_ORDER
                            for x, a in (("p_w", p.p_w), ("q_var", p.q_var))})  # fmt: skip
         source = live_source(model, Source(nodes=variant.source_nodes, y_s=variant.y_s,
