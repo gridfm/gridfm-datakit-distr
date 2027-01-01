@@ -7,6 +7,91 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [3.0.0] - 2027-01-01
+
+Major release on data schema 2.5.0 (additive over 2.4.0; valid 2.0.0 to 2.5.0 datasets remain
+readable without regeneration).
+
+### Added
+
+- **Chronological trajectories (QSTS) and multi-period coupled AC OPF (schema 2.5.0):**
+  - `scenarios.mode: qsts` with live `TIME`-mode OpenDSS trajectories and isolated frozen PF
+    labelling, correlated AR(1) drivers (`source_voltage_pu`, `source_unbalance`, `cloudiness`,
+    `wind`), stateful PV inverter trip/reconnection/ramp control, energy-conserving battery
+    storage ledger, opt-in event-driven clock (`adaptive: true`), and persisted
+    `trajectories/paths`, `trajectories/events` and `trajectories/storage` tables plus nullable
+    temporal columns on `scenarios/scenario_meta`.
+  - Coupled multi-period AC OPF windows (`scenarios.plans`, `plans/windows`, `plans/window_steps`,
+    `plans/window_actions`, `plans/window_energy`, `plans/executions`), verified per period in
+    OpenDSS (`opf.plan_verify.verify_stages`) and jointly outside the solver (`opf.plan.check_plan`),
+    with optional closed-loop live replay.
+  - Overlap-grouped temporal splits (`make_temporal_splits`, `splits --regime temporal` and
+    `temporal_held_out_feeders`), leakage guards against unsplit QSTS pooling, and ML graph views
+    `SequenceGraphDataset`, `WindowGraphDataset`, `PlannedWindowGraph` and `to_hetero_window`.
+- **Distribution system state estimation (DSSE — snapshot and causal asynchronous temporal):**
+  - Engine-free `gridfm_datakit_distr.measurements`: exact forward measurement operators, analytic
+    Wirtinger Jacobians, deterministic meter placement, paired noise draws, outages, stress-test
+    corruptions and causal asynchronous measurement streaming over QSTS trajectories
+    (`TemporalMeasurementStreamer`).
+  - Engine-free `gridfm_datakit_distr.state_estimation`: exact zero-injection cluster constraints
+    and scale-aware `constraint_excess`, SVD local observability diagnostics, dense constrained AC
+    WLS, sparse augmented-Lagrangian Gauss-Newton with Nielsen LM damping and geodesic
+    acceleration, Huber robust estimation and calibrated bad-data detection, training-only service
+    pseudo-measurement priors, and causal snapshot and rolling trajectory estimators.
+  - Allow-list ML views (`StateEstimationDataset`, `TemporalStateEstimationDataset`, `dsse_pyg`),
+    snapshot and temporal DSSE evaluation protocols (`evaluate_dsse`, `evaluate_temporal_dsse`,
+    `evaluate_flat_baseline`, paired comparisons), and CLI commands `dsse-export` and
+    `dsse-evaluate`, documented in `docs/manual/state_estimation.md`.
+- **Expanded multi-continent network catalog (145 networks across 5 sources; 43 golden networks):**
+  - Added IEEE 342-node meshed LV (`ieee_342_lvn`), EPRI Ckt5, Ckt7, Ckt24 and DPV feeder M1
+    (`epri_circuits`, BSD-3-Clause), and NREL SMART-DS v1.0 regional slice (`smartds/aus_p2u`,
+    `smartds/gso_rural`, `smartds/sfo_p4u`, CC-BY-3.0) via generic static HTTPS `files` source.
+- **Dataset diversity, fidelity, QSTS temporal realism and network topology statistics:**
+  - `gridfm_datakit_distr.stats` (`entropy`, `fidelity`, `diversity`, `temporal`, `topology`,
+    `streaming`): mean normalized Shannon entropy over PF states, inputs, discrete control states
+    and OPF dispatches/costs; OPF active-set diversity and class balance; spatial load correlation
+    and operating-space PCA participation ratio; QSTS autocorrelation (ACF), ramp rates and event
+    counts; histogram 1-Wasserstein distance and Jensen-Shannon divergence (`compare_datasets`);
+    per-network topological/electrical summaries (galvanic zones, meshedness/cyclomatic number,
+    Kron-reduced line $R/X$ percentiles); exposed on `gridfm_datakit_distr stats --diversity` and
+    as additive `diversity` / `topology` maps in `stats/stats.json`.
+- **Official evaluation protocols for QSTS rollouts and multi-period AC-OPF plans:**
+  - `evaluation.qsts` (horizon-binned drift curves, violation duration and peak excursions,
+    interval and storage energy errors, tolerance-matched discrete control event F1/timing,
+    persistence baseline, paired comparison) and `evaluation.plans` (per-DER dispatch errors,
+    engine-free joint checks via `opf.plan.check_plan`, energy trajectory errors, economic
+    optimality gap, lazy OpenDSS stage verification via `evaluate_plan_opendss`, zero-action
+    baseline, paired comparison), documented in `docs/manual/evaluation.md`.
+- **Licence tiers, derived licensing and curated benchmark configs:**
+  - Machine-readable `license_tier` (`permissive`, `non_commercial`, `unspecified`) and `spdx_ids`
+    per catalog source (`license_tier_of`, `derived_license_summary`, `Catalog.ids_for_license_tier`),
+    derived licence reporting in the dataset card (`io/card.py`) and Croissant 1.0 metadata
+    (`io/croissant.py`), updated `README.md`, `THIRD_PARTY_NOTICES.md` and `docs/manual/networks.md`,
+    and curated release benchmark configs (`scripts/config/benchmark_{pf_permissive,pf_research,opf_curated,qsts_plans}.yaml`).
+
+### Fixed
+
+- Readers, splits, factor graphs, statistics and positive-sequence exports verify that all
+  required parts exist against completed units in the manifest (`io.integrity`). A missing
+  metadata file in a partial copy now raises an error instead of silently reducing the sample, and
+  `generate` reruns units with missing scenario, state or variant parts on resume.
+- `stats` counts neutral overloads, and fills the `neutral_loading` histogram, on lines whose
+  neutral conductor alone is rated, matching `evaluation.metrics`.
+- Non-ASCII `Redirect` includes in UTF-8 OpenDSS masters are followed using the exact bytes
+  OpenDSS opens, while preserving ASCII circuit fingerprints.
+
+### Migration from 2.6.0 to 3.0.0
+
+- `SCHEMA_VERSION` advances from `2.4.0` to `2.5.0` (additive only: nullable temporal columns on
+  `scenarios/scenario_meta`, optional `trajectories/*` and `plans/*` tables). Valid 2.0.0 to 2.5.0
+  datasets remain readable under 3.0.0 without regeneration.
+- The three legacy constant columns (`variants/elements.enabled`, `catalog/networks.original_format`,
+  `catalog/networks.converter`) are intentionally kept on schema 2.5.0 to preserve full 2.x reader
+  compatibility.
+- Datasets begun with 2.6.0 do not resume under 3.0.0 and do not merge across generator versions
+  (the generator version and schema version are part of a dataset's identity).
+- Reference golden files live under `integrationtests/golden/2.5.0/` (43 networks).
+
 ## [2.6.0] - 2026-12-21
 
 Schema 2.4.0, unchanged. The reader reads 2.0.0 to 2.4.0 datasets.
@@ -1090,7 +1175,8 @@ Schema 0.1.0.
 - Conformance suite (`validate`) with golden files for a reference set of networks.
 - Positive-sequence export in gridfm-datakit's layout (`export-posseq`).
 
-[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/gridfm/gridfm-datakit-distr/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.6.0...v3.0.0
 [2.6.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/gridfm/gridfm-datakit-distr/compare/v2.3.0...v2.4.0

@@ -112,7 +112,7 @@ feeders with an explicit neutral. It is the distribution counterpart of
     pip install gridfm-datakit-distr
     ```
 
-    To install this checkout instead, run `pip install .` from the checkout root and
+    To install this 3.0.0 checkout instead, run `pip install .` from the checkout root and
     verify with `gridfm_datakit_distr version`. It writes data schema 2.5.0 and reads valid
     2.0.0 to 2.5.0 datasets.
 
