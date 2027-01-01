@@ -19,6 +19,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+pytest.importorskip("casadi")
+
 from gridfm_datakit_distr.config.schema import GenerationConfig
 from gridfm_datakit_distr.io.reader import DatasetReader, read_table
 from gridfm_datakit_distr.model.seeds import trajectory_input_rng

@@ -241,6 +241,7 @@ def test_the_opf_keeps_the_delivered_power_and_never_moves_the_ledger(tmp_path: 
     baseline and dispatches its reactive power within min(Q_max, sqrt(S^2 - P^2)); without OPF,
     and with the reactive dispatch on or off, the live path, its energy records and every PF
     input are the same."""
+    pytest.importorskip("casadi")
     from gridfm_datakit_distr.solve.qsts_opf import QstsOPF
     from tests.test_qsts_opf import run, same_live_path
 
