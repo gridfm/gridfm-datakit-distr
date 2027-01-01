@@ -395,6 +395,196 @@ summarised as a distribution over scenarios, signs kept: `count`, `mean`, `min`,
 and `max`, NaN without values (`ValueSummary`). A negative `objective_gap_abs.min` is a
 prediction cheaper than its label, feasible or not.
 
+## QSTS trajectory metrics
+
+`evaluate_qsts(root, predictions, splits=..., split=...)` scores a model's rollout of QSTS
+trajectories (`gridfm_datakit_distr.evaluation.qsts`). A `QstsTrajectoryPrediction` names a
+trajectory by `(network_id, variant_id, trajectory_id)` and holds one `QstsStepPrediction` per
+output `step_idx`:
+
+- `v_complex`: the node voltages (V, SI, the variant's node order), as `evaluate_pf_scenario`
+  takes them. `QstsStepPrediction.from_factor_graph(graph, v_pu)` denormalizes a
+  `FactorGraph`'s per-unit `(N, 2)` prediction.
+- `energy_source_j`, `energy_losses_j` (J, optional): the interval energies of
+  `scenarios/scenario_meta`.
+- `storage_e_after_j` (J, optional): each storage unit's energy at the step's end, by
+  `element_idx`, as in `trajectories/storage`.
+
+The trajectory can also carry `events`: predicted `(engine_time_s, device, reason)` rows, as in
+`trajectories/events`. None means events are not scored.
+
+**Selection.** The steps scored are the outputs with a power-flow label of the selected
+trajectories. The hygiene is that of the sequence and window views:
+
+- A split table of several splits needs `split` (`ValueError`), so no trajectory mixes splits.
+- `split` alone is refused on a QSTS dataset. Make the table with `make_temporal_splits`.
+- A snapshot dataset (no `trajectories/paths`) is refused.
+- With neither `splits` nor `split`, every predicted trajectory is scored.
+- A selected trajectory or step without a prediction is an error, and so is a repeated one.
+- A prediction outside the selection is ignored.
+
+**Per trajectory** (`QstsTrajectoryScore`):
+
+| Field | What it measures |
+|---|---|
+| `pf` | `aggregate_pf` of the trajectory's steps, each scored by `evaluate_pf_scenario` at the model of its network state: customer, per-phase and neutral voltage errors, VUF, violation detection ([Power-flow metrics](#power-flow-metrics)) |
+| `violation_duration` | per category (`voltage`, `thermal`, `neutral`, `any`): steps and seconds (`duration_s`) in violation at the true and at the predicted voltages, `error_s = pred_s - true_s`, and the per-step confusion counts |
+| `peak` | the largest voltage excess over the OPF's bounds (pu, `voltage_excess_pu`) and the largest transformer or line loading (1 at the rating) over the trajectory, true and predicted |
+| `energy` | MAE (J) and `Σ|error| / Σ|true|` of `energy_source_j` and `energy_losses_j`, over the steps with a finite prediction |
+| `storage` | MAE and largest error of the energy after each step (J), and as a fraction of the unit's capacity (`e_after_j / soc` of the true row) |
+| `events` | confusion counts (tp, fp, fn), precision, recall and F1, and the mean `\|Δt\|` (s) of the matched events, overall and per `reason` |
+
+**Events.** Events are matched per `(device, reason)`. Candidate pairs are those within
+`event_tol_s`, which defaults to the trajectory's `output_step_s`. They are taken nearest first,
+each event at most once. A matched pair is a true positive, an unmatched prediction a false
+positive and an unmatched true event a false negative. Both sides are first restricted to the
+scored steps' intervals `(t - duration_s, t]` on the engine clock, where
+`t = warmup_steps · input_step_s + elapsed_s`. Warm-up events and events of unscored steps are
+therefore never counted. `match_events` is the matcher on its own.
+
+**Rollout drift** (`by_horizon`, `HorizonBinSummary`). The steps are binned by their offset
+`h = step_idx` from the trajectory's start on `horizon_edges`, which defaults to
+`(1, 4, 12, 24, 96)`: bins `[0, 1)`, `[1, 4)`, …, `[96, ∞)`. Each bin reports its step count, the
+customer magnitude MAE and 95th percentile (pu), the neutral magnitude MAE (pu) and the VUF MAE.
+An autoregressive model's error growing with `h` is its drift.
+
+**Aggregation** (`QstsEvaluationReport`):
+
+- `overall` is micro: every step pooled.
+- `macro_customer_vm_mae_pu` is the unweighted mean of the trajectories' customer MAE.
+- `by_network` pools the steps per network.
+- The durations, energies, storage errors and events are pooled. The event timing MAE is
+  weighted by matches.
+- `peak_v_excess_mae_pu` and `peak_loading_mae` are means over trajectories of
+  `|pred - true|` of the peaks.
+
+`to_dict()` gives JSON-ready values, with NaN where a value is undefined.
+
+**Reference floor.** `evaluate_qsts_persistence(root, splits=..., split=..., mode=...)` needs no
+model and no engine. It predicts each step from the truth of the previous labelled step
+(`previous_step`) or of the trajectory's first labelled step (`initial_step`). The interval
+energies and the storage energies are persisted in the same way, and no events are predicted.
+The first labelled step is the rollout's initial condition, so both modes predict it exactly.
+`compare_qsts_reports(candidate, baseline, tie_tol_pu=0.0)` pairs two reports of the same
+trajectories. Per trajectory it gives the candidate's customer MAE minus the baseline's, their
+distribution, and the wins, ties and losses.
+
+```python
+from gridfm_datakit_distr.evaluation import (
+    compare_qsts_reports, evaluate_qsts, evaluate_qsts_persistence, make_temporal_splits,
+)
+
+splits, _ = make_temporal_splits(root)
+model = evaluate_qsts(root, rollouts, splits=splits, split="test")
+floor = evaluate_qsts_persistence(root, splits=splits, split="test")
+print(compare_qsts_reports(model, floor).to_dict())
+```
+
+## Multi-period plan metrics
+
+`evaluate_plan_predictions(root, predictions, splits=..., split=...)` scores predicted dispatches
+of the planned windows in `plans/*` (`gridfm_datakit_distr.evaluation.plans`). Its labels are
+the windows of `WindowGraphDataset`:
+
+- By default only complete windows with a verified plan (`only_verified`); `run_id` selects one
+  run.
+- The [split](#splits) hygiene is the view's: a window is kept when every one of its periods is
+  in the split.
+- With neither `splits` nor `split`, every predicted window is scored. Otherwise a selected window
+  without a prediction is an error.
+
+A `PlanPrediction` is keyed by `(run_id, network_id, variant_id, trajectory_id, window_id)` and
+holds:
+
+- `p_w`, `q_var`, `(H, U)` (W, var): the injections of the `H` periods and `U` controllable units,
+  in `PlannedWindowGraph.unit_device` order (ascending `element_idx`).
+- `p_ch_w`, `p_dis_w`, `(H, B)` (W, optional): the coupled storage units' charge and discharge,
+  by default `max(-P, 0)` and `max(P, 0)`, so that `P = P_dis - P_ch`.
+- `e_j`, `(H + 1, B)` (J, optional): the storage energy, by default rebuilt from the initial
+  energy and the net powers.
+- `source_p_w`, `(H,)` (W, import positive, optional): the source's active power.
+
+`PlanPrediction.from_window_graph(window, p_pu, q_pu, ...)` denormalizes per-unit predictions by
+the window's `s_base_va`.
+
+**Engine-free scores** (`PlanWindowScore`):
+
+| Field | What it measures |
+|---|---|
+| `dispatch`, `by_kind` | absolute errors of `p` and `q` against `plans/window_actions` (W, var and pu of `s_base_va`: count, MAE, RMSE, p99, max), over every unit and per DER kind (`pv`, `wind`, `bess`, `dg`) |
+| `joint_feasible`, `first_failure`, `check_excesses` | the joint checks of `opf.plan.check_plan` on the prediction: storage ratings and capability circle, charge/discharge split, exclusivity and prescribed direction, the rebuilt energy within the usable range, the terminal requirement, DG ramps. Each check reports its largest excess per unit of its scale; a check passes at most `TOLERANCE_PU` |
+| `energy` | MAE and largest error of the predicted (or rebuilt) energy against `plans/window_energy.e_planned_j`, in J and as a fraction of the usable range |
+| `source_p_mae_w` | the predicted source power against `plans/window_steps.source_p_w` |
+| `predicted_cost_eur`, `cost_gap_eur`, `cost_gap_rel` | the money of the prediction at the declared tariff (`opf.temporal.monetary_costs`, terminal value included) against `plans/windows.cost_eur`. The gap is signed (negative when cheaper) and relative to `max(\|label\|, 1 EUR)`. NaN without a predicted source power |
+| `label_replay_status` | the label window's live replay status, as context |
+
+The joint checks run on the prediction under the window's declared rules, rebuilt from the
+stored tables and the manifest:
+
+- **Storage limits.** The charge and discharge ratings are `-p_min_w` and `p_max_w` of the
+  storage actions, and the reactive limit and inverter rating are theirs too. The usable range is
+  `[e_lo_j, e_hi_j]` of boundary 0, the capacity `e_hi_j / scenarios.storage.soc_max`, and the
+  efficiencies are those of `scenarios.storage`.
+- **Terminal requirement.** `[e_lo_j, e_hi_j]` of boundary `H`.
+- **Tariff and rule.** The tariff, terminal rule and prescribed directions of `scenarios.plans`.
+- **Checks that hold by construction.** The prediction is set at the prescribed states and
+  durations, and its money is computed here, so the `state`, `duration` and `price` checks always
+  pass.
+- **Undeclared runs.** A run the manifest does not declare has no efficiencies, and is refused.
+
+**In OpenDSS.** `evaluate_plan_opendss(root, predictions, hold_of, ...)` adds the AC power flow of
+every period. `hold_of(key)` returns the window's `Hold` (`opf.plan_verify`): for each period
+`k`, a context manager giving an engine context that holds the period's scenario at its
+prescribed state, controls off.
+
+Each period is measured as `evaluate_opf_dispatch` measures a snapshot dispatch: voltage,
+transformer, line, inverter and control-bound excesses. The measurement is against the period
+output's `OPFScenarioSpec.from_dataset`, with each storage unit's set-point the predicted power
+and its reactive limit the window's. Every period's output therefore needs a verified OPF label.
+The money is recomputed at the solved source power.
+
+A window reports `stage_feasible` when every period is feasible, and `full_feasible` when the
+joint checks pass as well. The engine is imported inside the function alone, so importing
+`gridfm_datakit_distr.evaluation` still imports neither OpenDSS nor CasADi.
+
+**Aggregation** (`PlanEvaluationReport`):
+
+- `joint_feasibility_rate`, `stage_feasibility_rate` and `full_feasibility_rate`. The last two
+  are NaN without OpenDSS.
+- The largest excess of each joint check and, with OpenDSS, of each AC limit over every period
+  (`ac_excesses`).
+- The dispatch errors pooled over windows, overall and per kind.
+- The energy errors.
+- The distribution of `cost_gap_rel`: mean, median `p50` and `p95`.
+- The counts of the label windows' replay statuses.
+
+**Reference floor.** `evaluate_plans_zero_action_baseline(root, ...)` scores
+`zero_action_predictions`, which needs no model:
+
+- PV and wind at their available power within their rating (`p_max_w`)
+- DG at `p_min_w`
+- storage idle
+- every `q` at 0
+
+With `evaluate_plan_opendss` the same predictions get an AC cost. `compare_plan_reports(candidate,
+baseline)` pairs two reports of the same windows. It gives the per-window difference of the `p`
+MAE (pu), its distribution, wins, ties and losses, and the windows joint-feasible in both reports,
+in the candidate alone or in the baseline alone.
+
+```python
+from gridfm_datakit_distr.evaluation import (
+    PlanPrediction, compare_plan_reports, evaluate_plan_predictions,
+    evaluate_plans_zero_action_baseline,
+)
+from gridfm_datakit_distr.views.window_graph import WindowGraphDataset
+
+windows = WindowGraphDataset(root, splits=splits, split="test")
+preds = [PlanPrediction.from_window_graph(w, *model(w)) for w in windows]
+report = evaluate_plan_predictions(root, preds, splits=splits, split="test")
+floor = evaluate_plans_zero_action_baseline(root, splits=splits, split="test")
+print(report.joint_feasibility_rate, compare_plan_reports(report, floor).to_dict())
+```
+
 ## Scoring a prediction file
 
 `evaluate_predictions(dataset, predictions, task, splits=..., split=...)` runs the loops above on a
