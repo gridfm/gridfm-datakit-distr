@@ -471,7 +471,10 @@ distribution, and the wins, ties and losses.
 
 ```python
 from gridfm_datakit_distr.evaluation import (
-    compare_qsts_reports, evaluate_qsts, evaluate_qsts_persistence, make_temporal_splits,
+    compare_qsts_reports,
+    evaluate_qsts,
+    evaluate_qsts_persistence,
+    make_temporal_splits,
 )
 
 splits, _ = make_temporal_splits(root)
@@ -573,7 +576,9 @@ in the candidate alone or in the baseline alone.
 
 ```python
 from gridfm_datakit_distr.evaluation import (
-    PlanPrediction, compare_plan_reports, evaluate_plan_predictions,
+    PlanPrediction,
+    compare_plan_reports,
+    evaluate_plan_predictions,
     evaluate_plans_zero_action_baseline,
 )
 from gridfm_datakit_distr.views.window_graph import WindowGraphDataset
