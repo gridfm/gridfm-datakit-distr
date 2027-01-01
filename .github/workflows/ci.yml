@@ -24,7 +24,11 @@ jobs:
         run: |
           uv export --frozen --all-extras --all-groups --no-hashes --no-emit-project \
             -o "$RUNNER_TEMP/requirements.txt"
-          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip
+          # CVE-2026-137940 (Pillow ImageMath INT32_MIN/-1 DoS): pillow 13.0.0 is latest on PyPI
+          # with no patched release yet (>=13.1.0); pillow is pulled only transitively by
+          # matplotlib (dev/plots) and ImageMath is unused. Remove once pillow>=13.1.0 ships.
+          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip \
+            --ignore-vuln CVE-2026-137940
 
   unit:
     runs-on: ubuntu-latest
