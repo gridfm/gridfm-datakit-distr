@@ -430,12 +430,17 @@ def write_report(
     rated: Mapping[str, Mapping[str, int]] | None = None,
     trajectories: Mapping[str, TrajectorySummary] | None = None,
     plans: Mapping[str, PlanSummary] | None = None,
+    diversity: Mapping[str, Any] | None = None,
+    topology: Mapping[str, Any] | None = None,
 ) -> Path:
     """``stats/stats.json`` (per network: violation rates, distribution summaries and the
     histograms' counts in :data:`STORED_BINS` bins; with ``opf``, a top-level ``opf`` map:
     network -> its OPF summary, for every network with OPF rows, converged or not; with
     ``rated``, a top-level ``rated_elements`` map: network -> its rated lines and transformers,
-    :func:`~gridfm_datakit_distr.io.card.rated_elements`); returns its path."""
+    :func:`~gridfm_datakit_distr.io.card.rated_elements`; with ``diversity`` and ``topology``,
+    top-level ``diversity`` and ``topology`` entries as given:
+    :meth:`~gridfm_datakit_distr.stats.diversity.Diversity.to_dict` and
+    :func:`~gridfm_datakit_distr.stats.topology.topology_summary`); returns its path."""
     data: dict[str, Any] = {
         "voltage_limits_pu": [vmin, vmax],
         "ranges": {k: [lo, hi, STORED_BINS] for k, (lo, hi, _) in RANGES.items()},
@@ -455,6 +460,10 @@ def write_report(
         data["trajectories"] = {nid: t.to_dict() for nid, t in sorted(trajectories.items())}
     if plans:
         data["plans"] = {nid: p.to_dict() for nid, p in sorted(plans.items())}
+    if diversity:
+        data["diversity"] = dict(diversity)
+    if topology:
+        data["topology"] = dict(topology)
     path = root / "stats" / "stats.json"
     atomic_write_text(path, _json(data) + "\n")
     return path
