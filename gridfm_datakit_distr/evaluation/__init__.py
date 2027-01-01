@@ -1,7 +1,9 @@
 """Evaluation protocol: benchmark splits and metrics of predictions against a dataset's labels;
 :func:`evaluate_predictions` scores a Parquet file of them (``gridfm_datakit_distr evaluate``),
 :func:`evaluate_dsse` state estimates against the references of
-:func:`iter_reference_samples` (``gridfm_datakit_distr dsse-evaluate``).
+:func:`iter_reference_samples` (``gridfm_datakit_distr dsse-evaluate``); :func:`evaluate_qsts`
+QSTS trajectory rollouts, :func:`evaluate_plan_predictions` (engine-free) and
+:func:`evaluate_plan_opendss` multi-period plan dispatches.
 
 Importing this package imports neither the engine nor CasADi.
 """
@@ -31,6 +33,19 @@ from gridfm_datakit_distr.evaluation.opf import (
     dispatch_error,
     evaluate_opf_dispatch,
     evaluate_opf_scenario,
+)
+from gridfm_datakit_distr.evaluation.plans import (
+    DispatchErrors,
+    PlanComparison,
+    PlanEnergyErrors,
+    PlanEvaluationReport,
+    PlanPrediction,
+    PlanWindowScore,
+    compare_plan_reports,
+    evaluate_plan_opendss,
+    evaluate_plan_predictions,
+    evaluate_plans_zero_action_baseline,
+    zero_action_predictions,
 )
 from gridfm_datakit_distr.evaluation.qsts import (
     EnergyErrors,
@@ -100,6 +115,7 @@ __all__ = [
     "ConfusionCounts",
     "DSSEEvaluationReport",
     "DispatchError",
+    "DispatchErrors",
     "EnergyErrors",
     "ErrorSummary",
     "EstimateRecord",
@@ -115,6 +131,11 @@ __all__ = [
     "PFScenarioEvaluation",
     "PairedComparison",
     "PeakExcursion",
+    "PlanComparison",
+    "PlanEnergyErrors",
+    "PlanEvaluationReport",
+    "PlanPrediction",
+    "PlanWindowScore",
     "QstsComparison",
     "QstsEvaluationReport",
     "QstsStepPrediction",
@@ -139,6 +160,7 @@ __all__ = [
     "align_reference_frame",
     "alignment_reference",
     "compare_dsse_reports",
+    "compare_plan_reports",
     "compare_qsts_reports",
     "compare_temporal_estimators",
     "denormalize_opf_dispatch",
@@ -150,6 +172,9 @@ __all__ = [
     "evaluate_opf_scenario",
     "evaluate_pf",
     "evaluate_pf_scenario",
+    "evaluate_plan_opendss",
+    "evaluate_plan_predictions",
+    "evaluate_plans_zero_action_baseline",
     "evaluate_predictions",
     "evaluate_qsts",
     "evaluate_qsts_persistence",
@@ -163,4 +188,5 @@ __all__ = [
     "reference_sample",
     "split_counts",
     "write_splits",
+    "zero_action_predictions",
 ]
