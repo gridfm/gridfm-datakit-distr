@@ -6,6 +6,12 @@
 # URLs, checksums and metadata: no third-party data.
 #
 # URLs, layouts and licences verified on 2026-11-06.
+#
+# Every source declares a license_tier (permissive: commercial use allowed with attribution or
+# notice; non_commercial: part of the data under a non-commercial licence; unspecified: part of
+# the data without a formal licence) and the SPDX ids of the licences its `license` text names
+# (for an unspecified source, those of the parts that have one). docs/manual/networks.md,
+# "License tiers and dataset redistribution".
 
 sources:
   epri_ieee:
@@ -27,6 +33,8 @@ sources:
     license: >-
       Feeder data: IEEE PES test feeders, no formal licence. OpenDSS scripts: BSD-3-Clause
       (Copyright EPRI and DSS-Extensions contributors; License.txt of the repository).
+    license_tier: unspecified  # the feeder data has no formal licence; spdx_ids: the scripts'
+    spdx_ids: [BSD-3-Clause]
     citation: >-
       IEEE PES Distribution Test Feeders, https://cmte.ieee.org/pes-testfeeders/resources;
       OpenDSS models from the EPRI OpenDSS distribution.
@@ -41,6 +49,8 @@ sources:
     include: [ckt5/, ckt7/, ckt24/, epri_dpv/M1/]
     license: >-
       BSD-3-Clause (Copyright EPRI and DSS-Extensions contributors; License.txt of the repository).
+    license_tier: permissive
+    spdx_ids: [BSD-3-Clause]
     citation: >-
       EPRI Distribution Test Circuits (Ckt5, Ckt7, Ckt24) and EPRI Distributed PV (DPV) Feeder M1;
       OpenDSS models from the EPRI OpenDSS distribution.
@@ -56,6 +66,8 @@ sources:
     license: >-
       CC-BY-4.0 (collection licence) AND CC-BY-NC-3.0 for the cable impedance data adapted
       from Urquhart & Thomson (2019), as stated in README.md and in every Master.dss.
+    license_tier: non_commercial
+    spdx_ids: [CC-BY-4.0, CC-BY-NC-3.0]
     citation: >-
       Heidarihaei, R.; Geth, F.; Claeys, S. (2024): Four-wire low voltage power network
       dataset. v1. CSIRO. Data Collection. https://doi.org/10.25919/jaae-vc35
@@ -75,6 +87,8 @@ sources:
       Rural.rar: https://data.mendeley.com/public-files/datasets/gspyzvvrhm/files/4c5ab724-47b9-4ea1-9339-934d1095b06d/file_downloaded
       Urban.rar: https://data.mendeley.com/public-files/datasets/gspyzvvrhm/files/3ed18f16-16f9-49ab-8bdd-4f5fbc74f2fa/file_downloaded
     license: CC-BY-4.0
+    license_tier: permissive
+    spdx_ids: [CC-BY-4.0]
     citation: >-
       Tegene, T. T.; Mohamed, B.; Arboleya, P.; Suárez Ramón, L. (2023): A Set of
       Non-Synthetic Test Systems of European LV Rural, LV Urban and Hybrid MV/LV Industrial
@@ -89,6 +103,8 @@ sources:
     homepage: https://data.openei.org/submissions/2981
     base_url: https://oedi-data-lake.s3.amazonaws.com/SMART-DS/v1.0/peak
     license: CC-BY-3.0
+    license_tier: permissive
+    spdx_ids: [CC-BY-3.0]
     citation: >-
       Palmintier, B.; Hale, E.; Hansen, T. M.; Jones, W.; Biagioni, D.; Baker, K.; Wu, H.;
       Giraldez, J.; Ju, H.; Hodge, B.-M. (2020): SMART-DS: Synthetic Models for Advanced,

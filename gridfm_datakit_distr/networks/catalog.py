@@ -12,7 +12,7 @@ import functools
 import hashlib
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -22,10 +22,29 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 NeutralRepresentation = Literal["explicit", "kron", "mixed"]
+LicenseTier = Literal["permissive", "non_commercial", "unspecified"]
+"""Redistribution class of a source's data: ``permissive``, commercial use allowed with
+attribution or notice; ``non_commercial``, part of the data under a non-commercial licence;
+``unspecified``, part of the data without a formal licence."""
+DatasetLicenseTier = Literal["permissive", "non_commercial", "unspecified", "restricted_mixed"]
+"""Tier of a derived dataset: the single most restrictive tier of its networks, or
+``restricted_mixed`` when both ``non_commercial`` and ``unspecified`` networks are present."""
+SubsetTier = Literal["permissive", "research", "all"]
+"""Network subsets of :meth:`Catalog.ids_for_license_tier`."""
+LICENSE_TIERS: tuple[LicenseTier, ...] = ("permissive", "non_commercial", "unspecified")
+PERMISSIVE_SPDX = frozenset(
+    {"Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-3.0", "CC-BY-4.0", "CC0-1.0", "MIT"}
+)
+"""SPDX identifiers that allow commercial use with attribution or notice (no share-alike)."""
+KNOWN_NON_CONVERGENT = frozenset({"csiro_enwl/n13_f4"})
+"""Catalog networks whose base case does not converge at their nominal loads (docs/manual/
+networks.md, "Known differences and exclusions")."""
 
 _PACKAGE = "gridfm_datakit_distr.networks"
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SPDX_ID = re.compile(r"^[A-Za-z0-9.+-]+$")
+_NON_COMMERCIAL = re.compile(r"-NC\b|non-?commercial", re.IGNORECASE)
 
 
 class CatalogError(ValueError):
@@ -73,8 +92,20 @@ class _SourceBase(_Model):
     citation: str
     doi: str | None = None
     notes: str = ""
+    license_tier: LicenseTier | None = None
+    """Redistribution class of the source's data; required in the packaged catalog
+    (:func:`load_catalog`), optional in others (None: classified from ``license``,
+    :func:`license_tier_of`)."""
+    spdx_ids: list[str] = Field(default_factory=list)
+    """SPDX identifiers of the licences in ``license``; for an ``unspecified`` source, those of
+    the parts that have one (e.g. the scripts, not the feeder data)."""
     manifest: dict[str, str] = Field(default_factory=dict)
     """Relative path -> SHA-256 of every file of the source (from ``manifests/<id>.sha256``)."""
+
+    @property
+    def commercial_use(self) -> bool:
+        """Whether the source's data may be redistributed for commercial use."""
+        return license_tier_of(self) == "permissive"
 
     @property
     def manifest_sha256(self) -> str:
@@ -368,6 +399,19 @@ class Catalog:
             raise CatalogError(f"unknown network {network_id!r}")
         return self.networks[network_id]
 
+    def ids_for_license_tier(self, tier: SubsetTier, *, converging_only: bool = False) -> list[str]:
+        """Ids of the networks of a subset, in catalog order: ``permissive``, those of a
+        permissive source (:func:`license_tier_of`), the commercial-safe subset; ``research`` or
+        ``all``, every network. ``converging_only`` drops :data:`KNOWN_NON_CONVERGENT`."""
+        if tier not in ("permissive", "research", "all"):
+            raise CatalogError(f"unknown subset {tier!r}; known: permissive, research, all")
+        return [
+            network_id
+            for network_id, network in self.networks.items()
+            if (tier != "permissive" or license_tier_of(self.source_of(network)) == "permissive")
+            and not (converging_only and network_id in KNOWN_NON_CONVERGENT)
+        ]
+
     def source_for(self, ident: str) -> Source:
         """Resolve a source id or a network id to its source (:class:`CatalogError` if neither)."""
         if ident in self.sources:
@@ -378,6 +422,148 @@ class Catalog:
             f"{ident!r} is neither a source nor a network; sources: {sorted(self.sources)}; "
             f"networks e.g. {sorted(self.networks)[:6]}"
         )
+
+
+def _spdx_expression(text: str) -> list[str] | None:
+    """The SPDX identifiers of ``text`` if it is one or an ``AND`` of several, else None."""
+    parts = re.split(r"\s+AND\s+", text.strip())
+    return parts if all(_SPDX_ID.match(p) for p in parts) else None
+
+
+def _tier_of_text(text: str) -> LicenseTier:
+    if _NON_COMMERCIAL.search(text):
+        return "non_commercial"
+    ids = _spdx_expression(text)
+    return "permissive" if ids and set(ids) <= PERMISSIVE_SPDX else "unspecified"
+
+
+def license_tier_of(source_or_license: _SourceBase | LocalSource | str) -> LicenseTier:
+    """The :data:`LicenseTier` of a source (its declared ``license_tier``, else its licence text
+    classified) or of a licence text: ``non_commercial`` if it names a non-commercial licence,
+    ``permissive`` if it is an SPDX expression of :data:`PERMISSIVE_SPDX` only, else
+    ``unspecified`` (free text or ``custom``: nothing cleared)."""
+    if isinstance(source_or_license, str):
+        return _tier_of_text(source_or_license)
+    declared = getattr(source_or_license, "license_tier", None)
+    return declared if declared is not None else _tier_of_text(source_or_license.license)
+
+
+@dataclass(frozen=True)
+class DatasetLicenseSummary:
+    """Licensing of a dataset derived from some networks (:func:`derived_license_summary`)."""
+
+    tier: DatasetLicenseTier
+    tiers_present: tuple[LicenseTier, ...]
+    """Tiers of the networks, in :data:`LICENSE_TIERS` order."""
+    per_source_licenses: dict[str, str]
+    """Source id (a local network: its network id) -> its licence text."""
+    per_source_tiers: dict[str, LicenseTier]
+    licenses: tuple[str, ...]
+    """Sorted SPDX identifiers of the sources, and the licence text of each source not fully
+    covered by them (no SPDX expression, or an ``unspecified`` source)."""
+
+    @property
+    def commercial_ok(self) -> bool:
+        return self.tier == "permissive"
+
+    @property
+    def has_non_commercial(self) -> bool:
+        return "non_commercial" in self.tiers_present
+
+    @property
+    def has_unspecified(self) -> bool:
+        return "unspecified" in self.tiers_present
+
+    @property
+    def recommended_release_note(self) -> str:
+        """One paragraph on what the licences allow for the derived tables."""
+        if not self.tiers_present:
+            return "No networks: the dataset's licensing is unspecified."
+        if self.commercial_ok:
+            ids = ", ".join(i for i in self.licenses if _SPDX_ID.match(i))
+            return (
+                "Every network comes from a source licensed for commercial use with attribution "
+                f"({ids}): the derived tables may be redistributed, for commercial use too, under "
+                "those terms, citing every source."
+            )
+
+        def named(tier: LicenseTier) -> str:
+            return ", ".join(f"`{s}`" for s, t in self.per_source_tiers.items() if t == tier)
+
+        parts = []
+        if self.has_non_commercial:
+            parts.append(
+                f"{named('non_commercial')} carry a non-commercial licence: the derived tables "
+                "may not be redistributed for commercial use."
+            )
+        if self.has_unspecified:
+            parts.append(
+                f"{named('unspecified')} have no formal licence on (part of) their data: "
+                "commercial redistribution of the derived tables is not cleared."
+            )
+        parts.append(
+            "A commercial-safe dataset uses the permissive networks only "
+            '(`Catalog.ids_for_license_tier("permissive")`).'
+        )
+        return " ".join(parts)
+
+
+def derived_license_summary(
+    network_records: Sequence[Mapping[str, Any]], catalog: Catalog | None = None
+) -> DatasetLicenseSummary:
+    """The licensing of a dataset of ``network_records`` (``catalog/networks`` rows, or any
+    mappings with ``network_id``, ``source`` and ``license``). A record whose source and licence
+    text are those of a source of ``catalog`` (default: the packaged one) takes its declared tier
+    and SPDX ids; any other (a local network, an older licence text) is classified from its
+    licence text (:func:`license_tier_of`)."""
+    catalog = catalog if catalog is not None else load_catalog()
+    texts: dict[str, str] = {}
+    tiers: dict[str, LicenseTier] = {}
+    licenses: set[str] = set()
+    for record in network_records:
+        source_id, text = str(record["source"]), str(record["license"])
+        key = str(record["network_id"]) if source_id == LOCAL_SOURCE else source_id
+        source = catalog.sources.get(source_id)
+        if source is not None and source.license == text and source.license_tier is not None:
+            tier, ids = source.license_tier, list(source.spdx_ids)
+            covered = bool(ids) and tier != "unspecified"
+        else:
+            tier, ids = _tier_of_text(text), _spdx_expression(text) or []
+            covered = bool(ids)
+        texts[key], tiers[key] = text, tier
+        licenses.update(ids if covered else [*ids, text])
+    present = tuple(t for t in LICENSE_TIERS if t in tiers.values())
+    restricted = [t for t in present if t != "permissive"]
+    overall: DatasetLicenseTier
+    if len(restricted) > 1:
+        overall = "restricted_mixed"
+    elif restricted:
+        overall = restricted[0]
+    else:
+        overall = "permissive" if present else "unspecified"
+    return DatasetLicenseSummary(overall, present, texts, tiers, tuple(sorted(licenses)))
+
+
+def _check_licenses(sources: Mapping[str, Source], *, required: bool) -> None:
+    """Each source's ``spdx_ids`` consistent with its ``license_tier``; with ``required``, every
+    source declares one."""
+    for sid, source in sources.items():
+        tier, ids = source.license_tier, source.spdx_ids
+        bad = [i for i in ids if not _SPDX_ID.match(i)]
+        if bad:
+            raise CatalogError(f"source {sid}: not SPDX identifiers: {bad}")
+        if tier is None:
+            if required:
+                raise CatalogError(f"source {sid}: no license_tier; one of {LICENSE_TIERS}")
+            if ids:
+                raise CatalogError(f"source {sid}: spdx_ids without a license_tier")
+        elif tier == "permissive" and not (ids and set(ids) <= PERMISSIVE_SPDX):
+            raise CatalogError(
+                f"source {sid}: permissive needs spdx_ids within {sorted(PERMISSIVE_SPDX)}, "
+                f"got {ids}"
+            )
+        elif tier == "non_commercial" and not any(_NON_COMMERCIAL.search(i) for i in ids):
+            raise CatalogError(f"source {sid}: non_commercial needs a non-commercial SPDX id")
 
 
 def _expand(collection: Collection, source: Source) -> list[Network]:
@@ -437,6 +623,7 @@ def build_catalog(raw: Mapping[str, Any], manifests: Mapping[str, dict[str, str]
         raise CatalogError(str(exc)) from exc
 
     sources: dict[str, Source] = dict(parsed.sources)
+    _check_licenses(sources, required=False)
     networks: dict[str, Network] = {}
     for c in parsed.collections:
         if c.source not in sources:
@@ -463,4 +650,6 @@ def load_catalog() -> Catalog:
     text = resources.files(_PACKAGE).joinpath("catalog.yaml").read_text(encoding="utf-8")
     raw = yaml.safe_load(text)
     manifests = {key: _read_manifest(key) for key in (raw.get("sources") or {})}
-    return build_catalog(raw, manifests)
+    catalog = build_catalog(raw, manifests)
+    _check_licenses(catalog.sources, required=True)
+    return catalog
