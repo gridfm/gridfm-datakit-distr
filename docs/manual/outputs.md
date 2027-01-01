@@ -108,6 +108,25 @@ or `rating` bounds active). The printed summary adds each network's rated lines 
 (`rated lines 0/12, transformers 3/3`) and, with controls, `controls_hold true/total`. `--plots`
 adds PNG figures.
 
+Two further top-level entries are written only when the caller passes them to
+`stats.physics.write_report`; a report without them keeps every key above unchanged.
+`diversity` (`stats.diversity.Diversity.to_dict`) has `networks`, per network: `entropy`, the
+normalized Shannon entropy in [0, 1] of each quantity's histogram at 200 bins, tails excluded,
+grouped as `pf_state` (the quantities above, over their fixed ranges), `inputs` (feeder and
+per-customer loads, DER available power, source voltage and unbalance, DER penetration, each over
+its own range) and `opf` (costs, dispatch and curtailment fraction of the labels); `mean_entropy`
+per group and over all of them; `states` (distinct `state_id` and their entropy);
+`opf_active_set` (binding patterns, active-count tuples, classes, `controls_hold` rate and
+`opf_start` counts of the labels); `spatial_load_correlation` and `operating_space` (the Pearson
+correlation of up to 64 sampled customer loads per variant and its participation ratio); and for
+QSTS datasets `temporal` (autocorrelation and ramps of the net load and mean phase voltage per
+trajectory, control events by kind). It also has `macro`, the mean over networks of each group's
+mean entropy. `topology` (`stats.topology.topology_summary`) has, per network's first variant,
+the node, bus, element, line and transformer counts, `neutral_representation`,
+`n_galvanic_zones`, `cyclomatic_number` and `is_meshed` of the bus graph, and the 10th, 50th and
+90th percentiles of the lines' R/X. Null marks a value that is undefined, such as the entropy
+of a quantity with no values.
+
 ---
 
 ## 3. Network level
