@@ -24,6 +24,43 @@ lines of `n01_f1`) with the IEEE test feeder's own line codes. The catalog gives
 `csiro_enwl/n01`, as it gives each CSIRO network's feeders one group, which the grouped benchmark
 splits keep together ([Evaluation](evaluation.md#network-groups)).
 
+### License tiers and dataset redistribution
+
+A dataset generated from catalog networks is derived from them: its tables may be redistributed
+only as the networks' licences allow. Every source in `catalog.yaml` declares a `license_tier` and
+the SPDX ids (`spdx_ids`) of the licences its `license` text names; `load_catalog` refuses a
+source without a tier, or with SPDX ids that contradict it.
+
+| Tier | Meaning | Sources | SPDX ids |
+|---|---|---|---|
+| `permissive` | commercial use allowed with attribution or notice | `epri_circuits`, `edp`, `smartds` | BSD-3-Clause; CC-BY-4.0; CC-BY-3.0 |
+| `non_commercial` | part of the data under a non-commercial licence | `csiro_enwl` | CC-BY-4.0, CC-BY-NC-3.0 (cable impedance data) |
+| `unspecified` | part of the data without a formal licence | `epri_ieee` | BSD-3-Clause (the OpenDSS scripts; the IEEE feeder data has none) |
+
+A dataset's tier is the most restrictive of its networks', `restricted_mixed` when both
+`non_commercial` and `unspecified` networks are present
+(`networks.catalog.derived_license_summary`). The dataset card's **Licensing** section states it,
+per source, with what it allows; `croissant.json` lists the licences as SPDX URLs, adds the text of
+each `unspecified` source (never only the BSD-3-Clause of its scripts) and, unless the tier is
+`permissive`, repeats the restriction in `rai:dataLimitations`. A custom network is classified
+from its `license`: `permissive` only if it is an SPDX id, or an `AND` of them, that allows
+commercial use with attribution (`networks.catalog.PERMISSIVE_SPDX`), `non_commercial` if it
+names an NC licence, else `unspecified`: `custom` (the default) and share-alike licences such as
+the ODbL-1.0 of OpenStreetMap-synthesised networks are left for the publisher to clear.
+
+Two benchmark subsets follow (`Catalog.ids_for_license_tier`):
+
+- **Commercial-safe:** `ids_for_license_tier("permissive")`, the 10 networks of `epri_circuits`,
+  `edp` and `smartds`; `scripts/config/benchmark_pf_permissive.yaml` generates them. Its card
+  reads `permissive`.
+- **Full research benchmark:** `ids_for_license_tier("research", converging_only=True)`, every
+  network but `csiro_enwl/n13_f4` (below), 144; `scripts/config/benchmark_pf_research.yaml`.
+  Its tier is `restricted_mixed`: cite every source and do not redistribute it for commercial use.
+
+The two configs share one recipe and seed, and a scenario depends only on the seed, its network
+and its indices ([Scenarios](scenarios.md#seeds-and-reproducibility)): the research dataset's
+permissive networks repeat the first variants and scenarios of the commercial-safe dataset.
+
 ## How a network is prepared
 
 Every command that uses a network (`inspect`, `validate`, `generate`) prepares it the same way,
