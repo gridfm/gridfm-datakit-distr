@@ -474,3 +474,19 @@ def test_qsts_temporal_statistics(tmp_path: Path) -> None:
     assert t["delta_p_w"]["max"] == pytest.approx(ramps.max(), rel=1e-6)
     assert t["delta_vm_pu"]["n"] > 0
     assert "qsts: 2 trajectories" in diversity_text(d.to_dict())
+
+
+def test_cli_stats_diversity_flag(dataset: Path, tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from gridfm_datakit_distr.cli import app
+
+    out = shutil.copytree(dataset, tmp_path / "cli_ds")
+    result = CliRunner().invoke(app, ["stats", str(out), "--diversity"])
+    assert result.exit_code == 0, result.output
+    assert "t/feeder: entropy pf_state" in result.output
+    assert "galvanic zones" in result.output
+    report = json.loads((out / "stats" / "stats.json").read_text(encoding="utf-8"))
+    assert "diversity" in report
+    assert "topology" in report
+    assert set(report["topology"]) == {"t/feeder", "t/reg"}

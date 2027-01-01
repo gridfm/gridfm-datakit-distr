@@ -435,6 +435,14 @@ def stats(
     plots: Annotated[
         bool, typer.Option("--plots", help="Also write PNG figures (needs the 'plots' extra).")
     ] = False,
+    with_diversity: Annotated[
+        bool,
+        typer.Option(
+            "--diversity",
+            help="Also compute normalized entropies, OPF active-set diversity, "
+            "spatial/temporal realism, and network topology summaries.",
+        ),
+    ] = False,
 ) -> None:
     """Statistics of a generated dataset: summary, voltages, neutral voltage, unbalance (VUF),
     loadings and violation rates, and the OPF labels' statuses if any; writes
@@ -442,7 +450,9 @@ def stats(
     from gridfm_datakit_distr.io.manifest import Manifest
     from gridfm_datakit_distr.stats import plots as figures
     from gridfm_datakit_distr.stats.compute import summary, summary_text
+    from gridfm_datakit_distr.stats.diversity import diversity, diversity_text
     from gridfm_datakit_distr.stats.physics import physics, report_text, write_report
+    from gridfm_datakit_distr.stats.topology import topology_summary
 
     _require_dataset(dataset)
     if plots and not figures.available():
@@ -453,11 +463,15 @@ def stats(
     try:
         s = summary(dataset)
         found = physics(dataset, vmin, vmax)
+        div_data = diversity(dataset, found).to_dict() if with_diversity else None
+        topo_data = topology_summary(dataset) if with_diversity else None
     except (ValueError, FileNotFoundError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(2) from exc
     typer.echo(summary_text(s), nl=False)
     typer.echo(report_text(found), nl=False)
+    if div_data is not None:
+        typer.echo(diversity_text(div_data, topo_data), nl=False)
     path = write_report(
         dataset,
         found,
@@ -467,6 +481,8 @@ def stats(
         rated=s.rated or None,
         trajectories=s.trajectories or None,
         plans=s.plans or None,
+        diversity=div_data,
+        topology=topo_data,
     )
     typer.echo(f"statistics: {path}")
     if plots:

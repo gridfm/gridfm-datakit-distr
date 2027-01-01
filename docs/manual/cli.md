@@ -204,7 +204,7 @@ gridfm_datakit_distr merge data/feeders_a data/feeders_b --out data/feeders
 
 ## `stats`
 
-`stats DATASET [--plots]` prints the summary of `generate` and, per network, the share of
+`stats DATASET [--plots] [--diversity]` prints the summary of `generate` and, per network, the share of
 scenarios with a voltage (of a voltage the OPF bounds, [OPF labels](opf.md#the-problem)) or
 thermal violation and percentiles of the phase voltages (phase to neutral, to ground at a bus
 without neutral, phase to phase where the voltage to ground is a numerical convention; pu of the
@@ -229,6 +229,13 @@ every network with OPF rows. On QSTS datasets (`trajectories/paths` present) and
 planned windows (`plans/windows` present), it also prints trajectory completion and planned-window
 verification/replay counts and stores them under top-level `trajectories` and `plans` maps in
 `stats/stats.json`. It reads the summary tables only, so it works without the `opf` extra.
+
+With `--diversity`, `stats` additionally computes per-network normalized Shannon entropies (PF
+states, scenario inputs, discrete control states and OPF dispatches/costs), OPF active-set
+diversity, spatial load correlation, operating-space PCA participation ratio, QSTS temporal
+autocorrelation and ramp rates, and network topological/electrical summaries (`topology`), prints
+a compact summary and stores them under additive top-level `diversity` and `topology` maps in
+`stats/stats.json`.
 
 ## `croissant`
 
