@@ -1,0 +1,80 @@
+# Release benchmark, QSTS trajectories with multi-period coupled AC OPF of the storage units
+# (scenarios.plans, H = 24 hourly outputs; docs/manual/scenarios.md "Chronological trajectories",
+# docs/manual/opf.md "QSTS trajectories"). Needs the `opf` extra.
+#
+# Networks: QSTS reads each network's own loadshapes, and one config has one input cadence. The
+# catalog networks with multi-point daily or yearly loadshapes at one hour are EDP (rural 168 h,
+# industrial 480 h, urban 24 h) and EPRI Ckt5, Ckt7, Ckt24 (8760 h); the IEEE European LV feeder has
+# one-minute shapes (a separate config: input_step_s 60). ieee13, the CSIRO feeders, SMART-DS
+# base_peak and epri_m1 have none and are refused by `generate`. Left out: edp/urban (24 h cannot
+# hold a warm-up and two windows) and epri_ckt24 (7522 nodes x 24 periods per window). All 4 are
+# permissive (BSD-3-Clause, CC-BY-4.0): the dataset is commercial-safe.
+#
+# Per variant: 3 trajectories x (1 warm-up + 48 hourly outputs), starting at hours 0, 48 and 96
+# (edp/rural: 145 of its 168 rows); plans: two non-overlapping 24 h windows per trajectory (starts
+# 0 and 24), each solved, verified per period and jointly, and replayed live. 4 networks x 2
+# variants x 3 x 48 = 1152 outputs, each with its snapshot OPF, and 48 planned windows.
+# edp/rural (18 595 nodes) is the largest window NLP: run it apart (networks.include) if its
+# windows reach the time limit.
+# Unlisted keys take their defaults: docs/manual/config.md. Check with `generate --dry-run`.
+dataset_name: benchmark_qsts_plans
+
+networks:
+  include: ["edp/rural", "edp/industrial", epri_ckt5, epri_ckt7]
+
+loads:
+  provider: network_loadshapes
+  same_timestamp: true # required by QSTS: every customer at the same profile row
+
+variants:
+  n_variants: 2
+
+pv:
+  penetration: {distribution: uniform, low: 0.3, high: 0.7}
+  kwp: {distribution: uniform, low: 3.0, high: 10.0}
+
+storage:
+  share: 0.5 # of the PV customers; rating from the customer's kWp (SMART-DS rule)
+
+scenarios:
+  mode: qsts
+  trajectories:
+    start_indices: [0, 48, 96] # first warm-up row of each path (zero-based hours)
+    warmup_steps: 1
+    steps: 48
+    input_step_s: 3600 # the sources' hourly rows
+    output_step_s: 3600
+  controls:
+    mode: time
+    step_s: 300 # a tick validated with storage energy (docs/manual/scenarios.md)
+    adaptive: false # the event-driven clock refuses storage energy
+  # synthetic AR(1) drivers, advanced once per hourly row
+  source_voltage_pu: {mean: 1.0, sigma: 0.01, tau_s: 7200, lower: 0.95, upper: 1.05}
+  source_unbalance: {mean: 0.005, sigma: 0.003, tau_s: 7200}
+  cloudiness: {mean: 0.4, sigma: 0.25, tau_s: 10800, residual_sigma: 0.05}
+  storage:
+    energy_kwh_per_kw: 2.0 # 2 h units
+    soc_min: 0.1
+    soc_max: 0.9
+    eta_charge: 0.95
+    eta_discharge: 0.95
+    initial_soc: 0.5
+    policy: idle # the baseline; required to replay windows that start after output 0
+  plans:
+    run_id: day_ahead
+    horizon: 24
+    terminal_rule: cyclic # end each window at its initial energy
+    tariff:
+      # time of use, EUR/MWh, hours 0-23 of the window: night, day, evening peak, late evening
+      buy_eur_per_mwh: [60, 60, 60, 60, 60, 60, 60, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 220, 220, 220, 220, 90, 90, 90]
+      sell_eur_per_mwh: 30
+      use_eur_per_mwh: 2 # storage throughput (wear)
+    replay: true
+
+opf:
+  costs: {preset: economic}
+  time_limit_s: 600
+
+settings:
+  seed: 20270101
+  chunk_size: 48

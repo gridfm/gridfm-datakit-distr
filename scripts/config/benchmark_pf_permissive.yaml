@@ -1,0 +1,45 @@
+# Release benchmark, power flow, permissive tier: the commercial-safe networks only, those of the
+# sources with license_tier permissive in catalog.yaml (epri_circuits BSD-3-Clause, edp CC-BY-4.0,
+# smartds CC-BY-3.0; Catalog.ids_for_license_tier("permissive"), docs/manual/networks.md "License
+# tiers and dataset redistribution"). 10 networks x 16 variants x 1000 scenarios = 160 000
+# scenarios.
+#
+# The recipe (loads, variants, pv, scenarios, seed) is that of benchmark_pf_research.yaml, key for
+# key (tests/test_licenses_and_configs.py checks it): a draw depends only on the seed, the network
+# id and its indices, so the first 4 variants x 500 scenarios of each network here are those of the
+# research dataset. Keep the two recipes equal when editing either.
+# Unlisted keys take their defaults: docs/manual/config.md. Check with `generate --dry-run`.
+dataset_name: benchmark_pf_permissive
+
+networks:
+  include: [epri_ckt5, epri_ckt7, epri_ckt24, epri_m1, "edp/*", "smartds/*"]
+
+loads:
+  provider: synthetic
+  zip: {} # voltage-dependent customers, ZIP weights drawn per variant
+
+variants:
+  n_variants: 16
+  feeder_length_scale: {distribution: uniform, low: 0.85, high: 1.15}
+  source_impedance_scale: {distribution: log_uniform, low: 0.5, high: 2.0} # upstream grid strength
+  neutral_earthing: {} # PME electrodes on explicit-neutral networks (EDP rural/urban); none elsewhere
+  topology: {switch_reconfigurations: 1, n_minus_1_outages: 1} # fewer where a network has no loop
+
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.8}
+  kwp: {distribution: uniform, low: 1.0, high: 10.0}
+  reactive: {mode: volt_var} # IEEE 1547-2018 volt-var, curve drawn per variant
+  volt_watt: {} # IEEE 1547-2018 volt-watt curtailment
+  trip: {} # over/under-voltage trips, thresholds drawn per variant
+
+scenarios:
+  n_scenarios_per_variant: 1000
+  source_voltage_pu: {distribution: uniform, low: 0.97, high: 1.05}
+  source_unbalance: {distribution: uniform, low: 0.0, high: 0.02} # negative-sequence ratio
+  controls:
+    mode: static_settle # settle regulators and capacitors, jitter the taps, settle again, freeze
+    tap_jitter_steps: 2
+
+settings:
+  seed: 20270101
+  chunk_size: 500

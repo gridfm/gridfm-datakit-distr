@@ -1,0 +1,59 @@
+# Release benchmark, power flow, research tier: every converging catalog network (all 5 sources,
+# 144 of 145: csiro_enwl/n13_f4 fails check C1, docs/manual/networks.md). The dataset holds
+# csiro_enwl (CC-BY-NC-3.0 cable data) and epri_ieee (feeder data without a formal licence): no
+# commercial redistribution (its card and croissant.json say so; docs/manual/networks.md "License
+# tiers and dataset redistribution"). 144 networks x 4 variants x 500 scenarios = 288 000
+# scenarios.
+#
+# Balance: variant and scenario counts are global (no per-network or per-source count in the
+# schema), so every network gets the same 2000 scenarios and csiro_enwl's 127 feeders are 88 % of
+# the scenarios (17 networks of the 4 other sources: 12 %). The counts are kept low for that
+# reason; balance sources at training time (weights from catalog/networks.source) or, for a
+# balanced generation, replace the three CSIRO patterns by one feeder per ENWL network
+# ("csiro_enwl/n??_f1", 25 feeders). Grouped splits keep the feeders of one ENWL network together
+# (catalog/networks.group).
+#
+# Paired Kron slice: the same config with `networks.neutral_representation: kron` (or the
+# `@kron` ids) gives the three-wire Kron-reduced model of every CSIRO feeder, scenario for scenario
+# (same draws); the other networks have no second representation and repeat.
+#
+# The recipe (loads, variants, pv, scenarios, seed) is that of benchmark_pf_permissive.yaml, key
+# for key: its 10 permissive networks here repeat the first 4 variants x 500 scenarios of that
+# dataset. Keep the two recipes equal when editing either.
+# Unlisted keys take their defaults: docs/manual/config.md. Check with `generate --dry-run`.
+dataset_name: benchmark_pf_research
+
+networks:
+  # as health.yaml: no negation in patterns, so the last three spell "every CSIRO feeder but
+  # n13_f4" with character classes ([!1]: any character but 1)
+  include: ["edp/*", "epri_*", "ieee*", "smartds/*", "csiro_enwl/n[!1]*", "csiro_enwl/n1[!3]*", "csiro_enwl/n13_f[!4]"]
+
+loads:
+  provider: synthetic
+  zip: {} # voltage-dependent customers, ZIP weights drawn per variant
+
+variants:
+  n_variants: 4
+  feeder_length_scale: {distribution: uniform, low: 0.85, high: 1.15}
+  source_impedance_scale: {distribution: log_uniform, low: 0.5, high: 2.0} # upstream grid strength
+  neutral_earthing: {} # PME electrodes on explicit-neutral networks (CSIRO, EDP); none elsewhere
+  topology: {switch_reconfigurations: 1, n_minus_1_outages: 1} # fewer where a network has no loop
+
+pv:
+  penetration: {distribution: uniform, low: 0.0, high: 0.8}
+  kwp: {distribution: uniform, low: 1.0, high: 10.0}
+  reactive: {mode: volt_var} # IEEE 1547-2018 volt-var, curve drawn per variant
+  volt_watt: {} # IEEE 1547-2018 volt-watt curtailment
+  trip: {} # over/under-voltage trips, thresholds drawn per variant
+
+scenarios:
+  n_scenarios_per_variant: 500
+  source_voltage_pu: {distribution: uniform, low: 0.97, high: 1.05}
+  source_unbalance: {distribution: uniform, low: 0.0, high: 0.02} # negative-sequence ratio
+  controls:
+    mode: static_settle # settle regulators and capacitors, jitter the taps, settle again, freeze
+    tap_jitter_steps: 2
+
+settings:
+  seed: 20270101
+  chunk_size: 500

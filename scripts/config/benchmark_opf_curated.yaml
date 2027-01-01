@@ -1,0 +1,72 @@
+# Release benchmark, snapshot AC OPF: representative MV and LV feeders of all 5 sources with PV,
+# wind, storage and dispatchable generators (docs/manual/opf.md). 10 networks x 4 variants x 250
+# scenarios = 10 000 OPF solves. Needs the `opf` extra. Mixed licence tiers (epri_ieee, csiro_enwl):
+# no commercial redistribution; drop ieee13, ieee123, ieee_eulv and the csiro_enwl feeders for a
+# permissive OPF set.
+#
+# Aim: most solved scenarios of class B (the uncontrolled power flow breaks a voltage limit or a
+# rating and the dispatch restores it), few class A (nothing to do) and few infeasible ones. Hence:
+# - PV sized to push LV feeders above 1.10 pu at low load and high sun (as opf_slice.yaml) and
+#   wind units: overvoltage the OPF removes by curtailment and reactive power;
+# - dispatchable generators (every 4th load) and storage reactive power: on MV feeders, whose
+#   customers' PV is small against their spot loads, the controls that lift undervoltage at load;
+# - the load factor capped at 1.0 (default 1.2) and the source kept within 0.98-1.04 pu inside the
+#   0.94-1.10 pu limits: load beyond what DER can offset, and a source bus outside the limits, end
+#   infeasible, not class B.
+# These are design choices, not measured yields: run a pilot (n_variants 1, 50 scenarios) and read
+# `stats` (opf_class, opf_status) before the full run.
+#
+# Costs: `economic` (default, below) keeps PV and wind at their available power and curtails only
+# to remove a violation, so class-B labels are the least curtailment. `sampled` draws per-unit
+# linear costs per scenario (e.g. `costs: {preset: sampled}`): the OPF then also curtails
+# expensive units in class A, a harder, less physical target. Pick one per dataset; their labels
+# are not comparable.
+# Unlisted keys take their defaults: docs/manual/config.md. Check with `generate --dry-run`.
+dataset_name: benchmark_opf_curated
+
+networks:
+  include:
+    - ieee13 # MV, regulators, spot loads
+    - ieee123 # MV, four regulators, switched capacitors
+    - ieee_eulv # LV, UK 230 V
+    - epri_ckt7 # MV/LV
+    - csiro_enwl/n05_f8 # LV four-wire feeders of opf_slice.yaml
+    - csiro_enwl/n14_f6
+    - csiro_enwl/n21_f3
+    - edp/industrial # MV/LV, mixed neutral representation
+    - smartds/sfo_p4u # MV/LV, split-phase secondaries
+    - smartds/aus_p2u
+
+loads:
+  provider: synthetic
+  global_scale: {distribution: uniform, low: 0.1, high: 1.0}
+
+variants:
+  n_variants: 4
+
+pv:
+  penetration: {distribution: uniform, low: 0.3, high: 0.8}
+  kwp: {distribution: uniform, low: 3.0, high: 15.0}
+  reactive: {mode: uniform} # q drawn per scenario in the power flow; the OPF dispatches it
+
+wind:
+  penetration: {distribution: uniform, low: 0.0, high: 0.1}
+  kw: {distribution: uniform, low: 2.0, high: 20.0}
+
+storage:
+  share: 0.3 # of the PV customers; reactive power dispatched by the OPF
+
+dg: {} # every 4th load, total capacity the customers' nominal apparent power
+
+scenarios:
+  n_scenarios_per_variant: 250
+  source_voltage_pu: {distribution: uniform, low: 0.98, high: 1.04}
+  source_unbalance: {distribution: uniform, low: 0.0, high: 0.01}
+
+opf:
+  costs: {preset: economic}
+  time_limit_s: 300
+
+settings:
+  seed: 20270101
+  chunk_size: 250
