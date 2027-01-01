@@ -148,6 +148,31 @@ def test_a_master_with_a_byte_order_mark(tmp_path: Path) -> None:
         assert ctx.api.Lines.AllNames() == ["l1"]
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+def test_a_non_ascii_include_is_followed_as_the_engine_opens_it(
+    tmp_path: Path, encoding: str
+) -> None:
+    """``Redirect línea.dss`` in a UTF-8 master, or in a legacy Latin-1 one naming its file by
+    those bytes: the engine opens the file the bytes name, and the fingerprint covers it; a cut
+    finds its line in either."""
+    name = "línea.dss".encode(encoding)
+    folder = tmp_path / "m"
+    folder.mkdir()
+    master = folder / "master.dss"
+    master.write_bytes(HEAD.encode() + b"Redirect " + name + b"\nSolve\n")
+    included = folder / os.fsdecode(name)  # by the same bytes
+    included.write_text(LINE, encoding="utf-8")
+    ctx = DssContext.new()
+    ctx.load(master)
+    assert ctx.api.Lines.AllNames() == ["l1"]
+    listing = {"master.dss": sha256(master), os.fsdecode(name): sha256(included)}
+    text = format_manifest(listing).encode("utf-8", "surrogateescape")
+    _, source = local_network(master, network_id="local/test")
+    assert source.manifest_sha256 == hashlib.sha256(text).hexdigest()
+    _, cut = local_network(master, network_id="local/test", master_stop_before="Redirect línea.dss")
+    assert cut.manifest_sha256 == hashlib.sha256(HEAD.encode()).hexdigest()  # cut bytes alone
+
+
 def test_the_fingerprint_of_a_circuit(tmp_path: Path) -> None:
     """One file: its SHA-256. Several: the listing of every file the master reaches, by path
     relative to the master's folder, nested, after a ``Compile`` from the compiled file's

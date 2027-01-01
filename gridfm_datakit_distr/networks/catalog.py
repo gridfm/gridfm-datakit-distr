@@ -222,10 +222,18 @@ def master_cut(master: Path, stop_before: str) -> bytes:
     (compared stripped, ignoring case); :class:`CatalogError` otherwise."""
     lines = master.read_bytes().splitlines(keepends=True)
     marker = stop_before.strip().lower()
-    hits = [i for i, line in enumerate(lines) if line.decode("latin-1").strip().lower() == marker]
+    hits = [i for i, line in enumerate(lines) if _line_text(line).strip().lower() == marker]
     if len(hits) != 1:
         raise CatalogError(f"{master}: line {stop_before!r} occurs {len(hits)} times, expected 1")
     return b"".join(lines[: hits[0]])
+
+
+def _line_text(line: bytes) -> str:
+    """A line of an OpenDSS file as text: UTF-8, else (a legacy single-byte file) Latin-1."""
+    try:
+        return line.decode("utf-8")
+    except UnicodeDecodeError:
+        return line.decode("latin-1")
 
 
 _QUOTES = {'"': '"', "'": "'", "(": ")", "[": "]", "{": "}"}
@@ -282,7 +290,9 @@ def circuit_sha256(master: Path, stop_before: str | None = None) -> str:
         raw = bytes_of[path]
         if raw is None:
             raw = path.read_bytes()
-        text = raw.removeprefix(codecs.BOM_UTF8).decode("latin-1")
+        # the engine opens an include by its bytes, UTF-8 or not: undecodable ones are kept as
+        # surrogates, which Path encodes back (os.fsencode)
+        text = raw.removeprefix(codecs.BOM_UTF8).decode("utf-8", "surrogateescape")
         for is_compile, name in _includes(text):
             target = (folder / name).resolve()
             if not target.is_file():
@@ -298,7 +308,7 @@ def circuit_sha256(master: Path, stop_before: str | None = None) -> str:
     if len(digests) == 1:
         return digests[master]
     listing = {Path(os.path.relpath(p, master.parent)).as_posix(): d for p, d in digests.items()}
-    return hashlib.sha256(format_manifest(listing).encode()).hexdigest()
+    return hashlib.sha256(format_manifest(listing).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def local_network(
